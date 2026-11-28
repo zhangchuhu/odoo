@@ -14,6 +14,29 @@ class Store:
     def inspect(self, request):
         return dict(self.action)
 
+class StopDiagnosticTests(unittest.TestCase):
+    def test_gallery_stage_is_classified_without_candidate_information(self):
+        from optimization_worker.interactive_dispatcher import _diagnostic_gallery_stage
+        record={'state':'candidate_images_pending','collector_pending':{'result':{'candidates':[{'platform':'shein-us','item_id':'secret','url':'https://example.test/private'}]}}}
+        self.assertEqual(_diagnostic_gallery_stage(record),'manifest')
+        self.assertEqual(_diagnostic_gallery_stage({'state':'prepared'}),'not_gallery')
+        self.assertEqual(_diagnostic_gallery_stage({'state':'candidate_images_pending'}),'unavailable')
+
+    def test_diagnostics_classify_agent_stop_without_storing_private_text(self):
+        import json,sqlite3
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/'journal'
+            def runner(*args,**kwargs):
+                event={'type':'item.completed','item':{'type':'agent_message','text':'无法读取截图，需用户操作。PRIVATE-SECRET'}}
+                kwargs['stdout'].write((json.dumps(event)+'\n').encode())
+                return subprocess.CompletedProcess(args[0],0)
+            self.assertEqual(Dispatcher(path,Store(),runner=runner,host_probe=lambda:True).tick(),'unknown')
+            with sqlite3.connect(path) as db:
+                rows=db.execute("SELECT code FROM invocation_telemetry WHERE stage='agent_stop_signal'").fetchall()
+                self.assertIn(('screenshot_unavailable',),rows)
+                self.assertIn(('manual_action_reported',),rows)
+                self.assertNotIn('PRIVATE-SECRET',str(db.execute('SELECT * FROM invocation_telemetry').fetchall()))
+
 class ProcessTelemetryTest(unittest.TestCase):
     def test_records_structural_events_and_stderr_presence_only(self):
         import sqlite3
