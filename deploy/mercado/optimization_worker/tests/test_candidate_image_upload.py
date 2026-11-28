@@ -34,6 +34,18 @@ class CandidateUploadTest(unittest.TestCase):
             c.fail=False
             self.assertEqual(upload.finish(store,'r',claim,lambda:None,client=c),1)
             self.assertEqual(store.inspect('r')['state'],'resolved')
+    def test_finish_excludes_skipped_candidate_and_retains_audit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store=SessionStore(Path(tmp)/'host.sqlite','test')
+            plan={'request_id':'r','company_id':2,'case_id':3,'snapshot_id':4,'input_hash':'h'};plan['digest']=canonical_hash(plan)
+            first={'platform':'shein-us','item_id':'1','image':{'artifact_id':'11'}}
+            skipped={'platform':'shein-us','item_id':'2'}
+            pending={'result':{'candidates':[first,skipped]},'gallery_skips':[{'identity':'shein-us:2','reason':'operator_requested'}],
+                     'candidate_uploads':{'shein-us:1':{'state':'confirmed','artifact_id':'11'}}}
+            with store._db() as db:store._put(db,{'request_id':'r','state':'candidate_images_pending','collector_plan':plan,'collector_pending':pending})
+            self.assertEqual(upload.finish(store,'r',{'company_id':2,'snapshot_id':4,'input_hash':'h'},lambda:None),1)
+            record=store.inspect('r');self.assertEqual(record['result']['candidates'],[first]);self.assertEqual(record['gallery_skips'],pending['gallery_skips'])
+
     def test_scoped_upload_lost_receipt_records_unknown_without_repeating(self):
         with tempfile.TemporaryDirectory() as tmp:
             store=SessionStore(Path(tmp)/'host.sqlite','test')

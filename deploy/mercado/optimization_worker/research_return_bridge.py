@@ -77,8 +77,8 @@ def next_gallery_step(record):
     pending = record['collector_pending']
     uploads = pending.get('candidate_uploads', {})
     manifests = pending.get('gallery_manifests', {})
-    from .research_result_candidates import all_candidates
-    for candidate in all_candidates(pending['result']):
+    from .research_result_candidates import gallery_candidates
+    for candidate in gallery_candidates(pending):
         identity = candidate['platform'] + ':' + candidate['item_id']
         target = {'identity': identity, 'detail_url': candidate['url']}
         manifest = manifests.get(identity)
