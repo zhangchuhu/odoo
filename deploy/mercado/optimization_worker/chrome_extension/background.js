@@ -42,8 +42,12 @@ function onceForRequest(pending, key, action) {
 }
 async function registerOnce(request) {
    if (typeof request!=='string' || !request) return {error:'request_unavailable'};
-   let session;try{session=await sessionId()}catch(_){return {error:'session_unavailable'}}
-   let window;try{window=await DedicatedWindow.ensureWindow(chrome,()=>[...crypto.getRandomValues(new Uint8Array(16))].map(x=>x.toString(16).padStart(2,'0')).join(''))}catch(_){return {error:'window_prepare_failed'}}
+   await CollectorTrace.append('window_register','session_started');
+   let session;try{session=await sessionId()}catch(_){await CollectorTrace.append('window_register','session_failed');return {error:'session_unavailable'}}
+   await CollectorTrace.append('window_register','session_ok');
+   await CollectorTrace.append('window_register','window_started');
+   let window;try{window=await DedicatedWindow.ensureWindow(chrome,()=>[...crypto.getRandomValues(new Uint8Array(16))].map(x=>x.toString(16).padStart(2,'0')).join(''))}catch(error){await CollectorTrace.append('window_register',error?.message==='ambiguous dedicated window'?'window_ambiguous':error?.message==='window marker unavailable'?'marker_unavailable':'window_failed');return {error:'window_prepare_failed'}}
+   await CollectorTrace.append('window_register','window_ok');
    const scoped={request_id:request,window_id:window.windowId,tab_id:window.tabId,session_id:session};
    if(anchorReconnect?.identity?.request_id===request && !anchorReconnect.stopped && anchorGuard?.alive()){
     const live=await nativeStatus(scoped);

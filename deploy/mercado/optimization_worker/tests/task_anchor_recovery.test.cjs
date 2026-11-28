@@ -6,7 +6,7 @@ const vm = require('node:vm');
 const path = require('node:path');
 
 const anchorId='a'.repeat(32), peerId='b'.repeat(32), session='1'.repeat(32);
-function worker({rotated=false,tab=7,platform='mercado-libre-mx',missing=false}={}) {
+function worker({rotated=false,tab=7,platform='mercado-libre-mx',missing=false,windowError=null}={}) {
   const events=[];
   const trace=[];
   const listeners=[];
@@ -30,7 +30,7 @@ function worker({rotated=false,tab=7,platform='mercado-libre-mx',missing=false}=
   const context={chrome,URL,Date,Uint8Array,setTimeout:fn=>setImmediate(fn),importScripts(){},NativeGuard:{onMessage(){}},
     CollectorPopup:require('../chrome_extension/collector_popup.js'),
     CollectorTrace:{append:async(stage,code)=>trace.push([stage,code]),appendError:async()=>{}},
-    DedicatedWindow:{ensureWindow:async()=>{events.push('window_proof');return {windowId:3,tabId:33,marker:'f'.repeat(32)}}},
+    DedicatedWindow:{ensureWindow:async()=>{events.push('window_proof');if(windowError)throw Error(windowError);return {windowId:3,tabId:33,marker:'f'.repeat(32)}}},
     AnchorGuard:{openAnchorGuard(){guard=true;events.push('anchor_guard_open');return {ready:Promise.resolve(),alive:()=>guard,close(){guard=false}}}},
     AnchorReconnect:class {constructor(identity){this.identity=identity}start(){}stop(){this.stopped=true}},
     TaskTabCreate:{verifyBoundTab:require('../chrome_extension/task_tab_create.js').verifyBoundTab,createTaskTab:async (_,__,id,s,w)=>{assert.equal(id,'r');assert.equal(w,3);assert.equal(s,session);events.push('task_tab_create');tab=14;return {window_id:3,tab_id:14}}},
@@ -74,6 +74,11 @@ test('anchor recovery records the exact completed stages without identity data',
   assert.equal((await w.send(peerId)).ok,true);
   const codes=w.trace.filter(([stage])=>stage==='anchor_recovery').map(([,code])=>code);
   for(const code of ['started','status_started','status_ok','register_started','register_ok','bound_status_started','bound_status_ok','verify_tab_started','verify_tab_ok','finished']) assert.ok(codes.includes(code),code);
+});
+test('window registration identifies ambiguous window without exposing error text',async()=>{
+  const w=worker({platform:'shein-us',windowError:'ambiguous dedicated window'});
+  assert.equal((await w.send(peerId)).error,'window_prepare_failed');
+  assert.ok(w.trace.some(([stage,code])=>stage==='window_register'&&code==='window_ambiguous'));
 });
 
 for (const [dir,platform] of [['chrome_extension','mercado-libre-mx'],['shein_extension','shein-us']]) {
