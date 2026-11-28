@@ -18,6 +18,7 @@ class WindowRestartRegistry:
         self.path, self.clock, self.ttl = str(path), clock, ttl
         self.lock = threading.Lock()
         self.pending = None
+        self.last_rejection = None
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute('CREATE TABLE IF NOT EXISTS verified_anchor (id INTEGER PRIMARY KEY CHECK(id=1), window_id INTEGER NOT NULL, session TEXT NOT NULL, marker TEXT NOT NULL)')
 
@@ -32,24 +33,29 @@ class WindowRestartRegistry:
             return token
 
     def confirm(self, proof, verify_anchor, fence):
+        self.last_rejection = None
         if (not isinstance(proof, dict) or set(proof) != {'request','epoch','session','window','marker','token'}
                 or type(proof['window']) is not int or proof['window'] < 1
                 or not isinstance(proof['marker'], str) or not re.fullmatch('[a-f0-9]{32}', proof['marker'])
                 or not callable(verify_anchor) or not callable(fence)):
-            return False
+            self.last_rejection = 'proof_invalid'; return False
         with self.lock:
             p = self.pending
             if not p or p[:4] != (proof['token'], proof['request'], proof['epoch'], proof['session']):
-                return False
-            if not 0 <= self.clock() - p[4] <= self.ttl or fence() is not True or verify_anchor(dict(proof)) is not True:
-                return False
+                self.last_rejection = 'challenge_mismatch'; return False
+            if not 0 <= self.clock() - p[4] <= self.ttl:
+                self.last_rejection = 'challenge_expired'; return False
+            if fence() is not True:
+                self.last_rejection = 'lease_invalid'; return False
+            if verify_anchor(dict(proof)) is not True:
+                self.last_rejection = 'anchor_unverified'; return False
             with closing(sqlite3.connect(self.path)) as db, db:
                 db.execute('BEGIN IMMEDIATE')
                 existing = db.execute('SELECT marker FROM verified_anchor WHERE id=1').fetchone()
                 if existing and existing[0] != proof['marker']:
-                    return False
+                    self.last_rejection = 'marker_changed'; return False
                 if fence() is not True:
-                    return False
+                    self.last_rejection = 'lease_invalid'; return False
                 db.execute('INSERT OR REPLACE INTO verified_anchor VALUES (1,?,?,?)', (proof['window'], proof['session'], proof['marker']))
             self.pending = None
             return True
