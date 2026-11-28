@@ -164,9 +164,9 @@ def record_visual_observation(db,scope,ordinal,identity,source,candidate,source_
     return result
 
 
-def selection(db,scope,result_limit):
+def selection(db,scope,result_limit,*,save_all=False):
     from .card_sales_v3 import assess_visual
-    if type(result_limit) is not int or result_limit<1:raise ValueError('Invalid result target')
+    if type(result_limit) is not int or result_limit<1 or type(save_all) is not bool:raise ValueError('Invalid result target')
     meta=db.execute('SELECT 1 FROM card_v3_meta WHERE request_id=? AND plan_digest=? AND lease_epoch=?',scope).fetchone()
     if not meta:raise ValueError('Candidates not frozen')
     queue=db.execute('SELECT count(*) FROM card_v3_queue WHERE request_id=? AND plan_digest=? AND lease_epoch=?',scope).fetchone()[0]
@@ -191,7 +191,8 @@ def selection(db,scope,result_limit):
         row['visual_comparison']=comparison
         rows.append(row)
     ranked=rank_visual(rows,expected=len(eligible));passed=[r for r in ranked if r['level'] in ('highly_similar','competitor','broad_competitor')]
-    return {'threshold_met':[r for r in passed if r['sales_tier']=='threshold_met'][:result_limit],
+    formal=[r for r in passed if r['sales_tier']=='threshold_met']
+    return {'threshold_met':formal if save_all else formal[:result_limit],
             'supplemental':[r for r in passed if r['sales_tier']=='supplemental'],
             'review':[r for r in ranked if r['level']=='review']}
 
