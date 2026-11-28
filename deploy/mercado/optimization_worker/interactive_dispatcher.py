@@ -71,6 +71,10 @@ def _agent_stop_signals(message):
               ('gallery_unavailable',('图库','原图','图片','gallery','image')),
               ('tool_unavailable',('电脑操作','计算机使用','工具','computer use','tool')))
     signals=[code for code,words in patterns if unavailable and any(word in text for word in words)]
+    if unavailable and any(word in text for word in ('总数','数量','photo count','image count','total photos')):signals.append('gallery_count_unverified')
+    if unavailable and any(word in text for word in ('切换','下一张','缩略图','next image','next photo','thumbnail','navigate')):signals.append('gallery_navigation_blocked')
+    if any(word in text for word in ('未匹配','不匹配','source mismatch','source does not match')) and any(word in text for word in ('原图','地址','图片','source','image')):signals.append('gallery_source_mismatch')
+    if unavailable and any(word in text for word in ('顺序','排序','order','sequence')):signals.append('gallery_order_unverified')
     if any(word in text for word in ('需用户','需要用户','人工操作','手动处理','请用户','user action','user intervention','manually')):signals.append('manual_action_reported')
     if any(word in text for word in ('验证码','captcha')):signals.append('captcha_reported')
     if any(word in text for word in ('登录失效','需要登录','sign in','login required')):signals.append('login_reported')

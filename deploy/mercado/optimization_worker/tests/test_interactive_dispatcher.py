@@ -15,6 +15,13 @@ class Store:
         return dict(self.action)
 
 class StopDiagnosticTests(unittest.TestCase):
+    def test_gallery_stop_diagnostics_distinguish_count_navigation_and_source(self):
+        from optimization_worker.interactive_dispatcher import _agent_stop_signals
+        self.assertIn('gallery_count_unverified',_agent_stop_signals('无法确认图库照片总数'))
+        self.assertIn('gallery_navigation_blocked',_agent_stop_signals('无法切换到下一张图片'))
+        self.assertIn('gallery_source_mismatch',_agent_stop_signals('所选地址未匹配当前可见原图'))
+        self.assertIn('gallery_order_unverified',_agent_stop_signals('图片顺序无法确认'))
+
     def test_english_stop_signals_and_topics_are_bounded(self):
         from optimization_worker.interactive_dispatcher import _agent_stop_signals, _agent_message_topics
         text="No browser window is available; please use the collector manually. SECRET_VALUE"
