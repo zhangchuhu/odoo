@@ -414,6 +414,10 @@ class Dispatcher:
         if not isinstance(server,str) or server not in allowed: server,tool='other','other'
         elif not isinstance(tool,str) or tool not in allowed[server]: tool='other'
         error=item.get('error'); message=error.get('message','') if isinstance(error,dict) else error
+        if not isinstance(message,str) or not message:
+            result=item.get('result')
+            blocks=result.get('content',[]) if isinstance(result,dict) else []
+            message=next((block.get('text') for block in blocks[:8] if isinstance(block,dict) and block.get('type')=='text' and isinstance(block.get('text'),str)), '') if isinstance(blocks,list) else ''
         message=message[:4096].lower() if isinstance(message,str) else ''
         match=re.search(r'\b(?:http\s*)?(403|429|500|502|503|504)\b',message)
         status=int(match.group(1)) if match else None
