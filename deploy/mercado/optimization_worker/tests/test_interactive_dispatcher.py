@@ -338,6 +338,17 @@ class DispatcherTests(unittest.TestCase):
                 self.assertEqual(db.execute('SELECT error_class FROM invocation_tool_failures').fetchall(),[('native_pipe_closed',)])
                 self.assertNotIn('SECRET_VALUE',str(db.execute('SELECT * FROM invocation_tool_failures').fetchall()))
 
+    def test_computer_use_sender_authentication_failure_is_classified(self):
+        import json,sqlite3
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/'journal'
+            def runner(*a,**k):
+                event={'type':'item.completed','item':{'type':'mcp_tool_call','status':'failed','server':'computer-use','tool':'get_app_state','error':{'message':'Computer Use server error -10000: Sender process is not authenticated'}}}
+                k['stdout'].write((json.dumps(event)+'\n').encode());return subprocess.CompletedProcess(a[0],0)
+            self.assertEqual(Dispatcher(path,Store(),runner=runner,host_probe=lambda:True).tick(),'unknown')
+            with sqlite3.connect(path) as db:
+                self.assertEqual(db.execute('SELECT server,tool,error_class FROM invocation_tool_failures').fetchall(),[('computer-use','get_app_state','sender_not_authenticated')])
+
     def test_failed_tool_does_not_persist_untrusted_names_or_messages(self):
         import json, sqlite3
         with tempfile.TemporaryDirectory() as tmp:

@@ -407,7 +407,7 @@ class Dispatcher:
         # Record an allowlisted identity and classified error, never tool input/output.
         from datetime import datetime, timezone
         allowed={'node_repl': {'js', 'js_reset', 'js_add_node_module_dir'},
-                 'computer-use': {'js', 'getApp', 'get_app', 'getState', 'getScreenshot', 'screenshot', 'click', 'scroll', 'type'},
+                 'computer-use': {'js', 'getApp', 'get_app', 'getState', 'getScreenshot', 'get_app_state', 'list_apps', 'perform_secondary_action', 'set_value', 'select_text', 'drag', 'press_key', 'type_text', 'screenshot', 'click', 'scroll', 'type'},
                  'computer': {'screenshot', 'click', 'scroll', 'type', 'get_state'},
                  'web': {'run'}, 'functions': {'exec'}}
         server=item.get('server'); tool=item.get('tool')
@@ -421,7 +421,8 @@ class Dispatcher:
         message=message[:4096].lower() if isinstance(message,str) else ''
         match=re.search(r'\b(?:http\s*)?(403|429|500|502|503|504)\b',message)
         status=int(match.group(1)) if match else None
-        if 'native communication pipe' in message and ('closed' in message or '关闭' in message): category='native_pipe_closed'
+        if 'sender process is not authenticated' in message: category='sender_not_authenticated'
+        elif 'native communication pipe' in message and ('closed' in message or '关闭' in message): category='native_pipe_closed'
         elif status==403: category='http_forbidden'
         elif status==429: category='http_rate_limited'
         elif status: category='http_server_error'
