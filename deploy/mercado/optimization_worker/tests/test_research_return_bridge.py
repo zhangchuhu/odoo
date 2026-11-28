@@ -138,6 +138,15 @@ class Tests(unittest.TestCase):
             slot.write_bytes(b'image')
             self.assertEqual(read_saved_original(slot), b'image')
 
+    def test_gallery_step_skips_only_the_operator_selected_candidate(self):
+        from optimization_worker.research_return_bridge import next_gallery_step
+        candidates=[{'platform':'shein-us','item_id':str(i),'url':'https://example.test/'+str(i)} for i in (1,2,3)]
+        pending={'result':{'candidates':candidates},'gallery_skips':[{'identity':'shein-us:2','reason':'operator_requested'}],
+                 'gallery_manifests':{'shein-us:1':{'images':['https://example.test/1.jpg']}},
+                 'candidate_uploads':{'shein-us:1:0':{'state':'confirmed'}}}
+        self.assertEqual(next_gallery_step({'state':'candidate_images_pending','collector_pending':pending}),
+                         {'identity':'shein-us:3','detail_url':'https://example.test/3','stage':'manifest'})
+
     def test_gallery_status_follows_committed_receipts_across_candidates(self):
         from optimization_worker.research_return_bridge import next_gallery_step
         candidates = [{'platform': 'market', 'item_id': str(i), 'url': f'https://market.test/{i}'} for i in (1, 2)]

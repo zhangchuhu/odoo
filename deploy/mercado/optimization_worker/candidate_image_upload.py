@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 from PIL import Image
 from .host_session import _raster
 from .domain import canonical_hash
-from .research_result_candidates import all_candidates
+from .research_result_candidates import all_candidates, gallery_candidates, result_without_gallery_skips
 
 
 def _active(record, claim, identity):
@@ -247,7 +247,7 @@ def finish(store, request_id, claim, fence_request, *, require_manifest=False, c
             raise ValueError('Collector plan identity changed')
         result=r['collector_pending']['result']; uploads=r['collector_pending'].get('candidate_uploads',{})
         manifests=r['collector_pending'].get('gallery_manifests',{})
-        for c in all_candidates(result):
+        for c in gallery_candidates(r['collector_pending']):
             identity=c['platform']+':'+c['item_id']; manifest=manifests.get(identity)
             if require_manifest:
                 if not manifest or manifest.get('detail_url') != c.get('url') or not manifest.get('images'):
@@ -272,7 +272,9 @@ def finish(store, request_id, claim, fence_request, *, require_manifest=False, c
             from .research_upload import seal_manifest
             fence_request()
             seal_manifest(client,claim,request_id,r['collector_pending'],uploads)
-        r.update(state='resolved',result=result,candidate_image_receipts=copy.deepcopy(uploads))
+        resolved=result_without_gallery_skips(r['collector_pending'])
+        skips=copy.deepcopy(r['collector_pending'].get('gallery_skips',[]))
+        r.update(state='resolved',result=resolved,candidate_image_receipts=copy.deepcopy(uploads),gallery_skips=skips)
         del r['collector_pending']
         store._put(db,r)
-        return len(all_candidates(result))
+        return len(all_candidates(resolved))
