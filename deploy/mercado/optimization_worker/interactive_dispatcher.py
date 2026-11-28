@@ -51,6 +51,32 @@ def codex_settings(config):
             'mcp_override': 'mcp_servers.computer-use.cwd=' + json.dumps(computer_cwd)}
 
 
+def _diagnostic_gallery_stage(record):
+    if record.get('state') != 'candidate_images_pending':return 'not_gallery'
+    try:
+        from .research_return_bridge import next_gallery_step
+        stage=(next_gallery_step(record) or {}).get('stage')
+        return stage if stage in ('manifest','image','reconcile_image','finish','complete') else 'unavailable'
+    except (ValueError,KeyError,TypeError):return 'unavailable'
+
+
+def _agent_stop_signals(message):
+    """Return bounded diagnostic labels; never retain untrusted message text."""
+    if not isinstance(message,str):return []
+    text=message[:8192].lower()
+    unavailable=any(word in text for word in ('无法','不能','未能','不可用','失败','缺少','无法使用','unavailable','unable','cannot','failed','not available'))
+    patterns=(('screenshot_unavailable',('截图','截屏','screenshot')),
+              ('browser_unavailable',('浏览器','chrome','browser')),
+              ('binding_unavailable',('绑定','连接当前任务','binding')),
+              ('gallery_unavailable',('图库','原图','图片','gallery','image')),
+              ('tool_unavailable',('电脑操作','计算机使用','工具','computer use','tool')))
+    signals=[code for code,words in patterns if unavailable and any(word in text for word in words)]
+    if any(word in text for word in ('需用户','需要用户','人工操作','手动处理','请用户','user action','user intervention','manually')):signals.append('manual_action_reported')
+    if any(word in text for word in ('验证码','captcha')):signals.append('captcha_reported')
+    if any(word in text for word in ('登录失效','需要登录','sign in','login required')):signals.append('login_reported')
+    return signals or ['unclassified']
+
+
 def gallery_prompt(action):
     bridge = Path(__file__).with_name('RESEARCH_BRIDGE.md')
     return (
@@ -541,6 +567,7 @@ class Dispatcher:
             err_read, err_write = os.pipe()
             started=time.monotonic(); stderr_seen=threading.Event()
             self._telemetry(request,checkpoint,'process','started',started)
+            self._telemetry(request,checkpoint,'gallery_stage',_diagnostic_gallery_stage(initial_record),started)
             def drain_stderr():
                 with os.fdopen(err_read,'rb') as reader:
                     while reader.read(4096): stderr_seen.set()
@@ -563,6 +590,10 @@ class Dispatcher:
                         item=event.get('item')
                         if isinstance(item,dict) and item.get('type') == 'agent_message':
                             message = item.get('text')
+                            if kind == 'item.completed':
+                                try:
+                                    for signal in _agent_stop_signals(message): self._telemetry(request,checkpoint,'agent_stop_signal',signal,started)
+                                except sqlite3.Error: pass
                             if isinstance(message,str) and '连接当前任务' in message and any(word in message for word in ('缺少','没有','不可用','无法')):
                                 events['binding_unavailable'] = True
                         if isinstance(item,dict) and item.get('type') in ('mcp_tool_call','tool_call') and (item.get('status') in ('failed','error') or item.get('error') is not None):
