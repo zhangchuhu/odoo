@@ -434,6 +434,16 @@ class Dispatcher:
         from datetime import datetime, timezone
         shape='_'.join(k for k in ('server','tool','error','result','status') if k in item) or 'none'
         self._telemetry(request,checkpoint,'tool_failure_shape',shape,started)
+        raw_server=item.get('server')
+        normalized=raw_server.lower().replace('-','_') if isinstance(raw_server,str) else ''
+        family='computer_use' if 'computer_use' in normalized else 'node_repl' if 'node_repl' in normalized else 'web' if normalized in ('web','mcp__web') else 'other'
+        self._telemetry(request,checkpoint,'tool_server_family',family,started)
+        result=item.get('result'); content=result.get('content') if isinstance(result,dict) else None
+        if isinstance(content,list):
+            types={block.get('type') for block in content[:8] if isinstance(block,dict) and block.get('type') in ('text','image','audio','resource','input_text','output_text')}
+            content_shape='list_'+('_'.join(sorted(types)) if types else 'other')
+        else: content_shape='none' if content is None else 'other'
+        self._telemetry(request,checkpoint,'tool_content_shape',content_shape,started)
         for field in ('error','result'):
             value=item.get(field)
             if isinstance(value,dict):
