@@ -70,6 +70,8 @@ class BrokerTest(unittest.TestCase):
             event=dict(operation='stage_evidence',request_id=rid,tab_id=123,window_id=4,session_id='c'*32,evidence={'task_record_id':'rec'+rid.replace('-','')})
             with patch('optimization_worker.visual_v3_finalize.prepare_stage',side_effect=ValueError('Detail evidence mismatch')):
                 self.assertFalse(b.stage_evidence(event));self.assertEqual(b.stage_evidence_failure,'detail_mismatch')
+            with patch('optimization_worker.visual_v3_finalize.prepare_stage',side_effect=ValueError('Detail review incomplete')):
+                self.assertFalse(b.stage_evidence(event));self.assertEqual(b.stage_evidence_failure,'detail_review_incomplete')
             b.watch_only=False
             self.assertFalse(b.stage_evidence(event));self.assertEqual(b.stage_evidence_failure,'watch_not_ready')
     def test_card_v3_progress_requires_current_origin_and_lease(self):

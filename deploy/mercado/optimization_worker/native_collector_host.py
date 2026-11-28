@@ -36,6 +36,9 @@ def trace_native(path, operation, stage, request_id=None, unused=None, *, code='
                  'stage_search_screenshot_mismatch','stage_detail_mismatch','stage_detail_identity_mismatch',
                  'stage_photo_receipt_missing','stage_photo_receipt_mismatch','stage_image_evidence_mismatch',
                  'stage_source_design_changed','stage_price_invalid','stage_validation_failed','stage_unknown'}
+    stage_codes.update({'stage_detail_review_incomplete','stage_visual_review_incomplete','stage_candidates_not_frozen',
+                        'stage_visual_source_missing','stage_visual_observation_missing','stage_visual_identity_mismatch',
+                        'stage_visual_decision_mismatch','stage_shein_evidence_mismatch','stage_shein_qualification_mismatch'})
     if code not in checkpoint_codes | anchor_codes | stage_codes | {'ok','broker_unavailable','rejected','rebind_required','task_tab_reused','task_tab_pending'}:
         code = 'rejected'
     message = message[:200] if code in checkpoint_codes and isinstance(message, str) else ''

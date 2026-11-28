@@ -368,6 +368,12 @@ class Broker:
                     return True
             except (ValueError,TypeError,sqlite3.Error) as error:
                 safe={'Search screenshot mismatch':'search_screenshot_mismatch','Detail evidence mismatch':'detail_mismatch',
+                      'Detail review incomplete':'detail_review_incomplete','Visual review incomplete':'visual_review_incomplete',
+                      'Candidates not frozen':'candidates_not_frozen','Visual source evidence missing':'visual_source_missing',
+                      'Visual observation evidence missing':'visual_observation_missing',
+                      'Visual observation identity mismatch':'visual_identity_mismatch','Visual decision evidence mismatch':'visual_decision_mismatch',
+                      'SHEIN card or review evidence mismatch':'shein_evidence_mismatch',
+                      'SHEIN card or review qualification mismatch':'shein_qualification_mismatch',
                       'Detail identity mismatch':'detail_identity_mismatch','Visual photo receipt missing':'photo_receipt_missing',
                       'Visual photo receipt mismatch':'photo_receipt_mismatch','Visual image evidence mismatch':'image_evidence_mismatch',
                       'Source design evidence changed':'source_design_changed','Invalid price observation':'price_invalid'}
