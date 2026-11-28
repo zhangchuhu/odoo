@@ -372,6 +372,20 @@ class DispatcherTests(unittest.TestCase):
             with sqlite3.connect(path) as db:
                 self.assertEqual(db.execute('SELECT server,tool,error_class FROM invocation_tool_failures').fetchall(),[('computer-use','get_app_state','sender_not_authenticated')])
 
+    def test_failed_tool_records_bounded_error_and_result_structure(self):
+        import json,sqlite3
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/'journal'
+            def runner(*a,**k):
+                event={'type':'item.completed','item':{'type':'mcp_tool_call','status':'failed','server':'secret','tool':'private','error':{'message':'SECRET_VALUE','code':-10000},'result':{'content':[],'isError':True}}}
+                k['stdout'].write((json.dumps(event)+'\n').encode());return subprocess.CompletedProcess(a[0],0)
+            self.assertEqual(Dispatcher(path,Store(),runner=runner,host_probe=lambda:True).tick(),'unknown')
+            with sqlite3.connect(path) as db:
+                rows=db.execute("SELECT stage,code FROM invocation_telemetry WHERE stage IN ('tool_error_shape','tool_result_shape')").fetchall()
+                self.assertIn(('tool_error_shape','dict_code_message'),rows)
+                self.assertIn(('tool_result_shape','dict_content_isError'),rows)
+                self.assertNotIn('SECRET_VALUE',str(db.execute('SELECT * FROM invocation_telemetry').fetchall()))
+
     def test_failed_tool_records_only_allowlisted_event_shape(self):
         import json,sqlite3
         with tempfile.TemporaryDirectory() as tmp:

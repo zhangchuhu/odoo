@@ -434,6 +434,16 @@ class Dispatcher:
         from datetime import datetime, timezone
         shape='_'.join(k for k in ('server','tool','error','result','status') if k in item) or 'none'
         self._telemetry(request,checkpoint,'tool_failure_shape',shape,started)
+        for field in ('error','result'):
+            value=item.get(field)
+            if isinstance(value,dict):
+                keys='_'.join(k for k in ('code','message','data','content','isError') if k in value) or 'empty'
+                detail='dict_'+keys
+            elif isinstance(value,str): detail='string'
+            elif value is None: detail='none'
+            elif isinstance(value,list): detail='list'
+            else: detail='other'
+            self._telemetry(request,checkpoint,'tool_'+field+'_shape',detail,started)
         allowed={'node_repl': {'js', 'js_reset', 'js_add_node_module_dir'},
                  'computer-use': {'js', 'getApp', 'get_app', 'getState', 'getScreenshot', 'get_app_state', 'list_apps', 'perform_secondary_action', 'set_value', 'select_text', 'drag', 'press_key', 'type_text', 'screenshot', 'click', 'scroll', 'type'},
                  'computer': {'screenshot', 'click', 'scroll', 'type', 'get_state'},
