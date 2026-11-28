@@ -60,6 +60,18 @@ class BrokerTest(unittest.TestCase):
             with sqlite3.connect(b.store.path) as db:self.assertEqual(json.loads(db.execute('SELECT body FROM staged_evidence').fetchone()[0]),evidence)
     def test_home_stage_uses_only_backend_rebuilt_evidence(self):
         self.test_card_v3_stage_uses_only_backend_rebuilt_evidence('card-home-v4')
+    def test_stage_reports_safe_failure_reason(self):
+        from unittest.mock import patch
+        rid='12345678-1234-1234-1234-123456789abc'
+        challenge=dict(version=6,request_id=rid,nonce='a'*32,lease_epoch=3,plan_digest='b'*64,platform='shein-us',query_index=0,query='dress')
+        with tempfile.TemporaryDirectory() as tmp:
+            b=Broker(Path(tmp)/'s',Path(tmp)/'db',challenge,123,lambda:True,expected_window_id=4,expected_session='c'*32,watch_only=True,progress_plan=({'strategy':'shein-home-v1'},{'result_limit':5}))
+            b.guard_alive=lambda *args:True;b.visual_v3_scope='scope';b.visual_v3_verify_photo=lambda *_:True
+            event=dict(operation='stage_evidence',request_id=rid,tab_id=123,window_id=4,session_id='c'*32,evidence={'task_record_id':'rec'+rid.replace('-','')})
+            with patch('optimization_worker.visual_v3_finalize.prepare_stage',side_effect=ValueError('Detail evidence mismatch')):
+                self.assertFalse(b.stage_evidence(event));self.assertEqual(b.stage_evidence_failure,'detail_mismatch')
+            b.watch_only=False
+            self.assertFalse(b.stage_evidence(event));self.assertEqual(b.stage_evidence_failure,'watch_not_ready')
     def test_card_v3_progress_requires_current_origin_and_lease(self):
         from optimization_worker.card_sales_v3_checkpoints import initialize,seal_query
         import sqlite3

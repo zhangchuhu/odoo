@@ -330,18 +330,26 @@ class Broker:
 
     def stage_evidence(self, event):
         from .collector_cli import collector_id
+        self.stage_evidence_failure=None
+        def fail(reason):
+            self.stage_evidence_failure=reason
+            return False
         fields={'operation','request_id','tab_id','window_id','session_id','evidence'}
-        if (self.gallery_binding or not isinstance(event,dict) or set(event)!=fields or event['operation']!='stage_evidence' or not self.watch_only
-                or event['request_id']!=self.challenge['request_id'] or event['tab_id']!=self.initial_tab
-                or event['window_id']!=self.window or event['session_id']!=self.session or self.fence() is not True
-                or not self.guard_alive(self.session) or not isinstance(event['evidence'],dict)
-                or event['evidence'].get('task_record_id')!=collector_id(event['request_id'])): return False
+        if self.gallery_binding:return fail('gallery_active')
+        if not isinstance(event,dict) or set(event)!=fields or event['operation']!='stage_evidence':return fail('request_invalid')
+        if not self.watch_only:return fail('watch_not_ready')
+        if event['request_id']!=self.challenge['request_id']:return fail('request_changed')
+        if event['tab_id']!=self.initial_tab or event['window_id']!=self.window:return fail('window_changed')
+        if event['session_id']!=self.session:return fail('session_changed')
+        if self.fence() is not True:return fail('lease_invalid')
+        if not self.guard_alive(self.session):return fail('guard_inactive')
+        if not isinstance(event['evidence'],dict) or event['evidence'].get('task_record_id')!=collector_id(event['request_id']):return fail('evidence_invalid')
         if self.progress_plan is not None and self.progress_plan[0].get('strategy') in ('visual-v2','card-visual-v3','card-home-v4','shein-home-v1'):
             plan,config=self.progress_plan;v3=plan.get('strategy') in ('card-visual-v3','card-home-v4','shein-home-v1')
             if v3:from .visual_v3_finalize import prepare_stage
             else:from .visual_v2_finalize import prepare_stage
             scope=getattr(self,'visual_v3_scope' if v3 else 'visual_v2_scope',None)
-            if not scope:return False
+            if not scope:return fail('scope_missing')
             try:
                 with closing(sqlite3.connect(self.store.path)) as db, db:
                     db.execute('BEGIN IMMEDIATE')
@@ -349,16 +357,21 @@ class Broker:
                     args=(db,key,scope,plan,config,collector_id(event['request_id']),datetime.now(timezone.utc).isoformat())
                     if v3:
                         verify=getattr(self,'visual_v3_verify_photo',None)
-                        if not callable(verify):return False
+                        if not callable(verify):return fail('photo_verifier_missing')
                         args+=(verify,)
                     evidence=prepare_stage(*args)
                     body=json.dumps(evidence,sort_keys=True,ensure_ascii=False,allow_nan=False,separators=(',',':'))
-                    if self.fence() is not True:return False
+                    if self.fence() is not True:return fail('lease_invalid')
                     old=db.execute('SELECT body FROM staged_evidence WHERE request_id=? AND lease_epoch=?',(event['request_id'],self.challenge['lease_epoch'])).fetchone()
-                    if old:return old[0]==body
+                    if old:return True if old[0]==body else fail('staged_conflict')
                     db.execute('INSERT INTO staged_evidence VALUES (?,?,?)',(event['request_id'],self.challenge['lease_epoch'],body))
                     return True
-            except (ValueError,TypeError,sqlite3.Error):return False
+            except (ValueError,TypeError,sqlite3.Error) as error:
+                safe={'Search screenshot mismatch':'search_screenshot_mismatch','Detail evidence mismatch':'detail_mismatch',
+                      'Detail identity mismatch':'detail_identity_mismatch','Visual photo receipt missing':'photo_receipt_missing',
+                      'Visual photo receipt mismatch':'photo_receipt_mismatch','Visual image evidence mismatch':'image_evidence_mismatch',
+                      'Source design evidence changed':'source_design_changed','Invalid price observation':'price_invalid'}
+                return fail(safe.get(str(error),'validation_failed'))
         body=json.dumps(event['evidence'],sort_keys=True,ensure_ascii=False,allow_nan=False,separators=(',',':'))
         if len(body.encode())>900000: return False
         if self.progress_plan is not None:
@@ -914,6 +927,8 @@ class Broker:
                         result={'ok':self.complete_query_cards(message)}
                     elif isinstance(message,dict) and message.get('operation')=='stage_evidence':
                         result={'ok':self.stage_evidence(message)}
+                        if not result['ok']:
+                            trace_native(self.path.parent/'collector-window-trace.jsonl','stage_evidence','broker_result',self.challenge.get('request_id'),code='stage_'+(self.stage_evidence_failure or 'unknown'))
                     elif isinstance(message,dict) and message.get('operation')=='select_window':
                         accepted=self.select_window(message)
                         result={'ok':accepted,'error':'session_changed_reopen'} if self.rebind_requested else {'ok':accepted}
