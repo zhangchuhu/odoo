@@ -311,6 +311,20 @@ class DispatcherTests(unittest.TestCase):
                 self.assertEqual(rows,[('node_repl','js','http_forbidden',403)])
                 self.assertNotIn('PRIVATE-SECRET',str(db.execute('SELECT * FROM invocation_tool_failures').fetchall()))
 
+    def test_computer_use_native_pipe_failure_is_recorded_without_message(self):
+        import json,sqlite3
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/'journal'
+            def runner(*a,**k):
+                event={'type':'item.completed','item':{'type':'mcp_tool_call','status':'failed','server':'computer-use','tool':'getApp','error':{'message':'native communication pipe closed PRIVATE-SECRET'}}}
+                k['stdout'].write((json.dumps(event)+'\n').encode())
+                return subprocess.CompletedProcess(a[0],0)
+            self.assertEqual(Dispatcher(path,Store(),runner=runner,host_probe=lambda:True).tick(),'unknown')
+            with sqlite3.connect(path) as db:
+                rows=db.execute('SELECT server,tool,error_class FROM invocation_tool_failures').fetchall()
+                self.assertEqual(rows,[('computer-use','getApp','native_pipe_closed')])
+                self.assertNotIn('PRIVATE-SECRET',str(db.execute('SELECT * FROM invocation_tool_failures').fetchall()))
+
     def test_failed_tool_does_not_persist_untrusted_names_or_messages(self):
         import json, sqlite3
         with tempfile.TemporaryDirectory() as tmp:
