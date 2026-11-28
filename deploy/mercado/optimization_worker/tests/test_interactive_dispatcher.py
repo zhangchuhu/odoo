@@ -15,6 +15,14 @@ class Store:
         return dict(self.action)
 
 class StopDiagnosticTests(unittest.TestCase):
+    def test_english_stop_signals_and_topics_are_bounded(self):
+        from optimization_worker.interactive_dispatcher import _agent_stop_signals, _agent_message_topics
+        text="No browser window is available; please use the collector manually. SECRET_VALUE"
+        self.assertIn('browser_unavailable',_agent_stop_signals(text))
+        self.assertIn('browser',_agent_message_topics(text))
+        self.assertIn('collector',_agent_message_topics(text))
+        self.assertNotIn('SECRET_VALUE',str(_agent_stop_signals(text)+_agent_message_topics(text)))
+
     def test_gallery_stage_is_classified_without_candidate_information(self):
         from optimization_worker.interactive_dispatcher import _diagnostic_gallery_stage
         record={'state':'candidate_images_pending','collector_pending':{'result':{'candidates':[{'platform':'shein-us','item_id':'secret','url':'https://example.test/private'}]}}}
