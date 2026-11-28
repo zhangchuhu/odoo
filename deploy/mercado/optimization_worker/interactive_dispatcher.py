@@ -64,7 +64,7 @@ def _agent_stop_signals(message):
     """Return bounded diagnostic labels; never retain untrusted message text."""
     if not isinstance(message,str):return []
     text=message[:8192].lower()
-    unavailable=any(word in text for word in ('无法','不能','未能','不可用','失败','缺少','无法使用','unavailable','unable','cannot','failed','not available'))
+    unavailable=any(word in text for word in ('无法','不能','未能','不可用','失败','缺少','无法使用','unavailable','unable','cannot','failed','not available',"can't","couldn't")) or bool(re.search(r'\b(?:no|not|missing|without)\b',text))
     patterns=(('screenshot_unavailable',('截图','截屏','screenshot')),
               ('browser_unavailable',('浏览器','chrome','browser')),
               ('binding_unavailable',('绑定','连接当前任务','binding')),
@@ -75,6 +75,18 @@ def _agent_stop_signals(message):
     if any(word in text for word in ('验证码','captcha')):signals.append('captcha_reported')
     if any(word in text for word in ('登录失效','需要登录','sign in','login required')):signals.append('login_reported')
     return signals or ['unclassified']
+
+
+def _agent_message_topics(message):
+    """Bounded vocabulary for debugging, never the untrusted host text."""
+    if not isinstance(message,str):return []
+    text=message[:8192].lower()
+    topics={'browser':('chrome','browser','浏览器'), 'collector':('collector','采集器','扩展'),
+            'gallery':('gallery','图库','原图','图片'), 'binding':('binding','绑定','连接'),
+            'computer_tool':('computer','cua','电脑操作','工具'), 'screenshot':('screenshot','截图'),
+            'manual_action':('manual','manually','用户','人工','手动'), 'checkpoint':('checkpoint','检查点','回执'),
+            'blocked':('blocked','无法','不能','不可用','失败','错误','not ','no ')}
+    return [name for name,words in topics.items() if any(word in text for word in words)] or ['unclassified']
 
 
 def gallery_prompt(action):
@@ -624,6 +636,7 @@ class Dispatcher:
                             if kind == 'item.completed':
                                 try:
                                     for signal in _agent_stop_signals(message): self._telemetry(request,checkpoint,'agent_stop_signal',signal,started)
+                                    for topic in _agent_message_topics(message): self._telemetry(request,checkpoint,'agent_message_topic',topic,started)
                                 except sqlite3.Error: pass
                             if isinstance(message,str) and '连接当前任务' in message and any(word in message for word in ('缺少','没有','不可用','无法')):
                                 events['binding_unavailable'] = True
