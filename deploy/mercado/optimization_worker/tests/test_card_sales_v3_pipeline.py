@@ -82,6 +82,7 @@ class PipelineTest(unittest.TestCase):
         with self.assertRaises(ValueError):selection(self.db,scope,10)
         record_visual_observation(self.db,scope,29,queue[29],source,source,['lace'],['lace'],[],[],fence=lambda:True)
         self.assertEqual(len(selection(self.db,scope,10)['threshold_met']),10)
+        self.assertEqual(len(selection(self.db,scope,10,save_all=True)['threshold_met']),30)
     def test_visual_observation_rolls_back_when_lease_is_lost_during_write(self):
         freeze_queue(self.db,self.scope,plan_exhausted=True,fence=lambda:True)
         record_detail(self.db,self.scope,0,'MLM0','+500 vendidos',500,fence=lambda:True)
