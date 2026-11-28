@@ -30,7 +30,13 @@ def trace_native(path, operation, stage, request_id=None, unused=None, *, code='
     anchor_codes={'rejected_request_invalid','rejected_marker_changed','rejected_rebind_unverified',
                   'rejected_proof_invalid','rejected_challenge_mismatch','rejected_challenge_expired',
                   'rejected_lease_invalid','rejected_anchor_unverified','rejected_proof_rejected','rejected_unknown'}
-    if code not in checkpoint_codes | anchor_codes | {'ok','broker_unavailable','rejected','rebind_required','task_tab_reused','task_tab_pending'}:
+    stage_codes={'stage_gallery_active','stage_request_invalid','stage_watch_not_ready','stage_request_changed',
+                 'stage_window_changed','stage_session_changed','stage_lease_invalid','stage_guard_inactive',
+                 'stage_evidence_invalid','stage_scope_missing','stage_photo_verifier_missing','stage_staged_conflict',
+                 'stage_search_screenshot_mismatch','stage_detail_mismatch','stage_detail_identity_mismatch',
+                 'stage_photo_receipt_missing','stage_photo_receipt_mismatch','stage_image_evidence_mismatch',
+                 'stage_source_design_changed','stage_price_invalid','stage_validation_failed','stage_unknown'}
+    if code not in checkpoint_codes | anchor_codes | stage_codes | {'ok','broker_unavailable','rejected','rebind_required','task_tab_reused','task_tab_pending'}:
         code = 'rejected'
     message = message[:200] if code in checkpoint_codes and isinstance(message, str) else ''
     if stage == 'failed' and code == 'broker_unavailable' and transport_error is not None:
