@@ -520,7 +520,7 @@ class ResearchResumePromptTests(unittest.TestCase):
     def test_prompt_explicitly_reuses_binding_and_does_not_repeat_unknown_upload(self):
         from optimization_worker.interactive_dispatcher import research_prompt
         prompt=research_prompt({'request_id':'r','action':'collect_candidate_images','collector_plan':{'queries':['a','b','c']},'gallery_manifests':{},'candidate_uploads':{}})
-        for phrase in ('collector_plan','gallery_step','gallery_manifests','unknown','不得重复上传'):
+        for phrase in ('collector_plan','gallery_step','gallery_manifests','unknown','不得重复上传','每次切换图片后重新点击“查看当前原图”','不得复用上一张图片的网址'):
             self.assertIn(phrase,prompt)
 
 class SandboxProfileTests(unittest.TestCase):
