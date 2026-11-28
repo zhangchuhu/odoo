@@ -129,3 +129,14 @@ test('SHEIN current product gallery supports the observed main-picture layout', 
   const doc={querySelectorAll:s=>s.includes('.main-picture')?[gallery]:[]};
   assert.equal(readVisibleGallery('shein-us',doc,()=>true).rows[0].url,img.currentSrc);
 });
+
+test('SHEIN carousel ignores neighboring slides and video posters', () => {
+  const {readVisibleGallery}=require('../shein_extension/gallery_visible.js');
+  const swiper={getBoundingClientRect:()=>({left:100,top:0,width:600,height:800})};
+  const make=(name,left,video=false)=>({complete:true,naturalWidth:900,naturalHeight:1200,currentSrc:`https://img.ltwebstatic.com/${name}.jpg`,
+    getBoundingClientRect:()=>({left,top:0,width:600,height:800}),
+    closest:s=>s==='.simple-swiper__container'?swiper:s==='[class*="video-player"], video'&&video?{}:null});
+  const gallery={contains:()=>false,querySelectorAll:s=>s==='img'?[make('poster',100,true),make('current',100),make('next',710)]:[]};
+  const doc={querySelectorAll:s=>s.includes('.main-picture')?[gallery]:[]};
+  assert.deepEqual(readVisibleGallery('shein-us',doc,()=>true).rows.map(r=>r.url),['https://img.ltwebstatic.com/current.jpg']);
+});
