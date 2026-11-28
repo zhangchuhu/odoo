@@ -20,13 +20,13 @@ _FIELDS = {'prepare_suggestions': {'source_artifact_id','viewed_source_sha256','
            'reconcile_image': {'identity','artifact_id','order'}, 'reconcile_evidence': {'artifact_id'}}
 _PAGE_DIAGNOSTIC = {
     'stage': {'search','pagination','detail','visual','gallery','binding','unknown'},
-    'symptom': {'results_not_visible','search_input_missing','page_loading','page_error','access_blocked','captcha','login','tab_mismatch','extension_error','navigation_failed','unknown'},
+    'symptom': {'results_not_visible','search_input_missing','page_loading','page_error','access_blocked','captcha','login','tab_mismatch','extension_error','navigation_failed','computer_browser_enumeration_unavailable','unknown'},
     'page_type': {'search','detail','extension','other','unknown'},
     'tab_match': {'yes','no','unknown'},
 }
 _EXTENSION_DIAGNOSTIC = {
     'extension_stage': {'binding_tab','binding_session','binding_status','binding_anchor','binding_select','binding_confirm','binding_guard','binding_wait','binding_activate','binding_window','binding_task_tab','query_challenge','query_tab_get','query_page_extract','query_receipt','query_submit','collector_action','unknown'},
-    'extension_code': {'session_timeout','status_timeout','select_timeout','anchor_recovery_timeout','anchor_recovery_unavailable','anchor_rebind_pending','anchor_select_pending','broker_identity_unavailable','window_timeout','tab_timeout','session_changed_reopen','task_tab_landing_timeout','guard_ack_timeout','guard_binding_changed','receipt_query_mismatch','receipt_page_url_mismatch','receipt_page_extract_error','evidence_not_staged','error','type_error','other_error','unknown'},
+    'extension_code': {'session_timeout','status_timeout','select_timeout','anchor_recovery_timeout','anchor_recovery_unavailable','anchor_rebind_pending','anchor_select_pending','broker_identity_unavailable','window_timeout','tab_timeout','session_changed_reopen','task_tab_landing_timeout','guard_ack_timeout','guard_binding_changed','receipt_query_mismatch','receipt_page_url_mismatch','receipt_page_extract_error','content_receiver_missing','evidence_not_staged','error','type_error','other_error','unknown'},
 }
 
 def window_blocker_safe(supervisor, broker=None):
