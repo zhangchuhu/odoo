@@ -51,6 +51,17 @@ function readVisibleGallery(platform, doc, isVisible) {
     if (!isVisible(img) || !img.complete || !img.naturalWidth || !img.naturalHeight) continue;
     loaded = true;
     const box = img.getBoundingClientRect();
+    if (!mercado) {
+      // SHEIN keeps neighboring slides (and video posters) laid out inside the
+      // swiper even when they are clipped. Only the slide under its center is current.
+      if (img.closest('[class*="video-player"], video')) continue;
+      const swiper = img.closest('.simple-swiper__container');
+      if (swiper) {
+        const viewport = swiper.getBoundingClientRect();
+        const x = viewport.left + viewport.width / 2, y = viewport.top + viewport.height / 2;
+        if (!(viewport.width > 0 && viewport.height > 0 && box.left <= x && x < box.left + box.width && box.top <= y && y < box.top + box.height)) continue;
+      }
+    }
     if (box.width < 150 || box.height < 150) continue;
     if (!viewer && (img.naturalWidth < 500 || img.naturalHeight < 500)) continue;
     large = true;
