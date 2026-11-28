@@ -436,7 +436,7 @@ class Dispatcher:
         self._telemetry(request,checkpoint,'tool_failure_shape',shape,started)
         raw_server=item.get('server')
         normalized=raw_server.lower().replace('-','_') if isinstance(raw_server,str) else ''
-        family='computer_use' if 'computer_use' in normalized else 'node_repl' if 'node_repl' in normalized else 'web' if normalized in ('web','mcp__web') else 'other'
+        family='computer_use' if 'computer_use' in normalized or normalized in ('cua','mcp__cua') else 'node_repl' if 'node_repl' in normalized else 'web' if normalized in ('web','mcp__web') else 'other'
         self._telemetry(request,checkpoint,'tool_server_family',family,started)
         result=item.get('result'); content=result.get('content') if isinstance(result,dict) else None
         if isinstance(content,list):
@@ -467,6 +467,17 @@ class Dispatcher:
             blocks=result.get('content',[]) if isinstance(result,dict) else []
             message=next((block.get('text') for block in blocks[:8] if isinstance(block,dict) and block.get('type')=='text' and isinstance(block.get('text'),str)), '') if isinstance(blocks,list) else ''
         message=message[:4096].lower() if isinstance(message,str) else ''
+        signal_words={'window':('window','窗口'), 'screenshot':('screenshot','截图','截屏'),
+                      'connection':('connect','连接','pipe','管道'), 'authentication':('auth','认证','授权'),
+                      'timeout':('timeout','timed out','超时'), 'element':('element','元素'),
+                      'page':('page','页面'), 'binding':('binding','绑定'), 'navigation':('navigation','navigate','导航'),
+                      'javascript':('javascript','脚本'), 'permission':('permission','权限'), 'native':('native','原生'),
+                      'application':('application','应用程序',' app '), 'sandbox':('sandbox','沙箱'),
+                      'network':('network','网络'), 'download':('download','下载'), 'image':('image','图片','原图'),
+                      'server':('server','服务器'), 'not_found':('not found','未找到','不存在'),
+                      'not_supported':('not support','不支持')}
+        signals=[key for key,words in signal_words.items() if any(word in message for word in words)]
+        for signal in signals or ['unclassified']:self._telemetry(request,checkpoint,'tool_error_signal',signal,started)
         match=re.search(r'\b(?:http\s*)?(403|429|500|502|503|504)\b',message)
         status=int(match.group(1)) if match else None
         if 'sender process is not authenticated' in message: category='sender_not_authenticated'
