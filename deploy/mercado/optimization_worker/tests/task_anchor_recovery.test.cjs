@@ -8,6 +8,7 @@ const path = require('node:path');
 const anchorId='a'.repeat(32), peerId='b'.repeat(32), session='1'.repeat(32);
 function worker({rotated=false,tab=7,platform='mercado-libre-mx',missing=false}={}) {
   const events=[];
+  const trace=[];
   const listeners=[];
   let external, guard=false, confirmations=0;
   const chrome={
@@ -28,14 +29,14 @@ function worker({rotated=false,tab=7,platform='mercado-libre-mx',missing=false}=
   };
   const context={chrome,URL,Date,Uint8Array,setTimeout:fn=>setImmediate(fn),importScripts(){},NativeGuard:{onMessage(){}},
     CollectorPopup:require('../chrome_extension/collector_popup.js'),
-    CollectorTrace:{append:async()=>{},appendError:async()=>{}},
+    CollectorTrace:{append:async(stage,code)=>trace.push([stage,code]),appendError:async()=>{}},
     DedicatedWindow:{ensureWindow:async()=>{events.push('window_proof');return {windowId:3,tabId:33,marker:'f'.repeat(32)}}},
     AnchorGuard:{openAnchorGuard(){guard=true;events.push('anchor_guard_open');return {ready:Promise.resolve(),alive:()=>guard,close(){guard=false}}}},
     AnchorReconnect:class {constructor(identity){this.identity=identity}start(){}stop(){this.stopped=true}},
     TaskTabCreate:{verifyBoundTab:require('../chrome_extension/task_tab_create.js').verifyBoundTab,createTaskTab:async (_,__,id,s,w)=>{assert.equal(id,'r');assert.equal(w,3);assert.equal(s,session);events.push('task_tab_create');tab=14;return {window_id:3,tab_id:14}}},
   };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../chrome_extension/background.js'),'utf8'),context);
-  return {events, send:(peer=null)=>new Promise((resolve,reject)=>{
+  return {events,trace, send:(peer=null)=>new Promise((resolve,reject)=>{
     const sender={id:peer||anchorId,url:'chrome-extension://'+(peer||anchorId)+'/collector.html?tab=7'};
     const message={type:'recover_task_anchor',request_id:'r',window_id:3,tab_id:7,session_id:session};
     const f=peer?external:listeners.at(-1);
@@ -66,6 +67,13 @@ test('only the configured SHEIN peer can ask the owner to restore the anchor',as
   assert.equal((await w.send('c'.repeat(32))).error,'anchor_request_changed');
   assert.deepEqual(w.events,['binding_status']);
   assert.equal((await w.send(peerId)).ok,true);
+});
+
+test('anchor recovery records the exact completed stages without identity data',async()=>{
+  const w=worker({platform:'shein-us'});
+  assert.equal((await w.send(peerId)).ok,true);
+  const codes=w.trace.filter(([stage])=>stage==='anchor_recovery').map(([,code])=>code);
+  for(const code of ['started','status_started','status_ok','register_started','register_ok','bound_status_started','bound_status_ok','verify_tab_started','verify_tab_ok','finished']) assert.ok(codes.includes(code),code);
 });
 
 for (const [dir,platform] of [['chrome_extension','mercado-libre-mx'],['shein_extension','shein-us']]) {

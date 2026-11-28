@@ -93,21 +93,33 @@ function getOrCreateTaskTab(request, anchor) {
 }
 function recoverTaskAnchor(message, peerId) {
  return onceForRequest(pendingRecovery,message.request_id+':'+(peerId||''),async()=>{
+  const trace=code=>CollectorTrace.append('anchor_recovery',code);
+  await trace('started');
+  try {
   const {request_id,session_id,window_id,tab_id}=message;
+  await trace('status_started');
   const before=await nativeStatus({session_id,window_id,tab_id});
+  await trace('status_ok');
   if (before.request_id!==request_id || before.anchor_required!==true ||
       (peerId ? before.platform!=='shein-us' || before.peer_extension_id!==peerId :
-                before.platform!=='mercado-libre-mx')) return {error:'anchor_request_changed'};
+                before.platform!=='mercado-libre-mx')) {await trace('status_mismatch');return {error:'anchor_request_changed'};}
+  await trace('register_started');
   const anchor=await registerWindow(request_id);
-  if (anchor.error) return anchor;
+  if (anchor.error) {await trace('register_failed');return anchor;}
+  await trace('register_ok');
+  await trace('bound_status_started');
   let bound=await nativeStatus({...anchor,session_id});
-  if (peerId && bound.request_id===request_id && !bound.ok) bound=await nativeStatus(anchor);
-  if (bound.request_id!==request_id || bound.anchor_active!==true || bound.ok!==true) return {error:'anchor_rebind_pending'};
+  if (peerId && bound.request_id===request_id && !bound.ok) {await trace('bound_status_fallback');bound=await nativeStatus(anchor);}
+  if (bound.request_id!==request_id || bound.anchor_active!==true || bound.ok!==true) {await trace('bound_status_pending');return {error:'anchor_rebind_pending'};}
+  await trace('bound_status_ok');
   if (Number.isSafeInteger(bound.bound_tab_id) && bound.bound_tab_id>0) {
    try {
+    await trace('verify_tab_started');
     const tab=await TaskTabCreate.verifyBoundTab(chrome,bound.bound_tab_id,anchor.window_id,before.platform);
+    await trace('verify_tab_ok');
     return {ok:true,request_id,...tab};
    } catch(error) {
+    await trace('verify_tab_failed');
     if(!peerId && error?.message==='task_tab_missing') {
      const response=await chrome.runtime.sendNativeMessage(HOST,{operation:'home_tab_missing',request_id,tab_id:bound.bound_tab_id,window_id:anchor.window_id,session_id});
      if(response?.ok===true)return {error:'anchor_broker_rotating'};
@@ -115,9 +127,17 @@ function recoverTaskAnchor(message, peerId) {
     throw error;
    }
   }
-  if(bound.bound_tab_id!=null) return {error:'anchor_binding_invalid'};
+  if(bound.bound_tab_id!=null) {await trace('bound_tab_invalid');return {error:'anchor_binding_invalid'};}
+  await trace('create_tab_started');
   const task=await getOrCreateTaskTab(request_id,anchor);
+  await trace('create_tab_ok');
   return {ok:true,request_id,...task};
+  } catch(error) {
+   await trace('exception');
+   throw error;
+  } finally {
+   await trace('finished');
+  }
  });
 }
 chrome.runtime.onMessageExternal.addListener((message,sender,respond)=>{
