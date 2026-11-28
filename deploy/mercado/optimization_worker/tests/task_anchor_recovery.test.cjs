@@ -29,6 +29,7 @@ function worker({rotated=false,tab=7,platform='mercado-libre-mx',missing=false,w
   };
   const context={chrome,URL,Date,Uint8Array,setTimeout:fn=>setImmediate(fn),importScripts(){},NativeGuard:{onMessage(){}},
     CollectorPopup:require('../chrome_extension/collector_popup.js'),
+    AnchorSerial:require('../chrome_extension/anchor_serial.js'),
     CollectorTrace:{append:async(stage,code)=>trace.push([stage,code]),appendError:async()=>{}},
     DedicatedWindow:{ensureWindow:async()=>{events.push('window_proof');if(windowError)throw Error(windowError);return {windowId:3,tabId:33,marker:'f'.repeat(32)}}},
     AnchorGuard:{openAnchorGuard(){guard=true;events.push('anchor_guard_open');return {ready:Promise.resolve(),alive:()=>guard,close(){guard=false}}}},

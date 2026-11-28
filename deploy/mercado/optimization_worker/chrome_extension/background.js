@@ -7,6 +7,7 @@ importScripts('task_tab_create.js');
 importScripts('anchor_guard.js');
 importScripts('peer_binding.js');
 importScripts('anchor_reconnect.js');
+importScripts('anchor_serial.js');
 importScripts('home_verification_watcher.js');
 // Observe native UI-created tabs. This cannot distinguish the user from CUA;
 // the broker must reject ambiguous candidates and fence the original lease.
@@ -15,13 +16,17 @@ const openCollectorPopup = CollectorPopup.opener(chrome, HOST, sessionId);
 let sessionPromise;
 let anchorGuard;
 let anchorReconnect;
+const serializeAnchor=AnchorSerial.createAnchorSerial();
 async function reconnectAnchor(identity){
+ return serializeAnchor(async()=>{
  if(anchorGuard?.alive())return;
+ if(anchorReconnect?.stopped || anchorReconnect?.identity?.request_id!==identity.request_id)return;
  const challenge=await chrome.runtime.sendNativeMessage(HOST,{operation:'anchor_challenge',request_id:identity.request_id,session_id:identity.session_id});
  if(challenge?.ok!==true)throw Error('broker unavailable');
  const confirmed=await chrome.runtime.sendNativeMessage(HOST,{operation:'anchor_confirm',request_id:identity.request_id,epoch:challenge.epoch,session_id:identity.session_id,window_id:identity.window_id,marker:identity.marker,token:challenge.token});
  if(confirmed?.ok!==true)throw Error('anchor unavailable');
  const guard=AnchorGuard.openAnchorGuard(chrome,HOST,identity);await guard.ready;anchorGuard=guard;
+ });
 }
 async function inspectAnchor(identity){
  try{const data=await chrome.storage.session.get('collector_session_id');
@@ -80,7 +85,7 @@ async function registerOnce(request) {
 
 }
 function registerWindow(request) {
- return onceForRequest(pendingRegistration,request,async()=>{
+ return onceForRequest(pendingRegistration,request,()=>serializeAnchor(async()=>{
   let last;
   for(let attempt=0;attempt<4;attempt++){
    last=await registerOnce(request);
@@ -88,7 +93,7 @@ function registerWindow(request) {
    if (attempt<3) await new Promise(resolve=>setTimeout(resolve,350));
   }
   return last;
- });
+ }));
 }
 function getOrCreateTaskTab(request, anchor) {
  const key=JSON.stringify([request,anchor.window_id,anchor.session_id]);
