@@ -27,7 +27,10 @@ def trace_native(path, operation, stage, request_id=None, unused=None, *, code='
                         'activation_binding_invalid', 'detail_guard_pending', 'detail_candidate_unverified', 'guard_open_rejected',
                         'visual_photo_unavailable','visual_photo_binding_invalid','visual_photo_candidate_invalid',
                         'visual_photo_variant_invalid','visual_photo_conflict','visual_photo_download_invalid'}
-    if code not in checkpoint_codes | {'ok','broker_unavailable','rejected','rebind_required','task_tab_reused','task_tab_pending'}:
+    anchor_codes={'rejected_request_invalid','rejected_marker_changed','rejected_rebind_unverified',
+                  'rejected_proof_invalid','rejected_challenge_mismatch','rejected_challenge_expired',
+                  'rejected_lease_invalid','rejected_anchor_unverified','rejected_proof_rejected','rejected_unknown'}
+    if code not in checkpoint_codes | anchor_codes | {'ok','broker_unavailable','rejected','rebind_required','task_tab_reused','task_tab_pending'}:
         code = 'rejected'
     message = message[:200] if code in checkpoint_codes and isinstance(message, str) else ''
     if stage == 'failed' and code == 'broker_unavailable' and transport_error is not None:

@@ -63,20 +63,26 @@ class Broker:
         except (ValueError,TypeError): return None
 
     def anchor_confirm(self, event):
+        self.anchor_confirm_failure = None
         if (not self.anchor_origin or set(event)!={'operation','request_id','epoch','session_id','window_id','marker','token','native_origin'}
                 or event.get('native_origin') != self.anchor_origin or event.get('request_id') != self.challenge['request_id']
-                or event.get('epoch') != self.challenge['lease_epoch']): return False
+                or event.get('epoch') != self.challenge['lease_epoch']):
+            self.anchor_confirm_failure='request_invalid'; return False
         proof={'request':event['request_id'],'epoch':event['epoch'],'session':event['session_id'],
                'window':event['window_id'],'marker':event['marker'],'token':event['token']}
         if self.initial_tab is not None or self.tab is not None or self.candidates:
             old=self.anchor_registry.current()
-            if not old or old[2]!=event['marker']: return False
+            if not old or old[2]!=event['marker']:
+                self.anchor_confirm_failure='marker_changed'; return False
             same_anchor = old[:2] == (event['window_id'],event['session_id']) and self._anchor_matches_binding(*old[:2])
-            if not same_anchor and (not callable(self.rebind_check) or self.rebind_check() is not True): return False
-            if not self.anchor_registry.confirm(proof,lambda _:event['native_origin']==self.anchor_origin,self.fence): return False
+            if not same_anchor and (not callable(self.rebind_check) or self.rebind_check() is not True):
+                self.anchor_confirm_failure='rebind_unverified'; return False
+            if not self.anchor_registry.confirm(proof,lambda _:event['native_origin']==self.anchor_origin,self.fence):
+                self.anchor_confirm_failure=self.anchor_registry.last_rejection or 'proof_rejected'; return False
             if not same_anchor: self.rebind_requested=True
             return True
-        if not self.anchor_registry.confirm(proof,lambda _:event['native_origin']==self.anchor_origin,self.fence): return False
+        if not self.anchor_registry.confirm(proof,lambda _:event['native_origin']==self.anchor_origin,self.fence):
+            self.anchor_confirm_failure=self.anchor_registry.last_rejection or 'proof_rejected'; return False
         self.window=event['window_id'];self.session=event['session_id'];self.started=time.monotonic()
         return True
 
@@ -861,7 +867,7 @@ class Broker:
                     elif isinstance(message,dict) and message.get('operation')=='anchor_confirm':
                         accepted=self.anchor_confirm(message)
                         result={'ok':accepted,'rebind_required':bool(accepted and self.rebind_requested)}
-                        code='rebind_required' if result['rebind_required'] else ('ok' if accepted else 'rejected')
+                        code='rebind_required' if result['rebind_required'] else ('ok' if accepted else 'rejected_'+(self.anchor_confirm_failure or 'unknown'))
                         trace_native(self.path.parent/'collector-window-trace.jsonl',op,'broker_result',self.challenge.get('request_id'),code=code)
                     elif isinstance(message,dict) and message.get('operation')=='activation_challenge':
                         result={'challenge':self.issue_activation(message)}
