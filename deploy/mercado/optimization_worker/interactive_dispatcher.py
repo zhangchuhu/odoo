@@ -406,6 +406,8 @@ class Dispatcher:
     def _tool_failure(self, request, checkpoint, item, started):
         # Record an allowlisted identity and classified error, never tool input/output.
         from datetime import datetime, timezone
+        shape='_'.join(k for k in ('server','tool','error','result','status') if k in item) or 'none'
+        self._telemetry(request,checkpoint,'tool_failure_shape',shape,started)
         allowed={'node_repl': {'js', 'js_reset', 'js_add_node_module_dir'},
                  'computer-use': {'js', 'getApp', 'get_app', 'getState', 'getScreenshot', 'get_app_state', 'list_apps', 'perform_secondary_action', 'set_value', 'select_text', 'drag', 'press_key', 'type_text', 'screenshot', 'click', 'scroll', 'type'},
                  'computer': {'screenshot', 'click', 'scroll', 'type', 'get_state'},
