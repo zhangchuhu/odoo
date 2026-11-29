@@ -16,7 +16,7 @@ def resume_page_matches(stage,expected,observed):
         host='us.shein.com' if platform=='shein-us' else 'listado.mercadolibre.com.mx'
         return (url.hostname==host and (platform!='shein-us' or url.path.startswith('/pdsearch/')) and isinstance(query,str) and bool(query.strip())
                 and isinstance(actual,str) and ' '.join(actual.casefold().split())==' '.join(query.casefold().split()))
-    if stage=='detail':
+    if stage in ('detail','gallery'):
         from .collector_import import _identity
         try:pid,_=_identity(raw,platform)
         except (TypeError,ValueError,AttributeError):return False

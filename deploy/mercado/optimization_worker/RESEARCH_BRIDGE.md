@@ -42,8 +42,9 @@ Before each permitted interaction, call `reserve_captcha_attempt` with `stage`
 idempotent. The task-wide limit is two attempts, including across stages and
 leases. Never submit or log verification content or screenshots. If the
 challenge requests a message/email code, the browser is unavailable, or the
-attempts are exhausted, call `arm_home_verification` with stage `search` or
-`detail` when the current page is already bound, then click **验证完成后自动恢复任务**
+attempts are exhausted, call `arm_home_verification` with stage `search`,
+`detail`, or `gallery` when the current page is already bound (use `gallery`
+for the pending gallery item), then click **验证完成后自动恢复任务**
 in the collector, call `page_blocked` with `captcha_required`, and stop. If the
 watch cannot be armed, preserve the wait and use the manual recovery entry.
 If `binding_status.failure_code` is `browser_unavailable`, report that code

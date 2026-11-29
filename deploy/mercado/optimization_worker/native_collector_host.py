@@ -187,13 +187,14 @@ def collector_completion(private, message):
     return result
 
 
-def verification_watch(private,message,*,origin,allowed_origin):
+def verification_watch(private,message,*,origin,allowed_origin,allowed_platform=None):
     """Accept a trusted extension's readable-page signal for an existing wait."""
-    from .home_verification_watch import armed_info,observe
+    from .home_verification_watch import armed_info,observe,initialize,arm
     base={'operation','request_id','tab_id','window_id','session_id'}
     op=message.get('operation') if isinstance(message,dict) else None
-    fields=base if op=='home_verification_info' else base|{'page'} if op=='home_verification_observed' else set()
+    fields=base if op in ('home_verification_info','home_verification_rearm_gallery') else base|{'page','event_id'} if op=='home_verification_observed' else set()
     if (not fields or set(message)!=fields or not isinstance(origin,str) or origin!=allowed_origin
+            or (op=='home_verification_observed' and (type(message.get('event_id')) is not int or message['event_id']<1))
             or not isinstance(message.get('request_id'),str) or not re.fullmatch(r'[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}',message['request_id'])):
         return {'ok':False}
     try:
@@ -203,7 +204,30 @@ def verification_watch(private,message,*,origin,allowed_origin):
             if not stat.S_ISREG(info.st_mode) or info.st_uid!=os.getuid() or stat.S_IMODE(info.st_mode)!=0o600:return {'ok':False}
         binding={k:message[k] for k in ('tab_id','window_id','session_id')};request=message['request_id']
         with closing(sqlite3.connect(paths[0],timeout=.5)) as db,db:
-            db.execute('BEGIN IMMEDIATE');watch=armed_info(db,request,binding);task=watch['task']
+            db.execute('BEGIN IMMEDIATE');initialize(db)
+            if op=='home_verification_rearm_gallery':
+                from .research_return_bridge import next_gallery_step
+                def waiting_scope():
+                    with closing(sqlite3.connect(paths[1].as_uri()+'?mode=ro',uri=True,timeout=.5)) as host,closing(sqlite3.connect(paths[2].as_uri()+'?mode=ro',uri=True,timeout=.5)) as journal:
+                        row=host.execute('SELECT record FROM requests WHERE id=?',(request,)).fetchone()
+                        runs=[json.loads(r[0]) for r in journal.execute("SELECT record FROM runs WHERE json_extract(record,'$.request_id')=?",(request,))]
+                    if not row or len(runs)!=1:return None
+                    record=json.loads(row[0]);run=runs[0];claim=run.get('claim') or {}
+                    if (record.get('request_id')!=request or record.get('task_type')!='research.bestseller' or record.get('state')!='waiting' or record.get('reason')!='captcha_required' or record.get('resume_state')!='candidate_images_pending' or run.get('done') is not True or run.get('outcome')!='waiting' or claim.get('task_type')!='research.bestseller'):return None
+                    scope=tuple(claim.get(k) for k in ('company_id','id','snapshot_id','lease_epoch'))
+                    step=next_gallery_step(dict(record,state='candidate_images_pending')) or {};identity=step.get('identity','')
+                    if not isinstance(identity,str) or ':' not in identity:return None
+                    platform,product=identity.split(':',1)
+                    if platform not in ('shein-us','mercado-libre-mx') or not product or (allowed_platform and platform!=allowed_platform):return None
+                    return scope,{'platform':platform,'product_id':product}
+                snapshot=waiting_scope()
+                if not snapshot:return {'ok':False}
+                task,expected=snapshot
+                arm(db,request,task,'gallery',expected,binding,fence=lambda:waiting_scope()==snapshot,supersede=True)
+                watch=armed_info(db,request,binding)
+                return {'ok':True,'stage':'gallery','expected':expected,'event_id':watch['event_id']}
+            watch=armed_info(db,request,binding);task=watch['task']
+            if allowed_platform and watch['expected'].get('platform','mercado-libre-mx')!=allowed_platform:return {'ok':False}
             def authorized():
                 with closing(sqlite3.connect(paths[1].as_uri()+'?mode=ro',uri=True,timeout=.5)) as host,closing(sqlite3.connect(paths[2].as_uri()+'?mode=ro',uri=True,timeout=.5)) as journal:
                     row=host.execute('SELECT record FROM requests WHERE id=?',(request,)).fetchone()
@@ -217,8 +241,8 @@ def verification_watch(private,message,*,origin,allowed_origin):
                     return matching and (record.get('state') in ('prepared','candidate_images_pending') or (record.get('state')=='waiting' and record.get('reason')=='captcha_required'))
                 return matching and record.get('state')=='waiting' and record.get('reason')=='captcha_required' and run.get('done') is True and run.get('outcome')=='waiting'
             if not authorized():return {'ok':False}
-            if op=='home_verification_info':return {'ok':True,'stage':watch['stage'],'expected':watch['expected']}
-            observe(db,request,task,binding,message['page'],authorize=authorized)
+            if op=='home_verification_info':return {'ok':True,'stage':watch['stage'],'expected':watch['expected'],'event_id':watch['event_id']}
+            observe(db,request,task,binding,message['page'],authorize=authorized,event_id=message['event_id'])
             return {'ok':True}
     except (OSError,ValueError,TypeError,KeyError,sqlite3.Error):return {'ok':False}
 
@@ -228,9 +252,11 @@ def main():
     if len(sys.argv)<2 or not validate_origin(sys.argv[1],config.get('extension_ids',config.get('extension_id'))): raise ValueError('Unauthorized extension origin')
     while (value:=read_message(sys.stdin.buffer)) is not None:
         op=value.get('operation'); req=value.get('request_id'); trace=private/'collector-window-trace.jsonl'
-        if op in ('home_verification_info','home_verification_observed'):
-            anchor=config.get('anchor_extension_id');allowed='chrome-extension://'+anchor+'/' if isinstance(anchor,str) else None
-            write_message(sys.stdout.buffer,verification_watch(private,value,origin=sys.argv[1],allowed_origin=allowed))
+        if op in ('home_verification_info','home_verification_observed','home_verification_rearm_gallery'):
+            peer=sys.argv[1]=='chrome-extension://'+str(config.get('peer_extension_id'))+'/'
+            anchor=config.get('peer_extension_id') if peer else config.get('anchor_extension_id')
+            allowed='chrome-extension://'+anchor+'/' if isinstance(anchor,str) else None
+            write_message(sys.stdout.buffer,verification_watch(private,value,origin=sys.argv[1],allowed_origin=allowed,allowed_platform='shein-us' if peer else 'mercado-libre-mx'))
             continue
         if op == 'collector_completion':
             completion = collector_completion(private, value)

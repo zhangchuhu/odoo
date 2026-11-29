@@ -223,7 +223,11 @@ chrome.runtime.onMessage.addListener((message,sender,respond)=>{
   (async()=>{
    const session=await sessionId(),tab=await chrome.tabs.get(message.tab_id);
    if(session!==message.session_id || tab.id!==message.tab_id || tab.windowId!==message.window_id)return {ok:false};
-   return {ok:await HomeVerificationWatcher.startWatch(chrome,HOST,{request_id:message.request_id,tab_id:tab.id,window_id:tab.windowId,session_id:session})};
+   const binding={request_id:message.request_id,tab_id:tab.id,window_id:tab.windowId,session_id:session};
+   let ok=await HomeVerificationWatcher.startWatch(chrome,HOST,binding,message.rearm===true);
+   if(!ok && message.rearm!==true)ok=await HomeVerificationWatcher.startWatch(chrome,HOST,binding,true);
+   if(ok)await HomeVerificationWatcher.checkWatch(chrome,HOST,message.request_id);
+   return {ok};
   })().then(respond,()=>respond({ok:false}));return true;
  }
  if (message?.type==='dedicated_current_request' && ownControl && sender.tab?.id>0) {

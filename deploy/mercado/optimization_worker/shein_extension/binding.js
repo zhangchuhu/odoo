@@ -14,6 +14,15 @@
   const connect=document.getElementById("binding-connect");
   const identity=document.getElementById("binding-identity");
   function show(message){if(status) status.textContent=message;}
+  document.getElementById('home-watch-verification')?.addEventListener?.('click',async()=>{
+    try{
+      if(!requestId)throw Error('缺少原任务标识');
+      const tab=await chrome.tabs.get(target),session=await sessionId();
+      const result=await chrome.runtime.sendMessage({type:'shein_verification_watch_start',request_id:requestId,tab_id:target,window_id:tab.windowId,session_id:session,rearm:!selected});
+      if(result?.ok!==true)throw Error('未能建立当前商品的验证观察');
+      show('已开始核对当前商品，页面恢复后将继续原任务');
+    }catch(error){show(error.message || '验证观察失败');}
+  });
   let anchorAttempts=0, landingStarted=0;
   async function restoreGuard(state,tab) {
     if (state?.anchor_required === true && state.anchor_active !== true) throw Error('anchor_rebind_pending');

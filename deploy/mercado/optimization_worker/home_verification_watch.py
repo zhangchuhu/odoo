@@ -7,13 +7,23 @@ from .home_resume_policy import resume_page_matches
 
 
 def initialize(db):
+    columns={row[1] for row in db.execute('PRAGMA table_info(home_verification_watch)')}
+    if columns and 'event_id' not in columns:
+        if 'verified_at' not in columns:
+            db.execute('ALTER TABLE home_verification_watch ADD COLUMN verified_at REAL')
+        db.execute('ALTER TABLE home_verification_watch RENAME TO home_verification_watch_legacy')
     db.execute('''CREATE TABLE IF NOT EXISTS home_verification_watch (
+        event_id INTEGER PRIMARY KEY AUTOINCREMENT,
         request_id TEXT NOT NULL,company_id INTEGER NOT NULL,task_id INTEGER NOT NULL,
         snapshot_id INTEGER NOT NULL,lease_epoch INTEGER NOT NULL,stage TEXT NOT NULL,
-        expected TEXT NOT NULL,binding TEXT NOT NULL,created REAL NOT NULL,status TEXT NOT NULL,verified_at REAL,
-        PRIMARY KEY(request_id,company_id,task_id,snapshot_id,lease_epoch))''')
-    if 'verified_at' not in {row[1] for row in db.execute('PRAGMA table_info(home_verification_watch)')}:
-        db.execute('ALTER TABLE home_verification_watch ADD COLUMN verified_at REAL')
+        expected TEXT NOT NULL,binding TEXT NOT NULL,created REAL NOT NULL,status TEXT NOT NULL,verified_at REAL)''')
+    if columns and 'event_id' not in columns:
+        db.execute('''INSERT INTO home_verification_watch
+          (request_id,company_id,task_id,snapshot_id,lease_epoch,stage,expected,binding,created,status,verified_at)
+          SELECT request_id,company_id,task_id,snapshot_id,lease_epoch,stage,expected,binding,created,status,verified_at
+          FROM home_verification_watch_legacy''')
+        db.execute('DROP TABLE home_verification_watch_legacy')
+    db.execute("CREATE UNIQUE INDEX IF NOT EXISTS home_verification_active ON home_verification_watch(request_id,company_id,task_id,snapshot_id,lease_epoch) WHERE status IN ('armed','ready')")
 
 
 def _key(request,task):
@@ -30,31 +40,33 @@ def _binding(value):
     return json.dumps(value,sort_keys=True,separators=(',',':'))
 
 
-def arm(db,request,task,stage,expected,binding,*,fence):
+def arm(db,request,task,stage,expected,binding,*,fence,supersede=False):
     key=_key(request,task);ident=_binding(binding)
-    if (not callable(fence) or fence() is not True or stage not in ('search','detail')
+    if (not callable(fence) or fence() is not True or stage not in ('search','detail','gallery')
             or not isinstance(expected,dict) or set(expected) not in (({'query'},{'query','platform'}) if stage=='search' else ({'product_id'},{'product_id','platform'}))
-            or ('platform' in expected and expected['platform']!='shein-us')
+            or ('platform' in expected and expected['platform'] not in ('shein-us','mercado-libre-mx'))
             or not isinstance(expected.get('query' if stage=='search' else 'product_id'),str) or not expected['query' if stage=='search' else 'product_id'].strip()):
         raise ValueError('Invalid verification watch')
     body=json.dumps(expected,sort_keys=True,separators=(',',':'))
-    prior=db.execute('SELECT stage,expected,binding FROM home_verification_watch WHERE request_id=? AND company_id=? AND task_id=? AND snapshot_id=? AND lease_epoch=?',key).fetchone()
+    prior=db.execute("SELECT stage,expected,binding,status FROM home_verification_watch WHERE request_id=? AND company_id=? AND task_id=? AND snapshot_id=? AND lease_epoch=? AND status IN ('armed','ready')",key).fetchone()
     if prior:
-        if prior!=(stage,body,ident):raise ValueError('Verification watch changed')
-        return
+        if prior[:3]==(stage,body,ident) and (prior[3]=='armed' or not supersede):return
+        if not supersede or fence() is not True:raise ValueError('Verification watch changed')
+        db.execute("UPDATE home_verification_watch SET status='superseded' WHERE request_id=? AND company_id=? AND task_id=? AND snapshot_id=? AND lease_epoch=? AND status IN ('armed','ready')",key)
     if fence() is not True:raise ValueError('Active lease required')
     db.execute('INSERT INTO home_verification_watch (request_id,company_id,task_id,snapshot_id,lease_epoch,stage,expected,binding,created,status) VALUES (?,?,?,?,?,?,?,?,?,?)',(*key,stage,body,ident,time.time(),'armed'))
 
 
-def observe(db,request,task,binding,observed,*,authorize):
+def observe(db,request,task,binding,observed,*,authorize,event_id=None):
     key=_key(request,task);ident=_binding(binding)
     if not callable(authorize) or authorize() is not True:raise ValueError('Waiting task required')
-    row=db.execute('SELECT stage,expected,binding,created,status FROM home_verification_watch WHERE request_id=? AND company_id=? AND task_id=? AND snapshot_id=? AND lease_epoch=?',key).fetchone()
+    row=db.execute("SELECT stage,expected,binding,created,status,event_id FROM home_verification_watch WHERE request_id=? AND company_id=? AND task_id=? AND snapshot_id=? AND lease_epoch=? AND status IN ('armed','ready')",key).fetchone()
     if (not row or row[2]!=ident or row[4] not in ('armed','ready') or not 0<=time.time()-row[3]<86400
+            or (event_id is not None and (type(event_id) is not int or event_id!=row[5]))
             or not resume_page_matches(row[0],json.loads(row[1]),observed)):
         raise ValueError('Verification page identity mismatch')
     if authorize() is not True:raise ValueError('Waiting task required')
-    db.execute("UPDATE home_verification_watch SET status='ready',verified_at=? WHERE request_id=? AND company_id=? AND task_id=? AND snapshot_id=? AND lease_epoch=?",(time.time(),*key))
+    db.execute("UPDATE home_verification_watch SET status='ready',verified_at=? WHERE request_id=? AND company_id=? AND task_id=? AND snapshot_id=? AND lease_epoch=? AND status IN ('armed','ready')",(time.time(),*key))
     return True
 
 
@@ -63,15 +75,17 @@ def ready(db,request,task):
     return {'stage':row[0]} if row and row[2] is not None and 0<=time.time()-row[1]<86400 and 0<=time.time()-row[2]<600 else None
 
 
-def consume(db,request,task):
-    db.execute("UPDATE home_verification_watch SET status='consumed' WHERE request_id=? AND company_id=? AND task_id=? AND snapshot_id=? AND lease_epoch=? AND status='ready'",_key(request,task))
+def consume(db,request,task,*,event_id=None):
+    key=_key(request,task)
+    if event_id is not None and (type(event_id) is not int or event_id<1):raise ValueError('Invalid verification event')
+    db.execute("UPDATE home_verification_watch SET status='consumed' WHERE request_id=? AND company_id=? AND task_id=? AND snapshot_id=? AND lease_epoch=? AND status='ready'" + (" AND event_id=?" if event_id is not None else ""),key+((event_id,) if event_id is not None else ()))
 
 
 def armed_info(db,request,binding):
     ident=_binding(binding)
-    rows=db.execute('''SELECT company_id,task_id,snapshot_id,lease_epoch,stage,expected,created,status,binding
+    rows=db.execute('''SELECT company_id,task_id,snapshot_id,lease_epoch,stage,expected,created,status,binding,event_id
         FROM home_verification_watch WHERE request_id=? AND status IN ('armed','ready')''',(request,)).fetchall()
     rows=[row for row in rows if row[8]==ident and 0<=time.time()-row[6]<86400]
     if len(rows)!=1:raise ValueError('Current verification watch required')
     row=rows[0]
-    return {'task':tuple(row[:4]),'stage':row[4],'expected':json.loads(row[5]),'status':row[7]}
+    return {'task':tuple(row[:4]),'stage':row[4],'expected':json.loads(row[5]),'status':row[7],'event_id':row[9]}
