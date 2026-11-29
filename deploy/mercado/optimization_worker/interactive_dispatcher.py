@@ -120,6 +120,7 @@ def gallery_prompt(action):
         '再读 gallery_step。若其中一张结果待核对，先对账。未显示批量按钮时，定位和 source 完全相同的原图链接，'
         '用 Chrome 原生“将链接存储为”保存到本步 save_path。保存完成后调用 image_saved，data 仅含 identity 和从 0 开始的 order。'
         '每个操作确认后重读 gallery_step，继续到下一张或下一候选。结果已对账且步骤为 finish 时，'
+        '如果 gallery_step 为 import 或 reconcile_import，立即结束本次执行；宿主自动完成本商品入库和回执核对。'
         '确认当前标签守护可用，调用 finish（data 为空）并确认完成。candidates 为空且已显示完成时直接结束。'
         '仅当当前商品身份及图库绑定已核验、浏览器与扩展正常，且明确观察到单商品自身故障时，调用 candidate_failure，'
         'data 仅含当前 identity、stage（detail、gallery 或 image）和 code（gallery_navigation_failed、gallery_not_available、product_not_available、gallery_image_failed）。'

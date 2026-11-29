@@ -26,6 +26,66 @@ def _active(record, claim, identity):
     return binding, matches[0]
 
 
+def prepare_candidate_import(store, request_id, claim, identity, fence_request):
+    """Build an immutable, evidence-bound import payload for one complete gallery."""
+    fence_request()
+    with store._db() as db:
+        record=store._get(db,request_id); binding,candidate=_active(record,claim,identity)
+        pending=record['collector_pending'];manifest=pending.get('gallery_manifests',{}).get(identity) or {}
+        images=candidate.get('images') or []; sources=manifest.get('images') or []
+        if (pending.get('ledger_v1') is not True or not str(pending.get('artifact_id','')).isdigit()
+                or manifest.get('detail_url')!=candidate.get('url') or not sources
+                or candidate.get('gallery_image_urls')!=sources or len(images)!=len(sources)
+                or [i.get('source') for i in images]!=sources or [i.get('order') for i in images]!=list(range(len(images)))):
+            raise ValueError('Complete verified candidate gallery required')
+        screenshot=Path(manifest.get('screenshot_path',''))
+        if not screenshot.is_file() or screenshot.parent!=store.files or hashlib.sha256(screenshot.read_bytes()).hexdigest()!=manifest.get('screenshot_sha256'):
+            raise ValueError('Candidate screenshot proof invalid')
+        uploads=pending.get('candidate_uploads',{});receipts=[]
+        for order,image in enumerate(images):
+            key=identity+':'+str(order);receipt=uploads.get(key) or {}
+            if (receipt.get('state')!='confirmed' or receipt.get('ledger_v1') is not True
+                    or receipt.get('artifact_id')!=str(image.get('artifact_id')) or receipt.get('digest')!=image.get('sha256')
+                    or receipt.get('source')!=image.get('source') or receipt.get('order')!=order):
+                raise ValueError('Candidate image receipt mismatch')
+            receipts.append({'key':key,'artifact_id':receipt['artifact_id'],'digest':receipt['digest']})
+        original=pending['result']; supplemental=candidate in original.get('supplemental_candidates',[])
+        result={'schema_version':original['schema_version'],'evidence':copy.deepcopy(original['evidence']),
+                'status':'empty' if supplemental else 'complete','candidates':[] if supplemental else [copy.deepcopy(candidate)],
+                'supplemental_candidates':[copy.deepcopy(candidate)] if supplemental else []}
+        if supplemental:result['reason']='supplemental_candidate'
+        return {'identity':identity,'result':result,'evidence_artifact_id':str(pending['artifact_id']),
+                'evidence_digest':pending['digest'],'images':receipts,'screenshot_sha256':manifest['screenshot_sha256'],
+                'screenshot':base64.b64encode(screenshot.read_bytes()).decode('ascii')}
+
+
+def import_candidate(store, request_id, claim, identity, client, fence_request):
+    """Persist the import intent, reconcile uncertain outcomes, and confirm its receipt."""
+    payload=prepare_candidate_import(store,request_id,claim,identity,fence_request)
+    digest=canonical_hash({k:v for k,v in payload.items() if k!='screenshot'})
+    fence_request()
+    with store._db() as db:
+        record=store._get(db,request_id);imports=record['collector_pending'].setdefault('candidate_imports',{})
+        prior=imports.get(identity)
+        if prior and prior.get('digest')!=digest:raise ValueError('Candidate import intent changed')
+        if prior and prior.get('state')=='confirmed':return copy.deepcopy(prior['receipt'])
+        if not prior:
+            imports[identity]={'state':'unknown','digest':digest};store._put(db,record)
+    result=client.research_candidate_import_status(claim,request_id,identity) if prior else None
+    if result is None:
+        fence_request();result=client.import_research_candidate(claim,request_id,payload)
+    if (not isinstance(result,dict) or result.get('identity')!=identity or result.get('payload_hash')!=digest
+            or type(result.get('library_id')) is not int or result['library_id']<1
+            or type(result.get('screenshot_artifact_id')) is not int or result['screenshot_artifact_id']<1):
+        raise ValueError('Candidate import receipt remains uncertain')
+    fence_request()
+    with store._db() as db:
+        record=store._get(db,request_id);intent=record['collector_pending']['candidate_imports'].get(identity)
+        if not intent or intent.get('digest')!=digest:raise ValueError('Candidate import intent changed')
+        intent.update(state='confirmed',receipt=copy.deepcopy(result),library_id=result['library_id']);store._put(db,record)
+    return result
+
+
 def _native_manifest(candidate, platform, page_url, manifest):
     from .collector_import import _identity
     from .collector_progress import CollectorProgressError
@@ -232,6 +292,13 @@ def reconcile(store, request_id, claim, identity, artifact_id, client, fence_req
             candidate['image']=copy.deepcopy(image)
         pending['state']='confirmed'; pending['artifact_id']=str(artifact_id)
         store._put(db,r)
+    if r['collector_pending'].get('candidate_import_v1') is True:
+        from .research_return_bridge import next_gallery_step
+        step=next_gallery_step(r)
+        if step and step.get('identity')==identity and step.get('stage') in ('import','reconcile_import'):
+            from .client import APIError
+            try:import_candidate(store,request_id,claim,identity,client,fence_request)
+            except (APIError,OSError,TimeoutError):pass  # Keep the image receipt; the worker retries the import intent.
     return image
 
 
@@ -249,6 +316,10 @@ def finish(store, request_id, claim, fence_request, *, require_manifest=False, c
         manifests=r['collector_pending'].get('gallery_manifests',{})
         for c in gallery_candidates(r['collector_pending']):
             identity=c['platform']+':'+c['item_id']; manifest=manifests.get(identity)
+            if r['collector_pending'].get('candidate_import_v1') is True:
+                imported=r['collector_pending'].get('candidate_imports',{}).get(identity) or {}
+                if imported.get('state')!='confirmed' or type(imported.get('library_id')) is not int or imported['library_id']<1:
+                    raise ValueError('Candidate library import requires a confirmed receipt')
             if require_manifest:
                 if not manifest or manifest.get('detail_url') != c.get('url') or not manifest.get('images'):
                     raise ValueError('Complete candidate gallery manifest required')

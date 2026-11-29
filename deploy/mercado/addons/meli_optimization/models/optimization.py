@@ -178,6 +178,7 @@ class Task(models.Model):
     worker_uid = fields.Many2one('res.users', readonly=True)
     result = ExactJson(readonly=True)
     status_detail = ExactJson(readonly=True)
+    research_gallery_progress = ExactJson(readonly=True)
     request_ids = fields.One2many(PREFIX + 'external.request', 'task_id', readonly=True)
     research_archived = fields.Boolean(default=False, readonly=True, index=True)
     scoped_research = fields.Boolean(default=False, readonly=True, index=True)
@@ -185,7 +186,7 @@ class Task(models.Model):
 
     @api.model_create_multi
     def create(self, vals_list):
-        forbidden = {'state', 'lease_token', 'lease_epoch', 'lease_expires_at', 'worker_uid', 'result', 'status_detail', 'request_ids', 'scoped_research', 'scoped_coverage', 'research_archived'}
+        forbidden = {'state', 'lease_token', 'lease_epoch', 'lease_expires_at', 'worker_uid', 'result', 'status_detail', 'research_gallery_progress', 'request_ids', 'scoped_research', 'scoped_coverage', 'research_archived'}
         if any('default_' + name in self.env.context for name in forbidden):
             raise AccessError('Task state is server managed')
         for v in vals_list:

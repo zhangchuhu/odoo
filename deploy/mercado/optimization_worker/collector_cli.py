@@ -301,6 +301,8 @@ def reconcile_evidence(store,request_id,claim,artifact_id,client):
         record.update(collector_artifact_id=str(artifact_id),collector_evidence=pending['data'],capabilities={'runtime':'codex','browser':'selected-chrome-collector','vision':'view_image','provenance':'manual visible-page collector import'})
         if pending.get('ledger_v1') is True:
             pending['artifact_id']=str(artifact_id)
+            if binding.get('plan',{}).get('strategy') in ('card-home-v4','shein-home-v1'):
+                pending['candidate_import_v1']=True
         from .research_result_candidates import all_candidates
         if pending.get('ledger_v1') is True or ('collection_config' in record['context']['snapshot'].get('payload', {}) and all_candidates(result)):
             record['state']='candidate_images_pending'

@@ -180,7 +180,7 @@ class OperationsWorkbench(models.Model):
                 'snapshot_id': t.snapshot_id.id, 'result': t.result,
                 'generation_plan_id': t.payload.get('generation_plan_id') if t.task_type == 'image.generate' else False,
                 'target_artifact_id': t.payload.get('target_artifact_id') if t.task_type == 'image.generate' else False,
-                'result_hash': canonical_hash(t.result), 'status_detail': t.status_detail, 'attempts': attempt_rows.get(t.id, [])} for t in tasks],
+                'result_hash': canonical_hash(t.result), 'status_detail': t.status_detail, 'research_gallery_progress':t.research_gallery_progress, 'attempts': attempt_rows.get(t.id, [])} for t in tasks],
             'artifacts': self.env[PREFIX + 'artifact'].search_read([('case_id', '=', case.id)], ['digest', 'mime_type', 'payload', 'result_task_id', 'result_snapshot_id', 'result_hash', 'library_origin_id', 'library_artifact_id']),
             'proposals': [{'id': p.id, 'digest': p.digest, 'payload': p.payload,
                 'current': p.input_revision == case.revision,

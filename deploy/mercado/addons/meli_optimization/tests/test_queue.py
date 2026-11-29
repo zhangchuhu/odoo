@@ -213,6 +213,12 @@ class OptimizationQueueCase(TransactionCase):
             self.assertEqual(task.status_detail['gallery'],gallery)
             self.assertIn('图库采集',task.status_detail['message'])
             with self.assertRaises(ValidationError):worker.research_progress(token,epoch,'card-progress-request',dict(p,gallery=dict(gallery,completed=4)))
+            items=[{'identity':'mercado-libre-mx:MLM1','state':'imported','library_id':1,'reason':''},
+                   {'identity':'mercado-libre-mx:MLM2','state':'imported','library_id':2,'reason':''},
+                   {'identity':'mercado-libre-mx:MLM3','state':'skipped','library_id':None,'reason':'operator_requested'},
+                   {'identity':'mercado-libre-mx:MLM4','state':'processing','library_id':None,'reason':''}]
+            worker.research_progress(token,epoch,'card-progress-request',dict(p,gallery=dict(gallery,items=items)))
+            self.assertEqual(task.research_gallery_progress['items'],items)
 
     def test_home_progress_keeps_supplemental_separate_and_rejects_second_page(self):
         self.test_card_v3_progress_keeps_supplemental_separate('card-home-v4')

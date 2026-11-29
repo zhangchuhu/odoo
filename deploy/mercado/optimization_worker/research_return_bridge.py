@@ -90,6 +90,11 @@ def next_gallery_step(record):
                 return dict(target, stage='image', order=order, source=source)
             if upload.get('state') != 'confirmed':
                 return dict(target, stage='reconcile_image', order=order)
+        if pending.get('candidate_import_v1') is True:
+            receipt=pending.get('candidate_imports',{}).get(identity)
+            if receipt is None: return dict(target,stage='import')
+            if receipt.get('state')!='confirmed': return dict(target,stage='reconcile_import')
+            if type(receipt.get('library_id')) is not int or receipt['library_id']<1: raise ValueError('Invalid candidate import receipt')
     return {'stage': 'finish'}
 
 
@@ -101,10 +106,19 @@ def gallery_progress(record):
     completed=0
     for row in rows:
         identity=row['platform']+':'+row['item_id']; manifest=manifests.get(identity) or {}; images=manifest.get('images') or []
-        if identity not in skips and images and all(uploads.get(identity+':'+str(i),{}).get('state')=='confirmed' for i in range(len(images))): completed+=1
+        gallery_done=identity not in skips and images and all(uploads.get(identity+':'+str(i),{}).get('state')=='confirmed' for i in range(len(images)))
+        if gallery_done and (not pending.get('candidate_import_v1') or pending.get('candidate_imports',{}).get(identity,{}).get('state')=='confirmed'): completed+=1
     step=next_gallery_step(record) or {}; current=step.get('identity') or ''
-    return {'total':len(rows),'completed':completed,'skipped':len(skips),'current':current,
-            'stage':step.get('stage') or 'finish','retry':min(len(pending.get('gallery_failures',{}).get(current,[])),1)}
+    progress={'total':len(rows),'completed':completed,'skipped':len(skips),'current':current,
+              'stage':step.get('stage') or 'finish','retry':min(len(pending.get('gallery_failures',{}).get(current,[])),1)}
+    if pending.get('candidate_import_v1') is True:
+        reasons={row['identity']:row['reason'] for row in pending.get('gallery_skips',[])}; items=[]
+        for row in rows:
+            identity=row['platform']+':'+row['item_id']; receipt=pending.get('candidate_imports',{}).get(identity) or {}
+            state='skipped' if identity in skips else 'imported' if receipt.get('state')=='confirmed' else 'reconciling' if receipt.get('state')=='unknown' else 'processing' if identity==current else 'pending'
+            items.append({'identity':identity,'state':state,'library_id':receipt.get('library_id') if state=='imported' else None,'reason':reasons.get(identity,'')})
+        progress['items']=items
+    return progress
 
 
 def gallery_save_path(directory, step):
