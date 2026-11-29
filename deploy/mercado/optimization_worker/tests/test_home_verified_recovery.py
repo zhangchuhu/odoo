@@ -10,6 +10,22 @@ from optimization_worker.home_verified_recovery import resume_verified_waiting
 
 
 class VerifiedRecoveryTests(unittest.TestCase):
+    def test_gallery_wait_is_not_requeued_as_a_new_research_request(self):
+        with tempfile.TemporaryDirectory() as directory:
+            ledger=Path(directory)/'collector-bindings.sqlite'
+            with sqlite3.connect(ledger) as db:
+                initialize(db)
+                scope=(2,42,3,1); binding={'tab_id':7,'window_id':8,'session_id':'a'*32}
+                arm(db,'request',scope,'detail',{'product_id':'MLM1'},binding,fence=lambda:True)
+                observe(db,'request',scope,binding,{'url':'https://articulo.mercadolibre.com.mx/MLM-1','product_id':'MLM1','blocked':False},authorize=lambda:True)
+            journal=SimpleNamespace(db=sqlite3.connect(':memory:'))
+            journal.db.execute('CREATE TABLE runs (record TEXT)')
+            claim={'company_id':2,'id':42,'snapshot_id':3,'lease_epoch':1,'task_type':'research.bestseller'}
+            journal.db.execute('INSERT INTO runs VALUES (?)',(json.dumps({'request_id':'request','claim':claim,'done':True,'outcome':'waiting'}),))
+            store=SimpleNamespace(inspect=lambda _: {'request_id':'request','task_type':'research.bestseller','state':'waiting','reason':'captcha_required','resume_state':'candidate_images_pending'})
+            client=SimpleNamespace(resume_verified_captcha=lambda *args: self.fail('gallery must retain its original request'))
+            self.assertEqual(resume_verified_waiting(journal,store,client,ledger),0)
+
     def test_only_verified_original_wait_is_requeued_once(self):
         with tempfile.TemporaryDirectory() as directory:
             ledger = Path(directory) / 'collector-bindings.sqlite'

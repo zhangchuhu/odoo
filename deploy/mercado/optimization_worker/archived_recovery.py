@@ -16,6 +16,24 @@ from .collector_import import convert_evidence
 from .research_upload import intent_id
 
 
+def gallery_captcha_ready(ledger, request, claim, identity):
+    """Accept only fresh, verified observations of this lease's current product."""
+    import sqlite3
+    from contextlib import closing
+    from .home_verification_watch import ready
+    if not Path(ledger).is_file() or not isinstance(identity,str) or ':' not in identity:return False
+    platform,product=identity.split(':',1)
+    scope=tuple(claim.get(k) for k in ('company_id','id','snapshot_id','lease_epoch'))
+    if any(type(value) is not int or value<1 for value in scope):return False
+    with closing(sqlite3.connect(str(ledger),timeout=10)) as db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='home_verification_watch'").fetchone():return False
+        if not ready(db,request,scope):return False
+        row=db.execute('SELECT stage,expected FROM home_verification_watch WHERE request_id=? AND company_id=? AND task_id=? AND snapshot_id=? AND lease_epoch=?',(request,*scope)).fetchone()
+    if not row or row[0]!='detail':return False
+    expected=json.loads(row[1])
+    return expected.get('product_id')==product and expected.get('platform','mercado-libre-mx')==platform
+
+
 def _revalidate_visual_v2(db,key,photo_scope,plan,config,collector_id,data,observed):
     from .visual_v2_finalize import snapshot_evidence,build_result
     if snapshot_evidence(db,key,photo_scope,plan,collector_id)!=data:
@@ -73,7 +91,12 @@ def _recover_archived(journal, store, client, request_id, on_verified=None):
     scoped = pending.get('ledger_v1') is True
     if scoped != (getattr(client, 'research_ledger_enabled', False) is True):
         raise ValueError('Original research ledger mode required')
-    isolated = (scoped and (current.get('state'), current.get('reason')) in (('unknown','unknown'),('waiting','page_unreadable'))
+    from .research_return_bridge import next_gallery_step
+    step=next_gallery_step(dict(current,state='candidate_images_pending')) if current.get('resume_state')=='candidate_images_pending' else None
+    ledger=Path(journal.db.execute('PRAGMA database_list').fetchone()[2]).parent/'collector-bindings.sqlite'
+    captcha_verified=(current.get('state')=='waiting' and current.get('reason')=='captcha_required' and
+                      bool(step) and gallery_captcha_ready(ledger,request_id,claim,step.get('identity')))
+    isolated = (scoped and ((current.get('state'), current.get('reason')) in (('unknown','unknown'),('waiting','page_unreadable')) or captcha_verified)
                 and current.get('retired') and current.get('resume_state') == 'candidate_images_pending')
     if ((current.get('state') != 'candidate_images_pending' and not isolated) or current.get('request_id') != request_id
             or current.get('payload') != claim.get('payload') or plan.get('request_id') != request_id
@@ -136,7 +159,7 @@ def _recover_archived(journal, store, client, request_id, on_verified=None):
         if set(actual) - set(expected) - {'image', 'images', 'gallery_image_urls'}:
             raise ValueError('Unexpected candidate fields')
     if scoped:
-        return _recover_scoped_gallery(journal, store, client, r, current, on_verified)
+        return _recover_scoped_gallery(journal, store, client, r, current, on_verified, captcha_verified=captcha_verified)
     store.reactivate_research(request_id, claim, validate_only=True)
     if r.get('recovery_pending'):
         recovered = claim
@@ -189,7 +212,7 @@ def resume_waiting_gallery(journal, store, client, dispatcher, task_id=None):
               AND json_extract(record,'$.collector_pending.ledger_v1')=1
               AND (json_extract(record,'$.state')='candidate_images_pending'
                    OR (json_extract(record,'$.state')='unknown' AND json_extract(record,'$.resume_state')='candidate_images_pending')
-                   OR (json_extract(record,'$.state')='waiting' AND json_extract(record,'$.reason')='page_unreadable'
+                   OR (json_extract(record,'$.state')='waiting' AND json_extract(record,'$.reason') IN ('page_unreadable','captcha_required')
                        AND json_extract(record,'$.resume_state')='candidate_images_pending'))
             ORDER BY rowid DESC""")]
     for request in requests:
@@ -204,6 +227,10 @@ def resume_waiting_gallery(journal, store, client, dispatcher, task_id=None):
         if archived.get('gallery_retry_after',0) > time.time():
             continue
         host = store.inspect(request)
+        if host.get('reason')=='captcha_required':
+            step=next_gallery_step(dict(host,state='candidate_images_pending'))
+            ledger=Path(journal.db.execute('PRAGMA database_list').fetchone()[2]).parent/'collector-bindings.sqlite'
+            if not step or not gallery_captcha_ready(ledger,request,archived['claim'],step.get('identity')):continue
         if not host.get('retired') and not archived.get('recovery_intent_id'):
             continue
         pending = host['collector_pending']
@@ -270,7 +297,7 @@ def _recoverable_gallery_step(step):
     return isinstance(step,dict) and step.get('stage') in ('manifest','image','import','reconcile_import','finish')
 
 
-def _recover_scoped_gallery(journal, store, client, row, host, on_verified):
+def _recover_scoped_gallery(journal, store, client, row, host, on_verified, *, captcha_verified=False):
     from .domain import canonical_hash
     from .research_return_bridge import next_gallery_step
     request = row['request_id']
@@ -283,12 +310,13 @@ def _recover_scoped_gallery(journal, store, client, row, host, on_verified):
             or not _recoverable_gallery_step(next_gallery_step(dict(host,state='candidate_images_pending')))):
         raise ValueError('Original confirmed gallery evidence required')
     images = _confirmed_images(pending)
-    store.reactivate_research(request, claim, validate_only=True, verified_gallery=True)
+    store.reactivate_research(request, claim, validate_only=True, verified_gallery=True, verified_captcha=captcha_verified)
     if not row.get('recovery_intent_id'):
         row['recovery_intent_id'] = uuid.uuid4().hex
         journal.save(row)
-    proof = client.continue_registered_research(claim, request, row['recovery_intent_id'],
-        evidence_artifact_id=pending['artifact_id'], evidence_digest=pending['digest'], confirmed_images=images)
+    kwargs=dict(evidence_artifact_id=pending['artifact_id'],evidence_digest=pending['digest'],confirmed_images=images)
+    if captcha_verified:kwargs['captcha_verified']=True
+    proof = client.continue_registered_research(claim, request, row['recovery_intent_id'],**kwargs)
     recovered = proof.get('claim') if isinstance(proof, dict) else None
     fields = ('id','company_id','snapshot_id','input_hash','task_type','payload','lease_epoch')
     if (not isinstance(recovered, dict) or proof.get('request_id') != request
@@ -299,7 +327,7 @@ def _recover_scoped_gallery(journal, store, client, row, host, on_verified):
     client.heartbeat(recovered)
     # Keep the old credential and intent until both the remote receipt and local
     # checkpoint are durable. A crash before this final save replays the same intent.
-    store.reactivate_research(request, recovered, verified_gallery=True)
+    store.reactivate_research(request, recovered, verified_gallery=True, verified_captcha=captcha_verified)
     if on_verified:
         on_verified(request)
     row.update(claim=recovered, phase='host_pending')

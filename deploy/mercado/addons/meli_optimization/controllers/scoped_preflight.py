@@ -71,11 +71,11 @@ class ScopedPreflightAPI(http.Controller):
             data = body()
             required = {'task_id','request_id','lease_token','lease_epoch','intent_id','snapshot_id','input_hash'}
             gallery = {'evidence_artifact_id', 'evidence_digest', 'confirmed_images'}
-            if set(data) not in (required, required | gallery) or type(data['task_id']) is not int:
+            if set(data) not in (required, required | gallery, required | gallery | {'captcha_verified'}) or type(data['task_id']) is not int:
                 raise ValueError('Task, request and lease identity required')
             return reply(record('task', data['task_id']).continue_registered_research(
                 data['lease_token'], data['lease_epoch'], data['request_id'], data['intent_id'],
-                data['snapshot_id'], data['input_hash'], **{k:data[k] for k in gallery if k in data}))
+                data['snapshot_id'], data['input_hash'], **{k:data[k] for k in gallery | {'captcha_verified'} if k in data}))
         return operation(run)
 
     @http.route('/internal/meli-optimization/scoped-resume-preflight', type='http', auth='meli_optimization', methods=['POST'], csrf=False)
