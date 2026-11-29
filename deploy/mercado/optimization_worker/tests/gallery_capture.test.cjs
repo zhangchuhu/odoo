@@ -94,6 +94,12 @@ for (const [directory, platform, item, product, cdn] of [
     await assert.rejects(submitGallery(api,binding,{...wrong,images:[a,b,c]},async()=>{throw Error('must not submit');},async()=>binding),/顺序/);
   });
 
+  if (platform === 'shein-us') test('SHEIN matches a visible thumbnail to the corresponding original image', () => {
+    const original='https://img.ltwebstatic.com/p/abc.webp';
+    const observed={...page,rows:[{url:original}],photoOrder:['https://img.ltwebstatic.com/p/abc_thumbnail_220x293.webp']};
+    assert.deepEqual(appendImage(null,observed,1,1).images,[original]);
+  });
+
   if (platform === 'shein-us') test('SHEIN reads the complete visible photo list and excludes video', () => {
     const photo=url=>({visible:true,querySelector:q=>q==='.thumbs-video'?null:{complete:true,currentSrc:url}});
     const video={visible:true,querySelector:q=>q==='.thumbs-video'?{}:null};

@@ -22,7 +22,7 @@
 
   function imageKey(source) {
     const url=new URL(source);
-    return url.hostname.toLowerCase()+url.pathname.replace(/_thumbnail_\d+(?:x\d*)?(?:\.[a-z0-9]+)?$/i,'');
+    return url.hostname.toLowerCase()+url.pathname.replace(/_thumbnail_\d+(?:x\d*)?(?=\.[a-z0-9]+$)/i,'').replace(/\.(?:webp|jpe?g|png)$/i,'');
   }
   function checkPhotoOrder(page, images, total) {
     if(!Array.isArray(page.photoOrder))return;
