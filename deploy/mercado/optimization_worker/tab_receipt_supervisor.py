@@ -147,6 +147,7 @@ class CardPageSupervisor(NativeSupervisor):
                                     retries+=1
                                     if self.stop.wait(delay):return
                                 rebind=True;continue
+                            if callable(getattr(self.page_state,'invalidate',None)):self.page_state.invalidate()
                             if not self.stop.is_set() and (self.homepage or not rebind) and self.page_state()==step:raise ValueError('Page completion was not durable')
                             if self.homepage and self.clear_retry and not self.stop.is_set():self.clear_retry(index)
                             rebind=False;retries=0
