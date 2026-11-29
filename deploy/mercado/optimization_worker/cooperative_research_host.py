@@ -72,7 +72,7 @@ class GatedClient:
         return self._gate.claim(invoke,on_unavailable=lambda:self._set_status('waiting_for_host'))
 
 class CooperativeResearchHost:
-    def __init__(self, gate, worker, dispatch, *, poll_seconds=5, idle_poll_seconds=None, dispatch_needed=None, status_provider=None, isolate_unknown=None):
+    def __init__(self, gate, worker, dispatch, *, poll_seconds=5, idle_poll_seconds=None, dispatch_needed=None, status_provider=None, isolate_unknown=None, local_progress=None):
         from .runtime import Worker
         if isinstance(worker, Worker) and (not isinstance(worker.client, GatedClient) or worker.client._gate is not gate):
             raise ValueError('Worker must use this host claim gate')
@@ -93,6 +93,7 @@ class CooperativeResearchHost:
         self.dispatch_needed = dispatch_needed if dispatch_needed is not None else lambda: True
         self.status_provider = status_provider
         self.isolate_unknown = isolate_unknown
+        self.local_progress = local_progress
         self.last_outcome = None
 
     def _run_worker(self):
@@ -134,6 +135,18 @@ class CooperativeResearchHost:
             if self.last_outcome == 'reconciliation_required':
                 self.gate.revoke()
                 return 'reconciliation_required'
+            if self.local_progress is not None:
+                try:
+                    if self.local_progress() is True:
+                        self.wake.set()
+                        return 'running'
+                except Exception as exc:
+                    if isinstance(exc, APIError) and exc.transient:
+                        return 'waiting'
+                    _report_failure('local_progress', exc)
+                    self.dispatch_failed = True
+                    self.gate.revoke()
+                    return 'reconciliation_required'
             try:
                 needed = self.dispatch_needed() is True
             except Exception as exc:

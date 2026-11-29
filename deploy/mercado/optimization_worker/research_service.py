@@ -188,15 +188,17 @@ def isolate_prepared_research(store, request, diagnostic=None):
 
 def process_candidate_import_step(store, client, journal, request):
     from .host_session import worker_records, fence
-    from .candidate_image_upload import import_candidate
+    from .candidate_image_upload import import_candidate, finish
     from .research_return_bridge import next_gallery_step
     record=store.inspect(request)
     if record.get('retired') or record.get('state')!='candidate_images_pending':return False
     step=next_gallery_step(record)
-    if not step or step.get('stage') not in ('import','reconcile_import'):return False
+    if not step or step.get('stage') not in ('import','reconcile_import','finish'):return False
+    if step.get('stage')=='finish' and (record.get('collector_pending') or {}).get('candidate_import_v1') is not True:return False
     active=[row['claim'] for row in worker_records(journal) if not row.get('done') and not row.get('recovery_pending') and row.get('request_id')==request]
     if len(active)!=1:raise ValueError('Original active research lease required')
-    import_candidate(store,request,active[0],step['identity'],client,lambda:fence(client,journal,request))
+    if step['stage']=='finish':finish(store,request,active[0],lambda:fence(client,journal,request),require_manifest=True,client=client)
+    else:import_candidate(store,request,active[0],step['identity'],client,lambda:fence(client,journal,request))
     return True
 
 
@@ -455,13 +457,17 @@ def main():
             if len(active) > 1:
                 raise ValueError('Multiple active research requests require reconciliation')
             return bool(active and not active[0].get('recovery_pending') and store.next(kinds={'research.bestseller'},request_id=active[0]['request_id']).get('action') in ALLOWED_ACTIONS)
-        def dispatch_research():
-            action=store.next(kinds={'research.bestseller'})
-            request=action.get('request_id')
-            if request and process_candidate_import_step(store,client,journal,request):return 'progress'
-            return dispatcher.tick()
-        host_runner=CooperativeResearchHost(gate,worker,dispatch_research,idle_poll_seconds=idle_poll, isolate_unknown=isolate_unknown,
-            dispatch_needed=dispatch_needed, status_provider=gated_client.queue_status)
+        def local_progress():
+            if not Path(journal).exists(): return False
+            try: records=worker_records(journal)
+            except sqlite3.OperationalError as exc:
+                if 'no such table: runs' in str(exc): return False
+                raise
+            active=[row for row in records if not row.get('done') and not row.get('recovery_pending')]
+            if len(active)>1: raise ValueError('Multiple active research requests require reconciliation')
+            return bool(active and process_candidate_import_step(store,client,journal,active[0]['request_id']))
+        host_runner=CooperativeResearchHost(gate,worker,dispatcher.tick,idle_poll_seconds=idle_poll, isolate_unknown=isolate_unknown,
+            dispatch_needed=dispatch_needed, status_provider=gated_client.queue_status, local_progress=local_progress)
         def locked_validation():
             if args.task_id is not None: validate_targeted_state(journal,host,args.task_id)
             if client.research_ledger_enabled:

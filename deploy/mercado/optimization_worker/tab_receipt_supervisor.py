@@ -80,6 +80,33 @@ class NativeSupervisor:
             return empty
 
 
+class GallerySupervisor(NativeSupervisor):
+    """Restore a gallery tab without reopening or replaying search pages."""
+    def run(self):
+        retries=0;rebind=False
+        try:
+            self.diagnostic('supervisor','started',None)
+            while not self.stop.is_set():
+                try:
+                    with self.factory(0,rebind=rebind,watch_only=True) as broker:
+                        self.active_broker=broker;self.diagnostic('supervisor','broker_ready',None)
+                        while not self.stop.is_set() and not getattr(broker,'rebind_requested',False):
+                            if callable(getattr(broker,'guard_alive',None)) and broker.guard_alive():retries=0
+                            broker.serve_once()
+                        self.active_broker=None
+                        if self.stop.is_set():return
+                except OSError:
+                    self.active_broker=None
+                if retries>=3:raise ValueError('browser_unavailable')
+                if self.stop.wait((2,5,10)[retries]):return
+                retries+=1;rebind=True
+        except Exception as exc:
+            self.active_broker=None;self.error=type(exc).__name__
+            if str(exc)=='browser_unavailable':self.failure_code='browser_unavailable'
+            self.diagnostic('supervisor','broker_exception',self.error)
+            _record_api_failure(self.diagnostic,exc)
+
+
 class CardPageSupervisor(NativeSupervisor):
     """Choose the next durable page rather than advancing one whole query."""
     def __init__(self,factory,page_state,diagnostic=None,*,homepage=False,rebind_step=None,reserve_retry=None,clear_retry=None):

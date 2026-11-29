@@ -12,6 +12,16 @@ from optimization_worker.native_collector_host import forward, write_message
 from optimization_worker.tab_receipt_broker import Broker
 
 class BrokerTest(unittest.TestCase):
+    def test_gallery_missing_tab_accepts_only_fenced_anchor_session(self):
+        anchor='chrome-extension://'+'a'*32+'/';peer='chrome-extension://'+'b'*32+'/'
+        challenge=dict(version=6,request_id='r',nonce='a'*32,lease_epoch=3,plan_digest='b'*64,platform='shein-us',query_index=0,query='dress')
+        with tempfile.TemporaryDirectory() as tmp:
+            broker=Broker(Path(tmp)/'s',Path(tmp)/'ledger',challenge,123,lambda:True,expected_window_id=4,expected_session='d'*32,anchor_origin=anchor,peer_origin=peer,rebind_check=lambda:True,progress_plan=({'strategy':'shein-home-v1'},{}),gallery_binding=object())
+            event=dict(operation='home_tab_missing',request_id='r',tab_id=123,window_id=4,session_id='c'*32,native_origin=anchor)
+            with patch.object(broker,'anchor_guard_alive',return_value=True),patch.object(broker.anchor_registry,'current',return_value=(4,'c'*32,'marker')):
+                self.assertFalse(broker.home_tab_missing(dict(event,tab_id=999)))
+                self.assertFalse(broker.home_tab_missing(dict(event,session_id='e'*32)))
+                self.assertTrue(broker.home_tab_missing(event));self.assertTrue(broker.rebind_requested)
     def test_home_missing_tab_requests_fenced_rebind_only_for_current_tab(self):
         import sqlite3
         anchor='chrome-extension://'+'a'*32+'/'

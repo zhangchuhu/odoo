@@ -202,6 +202,11 @@ class GalleryTaskAutomation(models.Model):
             for item in progress['items']:
                 if item.get('identity')==identity:item.update(state='imported',library_id=returned['library_id'],reason='')
             progress['completed']=sum(item.get('state')=='imported' for item in progress['items'])
+            if progress.get('current')==identity:
+                next_item=next((item for item in progress['items'] if item.get('state')=='pending'),None)
+                progress['current']=next_item['identity'] if next_item else ''
+                if next_item:next_item['state']='processing'
+                progress['retry']=0
             self._set({'research_gallery_progress':progress})
         return returned
 

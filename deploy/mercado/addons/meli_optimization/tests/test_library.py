@@ -40,10 +40,11 @@ class LibraryCase(TransactionCase):
         candidate['images']=[{'artifact_id':str(img['artifact_id']),'image_id':'123:0','order':0,'role':'reference','source':candidate['image_url'],'mime_type':'image/png','sha256':img['digest'],'width':1,'height':1,'evidence_ids':['e']}]
         result={'schema_version':'1','evidence':[{'id':'e','source':'odoo-artifact:%s:sha256:%s' % (ev['artifact_id'],ev['digest']),'observed_at':'2026-11-15T00:00:00Z'}],'status':'complete','candidates':[candidate],'supplemental_candidates':[]}
         payload={'identity':identity,'result':result,'evidence_artifact_id':str(ev['artifact_id']),'evidence_digest':ev['digest'],'images':[{'key':identity+':0','artifact_id':str(img['artifact_id']),'digest':img['digest']}],'screenshot_sha256':hashlib.sha256(base64.b64decode(image)).hexdigest(),'screenshot':image}
-        task._set({'research_gallery_progress':{'total':1,'completed':0,'skipped':0,'current':identity,'stage':'import','retry':0,'items':[{'identity':identity,'state':'processing','library_id':None,'reason':''}]}})
+        task._set({'research_gallery_progress':{'total':2,'completed':0,'skipped':0,'current':identity,'stage':'import','retry':0,'items':[{'identity':identity,'state':'processing','library_id':None,'reason':''},{'identity':'shein-us:124','state':'pending','library_id':None,'reason':''}]}})
         first=task.research_candidate_import(token,epoch,request,payload)
         self.assertEqual(task.state,'running');self.assertEqual(first,task.research_candidate_import(token,epoch,request,payload))
         self.assertEqual(task.research_gallery_progress['items'][0]['library_id'],first['library_id'])
+        self.assertEqual(task.research_gallery_progress['current'],'shein-us:124')
         self.assertEqual(task.research_candidate_import_status(token,epoch,request,identity),first)
         self.assertIsNone(task.research_candidate_import_status(token,epoch,request,'shein-us:999'))
         self.assertEqual(self.env['meli.optimization.library'].sudo().search_count([('task_id','=',task.id)]),1)

@@ -10,7 +10,7 @@
 
   function opener(api, host, sessionId) {
     const pending = new Map();
-    async function open(tabId) {
+    async function open(tabId, options = {}) {
       const tab = await api.tabs.get(tabId);
       if (tab?.id !== tabId || !positiveId(tab.windowId)) throw Error('Collector target unavailable');
       const session = await sessionId();
@@ -39,7 +39,7 @@
       candidates.sort((a, b) => Number(b.exact) - Number(a.exact) || b.id - a.id);
       for (const item of candidates) {
         try {
-          await api.windows.update(item.id, {focused: true});
+          if (!options.quiet) await api.windows.update(item.id, {focused: true});
           return;
         } catch (_) { /* The user may have just closed the popup. */ }
       }
@@ -50,12 +50,12 @@
         url.searchParams.set('request', scope.request_id);
         url.searchParams.set('task', String(scope.task_id));
       }
-      const window = await api.windows.create({url: url.href, type: 'popup', width: 520, height: 760});
+      const window = await api.windows.create({url: url.href, type: 'popup', width: 520, height: 760, ...(options.quiet ? {focused:false} : {})});
       if (!positiveId(window?.id)) throw Error('Could not open collector popup');
     }
-    return tabId => {
+    return (tabId, options = {}) => {
       if (!positiveId(tabId)) throw Error('Invalid collector tab');
-      if (!pending.has(tabId)) pending.set(tabId, open(tabId).finally(() => pending.delete(tabId)));
+      if (!pending.has(tabId)) pending.set(tabId, open(tabId, options).finally(() => pending.delete(tabId)));
       return pending.get(tabId);
     };
   }

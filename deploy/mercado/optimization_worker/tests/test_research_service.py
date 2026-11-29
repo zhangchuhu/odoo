@@ -14,6 +14,15 @@ class Tests(unittest.TestCase):
         with patch('optimization_worker.host_session.worker_records',return_value=rows),patch('optimization_worker.host_session.fence') as fence,patch('optimization_worker.candidate_image_upload.import_candidate') as imported:
             self.assertTrue(process_candidate_import_step(store,object(),'journal','r'))
             self.assertEqual(imported.call_args.args[3],'shein-us:1')
+    def test_finished_imports_finalize_without_reopening_browser(self):
+        from unittest.mock import patch
+        from optimization_worker.research_service import process_candidate_import_step
+        record={'state':'candidate_images_pending','collector_pending':{'candidate_import_v1':True,'result':{'candidates':[]}}}
+        store=type('Store',(),{'inspect':lambda self,request:record})()
+        rows=[{'request_id':'r','claim':{'id':1},'done':False}]
+        with patch('optimization_worker.host_session.worker_records',return_value=rows),patch('optimization_worker.host_session.fence'),patch('optimization_worker.candidate_image_upload.finish') as finish:
+            self.assertTrue(process_candidate_import_step(store,object(),'journal','r'))
+            self.assertTrue(finish.called)
     def test_capability_diagnostics_emit_only_failed_kinds_on_change(self):
         from optimization_worker.research_service import CapabilityDiagnostics
         from optimization_worker.research_capability_probe import ProbeResult

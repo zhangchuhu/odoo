@@ -18,7 +18,7 @@ function allowedPage(url, platform) {
 async function verifyBoundTab(api, tabId, windowId, platform) {
   if (!Number.isSafeInteger(tabId) || tabId <= 0) throw Error('task_tab_identity_invalid');
   let tab;
-  try { tab = await api.tabs.get(tabId); } catch (_) { throw Error('task_tab_missing'); }
+  try { tab = await api.tabs.get(tabId); } catch (_) { const error=Error('task_tab_missing');error.tab_id=tabId;throw error; }
   if (tab?.id !== tabId || tab.windowId !== windowId) throw Error('task_tab_window_changed');
   if (!allowedPage(tab.pendingUrl || tab.url,platform)) throw Error('task_tab_platform_mismatch');
   return {tab_id:tab.id,window_id:tab.windowId,reused:true};

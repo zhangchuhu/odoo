@@ -1,5 +1,6 @@
 'use strict';
 importScripts('native_guard.js', 'collector_popup.js');
+importScripts('auto_peer_bootstrap.js');
 chrome.runtime.onMessage.addListener(NativeGuard.onMessage);
 // Observe native UI-created tabs. This cannot distinguish the user from CUA;
 // the broker must reject ambiguous candidates and fence the original lease.
@@ -15,6 +16,10 @@ function sessionId(){
  })().catch(error=>{sessionPromise=null;throw error;});
  return sessionPromise;
 }
+chrome.runtime.onMessageExternal.addListener((message,sender,respond)=>{
+ if(message?.type!=='auto_task_collector')return false;
+ AutoPeerBootstrap.accept(chrome,HOST,message,sender,openCollectorPopup,sessionId).then(ok=>respond({ok}),()=>respond({ok:false}));return true;
+});
 chrome.runtime.onMessage.addListener((message,sender,respond)=>{
  if (message?.type === 'open_collector_popup' && sender.id === chrome.runtime.id
      && sender.url === chrome.runtime.getURL('collector.html')) {
