@@ -27,6 +27,19 @@ from urllib.parse import urlsplit
 ALLOWED_ACTIONS = {'browse_research', 'collect_candidate_images'}
 
 
+def _captcha_tool_signal(kind,item):
+    """Classify computer tool lifecycle only; never retain tool arguments or output."""
+    if not isinstance(item,dict) or item.get('type') not in ('mcp_tool_call','tool_call') or kind not in ('item.started','item.completed'):
+        return None
+    server=item.get('server');server=server.lower().replace('-','_') if isinstance(server,str) else ''
+    node_script='node_repl' in server and item.get('tool')=='js'
+    if not node_script and 'computer_use' not in server and server not in ('computer','cua','mcp__cua'):return None
+    tool=item.get('tool');names={'click':'click','drag':'drag','press_key':'key','type_text':'type','scroll':'scroll','js':'script'}
+    if not isinstance(tool,str) or tool not in names:return None
+    result=item.get('result');failed=(item.get('status') in ('failed','error') or item.get('error') is not None or (isinstance(result,dict) and result.get('isError') is True))
+    return names[tool]+'_'+('started' if kind=='item.started' else 'failed' if failed else 'returned')
+
+
 def codex_settings(config):
     home, cwd, proxy = config.get('home'), config.get('cwd'), config.get('proxy', '')
     computer_cwd = config.get('computer_use_cwd')
@@ -129,6 +142,8 @@ def gallery_prompt(action):
         '遇到验证码先保留已记录的图库进度并等待平台自行放行，验证码自行消失后核对同一商品再继续。'
         '若仍需操作且页面允许，先调用 reserve_captcha_attempt，stage 为 gallery、action_id 为本次操作的唯一编号；'
         '取得 accepted 后用浏览器尝试一次交互并重新观察，最多两次。需要短信或邮箱码、能力不可用、两次失败或无法确认时才等待。'
+        '预约成功后使用 captcha_attempt_diagnostic 携带相同 action_id 和 event：实际调用浏览器操作前记 action_started；工具返回成功记 tool_succeeded，失败记 tool_failed；'
+        '随后按实际观察记 page_blocked、page_cleared、page_changed、tab_closed、browser_unavailable 或 page_unknown。工具返回成功不代表验证通过；禁止记录验证码内容、网址、坐标或原始错误。'
         '若验证码仍无法处理，或看到登录失效、页面无法读取，用 page_blocked 返回 captcha_required、login_required 或 page_unreadable，'
         '并附 diagnostic 的 stage、symptom、page_type、tab_match：stage 为 gallery、binding 或 unknown；'
         'symptom 为 results_not_visible、search_input_missing、page_loading、page_error、access_blocked、captcha、login、tab_mismatch、extension_error、navigation_failed 或 unknown；'
@@ -206,6 +221,8 @@ def research_prompt(action):
                 '遇到验证码先保存进度；平台自动放行时核对页面后继续。'
                 '确认是可由浏览器交互的验证码后，每次交互前先调用 reserve_captcha_attempt，'
                 '提供当前 stage 和本次唯一 action_id，取得 accepted 与 attempt 后才能进行一次交互；'
+                '预约后使用 captcha_attempt_diagnostic 携带相同 action_id 和 event：调用浏览器前记 action_started，工具返回记 tool_succeeded 或 tool_failed，'
+                '重新观察后记 page_blocked、page_cleared、page_changed、tab_closed、browser_unavailable 或 page_unknown；禁止传验证码内容、网址、坐标或原始错误。'
                 '需短信或邮箱信息、能力不可用或两次失败时，在已核验的搜索、详情或图库阶段先调用 arm_home_verification（图库阶段使用 gallery），'
                 '随后在绑定采集器点击“验证完成后自动恢复任务”，再调用 page_blocked 返回 captcha_required 并停止。'
                 '若观察启动失败，仍调用 page_blocked 保留检查点，由用户手动恢复。'
@@ -643,6 +660,11 @@ class Dispatcher:
                             except sqlite3.Error: pass  # Keep draining even if diagnostics storage is unavailable.
                         if event.get('type') in ('turn.failed','error'): events['turn_failure']=True
                         item=event.get('item')
+                        if events.get('captcha_active'):
+                            signal=_captcha_tool_signal(kind,item)
+                            if signal:
+                                try:self._telemetry(request,checkpoint,'captcha_tool',signal,started)
+                                except sqlite3.Error:pass
                         if isinstance(item,dict) and item.get('type') == 'agent_message':
                             message = item.get('text')
                             if kind == 'item.completed':
@@ -683,6 +705,8 @@ class Dispatcher:
                         raise ValueError('Bridge request mismatch')
                     bridge_started=time.monotonic()
                     def trace_bridge(operation,accepted):
+                        if accepted and operation=='reserve_captcha_attempt':events['captcha_active']=True
+                        if accepted and operation=='page_blocked':events['captcha_active']=False
                         try:self._telemetry(request,checkpoint,'bridge',operation+(':'+'ok' if accepted else ':'+'rejected'),bridge_started)
                         except sqlite3.Error:pass
                     with Server(Path(directory)/'socket', bridge,on_event=trace_bridge) as server:

@@ -47,6 +47,13 @@ attempts are exhausted, call `arm_home_verification` with stage `search`,
 for the pending gallery item), then click **验证完成后自动恢复任务**
 in the collector, call `page_blocked` with `captcha_required`, and stop. If the
 watch cannot be armed, preserve the wait and use the manual recovery entry.
+After a reservation succeeds, report `captcha_attempt_diagnostic` with exactly
+`action_id` and `event`. Use the reserved action ID: report `action_started`
+immediately before the browser interaction, `tool_succeeded` or `tool_failed`
+after it returns, then the observed state `page_blocked`, `page_cleared`,
+`page_changed`, `tab_closed`, `browser_unavailable`, or `page_unknown`. These
+are host reports, not independent proof that the page accepted the action.
+Never send verification text, images, URLs, coordinates, or raw tool errors.
 If `binding_status.failure_code` is `browser_unavailable`, report that code
 through `page_blocked` and stop. Page identity must be checked after any
 successful verification.

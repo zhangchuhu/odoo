@@ -15,6 +15,16 @@ class Store:
         return dict(self.action)
 
 class StopDiagnosticTests(unittest.TestCase):
+    def test_verification_tool_telemetry_never_records_raw_input_or_output(self):
+        from optimization_worker.interactive_dispatcher import _captcha_tool_signal
+        item={'type':'mcp_tool_call','server':'computer-use','tool':'click','status':'completed','arguments':{'secret':'PRIVATE'},'result':{'content':[{'text':'CAPTCHA'}]}}
+        self.assertEqual(_captcha_tool_signal('item.started',item),'click_started')
+        self.assertEqual(_captcha_tool_signal('item.completed',item),'click_returned')
+        self.assertEqual(_captcha_tool_signal('item.completed',dict(item,status='failed')),'click_failed')
+        self.assertEqual(_captcha_tool_signal('item.completed',dict(item,tool='js')),'script_returned')
+        self.assertEqual(_captcha_tool_signal('item.completed',dict(item,server='node_repl',tool='js')),'script_returned')
+        self.assertIsNone(_captcha_tool_signal('item.completed',dict(item,server='private')))
+        self.assertIsNone(_captcha_tool_signal('item.completed',dict(item,tool='SECRET')))
     def test_gallery_stop_diagnostics_distinguish_count_navigation_and_source(self):
         from optimization_worker.interactive_dispatcher import _agent_stop_signals
         self.assertIn('gallery_count_unverified',_agent_stop_signals('无法确认图库照片总数'))

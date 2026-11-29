@@ -205,12 +205,12 @@ def collector_completion(private, message):
 
 def verification_watch(private,message,*,origin,allowed_origin,allowed_platform=None):
     """Accept a trusted extension's readable-page signal for an existing wait."""
-    from .home_verification_watch import armed_info,observe,initialize,arm
+    from .home_verification_watch import armed_info,observe,initialize,arm,record_watch_diagnostic
     base={'operation','request_id','tab_id','window_id','session_id'}
     op=message.get('operation') if isinstance(message,dict) else None
-    fields=base if op in ('home_verification_info','home_verification_rearm_gallery') else base|{'page','event_id'} if op=='home_verification_observed' else set()
+    fields=base if op in ('home_verification_info','home_verification_rearm_gallery') else base|{'page','event_id'} if op=='home_verification_observed' else base|{'event_id','code'} if op=='home_verification_diagnostic' else set()
     if (not fields or set(message)!=fields or not isinstance(origin,str) or origin!=allowed_origin
-            or (op=='home_verification_observed' and (type(message.get('event_id')) is not int or message['event_id']<1))
+            or (op in ('home_verification_observed','home_verification_diagnostic') and (type(message.get('event_id')) is not int or message['event_id']<1))
             or not isinstance(message.get('request_id'),str) or not re.fullmatch(r'[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}',message['request_id'])):
         return {'ok':False}
     try:
@@ -253,11 +253,14 @@ def verification_watch(private,message,*,origin,allowed_origin,allowed_platform=
                 matching=(record.get('request_id')==request and record.get('task_type')=='research.bestseller'
                           and tuple(claim.get(k) for k in ('company_id','id','snapshot_id','lease_epoch'))==task
                           and claim.get('task_type')=='research.bestseller')
-                if op=='home_verification_info':
+                if op in ('home_verification_info','home_verification_diagnostic'):
                     return matching and (record.get('state') in ('prepared','candidate_images_pending') or (record.get('state')=='waiting' and record.get('reason')=='captcha_required'))
                 return matching and record.get('state')=='waiting' and record.get('reason')=='captcha_required' and run.get('done') is True and run.get('outcome')=='waiting'
             if not authorized():return {'ok':False}
             if op=='home_verification_info':return {'ok':True,'stage':watch['stage'],'expected':watch['expected'],'event_id':watch['event_id']}
+            if op=='home_verification_diagnostic':
+                record_watch_diagnostic(db,request,task,binding,message['event_id'],message['code'],authorize=authorized)
+                return {'ok':True}
             observe(db,request,task,binding,message['page'],authorize=authorized,event_id=message['event_id'])
             return {'ok':True}
     except (OSError,ValueError,TypeError,KeyError,sqlite3.Error):return {'ok':False}
@@ -268,7 +271,7 @@ def main():
     if len(sys.argv)<2 or not validate_origin(sys.argv[1],config.get('extension_ids',config.get('extension_id'))): raise ValueError('Unauthorized extension origin')
     while (value:=read_message(sys.stdin.buffer)) is not None:
         op=value.get('operation'); req=value.get('request_id'); trace=private/'collector-window-trace.jsonl'
-        if op in ('home_verification_info','home_verification_observed','home_verification_rearm_gallery'):
+        if op in ('home_verification_info','home_verification_observed','home_verification_rearm_gallery','home_verification_diagnostic'):
             peer=sys.argv[1]=='chrome-extension://'+str(config.get('peer_extension_id'))+'/'
             anchor=config.get('peer_extension_id') if peer else config.get('anchor_extension_id')
             allowed='chrome-extension://'+anchor+'/' if isinstance(anchor,str) else None

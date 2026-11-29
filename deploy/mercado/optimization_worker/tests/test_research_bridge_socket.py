@@ -6,6 +6,17 @@ from pathlib import Path
 from optimization_worker.research_bridge_socket import Server, send
 
 class Tests(unittest.TestCase):
+    def test_captcha_diagnostic_reaches_scoped_bridge(self):
+        seen=[]
+        class Bridge:
+            request_id='bound'
+            def call(self,request,op,data):seen.append((op,data));return {'accepted':True}
+        with tempfile.TemporaryDirectory() as tmp:
+            with Server(Path(tmp)/'s',Bridge()) as server:
+                thread=threading.Thread(target=server.serve_once);thread.start()
+                self.assertEqual(send(server.path,{'operation':'captcha_attempt_diagnostic','data':{'action_id':'a','event':'action_started'}}),{'accepted':True})
+                thread.join(2)
+        self.assertEqual(seen,[('captcha_attempt_diagnostic',{'action_id':'a','event':'action_started'})])
     def test_candidate_failure_decision_reaches_child(self):
         class Bridge:
             request_id='bound'
