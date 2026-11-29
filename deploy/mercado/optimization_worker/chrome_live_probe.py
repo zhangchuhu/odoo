@@ -127,7 +127,7 @@ def probe_chrome(codex_home, workspace, computer_use_cwd, proxy, *, runner=subpr
         if not verified:
             return _failed('window', 'chrome_window_unverified')
         if not screenshot_verified:
-            return _failed('screenshot', 'chrome_screenshot_missing')
+            return _failed('screenshot', 'chrome_screenshot_not_attempted')
         return True
     except subprocess.TimeoutExpired:
         return _failed('process', 'chrome_probe_timeout')
