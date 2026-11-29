@@ -19,10 +19,40 @@ def gallery_candidates(pending):
     identities={row['platform']+':'+row['item_id'] for row in rows}
     excluded=set()
     for entry in skips:
-        if not isinstance(entry,dict) or set(entry)!={'identity','reason'} or entry['reason']!='operator_requested' or entry['identity'] not in identities or entry['identity'] in excluded:
+        if not isinstance(entry,dict) or set(entry)!={'identity','reason'} or entry['reason'] not in ('operator_requested','retry_exhausted') or entry['identity'] not in identities or entry['identity'] in excluded:
             raise ValueError('Invalid gallery skip')
         excluded.add(entry['identity'])
     return [row for row in rows if row['platform']+':'+row['item_id'] not in excluded]
+
+
+def record_candidate_failure(store, request_id, identity, stage, code, attempt_id):
+    """Persist a bounded, idempotent failure for the next candidate only."""
+    from datetime import datetime, timezone
+    from .research_return_bridge import next_gallery_step
+    allowed={'gallery_navigation_failed','gallery_not_available','product_not_available','gallery_image_failed'}
+    if code not in allowed or stage not in ('detail','gallery','image') or not isinstance(attempt_id,str) or not 1<=len(attempt_id)<=80:
+        raise ValueError('Invalid candidate failure')
+    with store._db() as db:
+        record=store._get(db,request_id)
+        if record.get('retired') or record.get('state')!='candidate_images_pending':
+            raise ValueError('Active pending gallery required')
+        pending=record['collector_pending']
+        if any(not isinstance(v,dict) or v.get('state')!='confirmed' for v in pending.get('candidate_uploads',{}).values()):
+            raise ValueError('Uncertain upload requires reconciliation')
+        failures=pending.setdefault('gallery_failures',{}).setdefault(identity,[])
+        prior=next((row for row in failures if row['attempt_id']==attempt_id),None)
+        if prior:
+            if prior['stage']!=stage or prior['code']!=code: raise ValueError('Failure attempt changed')
+            return 'skipped' if len(failures)>=2 else 'retry'
+        step=next_gallery_step(record)
+        if not step or step.get('identity')!=identity or step.get('stage') not in ('manifest','image'):
+            raise ValueError('Current candidate required')
+        if len(failures)>=2: raise ValueError('Candidate attempts exhausted')
+        failures.append({'attempt_id':attempt_id,'stage':stage,'code':code,'timestamp':datetime.now(timezone.utc).isoformat()})
+        if len(failures)==2:
+            pending.setdefault('gallery_skips',[]).append({'identity':identity,'reason':'retry_exhausted'})
+        store._put(db,record)
+        return 'skipped' if len(failures)==2 else 'retry'
 
 
 def result_without_gallery_skips(pending):
@@ -31,6 +61,12 @@ def result_without_gallery_skips(pending):
     result=copy.deepcopy(pending['result'])
     for key in ('candidates','supplemental_candidates'):
         if key in result:result[key]=[row for row in result[key] if row['platform']+':'+row['item_id'] in keep]
+    skips=pending.get('gallery_skips',[])
+    if skips:
+        failures=pending.get('gallery_failures',{})
+        result['gallery_skips']=[dict(row,failures=copy.deepcopy(failures.get(row['identity'],[]))) for row in skips]
+        result['status']='partial' if result['candidates'] else 'empty'
+        result['reason']='部分商品的图库未完成，已跳过' if result['candidates'] else '正式候选图库均未完成或已跳过'
     return result
 
 

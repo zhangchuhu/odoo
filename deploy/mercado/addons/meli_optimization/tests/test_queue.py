@@ -208,6 +208,10 @@ class OptimizationQueueCase(TransactionCase):
         with self.assertRaises(ValidationError):worker.research_progress(token,epoch,'card-progress-request',dict(p,card_v3=dict(detail,completed_pages=[4])))
         if strategy=='card-home-v4':
             with self.assertRaises(ValidationError):worker.research_progress(token,epoch,'card-progress-request',dict(p,card_v3=dict(detail,completed_pages=[2,1,1])))
+            gallery={'total':4,'completed':2,'skipped':1,'current':'mercado-libre-mx:MLM1','stage':'manifest','retry':1}
+            worker.research_progress(token,epoch,'card-progress-request',dict(p,gallery=gallery))
+            self.assertEqual(task.status_detail['gallery'],gallery)
+            with self.assertRaises(ValidationError):worker.research_progress(token,epoch,'card-progress-request',dict(p,gallery=dict(gallery,completed=4)))
 
     def test_home_progress_keeps_supplemental_separate_and_rejects_second_page(self):
         self.test_card_v3_progress_keeps_supplemental_separate('card-home-v4')

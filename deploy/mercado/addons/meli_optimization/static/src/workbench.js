@@ -548,6 +548,7 @@ export class OptimizationWorkbench extends Component {
         if (task.task_type === 'image.generate' && task.state === 'succeeded' && task.result?.visual_qc?.status === 'manual_accepted') return '已完成 · 人工确认使用';
         if (task.task_type === 'research.bestseller') {
             if (task.status_detail?.code === 'research_images_pending') return '结果待入库';
+            if (task.state === 'succeeded' && task.result?.gallery_skips?.length) return (task.result?.candidates?.length || task.result?.supplemental_candidates?.length) ? '已完成 · 部分商品跳过' : '已完成 · 无可入库商品';
             if (task.state === 'succeeded' && Array.isArray(task.result?.candidates) && !task.result.candidates.length) return task.result?.supplemental_candidates?.length ? '未达销量门槛 · 有补充候选' : '未找到候选商品';
         }
         return this.label(task.state);
