@@ -25,7 +25,10 @@
     return url.hostname.toLowerCase()+url.pathname.replace(/_thumbnail_\d+(?:x\d*)?(?=\.[a-z0-9]+$)/i,'').replace(/\.(?:webp|jpe?g|png)$/i,'');
   }
   function checkPhotoOrder(page, images, total) {
-    if(!Array.isArray(page.photoOrder))return;
+    if(!Array.isArray(page.photoOrder)) {
+      if(page.sourceArea==='gallery' || page.sourceArea==='viewer')throw Error('无法核验完整图片顺序，请显示全部缩略图后重试');
+      return;
+    }
     if(page.photoOrder.length!==total || images.some((source,index)=>imageKey(source)!==imageKey(page.photoOrder[index])))
       throw Error('已记录的图片顺序与当前规格图库不一致，请重新核验');
   }

@@ -100,12 +100,17 @@ for (const [directory, platform, item, product, cdn] of [
     assert.deepEqual(appendImage(null,observed,1,1).images,[original]);
   });
 
+  if (platform === 'shein-us') test('SHEIN never accepts an image when visible order is unavailable', () => {
+    assert.throws(()=>appendImage(null,{...page,sourceArea:'gallery'},1,1),/无法核验.*顺序/);
+    assert.throws(()=>appendImage(null,{...page,sourceArea:'viewer'},1,1),/无法核验.*顺序/);
+  });
+
   if (platform === 'shein-us') test('SHEIN reads the complete visible photo list and excludes video', () => {
     const photo=url=>({visible:true,querySelector:q=>q==='.thumbs-video'?null:{complete:true,currentSrc:url}});
     const video={visible:true,querySelector:q=>q==='.thumbs-video'?{}:null};
     const list={visible:true,querySelectorAll:()=>[video,photo(cdn+'/a_thumbnail_220x293.webp'),photo(cdn+'/b_thumbnail_220x293.webp')]};
     const base=doc([img(source)]), original=base.querySelectorAll;
-    base.querySelectorAll=q=>q==='ul.big-picture__thumbs'?[list]:original(q);
+    base.querySelectorAll=q=>q==='ul.big-picture__thumbs'?[list]:q==='.big-picture'?[{visible:true,querySelectorAll:()=>[img(source)]}]:original(q);
     assert.deepEqual(readVisibleGallery(platform,base,el=>el.visible).photoOrder,[cdn+'/a_thumbnail_220x293.webp',cdn+'/b_thumbnail_220x293.webp']);
     list.querySelectorAll=()=>[video,{...photo(cdn+'/a_thumbnail_220x293.webp'),visible:false}];
     assert.equal(readVisibleGallery(platform,base,el=>el.visible).photoOrder,undefined);

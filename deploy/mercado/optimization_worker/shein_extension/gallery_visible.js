@@ -17,8 +17,11 @@ function galleryError(code, message) {
 
 function sheinPhotoOrder(doc, isVisible) {
   const viewers=[...doc.querySelectorAll('ul.big-picture__thumbs')].filter(isVisible);
-  if(viewers.length!==1)return null;
-  const items=[...viewers[0].querySelectorAll(':scope > li')], urls=[];
+  const galleries=[...doc.querySelectorAll('ul.one-picture__thumbs')].filter(isVisible);
+  const viewerOpen=[...doc.querySelectorAll('.big-picture')].some(isVisible);
+  const roots=viewerOpen ? viewers : galleries;
+  if(roots.length!==1)return null;
+  const items=[...roots[0].querySelectorAll(':scope > li')], urls=[];
   for(const item of items) {
     if(!isVisible(item))return null;
     if(item.querySelector('.thumbs-video'))continue;
