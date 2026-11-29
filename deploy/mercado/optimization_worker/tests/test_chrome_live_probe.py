@@ -71,6 +71,13 @@ class ChromeProbeTests(unittest.TestCase):
                     self.assertFalse(probe_chrome(root,root,root,'',runner=runner))
                 self.assertIn(code, logs.output[0])
 
+    def test_distinguishes_probe_that_never_requested_screenshot(self):
+        with tempfile.TemporaryDirectory() as root:
+            runner=lambda command,**kwargs: subprocess.CompletedProcess(command,0,json.dumps(event()))
+            with self.assertLogs('optimization_worker.chrome_live_probe',level='WARNING') as logs:
+                self.assertFalse(probe_chrome(root,root,root,'',runner=runner))
+            self.assertIn('chrome_screenshot_not_attempted',logs.output[0])
+
     def test_compact_probe_proof_requires_exact_tool_code(self):
         from optimization_worker.chrome_live_probe import _COMPACT_CAPTURE
         capture = screenshot_event()
