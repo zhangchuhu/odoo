@@ -22,7 +22,7 @@ def trace_native(path, operation, stage, request_id=None, unused=None, *, code='
     checkpoint_codes = {'checkpoint_binding_invalid', 'checkpoint_identity_changed', 'checkpoint_anchor_pending', 'checkpoint_index_invalid', 'checkpoint_cards_missing',
                         'checkpoint_guard_pending', 'detail_index_invalid', 'detail_checkpoint_conflict',
                         'detail_validation_failed', 'checkpoint_size_exceeded', 'detail_phase_unavailable',
-                        'gallery_capture_invalid','gallery_screenshot_invalid','gallery_candidate_invalid','gallery_image_invalid',
+                        'gallery_capture_invalid','gallery_screenshot_invalid','gallery_candidate_invalid','gallery_image_invalid','gallery_evidence_invalid',
                         'gallery_download_mismatch','gallery_download_file_invalid','gallery_download_reconcile','gallery_binding_invalid','gallery_phase_invalid','gallery_manifest_conflict','gallery_capture_unavailable',
                         'activation_binding_invalid', 'detail_guard_pending', 'detail_candidate_unverified', 'guard_open_rejected',
                         'visual_photo_unavailable','visual_photo_binding_invalid','visual_photo_candidate_invalid',

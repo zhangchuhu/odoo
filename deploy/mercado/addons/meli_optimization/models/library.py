@@ -135,8 +135,10 @@ class GalleryTaskAutomation(models.Model):
         if (not case.collection or case.collection_archived or case._wb_snapshot(case)!=self.snapshot_id
                 or not self.env[PREFIX+'external.request'].sudo().search_count([('task_id','=',self.id),('request_id','=',request_id),('retry_superseded','=',False),('state','in',['unknown','dispatched'])])):
             raise ValidationError('原始采集请求或快照不可用')
-        required={'identity','result','evidence_artifact_id','evidence_digest','images','screenshot_sha256','screenshot'}
-        if not isinstance(payload,dict) or set(payload)!=required: raise ValidationError('无效的商品入库请求')
+        common={'identity','result','evidence_artifact_id','evidence_digest','images'}
+        if not isinstance(payload,dict) or set(payload) not in (common|{'screenshot_sha256','screenshot'},common|{'gallery_evidence'}):
+            raise ValidationError('无效的商品入库请求')
+        screenshot_free='gallery_evidence' in payload
         result=payload['result'];validate_result('research.bestseller',result)
         candidates=result['candidates']+result.get('supplemental_candidates',[])
         if len(candidates)!=1: raise ValidationError('必须指定一件已核验商品')
@@ -179,12 +181,18 @@ class GalleryTaskAutomation(models.Model):
                     or item['artifact_id']!=str(image.get('artifact_id')) or item['digest']!=image.get('sha256')):
                 raise ValidationError('图片回执不一致')
             receipt('image:'+hashlib.sha256(key.encode()).hexdigest(),item['artifact_id'],item['digest'])
-        try:
-            screenshot=base64.b64decode(payload['screenshot'],validate=True)
-            if not screenshot or len(screenshot)>MAX_BINARY or hashlib.sha256(screenshot).hexdigest()!=payload['screenshot_sha256']: raise ValueError()
-            photo=Image.open(io.BytesIO(screenshot));mime=Image.MIME.get(photo.format);photo.verify()
-            if mime not in ('image/jpeg','image/png','image/webp'): raise ValueError()
-        except (ValueError,TypeError,OSError,UnidentifiedImageError): raise ValidationError('图库截图无效') from None
+        if screenshot_free:
+            from ..domain.gallery_evidence_v2 import validate_gallery_evidence
+            try:
+                validate_gallery_evidence(payload['gallery_evidence'],candidate['platform'],identity,[image['source'] for image in images])
+            except (ValueError,TypeError,KeyError): raise ValidationError('图库顺序证据无效') from None
+        else:
+            try:
+                screenshot=base64.b64decode(payload['screenshot'],validate=True)
+                if not screenshot or len(screenshot)>MAX_BINARY or hashlib.sha256(screenshot).hexdigest()!=payload['screenshot_sha256']: raise ValueError()
+                photo=Image.open(io.BytesIO(screenshot));mime=Image.MIME.get(photo.format);photo.verify()
+                if mime not in ('image/jpeg','image/png','image/webp'): raise ValueError()
+            except (ValueError,TypeError,OSError,UnidentifiedImageError): raise ValidationError('图库截图无效') from None
         body={k:v for k,v in payload.items() if k!='screenshot'};digest=canonical_hash(body)
         key='candidate-import:'+hashlib.sha256((request_id+'\0'+identity).encode()).hexdigest()
         prior=events.search([('task_id','=',self.id),('submission_key','=',key)],limit=1)
@@ -193,9 +201,13 @@ class GalleryTaskAutomation(models.Model):
             return dict(prior.receipt)
         output=case._library_research_import_result(case,self,result,{})
         if output['pending'] or len(output['library_ids'])!=1: raise ValidationError('商品图库校验未通过')
-        from .optimization import _RESEARCH_ARTIFACT_GUARD
-        screenshot_art=self.env[PREFIX+'artifact'].with_context(_research_artifact_guard=_RESEARCH_ARTIFACT_GUARD).create({'case_id':case.id,'data':payload['screenshot'],'digest':payload['screenshot_sha256'],'mime_type':mime})
-        returned={'identity':identity,'library_id':output['library_ids'][0],'screenshot_artifact_id':screenshot_art.id,'payload_hash':digest}
+        returned={'identity':identity,'library_id':output['library_ids'][0],'payload_hash':digest}
+        if screenshot_free:
+            returned['gallery_evidence_sha256']=canonical_hash(payload['gallery_evidence'])
+        else:
+            from .optimization import _RESEARCH_ARTIFACT_GUARD
+            screenshot_art=self.env[PREFIX+'artifact'].with_context(_research_artifact_guard=_RESEARCH_ARTIFACT_GUARD).create({'case_id':case.id,'data':payload['screenshot'],'digest':payload['screenshot_sha256'],'mime_type':mime})
+            returned['screenshot_artifact_id']=screenshot_art.id
         events._append({'task_id':self.id,'company_id':self.company_id.id,'submission_key':key,'digest':digest,'kind':'candidate_import','payload':body,'receipt':returned,'worker_uid':self.env.uid})
         progress=copy.deepcopy(self.research_gallery_progress or {})
         if isinstance(progress.get('items'),list):

@@ -89,7 +89,7 @@ def _screenshot_status(item):
     return 'invalid' if image_present else 'missing'
 
 
-def probe_chrome(codex_home, workspace, computer_use_cwd, proxy, *, runner=subprocess.run, timeout=90):
+def probe_chrome(codex_home, workspace, computer_use_cwd, proxy, *, runner=subprocess.run, timeout=90, require_screenshot=True):
     try:
         settings = codex_settings({'home': codex_home, 'cwd': workspace,
                                    'computer_use_cwd': computer_use_cwd, 'proxy': proxy})
@@ -103,6 +103,8 @@ def probe_chrome(codex_home, workspace, computer_use_cwd, proxy, *, runner=subpr
                   f'cua_repl.js call run exactly `{_COMPACT_CAPTURE}` to capture and verify a native screenshot. '
                   'Do not click, navigate, type, change data, use other tools or print page content. '
                   'Afterwards follow the tool completion instructions and report only success or failure.')
+        if not require_screenshot:
+            prompt='Read only: call exactly `let app = await cua.getApp("Google Chrome");` once. Do not click, navigate, type, capture screenshots, use other tools or print page content. Then report success or failure.'
         result = runner(command, input=prompt, text=True, stdout=subprocess.PIPE,
                         stderr=subprocess.DEVNULL, env=env, cwd=settings['cwd'], timeout=timeout, check=False)
         if result.returncode != 0 or not isinstance(result.stdout, str) or len(result.stdout) > 8 * 1024 * 1024:
@@ -126,7 +128,7 @@ def probe_chrome(codex_home, workspace, computer_use_cwd, proxy, *, runner=subpr
                 return _failed('receipt', 'chrome_probe_unexpected_receipt' if verified else 'chrome_window_unverified')
         if not verified:
             return _failed('window', 'chrome_window_unverified')
-        if not screenshot_verified:
+        if require_screenshot and not screenshot_verified:
             return _failed('screenshot', 'chrome_screenshot_not_attempted')
         return True
     except subprocess.TimeoutExpired:

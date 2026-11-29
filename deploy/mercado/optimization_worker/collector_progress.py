@@ -56,7 +56,8 @@ def handle_progress(broker, event):
         if sales_only:
             expected.add('sales_only')
     elif op == 'gallery_capture':
-        expected.update(('identity', 'detail_url', 'manifest', 'screenshot'))
+        expected.update(('identity', 'detail_url', 'manifest'))
+        expected.add('gallery_evidence' if 'gallery_evidence' in event else 'screenshot')
         if 'variant' in event:
             expected.add('variant')
     elif op == 'seal_expansion':

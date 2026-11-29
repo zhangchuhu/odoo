@@ -15,6 +15,10 @@ def screenshot_event():
     return {'type': 'item.completed', 'item': {'type':'mcp_tool_call','server':'cua_repl','tool':'js','status':'completed','error':None,'arguments':{'code':'await app.getScreenshot();'},'result':{'content':[{'type':'image','mimeType':'image/jpeg','data':'/9j/2Q=='}]}}}
 
 class ChromeProbeTests(unittest.TestCase):
+    def test_gallery_window_probe_does_not_require_a_screenshot(self):
+        with tempfile.TemporaryDirectory() as root:
+            runner=lambda command,**kwargs:subprocess.CompletedProcess(command,0,json.dumps(event()))
+            self.assertTrue(probe_chrome(root,root,root,'',runner=runner,require_screenshot=False))
     def test_screenshot_wrapped_as_json_text_is_verified(self):
         with tempfile.TemporaryDirectory() as root:
             capture=screenshot_event()

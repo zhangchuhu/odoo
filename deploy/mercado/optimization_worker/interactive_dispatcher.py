@@ -108,7 +108,7 @@ def gallery_prompt(action):
         '等待确认，再点击“打开任务专属标签”。使用该专属标签的绑定版采集器。'
         '当步骤为 manifest 或 image，点击“打开当前合格商品图库”，等待扩展核验该请求、窗口、标签和后台指定的真实商品详情。'
         '首次进入、候选改变、守护失效时都这样操作。已在同一候选且 guard_active=true 时继续当前步骤。'
-        '不得通过窗口标题猜测任务标签。截图不可用时暂停并保存检查点。此阶段不输入搜索词，不重跑查询，也不提交研究证据。'
+        '不得通过窗口标题猜测任务标签。图库阶段使用结构化顺序证据，不调用浏览器或电脑截图工具；使用已绑定采集器和可访问页面元素。此阶段不输入搜索词，不重跑查询，也不提交研究证据。'
         'manifest：查看当前规格的主图库，在商品详情中放大第一张照片。Mercado 采集器如显示“从第一张放大图逐项核验并回传图库”，'
         '填写当前商品 ID 后优先点击一次，等待实际图片遍历和清单回执，再读 gallery_step。视频不计入照片总数。'
         '若页面不支持逐项遍历或遇到明确的可恢复错误，按原顺序从已保存进度逐张核验。'
@@ -116,7 +116,7 @@ def gallery_prompt(action):
         '每次切换图片后重新点击“查看当前原图”，从本次显示的可信原图地址中核对并填写当前图片的完整网址；不得复用上一张图片的网址。'
         'SHEIN 若提示草稿顺序与当前图库不一致，点击“备份草稿并重新核验图片顺序”，再从第一张照片按页面顺序重新核验；视频不计入。'
         '若同时出现多张可见图，结合图库顺序和画面确定对应项，无法确认时保留已记录清单并暂停。'
-        '再点击“回传有序图库清单与详情截图”。gallery_manifests 中已回传的清单可复用。'
+        '再点击“回传有序图库清单”。gallery_manifests 中已回传的清单可复用。'
         'image：在采集器点击“查看此候选已记录的原图”，如已显示“保存此候选全部原图并入库”，点击一次并等待逐图回执，'
         '再读 gallery_step。若其中一张结果待核对，先对账。未显示批量按钮时，定位和 source 完全相同的原图链接，'
         '用 Chrome 原生“将链接存储为”保存到本步 save_path。保存完成后调用 image_saved，data 仅含 identity 和从 0 开始的 order。'
@@ -320,9 +320,9 @@ def research_prompt(action):
             '在目标采集器点击“连接当前任务”，等待读到新绑定的窗口和任务标签。需要重绑时从第 1 组按原查询依次核验，'
             '恢复后台已保存的卡片与详情后继续。遇到不可恢复的页面、登录、验证码或采集错误时保留检查点并停止。'
             + research_steps +
-            '证据入库后，在同一会话读取 binding_status.gallery_step。对每个合格候选使用“打开当前合格商品图库”核验其真实详情，建立该候选的守护。接下来在同一标签依次执行 manifest、image、finish。清单阶段在 Mercado 的详情页放大第一张照片，再点击采集器的“从第一张放大图逐项核验并回传图库”，等候清单及截图回执。暂不支持的页面用逐图模式。每次切换图片后重新点击“查看当前原图”，从本次显示的可信原图地址中核对并填写当前图片的完整网址；不得复用上一张图片的网址。若出现多张可见图，结合当前图库的顺序和画面确定对应项，无法确认时保留已记录清单并暂停。图片阶段在已确认清单上点击“保存此候选全部原图并入库”，等逐图回执后重读 gallery_step。未显示该按钮时，找到与 source 完全一致的已核验原图链接，使用 Chrome 原生“将链接存储为”保存到 save_path，然后调用 image_saved，data 仅含 identity、order。每步确认后重读 gallery_step。reconcile_image 时用给定 identity、order 和 artifact_id=null 查询原提交；无法核实则暂停。零候选自动完成后停止。清单和所有图片及回执均确认后才能 finish。若 collect_candidate_images 的 candidates 为空，先确认当前标签守护可用，再立即调用 finish（data 为空）；不要等待图片或编造候选。已保存 collector_plan 必须原样复用，'
+            '证据入库后，在同一会话读取 binding_status.gallery_step。对每个合格候选使用“打开当前合格商品图库”核验其真实详情，建立该候选的守护。接下来在同一标签依次执行 manifest、image、finish。清单阶段在 Mercado 的详情页放大第一张照片，再点击采集器的“从第一张放大图逐项核验并回传图库”，等候有序清单回执。暂不支持的页面用逐图模式。每次切换图片后重新点击“查看当前原图”，从本次显示的可信原图地址中核对并填写当前图片的完整网址；不得复用上一张图片的网址。若出现多张可见图，结合当前图库的顺序和画面确定对应项，无法确认时保留已记录清单并暂停。图片阶段在已确认清单上点击“保存此候选全部原图并入库”，等逐图回执后重读 gallery_step。未显示该按钮时，找到与 source 完全一致的已核验原图链接，使用 Chrome 原生“将链接存储为”保存到 save_path，然后调用 image_saved，data 仅含 identity、order。每步确认后重读 gallery_step。reconcile_image 时用给定 identity、order 和 artifact_id=null 查询原提交；无法核实则暂停。零候选自动完成后停止。清单和所有图片及回执均确认后才能 finish。若 collect_candidate_images 的 candidates 为空，先确认当前标签守护可用，再立即调用 finish（data 为空）；不要等待图片或编造候选。已保存 collector_plan 必须原样复用，'
             '采集器显示的 UUID 是 request_id，采集记录 ID 字段必须填写 collector_id（rec 前缀），不得把 request_id 输入采集记录 ID。collector_id 为采集证据 task_record_id；尚无 collector_id 时，由请求 UUID 去除连字符后加 rec 前缀。'
-            '已有 gallery_manifests 复用同一候选的原有清单和截图；candidate_uploads 中 confirmed 跳过，'
+            '已有 gallery_manifests 复用同一候选的原有清单及其证据；candidate_uploads 中 confirmed 跳过，'
             'unknown 表示结果不确定，必须核对原回执，不得重复上传。任务数据：\n' +
             json.dumps(action, ensure_ascii=False))
 

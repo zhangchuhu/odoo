@@ -99,8 +99,9 @@ def probe_odoo_read(client):
     except Exception:
         return OdooReadResult(False)
 
-def check_research_capabilities(probes, *, now=time.time, max_age=30, max_duration=120):
-    required = ('chrome', 'vision', 'callback')
+def check_research_capabilities(probes, *, now=time.time, max_age=30, max_duration=120, required=('chrome', 'vision', 'callback')):
+    if required not in (('chrome','vision','callback'),('chrome','callback')):
+        return ProbeResult(False, ('chrome','vision','callback'))
     if (not isinstance(probes, dict) or any(type(v) not in (int, float) or not math.isfinite(v) or not 0 < v <= 300
                                             for v in (max_age, max_duration))):
         return ProbeResult(False, required)

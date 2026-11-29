@@ -38,9 +38,15 @@ def prepare_candidate_import(store, request_id, claim, identity, fence_request):
                 or candidate.get('gallery_image_urls')!=sources or len(images)!=len(sources)
                 or [i.get('source') for i in images]!=sources or [i.get('order') for i in images]!=list(range(len(images)))):
             raise ValueError('Complete verified candidate gallery required')
-        screenshot=Path(manifest.get('screenshot_path',''))
-        if not screenshot.is_file() or screenshot.parent!=store.files or hashlib.sha256(screenshot.read_bytes()).hexdigest()!=manifest.get('screenshot_sha256'):
-            raise ValueError('Candidate screenshot proof invalid')
+        proof=manifest.get('gallery_evidence')
+        if proof is not None:
+            from .gallery_evidence_v2 import validate_gallery_evidence
+            validate_gallery_evidence(proof,candidate['platform'],identity,sources)
+            if canonical_hash(proof)!=manifest.get('evidence_sha256'):raise ValueError('Gallery evidence digest mismatch')
+        else:
+            screenshot=Path(manifest.get('screenshot_path',''))
+            if not screenshot.is_file() or screenshot.parent!=store.files or hashlib.sha256(screenshot.read_bytes()).hexdigest()!=manifest.get('screenshot_sha256'):
+                raise ValueError('Candidate screenshot proof invalid')
         uploads=pending.get('candidate_uploads',{});receipts=[]
         for order,image in enumerate(images):
             key=identity+':'+str(order);receipt=uploads.get(key) or {}
@@ -54,9 +60,11 @@ def prepare_candidate_import(store, request_id, claim, identity, fence_request):
                 'status':'empty' if supplemental else 'complete','candidates':[] if supplemental else [copy.deepcopy(candidate)],
                 'supplemental_candidates':[copy.deepcopy(candidate)] if supplemental else []}
         if supplemental:result['reason']='supplemental_candidate'
-        return {'identity':identity,'result':result,'evidence_artifact_id':str(pending['artifact_id']),
-                'evidence_digest':pending['digest'],'images':receipts,'screenshot_sha256':manifest['screenshot_sha256'],
-                'screenshot':base64.b64encode(screenshot.read_bytes()).decode('ascii')}
+        payload={'identity':identity,'result':result,'evidence_artifact_id':str(pending['artifact_id']),
+                 'evidence_digest':pending['digest'],'images':receipts}
+        if proof is not None:payload['gallery_evidence']=copy.deepcopy(proof)
+        else:payload.update(screenshot_sha256=manifest['screenshot_sha256'],screenshot=base64.b64encode(screenshot.read_bytes()).decode('ascii'))
+        return payload
 
 
 def import_candidate(store, request_id, claim, identity, client, fence_request):
@@ -74,9 +82,10 @@ def import_candidate(store, request_id, claim, identity, client, fence_request):
     result=client.research_candidate_import_status(claim,request_id,identity) if prior else None
     if result is None:
         fence_request();result=client.import_research_candidate(claim,request_id,payload)
+    proof_ok=(result.get('gallery_evidence_sha256')==canonical_hash(payload['gallery_evidence']) if isinstance(result,dict) and 'gallery_evidence' in payload
+              else isinstance(result,dict) and type(result.get('screenshot_artifact_id')) is int and result['screenshot_artifact_id']>0)
     if (not isinstance(result,dict) or result.get('identity')!=identity or result.get('payload_hash')!=digest
-            or type(result.get('library_id')) is not int or result['library_id']<1
-            or type(result.get('screenshot_artifact_id')) is not int or result['screenshot_artifact_id']<1):
+            or type(result.get('library_id')) is not int or result['library_id']<1 or not proof_ok):
         raise ValueError('Candidate import receipt remains uncertain')
     fence_request()
     with store._db() as db:
@@ -128,6 +137,8 @@ def capture_native_gallery(store, request_id, claim, event, ensure_current):
     variant = event.get('variant')
     if 'variant' in event and (not isinstance(variant,str) or not 1 <= len(variant) <= 3500):
         raise CollectorProgressError('gallery_candidate_invalid','规格凭证无效')
+    if 'gallery_evidence' in event:
+        return bind_gallery_v2(store,request_id,claim,event,ensure_current)
     encoded = event.get('screenshot')
     try:
         if not isinstance(encoded, str) or not 0 < len(encoded) < 900000:
@@ -143,6 +154,40 @@ def capture_native_gallery(store, request_id, claim, event, ensure_current):
         result = bind_gallery(store, request_id, claim, event['identity'], event['manifest'], path,
                               ensure_current, observed_detail_url=event['detail_url'], variant=variant)
     return {'ok': True, 'identity': event['identity'], **result}
+
+
+def bind_gallery_v2(store,request_id,claim,event,fence_request):
+    from .collector_progress import CollectorProgressError
+    from .gallery_evidence_v2 import validate_gallery_evidence
+    from .research_return_bridge import next_gallery_step
+    fence_request()
+    with store._db() as db:
+        record=store._get(db,request_id)
+        try:
+            binding,candidate=_active(record,claim,event['identity'])
+            platform=binding.get('plan',{}).get('platform')
+            if (platform!=candidate['platform'] or not str(record.get('collector_artifact_id','')).isdigit()
+                    or record['collector_pending'].get('artifact_id')!=str(record['collector_artifact_id'])
+                    or not isinstance(record.get('collector_evidence'),dict)):
+                raise ValueError('Original evidence required')
+            manifest=_native_manifest(candidate,platform,event['detail_url'],event['manifest'])
+            proof=validate_gallery_evidence(event['gallery_evidence'],platform,event['identity'],manifest['images'])
+            if event.get('variant') is not None and event['variant']!=proof['variant']:raise ValueError('Variant differs')
+        except (ValueError,KeyError,TypeError) as exc:
+            raise CollectorProgressError('gallery_evidence_invalid','图库身份、规格或图片顺序无法核验') from exc
+        value={'detail_url':candidate['url'],'images':copy.deepcopy(manifest['images']),
+               'variant':proof['variant'],'gallery_evidence':proof,'evidence_sha256':canonical_hash(proof)}
+        manifests=record['collector_pending'].setdefault('gallery_manifests',{})
+        prior=manifests.get(event['identity'])
+        if prior is not None:
+            if prior!=value:raise CollectorProgressError('gallery_manifest_conflict','已保存的图库证据不同')
+        else:
+            step=next_gallery_step(record)
+            if not step or step.get('stage')!='manifest' or step.get('identity')!=event['identity']:
+                raise CollectorProgressError('gallery_phase_invalid','当前步骤尚未要求采集该候选的图库')
+            manifests[event['identity']]=value;store._put(db,record)
+        return {'ok':True,'identity':event['identity'],'image_count':len(manifest['images']),
+                'evidence_version':'gallery_evidence_v2','evidence_sha256':value['evidence_sha256']}
 
 
 def bind_gallery(store, request_id, claim, identity, manifest, screenshot, fence_request, *, observed_detail_url=None, variant=None):
@@ -177,6 +222,8 @@ def bind_gallery(store, request_id, claim, identity, manifest, screenshot, fence
             if existing:
                 if existing.get('detail_url') != manifest['detail_url'] or existing.get('images') != manifest['images']:
                     raise CollectorProgressError('gallery_manifest_conflict', '已保存的图库顺序或图片网址不同')
+                if existing.get('gallery_evidence'):
+                    raise CollectorProgressError('gallery_manifest_conflict', '该图库已使用无截图证据确认')
                 saved = Path(existing['screenshot_path'])
                 digest = existing['screenshot_sha256']
                 if (not saved.is_file() or saved.parent != store.files or saved.stem != digest
@@ -214,11 +261,16 @@ def bind_gallery(store, request_id, claim, identity, manifest, screenshot, fence
 def send(store, request_id, claim, identity, path, screenshot, client, fence_request, *, source=None, order=None):
     fence_request()
     raw, mime, dimensions, _ = _raster(path)
-    screen_raw, _, _, _ = _raster(screenshot)
     digest = hashlib.sha256(raw).hexdigest()
     with store._db() as db:
         r = store._get(db, request_id); binding, candidate = _active(r, claim, identity)
         manifest=r['collector_pending'].get('gallery_manifests',{}).get(identity)
+        screenshot_free=bool(manifest and manifest.get('gallery_evidence'))
+        if screenshot_free:
+            from .gallery_evidence_v2 import validate_gallery_evidence
+            proof=manifest['gallery_evidence'];validate_gallery_evidence(proof,candidate['platform'],identity,manifest['images'])
+            if canonical_hash(proof)!=manifest.get('evidence_sha256'):raise ValueError('Gallery evidence digest mismatch')
+        else:screen_raw, _, _, _ = _raster(screenshot)
         if manifest:
             if type(order) is not int or not 0 <= order < len(manifest['images']) or source != manifest['images'][order]: raise ValueError('Image must match ordered gallery manifest')
             key=identity+':'+str(order)
@@ -232,8 +284,8 @@ def send(store, request_id, claim, identity, path, screenshot, client, fence_req
         if key in uploads: raise ValueError('Image upload already claimed; reconcile original')
         uploads[key] = {'order':order if manifest else 0, 'state':'unknown', 'digest':digest, 'mime_type':mime,
             'width':dimensions[0], 'height':dimensions[1], 'source':source,
-            'image_path':store._file(raw), 'screenshot_path':store._file(screen_raw),
-            'screenshot_sha256':hashlib.sha256(screen_raw).hexdigest(), 'detail_url':candidate['url'], 'ledger_v1':getattr(client,'research_ledger_enabled',False) is True}
+            'image_path':store._file(raw), 'detail_url':candidate['url'], 'ledger_v1':getattr(client,'research_ledger_enabled',False) is True}
+        if not screenshot_free:uploads[key].update(screenshot_path=store._file(screen_raw),screenshot_sha256=hashlib.sha256(screen_raw).hexdigest())
         store._put(db,r)
     from .research_upload import upload
     receipt = upload(client, claim, request_id, 'image', key, binding['case_id'], raw, mime)
@@ -323,9 +375,14 @@ def finish(store, request_id, claim, fence_request, *, require_manifest=False, c
             if require_manifest:
                 if not manifest or manifest.get('detail_url') != c.get('url') or not manifest.get('images'):
                     raise ValueError('Complete candidate gallery manifest required')
-                screenshot_raw, _, _, _ = _raster(manifest.get('screenshot_path'))
-                if hashlib.sha256(screenshot_raw).hexdigest() != manifest.get('screenshot_sha256'):
-                    raise ValueError('Gallery screenshot digest mismatch')
+                if manifest.get('gallery_evidence'):
+                    from .gallery_evidence_v2 import validate_gallery_evidence
+                    proof=manifest['gallery_evidence'];validate_gallery_evidence(proof,c['platform'],identity,manifest['images'])
+                    if canonical_hash(proof)!=manifest.get('evidence_sha256'):raise ValueError('Gallery evidence digest mismatch')
+                else:
+                    screenshot_raw, _, _, _ = _raster(manifest.get('screenshot_path'))
+                    if hashlib.sha256(screenshot_raw).hexdigest() != manifest.get('screenshot_sha256'):
+                        raise ValueError('Gallery screenshot digest mismatch')
                 for i, image in enumerate(c.get('images', [])):
                     receipt = uploads.get(identity+':'+str(i), {})
                     if (receipt.get('state') != 'confirmed' or not receipt.get('artifact_id') or

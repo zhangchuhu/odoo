@@ -20,6 +20,16 @@
     return JSON.stringify([detailUrl(page.page_url), sku, page.variation]);
   }
 
+  function imageKey(source) {
+    const url=new URL(source);
+    return url.hostname.toLowerCase()+url.pathname.replace(/-[a-z](?=\.(?:webp|jpe?g|png)$)/i,'').replace(/\.(?:webp|jpe?g|png)$/i,'');
+  }
+  function checkPhotoOrder(page,images,total) {
+    if(!Array.isArray(page.photoOrder))throw Error('无法核验完整图片顺序，请显示全部缩略图后重试');
+    if(page.photoOrder.length!==total || images.some((source,index)=>imageKey(source)!==imageKey(page.photoOrder[index])))
+      throw Error('已记录的图片顺序与当前规格图库不一致，请重新核验');
+  }
+
   async function returnToFirst(page,{read,move,variant,sleep}) {
     const expectedVariant=variant(page), total=page.slideTotal;
     if(!Number.isInteger(page.slidePosition) || !Number.isInteger(total) || page.slidePosition<1 || page.slidePosition>total || total>100)
@@ -142,7 +152,35 @@
     }
   }
 
-  if (typeof module !== 'undefined') module.exports = {appendImage, submitGallery, observe, inspectGallery, returnToFirst};
+  async function submitGalleryV2(api,binding,draft,submit,currentBinding) {
+    if(!draft || !draft.total || draft.images.length!==draft.total)throw Error('请先按顺序核验当前规格的全部主图');
+    let changed=false;
+    const activated=info=>{if(info.windowId===binding.window_id && info.tabId!==binding.tab_id)changed=true;};
+    const updated=(id,info)=>{if(id===binding.tab_id && (info.url || info.status==='loading'))changed=true;};
+    api.tabs.onActivated.addListener(activated);api.tabs.onUpdated.addListener(updated);
+    async function verify() {
+      const now=await currentBinding();
+      if(Object.keys(binding).some(key=>now[key]!==binding[key]))throw Error('采集任务或浏览器绑定已变化');
+      const page=await observe(api,binding,draft.identity);
+      checkPhotoOrder(page,draft.images,draft.total);
+      if(changed || variantKey(page)!==draft.variant || !page.rows.some(row=>draft.images.includes(row.url)))throw Error('采集期间商品、规格或当前可见主图发生变化');
+      return page;
+    }
+    try {
+      const first=await verify(),page=await verify();
+      if(JSON.stringify([first.page_url,first.variation,first.rows,first.photoOrder])!==JSON.stringify([page.page_url,page.variation,page.rows,page.photoOrder]))throw Error('回传前图库发生变化');
+      const proof={version:'gallery_evidence_v2',platform:'mercado-libre-mx',identity:draft.identity,variant:draft.variant,
+        photos:draft.images.map((source,order)=>({order,thumbnail:page.photoOrder[order],source}))};
+      const receipt=await submit('gallery_capture',{identity:draft.identity,detail_url:draft.detail_url,
+        manifest:{detail_url:draft.detail_url,images:draft.images},variant:draft.variant,gallery_evidence:proof});
+      if(receipt?.ok!==true || receipt.identity!==draft.identity || receipt.image_count!==draft.total ||
+         receipt.evidence_version!=='gallery_evidence_v2' || !/^[a-f0-9]{64}$/.test(receipt.evidence_sha256 || ''))throw Error('宿主未确认该图库清单，请核对后恢复');
+      try {await verify();}catch(_){changed=true;}
+      return {confirmed:receipt.evidence_sha256,changed};
+    } finally {api.tabs.onActivated.removeListener(activated);api.tabs.onUpdated.removeListener(updated);}
+  }
+
+  if (typeof module !== 'undefined') module.exports = {appendImage, submitGallery, submitGalleryV2, observe, inspectGallery, returnToFirst};
   if (typeof document === 'undefined') return;
   const el = id => document.getElementById(id);
   const section = el('gallery-capture');
@@ -220,7 +258,7 @@
     }
     el('capture-position').value = draft ? Math.min(draft.images.length+1,draft.total) : 1;
     if (draft) el('capture-total').value = draft.total;
-    status.textContent = draft?.confirmed ? '宿主已保存清单和详情截图。可保存此候选全部原图，也可右键原图链接，逐张另存到宿主指定位置。'
+    status.textContent = draft?.confirmed ? '宿主已确认图库清单。可保存此候选全部原图，也可右键原图链接，逐张另存到宿主指定位置。'
       : draft ? '已记录 '+draft.images.length+' / '+draft.total+' 张可见主图' : '当前候选暂无已记录的主图';
   }
 
@@ -282,7 +320,7 @@
           return;
         }
         if (mode === 'submit' || mode === 'walk') {
-          const result = await submitGallery(chrome,binding,draft,collectorCheckpoint,currentGalleryBinding);
+          const result = await submitGalleryV2(chrome,binding,draft,collectorCheckpoint,currentGalleryBinding);
           draft = {...draft,confirmed:result.confirmed};
           await chrome.storage.local.set({[key]:draft});
           render(draft);

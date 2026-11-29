@@ -202,6 +202,12 @@ def process_candidate_import_step(store, client, journal, request):
     return True
 
 
+def research_dispatch_ready(action,full_ready,gallery_ready):
+    if action.get('action')=='collect_candidate_images' and action.get('state')=='candidate_images_pending':
+        return gallery_ready() is True
+    return full_ready() is True
+
+
 def settle_interrupted_upload(store, client, journal, request):
     """Read back an original receipt before retrying interrupted gallery work."""
     from .candidate_image_upload import reconcile
@@ -363,6 +369,19 @@ def main():
         retry_poll = UnknownRetryPoll(client.retry_unknown_research_batch) if args.task_id is None else None
         ready = probe_ready
         store=SessionStore(host,client.identity)
+        if os.environ.get('OPTIMIZATION_USE_LIVE_ADAPTERS') == '1':
+            from .chrome_live_probe import probe_chrome
+            def gallery_chrome(nonce):
+                ok=probe_chrome(config['home'],config['cwd'],config['computer_use_cwd'],config['proxy'],timeout=timeouts['chrome'],require_screenshot=False) is True
+                return {'nonce':nonce,'observed_at':time.time(),'ok':ok}
+            def observe_gallery():
+                return check_research_capabilities({'chrome':gallery_chrome,'callback':probes['callback']},
+                    max_duration=max(timeouts.values()),max_age=max_age,required=('chrome','callback'))
+            gallery_ready=SingleFlightReadiness(observe_gallery,ttl=cache_ttl).ready
+        else:
+            gallery_ready=ready
+        def dispatch_ready():
+            return research_dispatch_ready(store.next(kinds={'research.bestseller'}),ready,gallery_ready)
         gate=ClaimGate(ready)
         gated_client=GatedClient(client,gate,queue_check=client.has_claimable_research if args.task_id is None else None)
         worker=Worker(gated_client,journal,providers={'research.bestseller':SessionProvider(store)},
@@ -414,7 +433,7 @@ def main():
                 return groups, details, photos
             return groups, details
         dispatcher=Dispatcher(dispatch_journal,store,before=lambda request:fence(client,journal,request), progress_probe=receipt_progress,
-                              bridge_factory=lambda request:build_bridge(request,client,store,journal),config=config,host_probe=ready)
+                              bridge_factory=lambda request:build_bridge(request,client,store,journal),config=config,host_probe=dispatch_ready)
         from .archived_recovery import resume_waiting_gallery
         from .home_verified_recovery import resume_verified_waiting
         def resume_gallery(locked_journal):
@@ -467,7 +486,7 @@ def main():
             if len(active)>1: raise ValueError('Multiple active research requests require reconciliation')
             return bool(active and process_candidate_import_step(store,client,journal,active[0]['request_id']))
         host_runner=CooperativeResearchHost(gate,worker,dispatcher.tick,idle_poll_seconds=idle_poll, isolate_unknown=isolate_unknown,
-            dispatch_needed=dispatch_needed, status_provider=gated_client.queue_status, local_progress=local_progress)
+            dispatch_needed=dispatch_needed, status_provider=gated_client.queue_status, local_progress=local_progress,dispatch_ready=dispatch_ready)
         def locked_validation():
             if args.task_id is not None: validate_targeted_state(journal,host,args.task_id)
             if client.research_ledger_enabled:

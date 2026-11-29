@@ -139,12 +139,14 @@ class GalleryDownloads:
                         or not supported_url(event['final_url'],c['platform'])):
                     fail('gallery_download_mismatch','下载回执与该任务签发的顺序、来源或文件名不符')
                 raw = read_slot(self.root,parts,event['size'])
-            screenshot = Path(manifest['screenshot_path'])
-            if screenshot.parent!=self.store.files or screenshot.stem!=manifest['screenshot_sha256']:
-                raise ValueError('Screenshot receipt changed')
-            screen = read_slot(self.store.files,(screenshot.name,))
-            if hashlib.sha256(screen).hexdigest()!=manifest['screenshot_sha256']:
-                raise ValueError('Screenshot digest changed')
+            screen=None
+            if not manifest.get('gallery_evidence'):
+                screenshot = Path(manifest['screenshot_path'])
+                if screenshot.parent!=self.store.files or screenshot.stem!=manifest['screenshot_sha256']:
+                    raise ValueError('Screenshot receipt changed')
+                screen = read_slot(self.store.files,(screenshot.name,))
+                if hashlib.sha256(screen).hexdigest()!=manifest['screenshot_sha256']:
+                    raise ValueError('Screenshot digest changed')
         except CollectorProgressError:
             raise
         except (OSError,ValueError):
@@ -152,8 +154,10 @@ class GalleryDownloads:
         with tempfile.TemporaryDirectory(prefix='research-gallery-upload-') as folder:
             original = Path(folder)/'original'
             original.write_bytes(raw)
-            screenshot = Path(folder)/'detail'
-            screenshot.write_bytes(screen)
+            screenshot = None
+            if screen is not None:
+                screenshot = Path(folder)/'detail'
+                screenshot.write_bytes(screen)
             if not gallery.ready(broker):
                 fail('gallery_phase_invalid','当前候选的图库授权已失效')
             # After send records its own unknown intent, keep fencing the same live

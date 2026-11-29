@@ -142,7 +142,7 @@ async function walkVisibleGallery({api,binding,identity,draft,variantKey,appendI
     // Capture an actual photo even when the last carousel item was a video.
     while(page.slidePosition>lastPhoto) {
       page=await move(page,'previous');
-      if (signature(page)!==history[page.slidePosition-1]) fail('gallery_walk_changed','返回截图位置时图库项已变化');
+      if (signature(page)!==history[page.slidePosition-1]) fail('gallery_walk_changed','返回已核验图片时图库项已变化');
     }
     await fence();
     return draft;

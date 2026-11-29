@@ -1,0 +1,42 @@
+"""Structural validation for screenshot-free ordered gallery evidence."""
+import copy
+import re
+from urllib.parse import urlsplit
+
+
+def _image_identity(url, platform):
+    if not isinstance(url,str) or len(url)>2048:raise ValueError('Invalid image URL')
+    parsed=urlsplit(url)
+    hosts=('ltwebstatic.com','sheincdn.com') if platform=='shein-us' else ('mlstatic.com',)
+    host=(parsed.hostname or '').lower()
+    if (parsed.scheme!='https' or not any(host==h or host.endswith('.'+h) for h in hosts)
+            or parsed.username or parsed.password or parsed.port or parsed.fragment or not parsed.path):
+        raise ValueError('Invalid image host')
+    path=parsed.path
+    if platform=='shein-us':
+        path=re.sub(r'_thumbnail_\d+(?:x\d*)?(?=\.[a-z0-9]+$)','',path,flags=re.I)
+        path=re.sub(r'\.(?:webp|jpe?g|png)$','',path,flags=re.I)
+    else:
+        path=re.sub(r'-[A-Z](?=\.(?:webp|jpe?g|png)$)','',path,flags=re.I)
+        path=re.sub(r'\.(?:webp|jpe?g|png)$','',path,flags=re.I)
+    return host+path
+
+
+def validate_gallery_evidence(evidence, platform, identity, images):
+    if (platform not in ('shein-us','mercado-libre-mx') or not isinstance(identity,str)
+            or not isinstance(evidence,dict) or set(evidence)!={'version','platform','identity','variant','photos'}
+            or evidence['version']!='gallery_evidence_v2' or evidence['platform']!=platform
+            or evidence['identity']!=identity or not isinstance(evidence['variant'],str)
+            or not 1<=len(evidence['variant'])<=3500 or not isinstance(images,list)
+            or not 1<=len(images)<=100 or not isinstance(evidence['photos'],list)
+            or len(evidence['photos'])!=len(images)):
+        raise ValueError('Invalid gallery evidence')
+    seen=set()
+    for index,(photo,source) in enumerate(zip(evidence['photos'],images)):
+        if (not isinstance(photo,dict) or set(photo)!={'order','thumbnail','source'}
+                or type(photo['order']) is not int or photo['order']!=index or photo['source']!=source):
+            raise ValueError('Gallery order mismatch')
+        key=_image_identity(source,platform)
+        if key in seen or key!=_image_identity(photo['thumbnail'],platform):raise ValueError('Thumbnail identity mismatch')
+        seen.add(key)
+    return copy.deepcopy(evidence)
