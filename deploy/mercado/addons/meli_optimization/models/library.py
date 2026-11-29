@@ -120,6 +120,8 @@ class GalleryTaskAutomation(models.Model):
         visual=isinstance(config,dict) and config.get('strategy') in ('visual-v2','card-visual-v3','card-home-v4','shein-home-v1')
         base={'stage','queries','reviewed','qualified','target'}
         if home:base.update(('strategy','search_terms','end_reason'))
+        gallery=progress.get('gallery') if isinstance(progress,dict) else None
+        if home and gallery is not None: base.add('gallery')
         card=progress.get('card_v3') if isinstance(progress,dict) else None
         card_fields={'known_products','completed_pages','selected_per_query','threshold_met','supplemental','excluded','visual_required','visual_done','visual_threshold_passed','visual_supplemental_passed'}
         if isinstance(config,dict) and config.get('strategy')=='shein-home-v1':card_fields|={'reviews_met','reviews_below','reviews_unknown'}
@@ -132,6 +134,12 @@ class GalleryTaskAutomation(models.Model):
                 or not 0<=progress['qualified']<=progress['reviewed'] or progress['target']<1
                 or progress['qualified']>progress['target']):
             raise ValidationError('无效的采集进度')
+        if gallery is not None and (not home or not isinstance(gallery,dict) or set(gallery)!={'total','completed','skipped','current','stage','retry'}
+                or any(type(gallery[k]) is not int or gallery[k]<0 for k in ('total','completed','skipped','retry'))
+                or gallery['total']>30 or gallery['completed']+gallery['skipped']>gallery['total'] or gallery['retry']>1
+                or not isinstance(gallery['current'],str) or len(gallery['current'])>120
+                or gallery['stage'] not in ('manifest','image','reconcile_image','finish')):
+            raise ValidationError('无效的图库采集进度')
         if card_v3 and (not isinstance(card,dict) or set(card)!=card_fields
                 or any(type(card[k]) is not int or card[k]<0 for k in card_fields-{'completed_pages','selected_per_query'})
                 or not isinstance(card['completed_pages'],list) or not isinstance(card['selected_per_query'],list)

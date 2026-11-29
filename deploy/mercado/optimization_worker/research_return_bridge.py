@@ -20,7 +20,7 @@ def expansion_progress_event(broker, request_id, queries):
                 session_id=broker.session,tab_id=broker.tab,native_origin=origin,queries=queries)
 
 _UUID = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
-_FIELDS = {'prepare_suggestions': {'source_artifact_id','viewed_source_sha256','category','anchor'}, 'record_suggestions': {'page_url','prefix','visible_input','state','suggestions','screenshot'}, 'suggestions_unavailable': {'reason'}, 'seal_suggestions': {'profile'}, 'home_expansion_options': set(), 'reserve_captcha_attempt': {'stage','action_id'}, 'arm_home_verification': {'stage'}, 'visual_candidate_status': set(), 'submit_visual_verdict': {'submission_id','receipts','status','reason','category','match_level','features'}, 'page_blocked': {'code'}, 'window_blocked': {'code'}, 'binding_status': set(), 'seal_expansion': {'queries'}, 'prior_lease_status': {'request_id'}, 'plan': None, 'submit': None, 'submit_staged': {'observed_at'}, 'manifest': {'identity','manifest','screenshot'},
+_FIELDS = {'candidate_failure': {'identity','stage','code'}, 'prepare_suggestions': {'source_artifact_id','viewed_source_sha256','category','anchor'}, 'record_suggestions': {'page_url','prefix','visible_input','state','suggestions','screenshot'}, 'suggestions_unavailable': {'reason'}, 'seal_suggestions': {'profile'}, 'home_expansion_options': set(), 'reserve_captcha_attempt': {'stage','action_id'}, 'arm_home_verification': {'stage'}, 'visual_candidate_status': set(), 'submit_visual_verdict': {'submission_id','receipts','status','reason','category','match_level','features'}, 'page_blocked': {'code'}, 'window_blocked': {'code'}, 'binding_status': set(), 'seal_expansion': {'queries'}, 'prior_lease_status': {'request_id'}, 'plan': None, 'submit': None, 'submit_staged': {'observed_at'}, 'manifest': {'identity','manifest','screenshot'},
            'image_saved': {'identity','order'}, 'image': {'identity','file','screenshot','source','order'}, 'finish': set(),
            'reconcile_image': {'identity','artifact_id','order'}, 'reconcile_evidence': {'artifact_id'}}
 _PAGE_DIAGNOSTIC = {
@@ -93,6 +93,20 @@ def next_gallery_step(record):
     return {'stage': 'finish'}
 
 
+def gallery_progress(record):
+    if record.get('state')!='candidate_images_pending': return None
+    pending=record['collector_pending']; rows=all_candidates(pending['result'])
+    skips={row['identity'] for row in pending.get('gallery_skips',[])}
+    manifests=pending.get('gallery_manifests',{}); uploads=pending.get('candidate_uploads',{})
+    completed=0
+    for row in rows:
+        identity=row['platform']+':'+row['item_id']; manifest=manifests.get(identity) or {}; images=manifest.get('images') or []
+        if identity not in skips and images and all(uploads.get(identity+':'+str(i),{}).get('state')=='confirmed' for i in range(len(images))): completed+=1
+    step=next_gallery_step(record) or {}; current=step.get('identity') or ''
+    return {'total':len(rows),'completed':completed,'skipped':len(skips),'current':current,
+            'stage':step.get('stage') or 'finish','retry':min(len(pending.get('gallery_failures',{}).get(current,[])),1)}
+
+
 def gallery_save_path(directory, step):
     key = json.dumps([step['identity'], step['order'], step['source']], ensure_ascii=False).encode()
     suffix = Path(urlsplit(step['source']).path).suffix.lower()
@@ -134,6 +148,7 @@ class ReturnBridge:
         if fields is not None and set(data)!=fields and not (operation=='submit_visual_verdict' and set(data) in (visual_v2_fields,visual_v3_fields)) and not (operation=='page_blocked' and set(data)=={'code','diagnostic'}):
             raise ValueError('Invalid fields')
         if operation == 'window_blocked' and data.get('code') != 'window_registration_failed': raise ValueError('Invalid blocker')
+        if operation == 'candidate_failure' and (data['stage'] not in ('detail','gallery','image') or data['code'] not in ('gallery_navigation_failed','gallery_not_available','product_not_available','gallery_image_failed')): raise ValueError('Invalid candidate failure')
         if operation == 'page_blocked' and data['code'] not in ('captcha_required', 'login_required', 'page_unreadable', 'browser_unavailable'):
             raise ValueError('Invalid page blocker')
         if operation == 'page_blocked' and 'diagnostic' in data:
@@ -182,6 +197,9 @@ class ReturnBridge:
         if operation=='arm_home_verification':
             if not isinstance(result,dict) or set(result)!={'stage'} or result['stage'] not in ('search','detail'):raise ValueError('Invalid verification watch')
             return {'accepted':True,'watch':result}
+        if operation=='candidate_failure':
+            if not isinstance(result,dict) or result.get('decision') not in ('retry','skipped'): raise ValueError('Invalid candidate failure result')
+            return {'accepted':True,'failure':result}
         if operation=='binding_status':
             if not isinstance(result,dict): raise ValueError('Invalid binding status')
             return {'accepted':True,'binding':result}
@@ -192,6 +210,8 @@ class ReturnBridge:
 
 
 def build_bridge(request_id, client, store, journal, *, ledger_path_override=None):
+    import uuid
+    attempt_id=uuid.uuid4().hex
     from .host_session import worker_records, fence
     from .collector_cli import bind_plan, import_evidence, reconcile_evidence
     from .candidate_image_upload import bind_gallery, send, finish, reconcile
@@ -502,6 +522,8 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
                 progress['end_reason']=card_state['end_reason']
                 progress['search_terms']=[{'text':row['text'],'source':row['source']} for row in selected]
                 progress['search_terms'] += [{'text':term,'source':'platform_suggestion'} for term in queries[3:]]
+                gallery=gallery_progress(current_record)
+                if gallery is not None: progress['gallery']=gallery
             if progress!=last_progress:
                 try:
                     client.research_progress(c,request_id,progress);last_progress=progress
@@ -602,6 +624,11 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
         require_gallery_identity(d)
         return bind_gallery(store,request_id,c,d['identity'],d['manifest'],d['screenshot'],renew)
 
+    def candidate_failure(c,d):
+        from .research_result_candidates import record_candidate_failure
+        require_gallery_identity(d)
+        return {'decision':record_candidate_failure(store,request_id,d['identity'],d['stage'],d['code'],attempt_id)}
+
     def image(c,d):
         require_gallery_identity(d)
         return send(store,request_id,c,d['identity'],d['file'],d['screenshot'],client,renew,source=d['source'],order=d['order'])
@@ -624,6 +651,7 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
         return review.status(store,bridge.save_directory)
 
     handlers={
+        'candidate_failure':candidate_failure,
         'prepare_suggestions':prepare_suggestions, 'record_suggestions':record_suggestions, 'suggestions_unavailable':suggestions_unavailable, 'seal_suggestions':seal_suggestions, 'home_expansion_options':home_expansion_options, 'reserve_captcha_attempt':reserve_captcha_attempt, 'arm_home_verification':arm_home_verification, 'window_blocked':window_blocked, 'page_blocked': page_blocked,
         'binding_status':binding_status,
         'seal_expansion':seal_expansion,

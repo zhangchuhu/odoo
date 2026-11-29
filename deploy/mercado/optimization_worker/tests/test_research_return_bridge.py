@@ -3,6 +3,22 @@ from optimization_worker.research_return_bridge import ReturnBridge
 
 ID='8b4f7606-7811-4070-925d-d21cc78f13f0'
 class Tests(unittest.TestCase):
+    def test_gallery_progress_counts_only_complete_confirmed_galleries(self):
+        from optimization_worker.research_return_bridge import gallery_progress
+        a={'platform':'shein-us','item_id':'1','url':'a'};b={'platform':'shein-us','item_id':'2','url':'b'};c={'platform':'shein-us','item_id':'3','url':'c'}
+        record={'state':'candidate_images_pending','collector_pending':{'result':{'candidates':[a,b,c]},
+                'gallery_skips':[{'identity':'shein-us:3','reason':'operator_requested'}],
+                'gallery_manifests':{'shein-us:1':{'images':['x']},'shein-us:2':{'images':['x','y']}},
+                'candidate_uploads':{'shein-us:1:0':{'state':'confirmed'},'shein-us:2:0':{'state':'confirmed'}}}}
+        self.assertEqual(gallery_progress(record),{'total':3,'completed':1,'skipped':1,'current':'shein-us:2','stage':'image','retry':0})
+    def test_candidate_failure_report_is_fenced_and_returns_retry_decision(self):
+        calls=[]
+        bridge=ReturnBridge(ID,lambda:{'task_type':'research.bestseller'},lambda:calls.append('fence'),
+                            {'candidate_failure':lambda claim,data:(calls.append(data) or {'decision':'retry'})})
+        data={'identity':'shein-us:1','stage':'gallery','code':'gallery_navigation_failed'}
+        self.assertEqual(bridge.call(ID,'candidate_failure',data),{'accepted':True,'failure':{'decision':'retry'}})
+        self.assertEqual(calls,['fence',data])
+        with self.assertRaises(ValueError):bridge.call(ID,'candidate_failure',dict(data,code='browser_unavailable'))
     def test_arm_verification_returns_scoped_watch(self):
         bridge=ReturnBridge(ID,lambda:{'task_type':'research.bestseller'},lambda:None,
                             {'arm_home_verification':lambda c,d:{'stage':'search'}})

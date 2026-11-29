@@ -6,6 +6,15 @@ from pathlib import Path
 from optimization_worker.research_bridge_socket import Server, send
 
 class Tests(unittest.TestCase):
+    def test_candidate_failure_decision_reaches_child(self):
+        class Bridge:
+            request_id='bound'
+            def call(self, request, op, data): return {'accepted':True,'failure':{'decision':'retry'}}
+        with tempfile.TemporaryDirectory() as tmp:
+            with Server(Path(tmp)/'s',Bridge()) as server:
+                thread=threading.Thread(target=server.serve_once);thread.start()
+                self.assertEqual(send(server.path,{'operation':'candidate_failure','data':{}}),{'accepted':True,'failure':{'decision':'retry'}})
+                thread.join(2)
     def test_diagnostics_only_record_operation_and_outcome(self):
         events=[]
         class Bridge:
