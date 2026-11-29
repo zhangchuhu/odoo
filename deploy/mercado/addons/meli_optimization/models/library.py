@@ -166,6 +166,8 @@ class GalleryTaskAutomation(models.Model):
         message='%s · 已搜索 %s 组 · 已核验 %s 个 · 符合条件 %s / %s' % (labels[progress['stage']],progress['queries'],progress['reviewed'],progress['qualified'],progress['target'])
         if card_v3:
             message+=' · 卡片销量明确 %s / 100 · 补充候选 %s · 视觉已判断 %s / %s' % (card['known_products'],card['supplemental'],card['visual_done'],card['visual_required'])
+        if gallery is not None:
+            message='图库采集 · 已完成 %s / %s 件 · 已跳过 %s 件' % (gallery['completed'],gallery['total'],gallery['skipped'])
         self._set({'status_detail':dict(progress,code='research_collection_progress',request_id=request_id,lease_epoch=epoch,message=message)})
         return self._envelope()
 

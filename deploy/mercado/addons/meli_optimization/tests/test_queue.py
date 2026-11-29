@@ -211,6 +211,7 @@ class OptimizationQueueCase(TransactionCase):
             gallery={'total':4,'completed':2,'skipped':1,'current':'mercado-libre-mx:MLM1','stage':'manifest','retry':1}
             worker.research_progress(token,epoch,'card-progress-request',dict(p,gallery=gallery))
             self.assertEqual(task.status_detail['gallery'],gallery)
+            self.assertIn('图库采集',task.status_detail['message'])
             with self.assertRaises(ValidationError):worker.research_progress(token,epoch,'card-progress-request',dict(p,gallery=dict(gallery,completed=4)))
 
     def test_home_progress_keeps_supplemental_separate_and_rejects_second_page(self):
