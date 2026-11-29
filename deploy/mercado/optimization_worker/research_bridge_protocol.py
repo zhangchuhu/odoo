@@ -57,7 +57,7 @@ def handle_message(bridge, raw):
         if not isinstance(message,dict) or set(message)!={'operation','data'} or not isinstance(message['data'],dict):
             return _REJECT
         operation=message['operation']
-        if operation not in ('candidate_failure','prepare_suggestions','record_suggestions','suggestions_unavailable','seal_suggestions','home_expansion_options','reserve_captcha_attempt','arm_home_verification','visual_candidate_status','submit_visual_verdict','window_blocked','page_blocked','binding_status','seal_expansion','prior_lease_status','plan','submit','submit_staged','manifest','image','image_saved','finish','reconcile_image','reconcile_evidence'):
+        if operation not in ('candidate_failure','prepare_suggestions','record_suggestions','suggestions_unavailable','seal_suggestions','home_expansion_options','reserve_captcha_attempt','captcha_attempt_diagnostic','arm_home_verification','visual_candidate_status','submit_visual_verdict','window_blocked','page_blocked','binding_status','seal_expansion','prior_lease_status','plan','submit','submit_staged','manifest','image','image_saved','finish','reconcile_image','reconcile_evidence'):
             return _REJECT
         data=dict(message['data'])
         if operation == 'plan' and not _valid_plan_input(data): return _PLAN_REJECT

@@ -20,7 +20,9 @@ test('waits for same readable search page before reporting verification',async()
 
 test('never reports a different browser window or a still blocked page',async()=>{
  const state={'home-verification:request':{request_id:'request',tab_id:7,window_id:8,session_id:'a'.repeat(32),stage:'search',expected:{query:'vestido'},expires:Date.now()+60000}};
- let sent=false;const browser={storage:{session:{get:async key=>({[key]:state[key]}),remove:async key=>delete state[key]}},alarms:{clear:async()=>{}},
-  runtime:{sendNativeMessage:async()=>{sent=true;return {ok:true}}},tabs:{get:async()=>({id:7,windowId:9})}};
- assert.equal(await checkWatch(browser,'host','request'),false);assert.equal(sent,false);
+ const calls=[];const browser={storage:{session:{get:async key=>({[key]:state[key]}),remove:async key=>delete state[key]}},alarms:{clear:async()=>{}},
+  runtime:{sendNativeMessage:async(_host,message)=>{calls.push(message);return {ok:true}}},tabs:{get:async()=>({id:7,windowId:9})}};
+ assert.equal(await checkWatch(browser,'host','request'),false);
+ assert.equal(calls.some(x=>x.operation==='home_verification_observed'),false);
+ assert.equal(calls[0].code,'window_changed');
 });

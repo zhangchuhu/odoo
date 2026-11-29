@@ -24,6 +24,10 @@ def initialize(db):
           FROM home_verification_watch_legacy''')
         db.execute('DROP TABLE home_verification_watch_legacy')
     db.execute("CREATE UNIQUE INDEX IF NOT EXISTS home_verification_active ON home_verification_watch(request_id,company_id,task_id,snapshot_id,lease_epoch) WHERE status IN ('armed','ready')")
+    db.execute('''CREATE TABLE IF NOT EXISTS verification_watch_diagnostics (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,event_id INTEGER NOT NULL,code TEXT NOT NULL,created_at TEXT NOT NULL,source TEXT NOT NULL DEFAULT 'extension')''')
+    if 'source' not in {row[1] for row in db.execute('PRAGMA table_info(verification_watch_diagnostics)')}:
+        db.execute("ALTER TABLE verification_watch_diagnostics ADD COLUMN source TEXT NOT NULL DEFAULT 'extension'")
 
 
 def _key(request,task):
@@ -89,3 +93,19 @@ def armed_info(db,request,binding):
     if len(rows)!=1:raise ValueError('Current verification watch required')
     row=rows[0]
     return {'task':tuple(row[:4]),'stage':row[4],'expected':json.loads(row[5]),'status':row[7],'event_id':row[9]}
+
+
+def record_watch_diagnostic(db,request,task,binding,event_id,code,*,authorize):
+    allowed={'watch_started','page_blocked','page_cleared','page_changed','page_unreadable','tab_closed',
+             'tab_unavailable','receiver_unavailable','window_changed','observation_gap','watch_expired'}
+    if (type(event_id) is not int or event_id<1 or not isinstance(code,str) or code not in allowed
+            or not callable(authorize) or authorize() is not True):raise ValueError('Invalid watch diagnostic')
+    info=armed_info(db,request,binding)
+    if info['task']!=task or info['event_id']!=event_id:raise ValueError('Watch identity changed')
+    previous=db.execute("SELECT code FROM verification_watch_diagnostics WHERE event_id=? AND source='extension' ORDER BY id DESC LIMIT 1",(event_id,)).fetchone()
+    if previous and previous[0]==code:return True
+    count=db.execute('SELECT count(*) FROM verification_watch_diagnostics WHERE event_id=?',(event_id,)).fetchone()[0]
+    if count>=200:raise ValueError('Watch diagnostic limit')
+    if authorize() is not True:raise ValueError('Waiting task required')
+    db.execute("INSERT INTO verification_watch_diagnostics(event_id,code,created_at,source) VALUES (?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now'),'extension')",(event_id,code))
+    return True

@@ -66,3 +66,14 @@ class VerificationWatchTests(unittest.TestCase):
         arm(self.db,'request',self.task,'gallery',new,self.binding,fence=lambda:True,supersede=True)
         self.assertEqual(armed_info(self.db,'request',self.binding)['expected'],new)
         self.assertEqual(self.db.execute('select status from home_verification_watch order by event_id').fetchall(),[('superseded',),('armed',)])
+
+    def test_watch_diagnostics_are_event_scoped_and_allowlisted(self):
+        from optimization_worker.home_verification_watch import arm,armed_info,record_watch_diagnostic
+        arm(self.db,'request',self.task,'detail',{'product_id':'123','platform':'shein-us'},self.binding,fence=lambda:True)
+        event=armed_info(self.db,'request',self.binding)['event_id']
+        for code in ('watch_started','page_blocked','page_cleared','tab_closed'):
+            self.assertTrue(record_watch_diagnostic(self.db,'request',self.task,self.binding,event,code,authorize=lambda:True))
+        with self.assertRaises(ValueError):record_watch_diagnostic(self.db,'request',self.task,self.binding,event,'secret page text',authorize=lambda:True)
+        with self.assertRaises(ValueError):record_watch_diagnostic(self.db,'request',self.task,self.binding,event+1,'tab_closed',authorize=lambda:True)
+        with self.assertRaises(ValueError):record_watch_diagnostic(self.db,'request',self.task,self.binding,event,'page_blocked',authorize=lambda:False)
+        self.assertEqual([x[0] for x in self.db.execute('select code from verification_watch_diagnostics order by id')],['watch_started','page_blocked','page_cleared','tab_closed'])

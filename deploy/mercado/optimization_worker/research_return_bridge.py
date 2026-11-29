@@ -20,7 +20,7 @@ def expansion_progress_event(broker, request_id, queries):
                 session_id=broker.session,tab_id=broker.tab,native_origin=origin,queries=queries)
 
 _UUID = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
-_FIELDS = {'candidate_failure': {'identity','stage','code'}, 'prepare_suggestions': {'source_artifact_id','viewed_source_sha256','category','anchor'}, 'record_suggestions': {'page_url','prefix','visible_input','state','suggestions','screenshot'}, 'suggestions_unavailable': {'reason'}, 'seal_suggestions': {'profile'}, 'home_expansion_options': set(), 'reserve_captcha_attempt': {'stage','action_id'}, 'arm_home_verification': {'stage'}, 'visual_candidate_status': set(), 'submit_visual_verdict': {'submission_id','receipts','status','reason','category','match_level','features'}, 'page_blocked': {'code'}, 'window_blocked': {'code'}, 'binding_status': set(), 'seal_expansion': {'queries'}, 'prior_lease_status': {'request_id'}, 'plan': None, 'submit': None, 'submit_staged': {'observed_at'}, 'manifest': {'identity','manifest','screenshot'},
+_FIELDS = {'candidate_failure': {'identity','stage','code'}, 'prepare_suggestions': {'source_artifact_id','viewed_source_sha256','category','anchor'}, 'record_suggestions': {'page_url','prefix','visible_input','state','suggestions','screenshot'}, 'suggestions_unavailable': {'reason'}, 'seal_suggestions': {'profile'}, 'home_expansion_options': set(), 'reserve_captcha_attempt': {'stage','action_id'}, 'captcha_attempt_diagnostic': {'action_id','event'}, 'arm_home_verification': {'stage'}, 'visual_candidate_status': set(), 'submit_visual_verdict': {'submission_id','receipts','status','reason','category','match_level','features'}, 'page_blocked': {'code'}, 'window_blocked': {'code'}, 'binding_status': set(), 'seal_expansion': {'queries'}, 'prior_lease_status': {'request_id'}, 'plan': None, 'submit': None, 'submit_staged': {'observed_at'}, 'manifest': {'identity','manifest','screenshot'},
            'image_saved': {'identity','order'}, 'image': {'identity','file','screenshot','source','order'}, 'finish': set(),
            'reconcile_image': {'identity','artifact_id','order'}, 'reconcile_evidence': {'artifact_id'}}
 _PAGE_DIAGNOSTIC = {
@@ -429,6 +429,22 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
             db.execute('BEGIN IMMEDIATE');initialize(db)
             attempt=reserve_attempt(db,task,challenge,data['action_id'],fence=lambda:(renew() or True))
         return {'attempt':attempt}
+    def captcha_attempt_diagnostic(c,data):
+        from contextlib import closing
+        import sqlite3
+        from .captcha_attempt_checkpoint import initialize,record_attempt_diagnostic
+        record=store.inspect(request_id);config=record.get('context',{}).get('snapshot',{}).get('payload',{}).get('collection_config',{})
+        if (record.get('retired') or record.get('state') not in ('prepared','candidate_images_pending')
+                or not isinstance(config,dict) or config.get('strategy') not in ('card-home-v4','shein-home-v1')):
+            raise ValueError('Active homepage verification required')
+        task=(c['company_id'],c['id'],c['snapshot_id'])
+        challenge=hashlib.sha256(('home-captcha:'+':'.join(map(str,task))).encode()).hexdigest()
+        with closing(sqlite3.connect(str(ledger_path))) as db,db:
+            db.execute('BEGIN IMMEDIATE');initialize(db)
+            # ReturnBridge.call already fenced the request remotely; this is
+            # diagnostic-only and must not hold the ledger lock across HTTP.
+            record_attempt_diagnostic(db,task,challenge,data['action_id'],data['event'],fence=lambda:claim()==c,request_id=request_id,lease_epoch=c['lease_epoch'])
+        return {}
     def arm_home_verification(c,data):
         import sqlite3
         from contextlib import closing
@@ -679,7 +695,7 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
 
     handlers={
         'candidate_failure':candidate_failure,
-        'prepare_suggestions':prepare_suggestions, 'record_suggestions':record_suggestions, 'suggestions_unavailable':suggestions_unavailable, 'seal_suggestions':seal_suggestions, 'home_expansion_options':home_expansion_options, 'reserve_captcha_attempt':reserve_captcha_attempt, 'arm_home_verification':arm_home_verification, 'window_blocked':window_blocked, 'page_blocked': page_blocked,
+        'prepare_suggestions':prepare_suggestions, 'record_suggestions':record_suggestions, 'suggestions_unavailable':suggestions_unavailable, 'seal_suggestions':seal_suggestions, 'home_expansion_options':home_expansion_options, 'reserve_captcha_attempt':reserve_captcha_attempt, 'captcha_attempt_diagnostic':captcha_attempt_diagnostic, 'arm_home_verification':arm_home_verification, 'window_blocked':window_blocked, 'page_blocked': page_blocked,
         'binding_status':binding_status,
         'seal_expansion':seal_expansion,
         'visual_candidate_status':visual,

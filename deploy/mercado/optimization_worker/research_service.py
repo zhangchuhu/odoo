@@ -521,11 +521,19 @@ def main():
                     try: recover_expired_original(client,active[0],with_journal.save)
                     finally: with_journal.close()
                     validate_scoped_preflight(client,None,scoped_case,worker_records(journal),scoped_identity_preflight)
+        next_browser_observation=0.0
         with ResearchService.from_host(host_runner,lock_path=lock,validate=locked_validation) as service:
             while not stop.is_set():
                 if retry_poll is not None:
                     retry_poll.tick()
                 print(service.tick(),flush=True)
+                if time.monotonic()>=next_browser_observation:
+                    next_browser_observation=time.monotonic()+15
+                    try:
+                        from .verification_browser_monitor import observe_waiting_browsers
+                        observe_waiting_browsers(Path(journal).parent/'collector-bindings.sqlite',store)
+                    except (OSError,ValueError,sqlite3.Error):
+                        print('Verification browser diagnostic unavailable',file=sys.stderr)
                 if args.mode=='once': break
                 stop.wait(5)
         return 0

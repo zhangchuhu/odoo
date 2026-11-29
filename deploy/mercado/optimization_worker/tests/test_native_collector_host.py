@@ -50,6 +50,10 @@ class NativeCollectorHostTests(unittest.TestCase):
    start={'operation':'home_verification_info','request_id':request,**binding}
    self.assertEqual(verification_watch(private,start,origin='anchor',allowed_origin='other'),{'ok':False})
    info=verification_watch(private,start,origin='anchor',allowed_origin='anchor');self.assertEqual(info['stage'],'search')
+   diagnostic={'operation':'home_verification_diagnostic','request_id':request,**binding,'event_id':info['event_id'],'code':'tab_closed'}
+   self.assertEqual(verification_watch(private,diagnostic,origin='anchor',allowed_origin='anchor'),{'ok':True})
+   self.assertEqual(verification_watch(private,dict(diagnostic,code='PRIVATE PAGE TEXT'),origin='anchor',allowed_origin='anchor'),{'ok':False})
+   self.assertEqual(verification_watch(private,dict(diagnostic,event_id=info['event_id']+1),origin='anchor',allowed_origin='anchor'),{'ok':False})
    observed={'operation':'home_verification_observed','request_id':request,**binding,'event_id':info['event_id'],'page':{'url':'https://listado.mercadolibre.com.mx/vestido','query':'vestido','blocked':False}}
    self.assertEqual(verification_watch(private,dict(observed,page=dict(observed['page'],query='otro')),origin='anchor',allowed_origin='anchor'),{'ok':False})
    self.assertTrue(verification_watch(private,observed,origin='anchor',allowed_origin='anchor')['ok'])

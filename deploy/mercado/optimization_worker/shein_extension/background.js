@@ -45,6 +45,13 @@ if(chrome.alarms?.onAlarm)chrome.alarms.onAlarm.addListener(alarm=>{
  if(alarm.name.startsWith(SheinVerificationWatcher.SHEIN_VERIFY_PREFIX))
   SheinVerificationWatcher.checkWatch(chrome,HOST,alarm.name.slice(SheinVerificationWatcher.SHEIN_VERIFY_PREFIX.length));
 });
+if(chrome.tabs?.onRemoved)chrome.tabs.onRemoved.addListener(async tabId=>{
+ try{
+  const items=await chrome.storage.session.get(null);
+  for(const [key,watch] of Object.entries(items))if(key.startsWith(SheinVerificationWatcher.SHEIN_VERIFY_PREFIX)&&watch?.tab_id===tabId)
+   await SheinVerificationWatcher.note(chrome,HOST,watch,'tab_closed');
+ }catch(_){}
+});
 chrome.tabs.onCreated.addListener(async tab=>{
  if (!Number.isSafeInteger(tab.id) || tab.id<=0 || !Number.isSafeInteger(tab.windowId) || tab.windowId<=0) return;
  try {
