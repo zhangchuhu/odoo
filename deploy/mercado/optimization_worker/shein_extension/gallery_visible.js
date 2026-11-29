@@ -39,13 +39,13 @@ function readVisibleGallery(platform, doc, isVisible) {
   const containers = mercado ? '.ui-pdp-gallery' : '.product-intro__gallery, .product-intro__gallery-wrap, .product-intro__galleryWrap, [data-testid="product-gallery"], section.main-picture';
   const roots = [...doc.querySelectorAll(containers)].filter(isVisible);
   const galleries = roots.filter(node => !roots.some(other => other !== node && other.contains(node)));
-  const viewers = mercado ? [...doc.querySelectorAll('.pswp.pswp--open, .pswp[aria-hidden="false"]')].filter(isVisible) : [];
+  const viewers = [...doc.querySelectorAll(mercado ? '.pswp.pswp--open, .pswp[aria-hidden="false"]' : '.big-picture')].filter(isVisible);
   if (galleries.length > 1 || viewers.length > 1) galleryError('gallery_ambiguous', '当前页面存在多个可见主图库');
   const viewer = viewers[0], gallery = galleries[0];
   if (!gallery && !viewer) galleryError('gallery_not_visible', '请在当前商品详情中显示主图库');
   let slidePosition = null, slideTotal = null;
   let images;
-  if (viewer) {
+  if (viewer && mercado) {
     // PhotoSwipe renders its current and neighboring slides outside .ui-pdp-gallery.
     // Select the slide at the center of the actual viewer, never a preloaded neighbor.
     const box = viewer.getBoundingClientRect();
@@ -59,6 +59,8 @@ function readVisibleGallery(platform, doc, isVisible) {
     const counter = [...viewer.querySelectorAll('.pswp__counter')].find(isVisible);
     const match = /^(\d+)\s*\/\s*(\d+)$/.exec(counter?.textContent.trim() || '');
     if (match) [slidePosition, slideTotal] = match.slice(1).map(Number);
+  } else if (viewer) {
+    images = [...viewer.querySelectorAll('img')].filter(img => !img.closest('[class*="thumbnail" i], [class*="__thumb" i]'));
   } else {
     images = [...gallery.querySelectorAll('img')].filter(img => !img.closest('button[aria-label^="Imagen"], [class*="thumbnail" i], [class*="__thumb" i]'));
   }
