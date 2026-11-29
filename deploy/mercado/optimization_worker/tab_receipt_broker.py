@@ -794,8 +794,14 @@ class Broker:
         except socket.timeout: return False
         # A timed-out Chrome caller can close the socket before the reply.
         # Isolate that connection, including any buffered flush on close.
-        with suppress(BrokenPipeError, ConnectionResetError, TimeoutError):
-            self._serve_client(conn)
+        started=time.monotonic()
+        try:
+            with suppress(BrokenPipeError, ConnectionResetError, TimeoutError):
+                self._serve_client(conn)
+        finally:
+            elapsed=round((time.monotonic()-started)*1000)
+            if elapsed>=250:
+                trace_native(self.path.parent/'collector-window-trace.jsonl','broker_cycle','broker_processed',self.challenge.get('request_id'),elapsed_ms=elapsed)
         return True
 
     def _serve_client(self, conn):
