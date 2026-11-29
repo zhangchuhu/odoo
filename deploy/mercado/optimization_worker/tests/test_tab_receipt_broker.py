@@ -12,6 +12,69 @@ from optimization_worker.native_collector_host import forward, write_message
 from optimization_worker.tab_receipt_broker import Broker
 
 class BrokerTest(unittest.TestCase):
+    def test_guard_handshake_does_not_wait_for_busy_regular_broker(self):
+        from optimization_worker.native_collector_host import forward_guard,write_message,read_message
+        import io
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp);request=dict(version=1,request_id='guard-fast',nonce='a'*32,lease_epoch=1,plan_digest='b'*64,platform='mercado-libre-mx',query_index=0,query='dress')
+            with Broker(p/'s',p/'ledger',request,123,lambda:True,expected_window_id=1,expected_session='c'*32,watch_only=True):
+                # No regular serve_once runs: a slow normal handler must not delay the guard.
+                out=io.BytesIO();started=time.monotonic()
+                forward_guard(p/'s',dict(operation='guard_open',request_id='guard-fast',tab_id=123,window_id=1,session_id='c'*32),io.BytesIO(),out)
+                out.seek(0);self.assertEqual(read_message(out),{'ok':True})
+                self.assertLess(time.monotonic()-started,1.5)
+
+    def test_guard_channel_rejects_non_guard_requests(self):
+        from optimization_worker.native_collector_host import read_message,write_message
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp);request=dict(version=1,request_id='guard-only',nonce='a'*32,lease_epoch=1,plan_digest='b'*64,platform='mercado-libre-mx',query_index=0,query='dress')
+            with Broker(p/'s',p/'ledger',request,123,lambda:True,expected_window_id=1,expected_session='c'*32):
+                with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as sock:
+                    sock.settimeout(2);sock.connect(str(p/'s.g'))
+                    with sock.makefile('rwb') as stream:
+                        write_message(stream,{'operation':'poll'})
+                        self.assertNotEqual(read_message(stream),{'ok':True})
+
+    def test_unfinished_guard_connection_does_not_block_other_guard(self):
+        from optimization_worker.native_collector_host import forward_guard,read_message
+        import io
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp);request=dict(version=1,request_id='guard-parallel',nonce='a'*32,lease_epoch=1,plan_digest='b'*64,platform='mercado-libre-mx',query_index=0,query='dress')
+            with Broker(p/'s',p/'ledger',request,123,lambda:True,expected_window_id=1,expected_session='c'*32,watch_only=True):
+                slow=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM);slow.connect(str(p/'s.g'))
+                try:
+                    output=io.BytesIO();start=time.monotonic()
+                    forward_guard(p/'s',dict(operation='guard_open',request_id='guard-parallel',tab_id=123,window_id=1,session_id='c'*32),io.BytesIO(),output)
+                    output.seek(0);self.assertEqual(read_message(output),{'ok':True});self.assertLess(time.monotonic()-start,1.5)
+                finally:slow.close()
+
+    def test_priority_guard_still_rejects_wrong_task_and_expired_lease(self):
+        from optimization_worker.native_collector_host import forward_guard,read_message
+        import io
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp);request=dict(version=1,request_id='guard-fenced',nonce='a'*32,lease_epoch=1,plan_digest='b'*64,platform='mercado-libre-mx',query_index=0,query='dress')
+            lease=[True]
+            with Broker(p/'s',p/'ledger',request,123,lambda:lease[0],expected_window_id=1,expected_session='c'*32,watch_only=True):
+                event=dict(operation='guard_open',request_id='other',tab_id=123,window_id=1,session_id='c'*32)
+                output=io.BytesIO();forward_guard(p/'s',event,io.BytesIO(),output);output.seek(0);self.assertFalse(read_message(output)['ok'])
+                lease[0]=False;event['request_id']='guard-fenced'
+                output=io.BytesIO();forward_guard(p/'s',event,io.BytesIO(),output);output.seek(0);self.assertFalse(read_message(output)['ok'])
+
+    def test_slow_guard_lease_check_does_not_hold_guard_lock(self):
+        from optimization_worker.native_collector_host import write_message
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp);request=dict(version=1,request_id='guard-lock',nonce='a'*32,lease_epoch=1,plan_digest='b'*64,platform='mercado-libre-mx',query_index=0,query='dress')
+            entered=threading.Event();release=threading.Event()
+            def fence():entered.set();release.wait(2);return True
+            broker=Broker(p/'s',p/'ledger',request,123,fence,expected_window_id=1,expected_session='c'*32)
+            token=(object(),'c'*32);broker._guard=token;broker._guard_last_seen=time.monotonic()
+            local,remote=socket.socketpair();thread=threading.Thread(target=broker._guard_loop,args=(local,token));thread.start()
+            try:
+                with remote.makefile('rwb') as stream:
+                    write_message(stream,{'operation':'guard_ping'});self.assertTrue(entered.wait(1))
+                    observed=threading.Event();reader=threading.Thread(target=lambda:(broker._tab_guard_connected('c'*32),observed.set()));reader.start()
+                    self.assertTrue(observed.wait(.3),'lease request held guard lock');release.set();reader.join()
+            finally:release.set();remote.close();thread.join(2)
     def test_gallery_missing_tab_accepts_only_fenced_anchor_session(self):
         anchor='chrome-extension://'+'a'*32+'/';peer='chrome-extension://'+'b'*32+'/'
         challenge=dict(version=6,request_id='r',nonce='a'*32,lease_epoch=3,plan_digest='b'*64,platform='shein-us',query_index=0,query='dress')

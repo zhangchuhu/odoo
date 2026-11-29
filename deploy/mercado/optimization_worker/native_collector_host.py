@@ -144,6 +144,8 @@ def forward_guard(sock_path, first, source, destination, *, trace_path=None):
     def trace(stage,*,code='ok',transport_error=None):
         if trace_path is not None:
             trace_native(trace_path,first.get('operation'),stage,first.get('request_id'),code=code,transport_error=transport_error,attempt_id=attempt_id,elapsed_ms=round((time.monotonic()-started)*1000))
+    guard_path=Path(str(sock_path)+'.g')
+    if os.path.lexists(guard_path):sock_path=guard_path
     s=os.lstat(sock_path)
     if not stat.S_ISSOCK(s.st_mode) or s.st_uid!=os.getuid() or stat.S_IMODE(s.st_mode)&0o077: raise ValueError('Unsafe broker socket')
     with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as client:

@@ -10,6 +10,7 @@ import threading
 import fcntl
 import errno
 import secrets
+from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlsplit
 from contextlib import closing, suppress
 from datetime import datetime, timezone
@@ -32,6 +33,9 @@ class Broker:
             receipts=[json.loads(row[0]) for row in db.execute('SELECT body FROM accepted_receipts WHERE request_id=?',(challenge['request_id'],))]
         self.query_verified=any(all(r.get(k)==challenge.get(k) for k in ('version','platform','lease_epoch','plan_digest','query_index','query')) and r.get('tab_id')==expected_tab_id and r.get('window_id')==expected_window_id and r.get('session_id')==expected_session for r in receipts)
         self._guard_lock=threading.Lock();self._guard=None;self._guard_socket=None;self._guard_last_seen=None;self._lock_fd=None;self._socket_inode=None
+        self._priority_path=Path(str(self.path)+'.g');self._priority_sock=None;self._priority_inode=None
+        self._priority_stop=threading.Event();self._priority_thread=None
+        self._priority_pool=None;self._priority_slots=threading.BoundedSemaphore(4)
         self.progress_plan = progress_plan
         self.gallery_binding = gallery_binding
         self.gallery_downloads = gallery_downloads
@@ -132,9 +136,11 @@ class Broker:
             with conn,conn.makefile('rwb') as stream:
                 while (msg:=read_message(stream)) is not None:
                     with self._anchor_lock:
-                        now=time.monotonic()
-                        ok=(msg=={'operation':'guard_ping'} and self._anchor_guard is token and self._live_anchor_connection() and self.fence() is True)
-                        if ok:self._anchor_seen=now
+                        valid=(msg=={'operation':'guard_ping'} and self._anchor_guard is token and self._live_anchor_connection())
+                    fenced=valid and self.fence() is True
+                    with self._anchor_lock:
+                        ok=(fenced and self._anchor_guard is token and self._live_anchor_connection())
+                        if ok:self._anchor_seen=time.monotonic()
                     write_message(stream,{'ok':ok})
                     if not ok:break
         except (OSError,ValueError,TypeError): pass
@@ -742,8 +748,12 @@ class Broker:
                     with self._guard_lock:
                         now=time.monotonic()
                         age=now-self._guard_last_seen if self._guard_last_seen is not None else -1
-                        ok=(msg=={'operation':'guard_ping'} and self._guard is token and 0<=age<=GUARD_TIMEOUT_SECONDS and self.fence() is True)
-                        if ok: self._guard_last_seen=now
+                        valid=(msg=={'operation':'guard_ping'} and self._guard is token and 0<=age<=GUARD_TIMEOUT_SECONDS)
+                    fenced=valid and self.fence() is True
+                    with self._guard_lock:
+                        now=time.monotonic();age=now-self._guard_last_seen if self._guard_last_seen is not None else -1
+                        ok=(fenced and self._guard is token and 0<=age<=GUARD_TIMEOUT_SECONDS)
+                        if ok:self._guard_last_seen=now
                     write_message(stream,{'ok':ok})
                     if not ok: break
         except (OSError,ValueError,TypeError): pass
@@ -752,6 +762,7 @@ class Broker:
                 if self._guard is token: self._guard=None;self._guard_socket=None;self._guard_last_seen=None
 
     def __enter__(self):
+        self._priority_stop.clear()
         parent=self.path.parent; info=parent.lstat()
         if not self.path.is_absolute() or parent.is_symlink() or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode)!=0o700: raise ValueError('Private socket required')
         lock_path=parent/(self.path.name+'.lock')
@@ -782,12 +793,46 @@ class Broker:
             self.sock=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
             self.sock.bind(str(self.path));bound=self.path.lstat();self._socket_inode=(bound.st_dev,bound.st_ino)
             os.chmod(self.path,0o600);self.sock.listen(16);self.sock.settimeout(.2)
+            if os.path.lexists(self._priority_path):
+                old=self._priority_path.lstat()
+                if not stat.S_ISSOCK(old.st_mode) or old.st_uid!=os.getuid() or stat.S_IMODE(old.st_mode)!=0o600:raise ValueError('Unsafe priority socket')
+                with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as probe:
+                    probe.settimeout(.5)
+                    try:probe.connect(str(self._priority_path))
+                    except OSError as exc:
+                        if exc.errno!=errno.ECONNREFUSED:raise ValueError('Priority socket state uncertain') from exc
+                    else:raise ValueError('Priority socket already running')
+                current=self._priority_path.lstat()
+                if (old.st_dev,old.st_ino)!=(current.st_dev,current.st_ino):raise ValueError('Priority socket changed')
+                self._priority_path.unlink()
+            self._priority_sock=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
+            self._priority_sock.bind(str(self._priority_path));bound=self._priority_path.lstat();self._priority_inode=(bound.st_dev,bound.st_ino)
+            os.chmod(self._priority_path,0o600);self._priority_sock.listen(8);self._priority_sock.settimeout(.2)
+            self._priority_pool=ThreadPoolExecutor(max_workers=4,thread_name_prefix='collector-guard')
+            self._priority_thread=threading.Thread(target=self._serve_priority,daemon=True);self._priority_thread.start()
         except BaseException:
+            if self._priority_sock:self._priority_sock.close();self._priority_sock=None
+            if self._priority_pool:self._priority_pool.shutdown(wait=True)
+            self._remove_priority_socket()
             if self.sock: self.sock.close();self.sock=None
             self._remove_own_socket()
             os.close(self._lock_fd);self._lock_fd=None
             raise
         return self
+
+    def _serve_priority(self):
+        while not self._priority_stop.is_set():
+            try:conn,_=self._priority_sock.accept()
+            except socket.timeout:continue
+            except OSError:break
+            if not self._priority_slots.acquire(blocking=False):conn.close();continue
+            try:self._priority_pool.submit(self._serve_priority_client,conn)
+            except RuntimeError:self._priority_slots.release();conn.close()
+
+    def _serve_priority_client(self,conn):
+        try:
+            with suppress(BrokenPipeError,ConnectionResetError,TimeoutError):self._serve_client(conn,guard_only=True)
+        finally:self._priority_slots.release()
 
     def serve_once(self):
         try: conn,_=self.sock.accept()
@@ -804,7 +849,7 @@ class Broker:
                 trace_native(self.path.parent/'collector-window-trace.jsonl','broker_cycle','broker_processed',self.challenge.get('request_id'),elapsed_ms=elapsed)
         return True
 
-    def _serve_client(self, conn):
+    def _serve_client(self, conn, *, guard_only=False):
         with conn:
             conn.settimeout(5)
             with conn.makefile('rwb') as stream:
@@ -812,6 +857,9 @@ class Broker:
                 try:
                     message=read_message(stream)
                     op=message.get('operation') if isinstance(message,dict) else None
+                    if guard_only and self._priority_stop.is_set():return True
+                    if guard_only and op not in ('guard_open','anchor_guard_open'):
+                        write_message(stream,{'ok':False});return True
                     trace_native(self.path.parent/'collector-window-trace.jsonl',op,'broker_received',self.challenge.get('request_id'))
                     if isinstance(message,dict) and set(message)=={'operation','tab_id','window_id','session_id'} and message.get('operation')=='binding_status':
                         target=self.tab
@@ -835,6 +883,8 @@ class Broker:
                         return True
                     elif isinstance(message,dict) and message.get('operation')=='anchor_guard_open':
                         token=self.open_anchor_guard(message)
+                        if guard_only and self._priority_stop.is_set() and token:
+                            self.close_anchor_guard(token);token=None
                         trace_native(self.path.parent/'collector-window-trace.jsonl',op,'broker_result',self.challenge.get('request_id'),code='ok' if token else self.anchor_guard_failure or 'rejected')
                         try:
                             write_message(stream,{'ok':bool(token)})
@@ -853,6 +903,7 @@ class Broker:
                             and type(target) is int and type(message['tab_id']) is int and message['tab_id']==target and message['window_id']==self.window and message['session_id']==self.session and self.fence() is True)
                         expired_socket=None
                         with self._guard_lock:
+                            if guard_only and self._priority_stop.is_set():ok=False
                             if self._guard is not None and self._guard_last_seen is not None and time.monotonic()-self._guard_last_seen>GUARD_TIMEOUT_SECONDS:
                                 expired_socket=self._guard_socket;self._guard=None;self._guard_socket=None;self._guard_last_seen=None
                             if self._guard is not None: ok=False
@@ -977,7 +1028,18 @@ class Broker:
         except FileNotFoundError: return
         if self._socket_inode==(current.st_dev,current.st_ino) and stat.S_ISSOCK(current.st_mode): self.path.unlink()
 
+    def _remove_priority_socket(self):
+        try:current=self._priority_path.lstat()
+        except FileNotFoundError:return
+        if self._priority_inode==(current.st_dev,current.st_ino) and stat.S_ISSOCK(current.st_mode):self._priority_path.unlink()
+
     def __exit__(self,*args):
+        self._priority_stop.set()
+        if self._priority_sock:self._priority_sock.close()
+        if self._priority_thread:
+            self._priority_thread.join(20)
+            if self._priority_thread.is_alive():raise RuntimeError('Priority broker did not stop')
+        if self._priority_pool:self._priority_pool.shutdown(wait=True)
         with self._anchor_lock:self._anchor_guard=None;self._anchor_seen=None
         with self._guard_lock:
             self._guard=None;self._guard_last_seen=None
@@ -986,5 +1048,6 @@ class Broker:
             try: guarded.shutdown(socket.SHUT_RDWR)
             except OSError: pass
         if self.sock: self.sock.close()
+        self._remove_priority_socket()
         self._remove_own_socket()
         if self._lock_fd is not None: os.close(self._lock_fd);self._lock_fd=None

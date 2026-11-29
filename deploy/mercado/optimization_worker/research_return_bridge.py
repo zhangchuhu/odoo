@@ -305,10 +305,12 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
         card_home=plan.get('strategy') in ('card-home-v4','shein-home-v1')
         if card_home and not direct_gallery:
             ledger.card_home_state(request_id,binding['digest'],current['lease_epoch'],plan['queries'],lambda:(renew() or True),**home_options(binding))
-            def home_page_state():
+            def read_home_page_state():
                 state=ledger.card_home_state(request_id,binding['digest'],current['lease_epoch'],plan['queries'],lambda:(renew() or True),**home_options(binding))
                 if state['next_page'] is None and not ledger.current_binding(request_id):return (len(state['queries'])-1,0)
                 return state['next_page']
+            from .home_page_state_cache import HomePageStateCache
+            home_page_state=HomePageStateCache(read_home_page_state)
             def home_rebind_step():
                 state=ledger.card_home_state(request_id,binding['digest'],current['lease_epoch'],plan['queries'],lambda:(renew() or True),**home_options(binding))
                 return (len(state['queries'])-1,0)
