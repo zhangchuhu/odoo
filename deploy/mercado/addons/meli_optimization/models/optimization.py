@@ -358,7 +358,7 @@ class Task(models.Model):
             ('kind', '=', 'research_artifact'), ('submission_key', 'in', keys)], limit=1))
 
     def continue_registered_research(self, token, epoch, request_id, intent_id, snapshot_id, input_hash,
-                                     *, evidence_artifact_id=None, evidence_digest=None, confirmed_images=None):
+                                     *, evidence_artifact_id=None, evidence_digest=None, confirmed_images=None, captcha_verified=False):
         """Reattach the original worker to its in-progress registered request."""
         self.ensure_one()
         self._authorize('worker')
@@ -374,6 +374,8 @@ class Task(models.Model):
         self.case_id._lock()
         self._lock()
         gallery = any(value is not None for value in (evidence_artifact_id, evidence_digest, confirmed_images))
+        if type(captcha_verified) is not bool or (captcha_verified and not gallery):
+            raise ValidationError('Verified gallery clearance required')
         waiting = self.state == 'waiting' and gallery
         if ((not waiting and (self.state != 'running' or self.worker_uid != self.env.user or not self.lease_expires_at))
                 or self.task_type != 'research.bestseller' or not self.scoped_research
@@ -396,12 +398,14 @@ class Task(models.Model):
         if gallery:
             self._verify_gallery_receipts(request_id, evidence_artifact_id, evidence_digest, confirmed_images)
             identity['gallery'] = canonical_hash([evidence_artifact_id, evidence_digest, confirmed_images])
+            if captcha_verified:identity['captcha_verified'] = True
         digest = bounded(identity)
         key = 'scoped-continue:' + digest
         if waiting:
             wait = events.search(domain + [('kind', '=', 'wait')], order='id desc', limit=1)
             if (self.lease_token or self.worker_uid or self.lease_expires_at or unresolved.state != 'unknown'
-                    or (self.status_detail or {}).get('code') not in ('external_result_unknown', 'page_unreadable')
+                    or ((self.status_detail or {}).get('code') not in ('external_result_unknown', 'page_unreadable')
+                        and not (captcha_verified and (self.status_detail or {}).get('code') == 'captcha_required'))
                     or not wait or wait.payload != self.status_detail or
                     wait.digest != bounded({'body': wait.payload, 'token': token, 'epoch': epoch, 'kind': 'wait'})):
                 raise ValidationError('Original waiting research lease required')

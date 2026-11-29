@@ -59,6 +59,12 @@ class CollectionRetryConcurrencyCase(TransactionCase):
 @tagged('post_install', '-at_install')
 class CollectionStartCase(TransactionCase):
     def test_waiting_gallery_continues_only_with_all_original_receipts(self):
+        self._check_waiting_gallery('page_unreadable')
+
+    def test_verified_captcha_gallery_continues_original_request(self):
+        self._check_waiting_gallery('captcha_required')
+
+    def _check_waiting_gallery(self, reason):
         import base64
         import hashlib
         from odoo.exceptions import AccessError
@@ -85,13 +91,16 @@ class CollectionStartCase(TransactionCase):
             return {'artifact_id':str(receipt['artifact_id']), 'digest':receipt['digest']}
         evidence = upload(evidence_key, b'{"candidates":[]}', 'application/json')
         image = upload(image_key, base64.b64decode(IMAGE), 'image/png')
-        task.wait(token, epoch, 'lost-browser', {'code':'page_unreadable','message':'interrupted'})
+        task.wait(token, epoch, 'lost-browser', {'code':reason,'message':'interrupted'})
         self.assertEqual(task._retry_unknown_research(automatic=True)['state'], 'waiting')
         self.assertFalse(task.request_ids.retry_superseded)
         proof = dict(evidence_artifact_id=evidence['artifact_id'], evidence_digest=evidence['digest'], confirmed_images={image_key:image})
         def attach(owner=task, supplied=token, intent='a'*32, **changes):
+            if reason == 'captcha_required': changes.setdefault('captcha_verified',True)
             return owner.continue_registered_research(supplied, epoch, request_id, intent,
                 claim['snapshot_id'], claim['input_hash'], **dict(proof, **changes))
+        if reason == 'captcha_required':
+            with self.assertRaises(ValidationError): attach(captcha_verified=False)
         with self.assertRaises(ValidationError): attach(supplied='wrong-token')
         with self.assertRaises(ValidationError): attach(confirmed_images={})
         with self.assertRaises(ValidationError): attach(evidence_digest='0'*64)

@@ -29,7 +29,8 @@ def resume_verified_waiting(journal, store, client, ledger, task_id=None):
         except ValueError:
             continue
         if (host.get('request_id') != request or host.get('task_type') != 'research.bestseller'
-                or host.get('state') != 'waiting' or host.get('reason') != 'captcha_required'):
+                or host.get('state') != 'waiting' or host.get('reason') != 'captcha_required'
+                or host.get('resume_state') == 'candidate_images_pending'):
             continue
         with closing(sqlite3.connect(str(ledger), timeout=10)) as db:
             if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='home_verification_watch'").fetchone():

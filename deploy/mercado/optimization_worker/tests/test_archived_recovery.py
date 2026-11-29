@@ -9,6 +9,22 @@ from optimization_worker.archived_recovery import recover_archived
 
 
 class ScopedGalleryTest(unittest.TestCase):
+    def test_captcha_clearance_must_match_current_gallery_and_lease(self):
+        import sqlite3
+        from optimization_worker.archived_recovery import gallery_captcha_ready
+        from optimization_worker.home_verification_watch import initialize,arm,observe
+        with tempfile.TemporaryDirectory() as directory:
+            ledger=Path(directory)/'collector-bindings.sqlite'
+            claim=dict(company_id=2,id=42,snapshot_id=3,lease_epoch=4)
+            binding=dict(tab_id=7,window_id=8,session_id='a'*32)
+            scope=(2,42,3,4)
+            with sqlite3.connect(ledger) as db:
+                initialize(db)
+                arm(db,'request',scope,'detail',{'product_id':'123','platform':'shein-us'},binding,fence=lambda:True)
+                observe(db,'request',scope,binding,{'url':'https://us.shein.com/test-p-123.html','product_id':'123','blocked':False},authorize=lambda:True)
+            self.assertTrue(gallery_captcha_ready(ledger,'request',claim,'shein-us:123'))
+            self.assertFalse(gallery_captcha_ready(ledger,'request',claim,'shein-us:456'))
+            self.assertFalse(gallery_captcha_ready(ledger,'request',dict(claim,lease_epoch=5),'shein-us:123'))
     def test_staged_gallery_recovery_revalidates_sealed_queries_and_saved_reason(self):
         from optimization_worker.archived_recovery import _revalidate_staged_result
         from unittest.mock import Mock
@@ -29,6 +45,12 @@ class ScopedGalleryTest(unittest.TestCase):
                                           {'result_limit':10,'min_sold':500,'min_reviews':50,'min_rating':4.1})
 
     def test_waiting_original_resumes_same_epoch_and_only_once_per_gallery_step(self):
+        self._check_waiting_original('page_unreadable')
+
+    def test_verified_captcha_continues_original_gallery(self):
+        self._check_waiting_original('captcha_required')
+
+    def _check_waiting_original(self, reason):
         from optimization_worker.archived_recovery import resume_waiting_gallery
         from optimization_worker.domain import canonical_hash
         from optimization_worker.host_session import SessionStore
@@ -51,11 +73,19 @@ class ScopedGalleryTest(unittest.TestCase):
                     'candidates':[can]}
             host=dict(request_id=request,context=ctx,payload={},task_type=claim['task_type'],collector_plan=plan,
                       binding=canonical_hash({'kind':claim['task_type'],'payload':{},'context':ctx}),
-                      state='waiting',reason='page_unreadable',resume_state='candidate_images_pending',retired=True,
+                      state='waiting',reason=reason,resume_state='candidate_images_pending',retired=True,
                       retirement_reason='original_worker_lease_inactive',collector_artifact_id='1611',collector_evidence={},
                       collector_pending={'ledger_v1':True,'artifact_id':'1611','digest':DIGEST,'data':{},'result':result})
             with store._db() as db: store._put(db,host)
             j.save(dict(claim=claim,context=ctx,request_id=request,phase='calling',sequence=3,done=True,outcome='waiting'))
+            if reason=='captcha_required':
+                import sqlite3
+                from optimization_worker.home_verification_watch import initialize,arm,observe
+                scope=(1,240,256,5);browser={'tab_id':7,'window_id':8,'session_id':'a'*32}
+                with sqlite3.connect(root/'collector-bindings.sqlite') as db:
+                    initialize(db)
+                    arm(db,request,scope,'detail',{'product_id':'MLM1'},browser,fence=lambda:True)
+                    observe(db,request,scope,browser,{'url':'https://articulo.mercadolibre.com.mx/MLM-1','product_id':'MLM1','blocked':False},authorize=lambda:True)
             client=Mock(research_ledger_enabled=True)
             client.artifact.return_value={'data':base64.b64encode(EVIDENCE).decode(),'digest':DIGEST,'mime_type':'application/json','case_id':251,'company_id':1}
             client.continue_registered_research.return_value={'request_id':request,'claim':dict(claim,lease_token='rotated')}
@@ -68,8 +98,9 @@ class ScopedGalleryTest(unittest.TestCase):
                                  (request,'host_pending',5,'rotated'))
                 self.assertEqual(store.inspect(request)['state'],'candidate_images_pending')
                 dispatcher.acknowledge_reconciliation.assert_called_once_with(request, gallery_retry=True)
-                self.assertEqual(client.continue_registered_research.call_args.kwargs,
-                                 {'evidence_artifact_id':'1611','evidence_digest':DIGEST,'confirmed_images':{}})
+                expected={'evidence_artifact_id':'1611','evidence_digest':DIGEST,'confirmed_images':{}}
+                if reason=='captcha_required':expected['captcha_verified']=True
+                self.assertEqual(client.continue_registered_research.call_args.kwargs,expected)
                 row.update(phase='calling',done=True,outcome='waiting')
                 j.save(row)
                 with store._db() as db: store._put(db,host)
