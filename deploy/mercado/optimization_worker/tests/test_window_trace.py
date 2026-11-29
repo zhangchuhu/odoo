@@ -48,4 +48,31 @@ class WindowTraceTests(unittest.TestCase):
    try: forward_guard(path,{'operation':'anchor_guard_open','request_id':'req-1'},io.BytesIO(),io.BytesIO(),trace_path=log)
    finally: thread.join();server.close()
    rows=[json.loads(l) for l in log.read_text().splitlines()]
-   self.assertEqual([(r['stage'],r['code']) for r in rows],[('native.guard_response','rejected')])
+   self.assertEqual([(r['stage'],r['code']) for r in rows],[('native.guard_connect','ok'),('native.guard_sent','ok'),('native.guard_response','rejected'),('native.guard_delivered','ok')])
+   self.assertTrue(all(type(r['elapsed_ms']) is int and r['elapsed_ms']>=0 for r in rows))
+
+ def test_guard_closed_consumer_reports_response_delivery_failure(self):
+  class BrokenOutput:
+   def write(self,_data):raise BrokenPipeError(errno.EPIPE,'sensitive path')
+  with tempfile.TemporaryDirectory() as t:
+   path=Path(t)/'socket'; log=Path(t)/'trace.log';server=socket.socket(socket.AF_UNIX);server.bind(str(path));path.chmod(0o600);server.listen()
+   def worker():
+    c,_=server.accept()
+    with c,c.makefile('rwb') as stream:read_message(stream);write_message(stream,{'ok':True})
+   thread=threading.Thread(target=worker);thread.start()
+   try:
+    with self.assertRaises(BrokenPipeError):forward_guard(path,{'operation':'guard_open','request_id':'req-1'},io.BytesIO(),BrokenOutput(),trace_path=log)
+   finally:thread.join();server.close()
+   rows=[json.loads(l) for l in log.read_text().splitlines()]
+   self.assertEqual(rows[-1]['stage'],'native.guard_delivery_failed')
+   self.assertEqual(rows[-1]['message'],'BrokenPipeError (EPIPE)')
+   self.assertNotIn('sensitive path',log.read_text())
+
+ def test_broker_cycle_elapsed_is_bounded_and_has_no_private_payload(self):
+  with tempfile.TemporaryDirectory() as t:
+   p=Path(t)/'trace.log'
+   trace_native(p,'broker_cycle','broker_processed','req-123',{'token':'secret'},elapsed_ms=4250)
+   row=json.loads(p.read_text());self.assertEqual((row['stage'],row['elapsed_ms']),('broker.processed',4250))
+   self.assertNotIn('secret',p.read_text())
+   trace_native(p,'broker_cycle','broker_processed','req-123',elapsed_ms=-1)
+   self.assertNotIn('elapsed_ms',json.loads(p.read_text().splitlines()[-1]))

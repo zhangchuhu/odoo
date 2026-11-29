@@ -13,12 +13,14 @@ import sqlite3
 import stat
 import struct
 import sys
+import time
+import secrets
 from contextlib import closing
 from datetime import datetime, timezone
 
-def trace_native(path, operation, stage, request_id=None, unused=None, *, code='ok', message='', transport_error=None):
-    allowed={'guard_open','gallery_binding_challenge','gallery_binding_confirm','gallery_download_next','gallery_download_saved','visual_photo_start','visual_photo_saved','gallery_capture','checkpoint_detail','collector_progress','collector_completion','next_candidate','query_cards_complete','stage_evidence','binding_status','anchor_challenge','anchor_confirm','anchor_guard_open','task_tab_challenge','task_tab_confirm','activation_challenge','activation_confirm'}
-    if operation not in allowed or stage not in {'received','forwarded','failed','guard_response','broker_received','broker_result'}: return
+def trace_native(path, operation, stage, request_id=None, unused=None, *, code='ok', message='', transport_error=None, attempt_id=None, elapsed_ms=None):
+    allowed={'broker_cycle','guard_open','gallery_binding_challenge','gallery_binding_confirm','gallery_download_next','gallery_download_saved','visual_photo_start','visual_photo_saved','gallery_capture','checkpoint_detail','collector_progress','collector_completion','next_candidate','query_cards_complete','stage_evidence','binding_status','anchor_challenge','anchor_confirm','anchor_guard_open','task_tab_challenge','task_tab_confirm','activation_challenge','activation_confirm'}
+    if operation not in allowed or stage not in {'received','forwarded','failed','guard_response','guard_connect','guard_sent','guard_delivered','guard_delivery_failed','guard_input_closed','broker_received','broker_result','broker_processed'}: return
     checkpoint_codes = {'checkpoint_binding_invalid', 'checkpoint_identity_changed', 'checkpoint_anchor_pending', 'checkpoint_index_invalid', 'checkpoint_cards_missing',
                         'checkpoint_guard_pending', 'detail_index_invalid', 'detail_checkpoint_conflict',
                         'detail_validation_failed', 'checkpoint_size_exceeded', 'detail_phase_unavailable',
@@ -42,7 +44,7 @@ def trace_native(path, operation, stage, request_id=None, unused=None, *, code='
     if code not in checkpoint_codes | anchor_codes | stage_codes | {'ok','broker_unavailable','rejected','rebind_required','task_tab_reused','task_tab_pending'}:
         code = 'rejected'
     message = message[:200] if code in checkpoint_codes and isinstance(message, str) else ''
-    if stage == 'failed' and code == 'broker_unavailable' and transport_error is not None:
+    if stage in ('failed','guard_delivery_failed') and code == 'broker_unavailable' and transport_error is not None:
         error_name = errno.errorcode.get(getattr(transport_error, 'errno', None))
         message = type(transport_error).__name__
         if error_name:
@@ -55,6 +57,8 @@ def trace_native(path, operation, stage, request_id=None, unused=None, *, code='
             if reason: message += f' ({reason})'
     request_id=request_id if isinstance(request_id,str) and re.fullmatch(r'[A-Za-z0-9-]{1,80}',request_id) else None
     row={'timestamp':datetime.now(timezone.utc).isoformat(),'stage':('broker.' if stage.startswith('broker_') else 'native.')+stage.removeprefix('broker_'),'operation':operation,'request_id':request_id,'code':code,'message':message}
+    if isinstance(attempt_id,str) and re.fullmatch(r'[a-f0-9]{16}',attempt_id):row['attempt_id']=attempt_id
+    if type(elapsed_ms) is int and 0<=elapsed_ms<=3600000:row['elapsed_ms']=elapsed_ms
     try:
         fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_APPEND|os.O_NOFOLLOW,0o600)
         with os.fdopen(fd,'a') as out: out.write(json.dumps(row,separators=(',',':'))+'\n')
@@ -136,17 +140,26 @@ def forward(sock_path, value, *, origin=None):
 
 def forward_guard(sock_path, first, source, destination, *, trace_path=None):
     """Proxy one long-lived native port; EOF tears down the broker guard."""
+    started=time.monotonic();attempt_id=secrets.token_hex(8)
+    def trace(stage,*,code='ok',transport_error=None):
+        if trace_path is not None:
+            trace_native(trace_path,first.get('operation'),stage,first.get('request_id'),code=code,transport_error=transport_error,attempt_id=attempt_id,elapsed_ms=round((time.monotonic()-started)*1000))
     s=os.lstat(sock_path)
     if not stat.S_ISSOCK(s.st_mode) or s.st_uid!=os.getuid() or stat.S_IMODE(s.st_mode)&0o077: raise ValueError('Unsafe broker socket')
     with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as client:
         client.connect(str(sock_path))
+        trace('guard_connect')
         with client.makefile('rwb') as stream:
             write_message(stream,first)
+            trace('guard_sent')
             response=read_message(stream)
             if response is None: raise ValueError('Broker disconnected')
-            if trace_path is not None:
-                trace_native(trace_path,first.get('operation'),'guard_response',first.get('request_id'),code='ok' if response.get('ok') is True else 'rejected')
-            write_message(destination,response)
+            trace('guard_response',code='ok' if response.get('ok') is True else 'rejected')
+            try:write_message(destination,response)
+            except OSError as exc:
+                trace('guard_delivery_failed',code='broker_unavailable',transport_error=exc)
+                raise
+            trace('guard_delivered')
             if response.get('ok') is not True: return
             while (message:=read_message(source)) is not None:
                 if message != {'operation':'guard_ping'}: raise ValueError('Invalid guard message')
@@ -155,6 +168,7 @@ def forward_guard(sock_path, first, source, destination, *, trace_path=None):
                 if response is None: raise ValueError('Broker disconnected')
                 write_message(destination,response)
                 if response.get('ok') is not True: return
+            trace('guard_input_closed')
 
 def collector_completion(private, message):
     """Read the persisted Odoo completion receipt after the live broker exits."""
