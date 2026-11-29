@@ -105,6 +105,16 @@ for (const [directory, platform, item, product, cdn] of [
     assert.equal(readVisibleGallery(platform,base,el=>el.visible).photoOrder,undefined);
   });
 
+  if (platform === 'shein-us') test('SHEIN reads the open photo viewer instead of the obscured underlying gallery', () => {
+    const large=img(cdn+'/viewer.jpg'), underlying=img(cdn+'/underlying.jpg');
+    const viewer={visible:true,querySelectorAll:q=>q==='img'?[large]:[]};
+    const base=doc([underlying]), original=base.querySelectorAll;
+    base.querySelectorAll=q=>q==='.big-picture'?[viewer]:original(q);
+    const observed=readVisibleGallery(platform,base,el=>el.visible);
+    assert.equal(observed.sourceArea,'viewer');
+    assert.equal(observed.rows[0].url,cdn+'/viewer.jpg');
+  });
+
   if (platform === 'shein-us') test('reset archives an unconfirmed draft and never removes a confirmed manifest', async () => {
     const {resetUnconfirmedGallery}=require('../shein_extension/gallery_capture.js');
     const key='verified-gallery:req:'+identity, state={[key]:{identity,images:[source],total:2}};
