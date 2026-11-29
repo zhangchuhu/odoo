@@ -16,7 +16,7 @@ from .collector_import import convert_evidence
 from .research_upload import intent_id
 
 
-def gallery_captcha_ready(ledger, request, claim, identity):
+def gallery_captcha_proof(ledger, request, claim, identity):
     """Accept only fresh, verified observations of this lease's current product."""
     import sqlite3
     from contextlib import closing
@@ -28,10 +28,15 @@ def gallery_captcha_ready(ledger, request, claim, identity):
     with closing(sqlite3.connect(str(ledger),timeout=10)) as db:
         if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='home_verification_watch'").fetchone():return False
         if not ready(db,request,scope):return False
-        row=db.execute('SELECT stage,expected FROM home_verification_watch WHERE request_id=? AND company_id=? AND task_id=? AND snapshot_id=? AND lease_epoch=?',(request,*scope)).fetchone()
+        row=db.execute('SELECT stage,expected,verified_at FROM home_verification_watch WHERE request_id=? AND company_id=? AND task_id=? AND snapshot_id=? AND lease_epoch=?',(request,*scope)).fetchone()
     if not row or row[0]!='detail':return False
     expected=json.loads(row[1])
-    return expected.get('product_id')==product and expected.get('platform','mercado-libre-mx')==platform
+    if expected.get('product_id')!=product or expected.get('platform','mercado-libre-mx')!=platform:return False
+    return row[2]
+
+
+def gallery_captcha_ready(ledger, request, claim, identity):
+    return bool(gallery_captcha_proof(ledger,request,claim,identity))
 
 
 def _revalidate_visual_v2(db,key,photo_scope,plan,config,collector_id,data,observed):
@@ -227,17 +232,21 @@ def resume_waiting_gallery(journal, store, client, dispatcher, task_id=None):
         if archived.get('gallery_retry_after',0) > time.time():
             continue
         host = store.inspect(request)
+        captcha_proof=None
         if host.get('reason')=='captcha_required':
             step=next_gallery_step(dict(host,state='candidate_images_pending'))
             ledger=Path(journal.db.execute('PRAGMA database_list').fetchone()[2]).parent/'collector-bindings.sqlite'
-            if not step or not gallery_captcha_ready(ledger,request,archived['claim'],step.get('identity')):continue
+            captcha_proof=gallery_captcha_proof(ledger,request,archived['claim'],step.get('identity')) if step else None
+            if not captcha_proof:continue
         if not host.get('retired') and not archived.get('recovery_intent_id'):
             continue
         pending = host['collector_pending']
         try:
             images = _confirmed_images(pending)
             step = next_gallery_step(dict(host,state='candidate_images_pending'))
-            checkpoint = canonical_hash([pending['artifact_id'],pending['digest'],images,step])
+            checkpoint_fields=[pending['artifact_id'],pending['digest'],images,step]
+            if captcha_proof:checkpoint_fields.extend(['captcha_verified',captcha_proof])
+            checkpoint = canonical_hash(checkpoint_fields)
         except (KeyError,TypeError,ValueError):
             continue
         if archived.get('gallery_resume_checkpoint') == checkpoint and not archived.get('gallery_resume_in_flight'):
