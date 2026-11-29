@@ -10,6 +10,44 @@ class FakeBroker:
     def serve_once(self): self.done=True; time.sleep(.001)
 
 class SupervisorTest(unittest.TestCase):
+    def test_gallery_supervisor_rebinds_without_replaying_search(self):
+        from optimization_worker.tab_receipt_supervisor import GallerySupervisor
+        calls=[];ready=threading.Event()
+        class Lost(FakeBroker):
+            def serve_once(self):self.rebind_requested=True
+        class Watch(FakeBroker):
+            def serve_once(self):ready.set();time.sleep(.001)
+        def factory(index,*,rebind=False,watch_only=False):
+            calls.append((index,rebind,watch_only));return Lost() if len(calls)==1 else Watch()
+        supervisor=GallerySupervisor(factory);supervisor.stop.wait=lambda delay:False
+        supervisor.start();self.assertTrue(ready.wait(2));supervisor.close()
+        self.assertEqual(calls[:2],[(0,False,True),(0,True,True)])
+    def test_gallery_supervisor_retries_transient_broker_socket_failure(self):
+        from optimization_worker.tab_receipt_supervisor import GallerySupervisor
+        ready=threading.Event();calls=[]
+        class Watch(FakeBroker):
+            def serve_once(self):ready.set();time.sleep(.001)
+        def factory(index,*,rebind=False,watch_only=False):
+            calls.append((index,rebind,watch_only))
+            if len(calls)==1:raise OSError('temporary socket error')
+            return Watch()
+        supervisor=GallerySupervisor(factory);supervisor.stop.wait=lambda delay:False
+        supervisor.start();self.assertTrue(ready.wait(2));supervisor.close()
+        self.assertEqual(calls[:2],[(0,False,True),(0,True,True)])
+    def test_gallery_supervisor_resets_retry_budget_after_guard_recovers(self):
+        from optimization_worker.tab_receipt_supervisor import GallerySupervisor
+        delays=[];calls=[];ready=threading.Event()
+        class Broker(FakeBroker):
+            def __init__(self,n):super().__init__();self.n=n;self.calls=0
+            def guard_alive(self):return self.n==2
+            def serve_once(self):
+                self.calls+=1
+                if self.n<3:self.rebind_requested=True
+                else:ready.set();time.sleep(.001)
+        def factory(index,**kw):calls.append(index);return Broker(len(calls))
+        supervisor=GallerySupervisor(factory);supervisor.stop.wait=lambda delay:delays.append(delay) or False
+        supervisor.start();self.assertTrue(ready.wait(2));supervisor.close()
+        self.assertEqual(delays[:2],[2,2])
     def test_home_supervisor_rebinds_current_query_without_replaying_older_queries(self):
         from optimization_worker.tab_receipt_supervisor import CardPageSupervisor
         seen=[];state={'pending':(2,1)}

@@ -481,12 +481,17 @@ class Broker:
                 and self.query_verified and self.anchor_guard_alive() and self.fence() is True)
 
     def home_tab_missing(self,event):
+        if not isinstance(event,dict):return False
         fields={'operation','request_id','tab_id','window_id','session_id','native_origin'}
+        anchor=self.anchor_registry.current() if self.gallery_binding else None
+        gallery_anchor=bool(anchor and event.get('native_origin')==self.anchor_origin and anchor[:2]==(event.get('window_id'),event.get('session_id')))
+        regular_origin=(self.peer_origin if self.challenge.get('version')==6 else self.anchor_origin)
+        session_ok=gallery_anchor or (event.get('native_origin')==regular_origin and event.get('session_id')==self.session)
         if (not isinstance(event,dict) or set(event)!=fields or event.get('operation')!='home_tab_missing'
                 or self.challenge.get('version') not in (5,6) or not self.progress_plan or self.progress_plan[0].get('strategy') not in ('card-home-v4','shein-home-v1')
-                or self.gallery_binding or event.get('native_origin')!=(self.peer_origin if self.challenge.get('version')==6 else self.anchor_origin)
+                or not session_ok
                 or event.get('request_id')!=self.challenge['request_id'] or event.get('tab_id')!=self.tab
-                or event.get('window_id')!=self.window or event.get('session_id')!=self.session
+                or event.get('window_id')!=self.window
                 or not self.anchor_guard_alive() or not callable(self.rebind_check) or self.rebind_check() is not True
                 or self.fence() is not True):return False
         try:

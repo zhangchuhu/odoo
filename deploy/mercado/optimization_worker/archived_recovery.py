@@ -266,6 +266,10 @@ def _confirmed_images(pending):
     return {intent_id('image', key): proof for key, proof in confirmed.items()}
 
 
+def _recoverable_gallery_step(step):
+    return isinstance(step,dict) and step.get('stage') in ('manifest','image','import','reconcile_import','finish')
+
+
 def _recover_scoped_gallery(journal, store, client, row, host, on_verified):
     from .domain import canonical_hash
     from .research_return_bridge import next_gallery_step
@@ -276,7 +280,7 @@ def _recover_scoped_gallery(journal, store, client, row, host, on_verified):
     if (host.get('collector_evidence') != pending['data'] or host.get('collector_artifact_id') != pending['artifact_id']
             or pending['result']['evidence'][0].get('source') != source
             or host.get('binding') != canonical_hash({'kind': claim['task_type'], 'payload': claim['payload'], 'context': row['context']})
-            or next_gallery_step(dict(host,state='candidate_images_pending'))['stage'] not in ('manifest','image','finish')):
+            or not _recoverable_gallery_step(next_gallery_step(dict(host,state='candidate_images_pending')))):
         raise ValueError('Original confirmed gallery evidence required')
     images = _confirmed_images(pending)
     store.reactivate_research(request, claim, validate_only=True, verified_gallery=True)

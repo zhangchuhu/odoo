@@ -90,6 +90,18 @@ class CooperativeTest(unittest.TestCase):
             host.stop_new_claims(); finish.set(); host.worker_thread.join(1)
         finally: host.stop_new_claims(); finish.set()
 
+    def test_local_progress_can_finish_existing_work_without_browser(self):
+        calls=[]
+        class Worker:
+            def once(self, **kwargs): return 'idle'
+        host=CooperativeResearchHost(ClaimGate(lambda:False),Worker(),lambda:calls.append('dispatch'),
+                                     local_progress=lambda:calls.append('import') or True)
+        try:
+            self.assertEqual(host.tick(),'running')
+            self.assertEqual(calls,['import'])
+        finally:
+            host.stop_new_claims(); host.worker_thread.join(1)
+
     def test_process_restart_rechecks_probe_and_does_not_assume_ready(self):
         state=[False]; called=[]; raw=Client(); gate=ClaimGate(lambda:state[0]); client=GatedClient(raw,gate)
         class Worker:

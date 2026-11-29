@@ -9,6 +9,7 @@
   const popupRequest = new URL(location.href).searchParams.get('request');
   const trackPopup = globalThis.CollectorPopup?.monitor(chrome, HOST, window, target);
   let busy=false, selected=false, enabled=false, requestId=popupRequest;
+  const galleryAuto=typeof AutoGalleryOpen==='undefined'?null:AutoGalleryOpen.create();
   const status=document.getElementById("binding-status");
   const connect=document.getElementById("binding-connect");
   const identity=document.getElementById("binding-identity");
@@ -107,7 +108,15 @@
       }
       if (state.gallery_phase === true) {
         if (activate) activate.textContent = '打开当前合格商品图库';
-        if (state.gallery_binding_required === true) show('候选研究结果已入库。点击“打开当前合格商品图库”以确认本次会话的商品详情。');
+        if (state.gallery_binding_required === true && galleryAuto) {
+          try {
+            show('正在自动打开并核验当前商品图库');
+            const product=await galleryAuto.open(()=>openBoundGallery({requestId,target,windowId:tab.windowId,session,platform:'shein-us',extract:'SHEIN_COLLECTOR_EXTRACT_DETAIL',restoreGuard}));
+            const input=document.getElementById('capture-product');if(input && input.value!==product.split(':')[1]){input.value=product.split(':')[1];input.dispatchEvent(new Event('input'));}
+            document.getElementById('capture-restore')?.click();
+            show('已核验图库商品 '+product);
+          } catch (_) {if(galleryAuto.exhausted()){enabled=false;show('商品图库连接未能恢复，任务将保留进度等待处理');}else show('正在重试当前商品图库连接');}
+        }
         return;
       }
       if (activate?.textContent === '打开当前合格商品图库') activate.textContent = '切换到已绑定任务标签';
@@ -266,7 +275,7 @@
   });
   if (connect) connect.addEventListener('click',()=>{
     if (busy) return;
-    anchorAttempts=0;landingStarted=0; enabled=true; show('正在连接当前任务'); tick();
+    galleryAuto?.reset();anchorAttempts=0;landingStarted=0; enabled=true; show('正在连接当前任务'); tick();
   });
   const resumeRequest=new URL(location.href).searchParams.get('resume_request');
   if (resumeRequest) {
@@ -277,5 +286,14 @@
       requestId=resumeRequest;enabled=true;await tick();
     }).catch(()=>show('请连接当前任务以恢复采集'));
   }
-  setInterval(tick,5000);
+  let autoPending=false;
+  async function autoResume() {
+    if (enabled || busy || autoPending || galleryAuto?.exhausted() || typeof AutoCollectorConnect==='undefined') return;
+    autoPending=true;
+    try { const id=await AutoCollectorConnect.consume(chrome,target,requestId);if(id){requestId=id;anchorAttempts=0;landingStarted=0;enabled=true;await tick();} }
+    catch (_) { /* A later broker-backed bootstrap retries the original task. */ }
+    finally {autoPending=false;}
+  }
+  void autoResume();
+  setInterval(async()=>{await autoResume();return tick();},5000);
 })();

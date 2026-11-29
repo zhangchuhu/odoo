@@ -242,7 +242,7 @@ class Tests(unittest.TestCase):
                                             'mime_type': 'image/png', 'digest': digest}
             with patch('optimization_worker.host_session.worker_records', return_value=[{'claim':claim, 'request_id':ID}]), \
                     patch('optimization_worker.host_session.fence'), patch('optimization_worker.tab_receipt_store.TabReceiptStore') as receipts, \
-                    patch('optimization_worker.tab_receipt_supervisor.NativeSupervisor') as supervisor:
+                    patch('optimization_worker.tab_receipt_supervisor.GallerySupervisor') as supervisor:
                 receipts.return_value.resume_index.return_value = 3
                 supervisor.return_value.fresh_confirmation.return_value = True
                 bridge = build_bridge(ID, client, store, 'journal')

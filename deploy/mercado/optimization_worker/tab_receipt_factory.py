@@ -20,7 +20,9 @@ def can_rebind(record, run):
     pending=record.get('collector_pending')
     if not isinstance(pending,dict) or not isinstance(pending.get('result'),dict): return False
     uploads=pending.get('candidate_uploads',{})
-    return isinstance(uploads,dict) and all(isinstance(v,dict) and v.get('state')=='confirmed' and str(v.get('artifact_id','')).isdigit() for v in uploads.values())
+    imports=pending.get('candidate_imports',{})
+    return (isinstance(uploads,dict) and all(isinstance(v,dict) and v.get('state')=='confirmed' and str(v.get('artifact_id','')).isdigit() for v in uploads.values())
+            and isinstance(imports,dict) and all(isinstance(v,dict) and v.get('state')=='confirmed' for v in imports.values()))
 
 
 def build_native_broker(path, ledger, request_id, query_index, store, client, journal, *, rebind=False, watch_only=False, dedicated_required=False):

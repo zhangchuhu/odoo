@@ -9,6 +9,7 @@ importScripts('peer_binding.js');
 importScripts('anchor_reconnect.js');
 importScripts('anchor_serial.js');
 importScripts('home_verification_watcher.js');
+importScripts('auto_task_bootstrap.js');
 // Observe native UI-created tabs. This cannot distinguish the user from CUA;
 // the broker must reject ambiguous candidates and fence the original lease.
 const HOST='local.odoo.collector_binding';
@@ -100,6 +101,44 @@ function getOrCreateTaskTab(request, anchor) {
  return onceForRequest(pendingTaskTab,key,()=>TaskTabCreate.createTaskTab(
    chrome,HOST,request,anchor.session_id,anchor.window_id));
 }
+let automaticBootstrap;
+function autoBootstrap() {
+ if(typeof AutoTaskBootstrap==='undefined')return Promise.resolve(null);
+ if(automaticBootstrap)return automaticBootstrap;
+ automaticBootstrap=AutoTaskBootstrap.bootstrap({
+  extensionId:chrome.runtime.id,
+  discover:async()=>{
+   const tabs=await chrome.tabs.query({active:true,lastFocusedWindow:true});
+   const tab=tabs.find(t=>Number.isSafeInteger(t.id)&&t.id>0&&Number.isSafeInteger(t.windowId)&&t.windowId>0&&!t.incognito);
+   return nativeStatus({tab_id:tab?.id || 0,window_id:tab?.windowId || 0,session_id:await sessionId()});
+  },
+  register:registerWindow,
+  create:async(request,anchor)=>{
+   try{return await getOrCreateTaskTab(request,anchor);}
+   catch(error){
+    if(error?.message==='task_tab_missing' && Number.isSafeInteger(error.tab_id) && error.tab_id>0){
+     const result=await chrome.runtime.sendNativeMessage(HOST,{operation:'home_tab_missing',request_id:request,tab_id:error.tab_id,window_id:anchor.window_id,session_id:anchor.session_id});
+     if(result?.ok===true)throw Error('anchor_broker_rotating');
+    }
+    throw error;
+   }
+  },
+  open:async info=>{
+   if(info.platform==='shein-us'){
+    const result=await chrome.runtime.sendMessage(info.peer_extension_id,{type:'auto_task_collector',request_id:info.request_id,tab_id:info.tab_id,window_id:info.window_id});
+    if(result?.ok!==true)throw Error('peer_collector_unavailable');
+   }else{
+    await chrome.storage.session.set({['auto-connect:'+info.tab_id]:info.request_id});
+    await openCollectorPopup(info.tab_id,{quiet:true});
+   }
+  }
+ }).catch(()=>null).finally(()=>{automaticBootstrap=null});
+ return automaticBootstrap;
+}
+void autoBootstrap();
+if(chrome.runtime.onStartup)chrome.runtime.onStartup.addListener(()=>void autoBootstrap());
+if(chrome.runtime.onInstalled)chrome.runtime.onInstalled.addListener(()=>void autoBootstrap());
+if(chrome.alarms?.create)chrome.alarms.create('odoo-auto-task-bootstrap',{periodInMinutes:0.5});
 function recoverTaskAnchor(message, peerId) {
  return onceForRequest(pendingRecovery,message.request_id+':'+(peerId||''),async()=>{
   const trace=code=>CollectorTrace.append('anchor_recovery',code);
@@ -215,6 +254,7 @@ chrome.runtime.onMessage.addListener((message,sender,respond)=>{
  sessionId().then(id=>respond({session_id:id}),()=>respond({error:'session_unavailable'}));return true;
 });
 if(chrome.alarms?.onAlarm)chrome.alarms.onAlarm.addListener(alarm=>{
+ if(alarm?.name==='odoo-auto-task-bootstrap')void autoBootstrap();
  if(typeof alarm?.name==='string' && alarm.name.startsWith(HomeVerificationWatcher.HOME_VERIFY_PREFIX))
   void HomeVerificationWatcher.checkWatch(chrome,HOST,alarm.name.slice(HomeVerificationWatcher.HOME_VERIFY_PREFIX.length));
 });

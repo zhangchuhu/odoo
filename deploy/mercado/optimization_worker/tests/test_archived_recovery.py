@@ -95,6 +95,11 @@ class ScopedGalleryTest(unittest.TestCase):
 
 @patch("optimization_worker.archived_recovery.convert_evidence", return_value={"status":"complete","candidates":[{"item_id":"MLM1"}]})
 class RecoveryTest(unittest.TestCase):
+    def test_gallery_recovery_allows_pending_candidate_import_to_reconcile(self, mock_convert):
+        from optimization_worker.archived_recovery import _recoverable_gallery_step
+        self.assertTrue(_recoverable_gallery_step({'stage':'import'}))
+        self.assertTrue(_recoverable_gallery_step({'stage':'reconcile_import'}))
+        self.assertFalse(_recoverable_gallery_step({'stage':'reconcile_image'}))
     def test_waiting_unknown_after_foreign_worker_can_recover_same_gallery(self, mock_convert):
         class Client:
             identity='fixture';timeout=1

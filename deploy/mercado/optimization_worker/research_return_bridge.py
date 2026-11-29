@@ -231,7 +231,7 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
     from .candidate_image_upload import bind_gallery, send, finish, reconcile
     from .tab_receipt_store import TabReceiptStore
     from .tab_receipt_factory import build_native_broker
-    from .tab_receipt_supervisor import NativeSupervisor,CardPageSupervisor
+    from .tab_receipt_supervisor import NativeSupervisor,CardPageSupervisor,GallerySupervisor
     from .native_collector_host import trace_supervisor
     private = Path(__file__).resolve().parents[3] / '.local/optimization-codex-worker'
     ledger_path = Path(ledger_path_override) if ledger_path_override is not None else private / 'collector-bindings.sqlite'
@@ -348,7 +348,9 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
             index=ledger.next_query_index(request_id,binding['digest'],queries,current['lease_epoch'],visual_v2=True)
             return len(queries),index
         if direct_gallery:
-            index=3
+            supervisor=GallerySupervisor(lambda number,rebind=False,watch_only=True:build_native_broker(socket_path,ledger_path,request_id,number,store,client,journal,rebind=rebind,watch_only=watch_only,dedicated_required=True),diagnostic=lambda phase,code,exception: trace_supervisor(private/'collector-window-trace.jsonl',request_id,phase,code,exception))
+            supervisor.start()
+            return
         elif visual:
             index=visual_state()[1]
         elif staged:

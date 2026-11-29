@@ -18,6 +18,16 @@ from optimization_worker.tab_receipt_factory import build_native_broker
 
 
 class GalleryBindingTests(unittest.TestCase):
+    def test_finish_guard_targets_last_unskipped_candidate(self):
+        from optimization_worker.gallery_binding import gallery_target_reader
+        a={'platform':'shein-us','item_id':'1','url':'https://us.shein.com/a-p-1.html'};b={'platform':'shein-us','item_id':'2','url':'https://us.shein.com/b-p-2.html'}
+        evidence={'platform':'shein-us','details':[{'identity':'shein-us:'+x['item_id'],'status':'qualified','detail_url':x['url']} for x in (a,b)]}
+        digest=hashlib.sha256(json.dumps(evidence,ensure_ascii=False,sort_keys=True,separators=(',',':')).encode()).hexdigest()
+        record={'request_id':'r','collector_artifact_id':'12','collector_evidence':evidence,'collector_plan':{'plan':{'platform':'shein-us'}},'collector_pending':{'ledger_v1':True,'digest':digest,'artifact_id':'12','data':evidence,'candidate_uploads':{},'result':{'candidates':[a,b]},'gallery_skips':[{'identity':'shein-us:2','reason':'operator_requested'}]}}
+        store=Mock();store.inspect.return_value=record
+        with patch('optimization_worker.tab_receipt_factory.can_rebind',return_value=True),patch('optimization_worker.gallery_binding.lookup_receipt',return_value='12'),patch('optimization_worker.research_return_bridge.next_gallery_step',return_value={'stage':'finish'}):
+            target=gallery_target_reader(store,object(),{},'r',record,lambda:{})
+            self.assertEqual(target(),('shein-us:1',a['url']))
     def fixture(self, root, platform):
         store = SessionStore(root/'host','fixture')
         claim = dict(id=240,lease_epoch=6,snapshot_id=4,company_id=3,input_hash='h',task_type='research.bestseller')

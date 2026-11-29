@@ -203,6 +203,10 @@ class FactoryTest(unittest.TestCase):
         record['collector_pending']['candidate_uploads']['one']['state']='unknown'
         self.assertFalse(can_rebind(record,run))
         record['collector_pending']['candidate_uploads']['one']['state']='confirmed'
+        record['collector_pending']['candidate_imports']={'one':{'state':'unknown'}}
+        self.assertFalse(can_rebind(record,run))
+        record['collector_pending']['candidate_imports']['one']['state']='confirmed'
+        self.assertTrue(can_rebind(record,run))
         self.assertFalse(can_rebind(record,dict(run,pending={'operation':'complete'})))
     def test_rebind_preserves_confirmed_candidate_images_and_requires_new_challenge(self):
         claim={'id':1,'task_type':'research.bestseller','snapshot_id':2,'company_id':3,'input_hash':'c'*64,'lease_epoch':4}
