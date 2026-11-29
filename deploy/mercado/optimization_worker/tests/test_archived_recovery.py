@@ -86,6 +86,12 @@ class ScopedGalleryTest(unittest.TestCase):
                     initialize(db)
                     arm(db,request,scope,'detail',{'product_id':'MLM1'},browser,fence=lambda:True)
                     observe(db,request,scope,browser,{'url':'https://articulo.mercadolibre.com.mx/MLM-1','product_id':'MLM1','blocked':False},authorize=lambda:True)
+                from optimization_worker.research_return_bridge import next_gallery_step
+                previous=canonical_hash(['1611',DIGEST,{},next_gallery_step(dict(host,state='candidate_images_pending'))])
+                import json
+                saved=json.loads(j.db.execute('SELECT record FROM runs').fetchone()[0])
+                saved['gallery_resume_checkpoint']=previous
+                j.save(saved)
             client=Mock(research_ledger_enabled=True)
             client.artifact.return_value={'data':base64.b64encode(EVIDENCE).decode(),'digest':DIGEST,'mime_type':'application/json','case_id':251,'company_id':1}
             client.continue_registered_research.return_value={'request_id':request,'claim':dict(claim,lease_token='rotated')}
