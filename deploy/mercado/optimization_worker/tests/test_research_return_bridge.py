@@ -3,6 +3,19 @@ from optimization_worker.research_return_bridge import ReturnBridge
 
 ID='8b4f7606-7811-4070-925d-d21cc78f13f0'
 class Tests(unittest.TestCase):
+    def test_candidate_import_follows_confirmed_gallery_before_next_candidate(self):
+        from optimization_worker.research_return_bridge import next_gallery_step
+        a={'platform':'shein-us','item_id':'1','url':'https://us.shein.com/item-p-1.html'}
+        b={'platform':'shein-us','item_id':'2','url':'https://us.shein.com/item-p-2.html'}
+        pending={'candidate_import_v1':True,'result':{'candidates':[a,b]},
+                 'gallery_manifests':{'shein-us:1':{'images':['https://img.sheincdn.com/1.jpg']}},
+                 'candidate_uploads':{'shein-us:1:0':{'state':'confirmed','artifact_id':'11'}}}
+        record={'state':'candidate_images_pending','collector_pending':pending}
+        self.assertEqual(next_gallery_step(record)['stage'],'import')
+        pending['candidate_imports']={'shein-us:1':{'state':'unknown'}}
+        self.assertEqual(next_gallery_step(record)['stage'],'reconcile_import')
+        pending['candidate_imports']['shein-us:1']={'state':'confirmed','library_id':12}
+        self.assertEqual(next_gallery_step(record)['identity'],'shein-us:2')
     def test_gallery_progress_counts_only_complete_confirmed_galleries(self):
         from optimization_worker.research_return_bridge import gallery_progress
         a={'platform':'shein-us','item_id':'1','url':'a'};b={'platform':'shein-us','item_id':'2','url':'b'};c={'platform':'shein-us','item_id':'3','url':'c'}
@@ -11,6 +24,15 @@ class Tests(unittest.TestCase):
                 'gallery_manifests':{'shein-us:1':{'images':['x']},'shein-us:2':{'images':['x','y']}},
                 'candidate_uploads':{'shein-us:1:0':{'state':'confirmed'},'shein-us:2:0':{'state':'confirmed'}}}}
         self.assertEqual(gallery_progress(record),{'total':3,'completed':1,'skipped':1,'current':'shein-us:2','stage':'image','retry':0})
+
+    def test_gallery_progress_exposes_imported_and_skipped_candidates(self):
+        from optimization_worker.research_return_bridge import gallery_progress
+        a={'platform':'shein-us','item_id':'1','url':'a'};b={'platform':'shein-us','item_id':'2','url':'b'}
+        record={'state':'candidate_images_pending','collector_pending':{'candidate_import_v1':True,'result':{'candidates':[a,b]},
+                'gallery_manifests':{'shein-us:1':{'images':['x']}},'candidate_uploads':{'shein-us:1:0':{'state':'confirmed'}},
+                'candidate_imports':{'shein-us:1':{'state':'confirmed','library_id':12}},'gallery_skips':[{'identity':'shein-us:2','reason':'operator_requested'}]}}
+        progress=gallery_progress(record)
+        self.assertEqual(progress['items'],[{'identity':'shein-us:1','state':'imported','library_id':12,'reason':''},{'identity':'shein-us:2','state':'skipped','library_id':None,'reason':'operator_requested'}])
     def test_candidate_failure_report_is_fenced_and_returns_retry_decision(self):
         calls=[]
         bridge=ReturnBridge(ID,lambda:{'task_type':'research.bestseller'},lambda:calls.append('fence'),

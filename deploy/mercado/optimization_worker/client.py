@@ -46,7 +46,7 @@ class Client:
         if not path.startswith('/') or path.startswith('//') or '?' in path or '#' in path:
             raise ValueError('Invalid API path')
         data = None if body is None else json.dumps(body, allow_nan=False).encode()
-        limit = 12 * 1024 * 1024 if path.endswith(('/artifacts', '/research-artifacts')) else 256 * 1024
+        limit = 12 * 1024 * 1024 if path.endswith(('/artifacts', '/research-artifacts', '/candidate-import')) else 256 * 1024
         if data is not None and len(data) > limit:
             raise ValueError('Request exceeds bound')
         request = urllib.request.Request(self.base_url + path, data=data, method=method,
@@ -78,6 +78,14 @@ class Client:
         if not isinstance(value,dict) or set(value)!={'claimable'} or type(value['claimable']) is not bool:
             raise ValueError('Invalid queue precheck')
         return value['claimable']
+
+    def import_research_candidate(self, claim, request_id, payload):
+        return self.request('POST','/internal/meli-optimization/tasks/%s/candidate-import' % _id(claim['id']),
+                            {'lease_token':claim['lease_token'],'lease_epoch':claim['lease_epoch'],'request_id':request_id,'payload':payload})
+
+    def research_candidate_import_status(self, claim, request_id, identity):
+        return self.request('POST','/internal/meli-optimization/tasks/%s/candidate-import-status' % _id(claim['id']),
+                            {'lease_token':claim['lease_token'],'lease_epoch':claim['lease_epoch'],'request_id':request_id,'identity':identity})
 
     def retry_unknown_research_batch(self):
         return self.request('POST', '/internal/meli-optimization/research-retry-unknown', {'limit': 50})

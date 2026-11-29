@@ -328,6 +328,14 @@ export class OptimizationWorkbench extends Component {
         }, start ? '采集记录已保存，执行状态请查看任务列表' : '采集记录已保存');
     }
     async loadLibrary() { this.state.library=(await this.rpc('workbench_library',[this.state.libraryQuery,this.state.librarySite])).rows; }
+    async viewImportedCandidate(item) {
+        return this.perform(async()=>{
+            const rows=(await this.rpc('workbench_library',[item.identity.split(':').slice(1).join(':'),''])).rows;
+            const entry=rows.find(row=>row.id===item.library_id);
+            if (!entry) throw new Error('图库记录不存在或无权访问');
+            this.state.librarySelection=entry;this.state.modal='library-detail';
+        });
+    }
     get filteredLibrary() { return this.state.libraryResults; }
     async fetchLibraryPage() {
         const result = await this.rpc('workbench_library',['','',this.state.libraryApplied,this.state.libraryPage*this.state.libraryPageSize]);

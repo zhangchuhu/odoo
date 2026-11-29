@@ -258,6 +258,20 @@ class OptimizationAPI(http.Controller):
             return reply(record('task',task_id).research_progress(data['lease_token'],data['lease_epoch'],data['request_id'],data['progress']))
         return operation(run)
 
+    @http.route('/internal/meli-optimization/tasks/<int:task_id>/candidate-import', type='http', auth='meli_optimization', methods=['POST'], csrf=False)
+    def candidate_import(self, task_id):
+        def run():
+            data=body(MAX_BINARY * 2)
+            return reply(record('task',task_id).research_candidate_import(data['lease_token'],data['lease_epoch'],data['request_id'],data['payload']))
+        return operation(run)
+
+    @http.route('/internal/meli-optimization/tasks/<int:task_id>/candidate-import-status', type='http', auth='meli_optimization', methods=['POST'], csrf=False)
+    def candidate_import_status(self, task_id):
+        def run():
+            data=body()
+            return reply(record('task',task_id).research_candidate_import_status(data['lease_token'],data['lease_epoch'],data['request_id'],data['identity']))
+        return operation(run)
+
     @http.route('/internal/meli-optimization/tasks/<int:task_id>/host-review-evidence', type='http', auth='meli_optimization', methods=['POST'], csrf=False)
     def host_review_evidence(self, task_id):
         def run():

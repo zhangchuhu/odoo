@@ -18,6 +18,43 @@ class LibraryCase(TransactionCase):
         super().setUp()
         self.ui = self.env['meli.optimization.case']
 
+    def test_running_research_candidate_import_is_scoped_and_idempotent(self):
+        image='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGgAAACEAIHJde6SAAAAAElFTkSuQmCC'
+        values={'source_sku':'SKU','image_data':image,'image_mime':'image/png','platform':'shein-us','min_sold':500,'min_reviews':20,'min_rating':4.1,'result_limit':5,'strategy':'shein-home-v1'}
+        d=self.ui.workbench_collection_create(values);self.start_collection(d)
+        tasks=self.env['meli.optimization.task']; evidence=[{'id':'e','source':'snapshot','observed_at':'2026-11-15T00:00:00Z'}]
+        facts=tasks.search([('case_id','=',d['id']),('task_type','=','product.facts')]);claim=facts.claim(['product.facts'])
+        facts.complete(claim['lease_token'],claim['lease_epoch'],'facts',{'schema_version':'1','evidence':evidence,'facts':[{'name':'garment','value':'dress','evidence_ids':['e']}],'uncertainties':[]})
+        keywords=tasks.search([('case_id','=',d['id']),('task_type','=','research.keywords')]);claim=keywords.claim(['research.keywords'])
+        keywords.complete(claim['lease_token'],claim['lease_epoch'],'keywords',{'schema_version':'1','evidence':evidence,'status':'complete','keywords':[{'text':'dress','evidence_ids':['e']}]})
+        task=tasks.search([('case_id','=',d['id']),('task_type','=','research.bestseller')]); task.prepare_scoped_research()
+        worker=self.env['res.users'].create({'name':'Candidate import worker','login':'candidate-import-worker','company_id':task.company_id.id,'company_ids':[(6,0,task.company_id.ids)],'group_ids':[(6,0,[self.env.ref('meli_optimization.group_research_worker').id])]})
+        task=task.with_user(worker);claim=task.claim(['research.bestseller']);token,epoch=claim['lease_token'],claim['lease_epoch'];request='candidate-import-request'
+        task.checkpoint(token,epoch,'registered',{'request_id':request,'state':'unknown'})
+        def upload(intent,raw,mime):
+            return task.research_artifact(token,epoch,request,intent,{'data':base64.b64encode(raw).decode(),'digest':hashlib.sha256(raw).hexdigest(),'mime_type':mime})
+        identity='shein-us:123';data={'platform':'shein-us','details':[{'identity':identity,'product_id':'123','status':'qualified','title':'Dress','detail_url':'https://us.shein.com/a-p-123.html'}],'v3_observations':{'details':[{'identity':'123','sales_lower_bound':500,'sales_text':'500+ sold','reviews_display':'20','review_decision':'threshold_met','status':'threshold_met'}],'visual':[{'identity':'123','result':{'level':'highly_similar'}}]}}
+        raw=json.dumps(data,sort_keys=True,separators=(',',':'),ensure_ascii=False).encode(); ev=upload('evidence:'+hashlib.sha256(b'').hexdigest(),raw,'application/json')
+        img=upload('image:'+hashlib.sha256((identity+':0').encode()).hexdigest(),base64.b64decode(image),'image/png')
+        candidate={'platform':'shein-us','item_id':'123','title':'Dress','url':'https://us.shein.com/a-p-123.html','raw_url':'https://us.shein.com/a-p-123.html','query':'dress','selection_reason':'highly_similar','observed_at':'2026-11-15T00:00:00Z','sold_lower_bound':500,'sold_upper_bound':None,'review_count':20,'reviews_display':'20','position':1,'sold_display':'500+ sold','sales_tier':'threshold_met','image_url':'https://cdn.sheincdn.com/1.png','gallery_image_urls':['https://cdn.sheincdn.com/1.png'],'visual_category':'dress','is_ad':False,'rating':None,'evidence_ids':['e']}
+        candidate['images']=[{'artifact_id':str(img['artifact_id']),'image_id':'123:0','order':0,'role':'reference','source':candidate['image_url'],'mime_type':'image/png','sha256':img['digest'],'width':1,'height':1,'evidence_ids':['e']}]
+        result={'schema_version':'1','evidence':[{'id':'e','source':'odoo-artifact:%s:sha256:%s' % (ev['artifact_id'],ev['digest']),'observed_at':'2026-11-15T00:00:00Z'}],'status':'complete','candidates':[candidate],'supplemental_candidates':[]}
+        payload={'identity':identity,'result':result,'evidence_artifact_id':str(ev['artifact_id']),'evidence_digest':ev['digest'],'images':[{'key':identity+':0','artifact_id':str(img['artifact_id']),'digest':img['digest']}],'screenshot_sha256':hashlib.sha256(base64.b64decode(image)).hexdigest(),'screenshot':image}
+        task._set({'research_gallery_progress':{'total':1,'completed':0,'skipped':0,'current':identity,'stage':'import','retry':0,'items':[{'identity':identity,'state':'processing','library_id':None,'reason':''}]}})
+        first=task.research_candidate_import(token,epoch,request,payload)
+        self.assertEqual(task.state,'running');self.assertEqual(first,task.research_candidate_import(token,epoch,request,payload))
+        self.assertEqual(task.research_gallery_progress['items'][0]['library_id'],first['library_id'])
+        self.assertEqual(task.research_candidate_import_status(token,epoch,request,identity),first)
+        self.assertIsNone(task.research_candidate_import_status(token,epoch,request,'shein-us:999'))
+        self.assertEqual(self.env['meli.optimization.library'].sudo().search_count([('task_id','=',task.id)]),1)
+        with self.assertRaises(ValidationError):task.research_candidate_import(token,epoch,request,dict(payload,evidence_digest='0'*64))
+        with self.assertRaises(ValidationError):task.research_candidate_import(token,epoch,request,dict(payload,screenshot='AAAA'))
+        altered=json.loads(json.dumps(payload));altered['result']['candidates'][0]['sold_lower_bound']=900
+        with self.assertRaises(ValidationError):task.research_candidate_import(token,epoch,request,altered)
+        altered=json.loads(json.dumps(payload));altered['images'][0]['artifact_id']='999'
+        with self.assertRaises(ValidationError):task.research_candidate_import(token,epoch,request,altered)
+        with self.assertRaises(ValidationError):task.research_candidate_import('wrong',epoch,request,payload)
+
     def test_shein_home_task_config_is_versioned_without_changing_legacy(self):
         image='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGgAAACEAIHJde6SAAAAAElFTkSuQmCC'
         values={'source_sku':'SKU','image_data':image,'image_mime':'image/png','platform':'shein-us','min_sold':500,'min_reviews':20,'min_rating':4.1,'result_limit':5}

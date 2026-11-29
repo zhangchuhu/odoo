@@ -1,5 +1,6 @@
 """Persistent verified gallery library. URLs are provenance, never fetch targets."""
 import base64
+import copy
 import hashlib
 import io
 import json
@@ -112,6 +113,98 @@ class LibraryArtifact(models.Model):
 class GalleryTaskAutomation(models.Model):
     _inherit = PREFIX + 'task'
 
+    def research_candidate_import_status(self, token, epoch, request_id, identity):
+        self.ensure_one();self._authorize('worker');self._lock();self._fence(token,epoch)
+        if (self.task_type!='research.bestseller' or not self.scoped_research or self.env.su
+                or not self.env.user.has_group('meli_optimization.group_research_worker')
+                or not isinstance(identity,str) or not 1<=len(identity)<=200
+                or not self.env[PREFIX+'external.request'].sudo().search_count([('task_id','=',self.id),('request_id','=',request_id),('retry_superseded','=',False),('state','in',['unknown','dispatched'])])):
+            raise ValidationError('原始采集请求不可用')
+        key='candidate-import:'+hashlib.sha256((request_id+'\0'+identity).encode()).hexdigest()
+        event=self.env[PREFIX+'event'].sudo().search([('task_id','=',self.id),('submission_key','=',key),('kind','=','candidate_import')],limit=1)
+        if event and event.worker_uid.id!=self.env.uid:raise AccessError('采集回执归属不一致')
+        return dict(event.receipt) if event else None
+
+    def research_candidate_import(self, token, epoch, request_id, payload):
+        """Import one evidence-bound gallery while the original research lease is active."""
+        self.ensure_one(); self._authorize('worker'); self._lock(); self._fence(token,epoch)
+        if (self.task_type!='research.bestseller' or not self.scoped_research or self.env.su
+                or not self.env.user.has_group('meli_optimization.group_research_worker')):
+            raise AccessError('Scoped research worker required')
+        case=self.case_id.sudo();case._lock()
+        if (not case.collection or case.collection_archived or case._wb_snapshot(case)!=self.snapshot_id
+                or not self.env[PREFIX+'external.request'].sudo().search_count([('task_id','=',self.id),('request_id','=',request_id),('retry_superseded','=',False),('state','in',['unknown','dispatched'])])):
+            raise ValidationError('原始采集请求或快照不可用')
+        required={'identity','result','evidence_artifact_id','evidence_digest','images','screenshot_sha256','screenshot'}
+        if not isinstance(payload,dict) or set(payload)!=required: raise ValidationError('无效的商品入库请求')
+        result=payload['result'];validate_result('research.bestseller',result)
+        candidates=result['candidates']+result.get('supplemental_candidates',[])
+        if len(candidates)!=1: raise ValidationError('必须指定一件已核验商品')
+        candidate=candidates[0]; identity=candidate['platform']+':'+candidate['item_id']
+        if payload['identity']!=identity: raise ValidationError('候选商品身份不一致')
+        evidence_id=str(payload['evidence_artifact_id']); evidence_digest=payload['evidence_digest']
+        if not evidence_id.isdigit() or not re.fullmatch(r'[0-9a-f]{64}',str(evidence_digest)):
+            raise ValidationError('采集证据无效')
+        events=self.env[PREFIX+'event'].sudo()
+        def receipt(intent,artifact_id,digest):
+            event=events.search([('task_id','=',self.id),('kind','=','research_artifact'),('submission_key','=',self._research_intent_key(request_id,intent))],limit=1)
+            if (not event or event.worker_uid.id!=self.env.uid or str(event.receipt.get('artifact_id'))!=str(artifact_id)
+                    or event.receipt.get('digest')!=digest): raise ValidationError('采集回执归属或摘要不一致')
+        receipt('evidence:'+hashlib.sha256(b'').hexdigest(),evidence_id,evidence_digest)
+        if not any(e.get('source')=='odoo-artifact:%s:sha256:%s' % (evidence_id,evidence_digest) for e in result['evidence']):
+            raise ValidationError('候选证据与原始采集不一致')
+        evidence=self.env[PREFIX+'artifact'].sudo().browse(int(evidence_id)).exists()
+        try:
+            raw=base64.b64decode(evidence.data,validate=True)
+            if evidence.case_id!=case or evidence.company_id!=self.company_id or hashlib.sha256(raw).hexdigest()!=evidence_digest: raise ValueError()
+            observed=json.loads(raw); original=observed['v3_observations']
+            details=[x for x in observed['details'] if x.get('identity')==identity and x.get('product_id')==candidate['item_id'] and x.get('status')=='qualified']
+            metrics=[x for x in original['details'] if str(x.get('identity'))==candidate['item_id']]
+            visuals=[x for x in original['visual'] if str(x.get('identity'))==candidate['item_id']]
+            if (observed['platform']!=candidate['platform'] or len(details)!=1 or len(metrics)!=1 or len(visuals)!=1
+                    or details[0].get('detail_url')!=candidate['url'] or details[0].get('title')!=candidate.get('title')
+                    or metrics[0].get('sales_lower_bound')!=candidate['sold_lower_bound'] or metrics[0].get('sales_text')!=candidate['sold_display']
+                    or metrics[0].get('reviews_display')!=candidate.get('reviews_display')
+                    or metrics[0].get('status')!=candidate.get('sales_tier')
+                    or (candidate['platform']=='shein-us' and (metrics[0].get('review_decision')!=candidate.get('sales_tier')
+                        or (candidate.get('review_count') is not None and candidate['review_count']!=_visible_review_lower_bound(metrics[0].get('reviews_display')))))
+                    or visuals[0].get('result',{}).get('level')!=candidate['selection_reason']
+                    or candidate['selection_reason'] not in ('highly_similar','competitor','broad_competitor')): raise ValueError()
+        except (TypeError,ValueError,KeyError,AttributeError): raise ValidationError('商品不属于已核验的采集证据') from None
+        images=candidate.get('images') or [];proof=payload['images']
+        if not isinstance(proof,list) or not images or len(proof)!=len(images): raise ValidationError('图片回执不完整')
+        for order,(image,item) in enumerate(zip(images,proof)):
+            key=identity+':'+str(order)
+            if (not isinstance(item,dict) or set(item)!={'key','artifact_id','digest'} or item['key']!=key
+                    or item['artifact_id']!=str(image.get('artifact_id')) or item['digest']!=image.get('sha256')):
+                raise ValidationError('图片回执不一致')
+            receipt('image:'+hashlib.sha256(key.encode()).hexdigest(),item['artifact_id'],item['digest'])
+        try:
+            screenshot=base64.b64decode(payload['screenshot'],validate=True)
+            if not screenshot or len(screenshot)>MAX_BINARY or hashlib.sha256(screenshot).hexdigest()!=payload['screenshot_sha256']: raise ValueError()
+            photo=Image.open(io.BytesIO(screenshot));mime=Image.MIME.get(photo.format);photo.verify()
+            if mime not in ('image/jpeg','image/png','image/webp'): raise ValueError()
+        except (ValueError,TypeError,OSError,UnidentifiedImageError): raise ValidationError('图库截图无效') from None
+        body={k:v for k,v in payload.items() if k!='screenshot'};digest=canonical_hash(body)
+        key='candidate-import:'+hashlib.sha256((request_id+'\0'+identity).encode()).hexdigest()
+        prior=events.search([('task_id','=',self.id),('submission_key','=',key)],limit=1)
+        if prior:
+            if prior.digest!=digest or prior.worker_uid.id!=self.env.uid: raise ValidationError('商品入库证据冲突')
+            return dict(prior.receipt)
+        output=case._library_research_import_result(case,self,result,{})
+        if output['pending'] or len(output['library_ids'])!=1: raise ValidationError('商品图库校验未通过')
+        from .optimization import _RESEARCH_ARTIFACT_GUARD
+        screenshot_art=self.env[PREFIX+'artifact'].with_context(_research_artifact_guard=_RESEARCH_ARTIFACT_GUARD).create({'case_id':case.id,'data':payload['screenshot'],'digest':payload['screenshot_sha256'],'mime_type':mime})
+        returned={'identity':identity,'library_id':output['library_ids'][0],'screenshot_artifact_id':screenshot_art.id,'payload_hash':digest}
+        events._append({'task_id':self.id,'company_id':self.company_id.id,'submission_key':key,'digest':digest,'kind':'candidate_import','payload':body,'receipt':returned,'worker_uid':self.env.uid})
+        progress=copy.deepcopy(self.research_gallery_progress or {})
+        if isinstance(progress.get('items'),list):
+            for item in progress['items']:
+                if item.get('identity')==identity:item.update(state='imported',library_id=returned['library_id'],reason='')
+            progress['completed']=sum(item.get('state')=='imported' for item in progress['items'])
+            self._set({'research_gallery_progress':progress})
+        return returned
+
     def research_progress(self, token, epoch, request_id, progress):
         self._authorize('worker'); self._lock(); self._fence(token,epoch)
         config=(self.snapshot_id.payload or {}).get('collection_config')
@@ -134,12 +227,24 @@ class GalleryTaskAutomation(models.Model):
                 or not 0<=progress['qualified']<=progress['reviewed'] or progress['target']<1
                 or progress['qualified']>progress['target']):
             raise ValidationError('无效的采集进度')
-        if gallery is not None and (not home or not isinstance(gallery,dict) or set(gallery)!={'total','completed','skipped','current','stage','retry'}
+        if gallery is not None and (not home or not isinstance(gallery,dict) or set(gallery) not in ({'total','completed','skipped','current','stage','retry'},{'total','completed','skipped','current','stage','retry','items'})
                 or any(type(gallery[k]) is not int or gallery[k]<0 for k in ('total','completed','skipped','retry'))
                 or gallery['total']>30 or gallery['completed']+gallery['skipped']>gallery['total'] or gallery['retry']>1
                 or not isinstance(gallery['current'],str) or len(gallery['current'])>120
-                or gallery['stage'] not in ('manifest','image','reconcile_image','finish')):
+                or gallery['stage'] not in ('manifest','image','reconcile_image','import','reconcile_import','finish')):
             raise ValidationError('无效的图库采集进度')
+        if gallery is not None and 'items' in gallery:
+            items=gallery['items']
+            if not isinstance(items,list) or len(items)!=gallery['total']:
+                raise ValidationError('无效的商品入库进度')
+            for item in items:
+                if (not isinstance(item,dict) or set(item)!={'identity','state','library_id','reason'} or not isinstance(item['identity'],str) or not 1<=len(item['identity'])<=120
+                        or item['state'] not in ('pending','processing','reconciling','imported','skipped')
+                        or (item['state']=='imported' and (type(item['library_id']) is not int or item['library_id']<1))
+                        or (item['state']!='imported' and item['library_id'] is not None)
+                        or item['reason'] not in ('','operator_requested','retry_exhausted')):raise ValidationError('无效的商品入库进度')
+            if (len({item['identity'] for item in items})!=len(items) or sum(item['state']=='imported' for item in items)!=gallery['completed']
+                    or sum(item['state']=='skipped' for item in items)!=gallery['skipped']):raise ValidationError('商品入库数量不一致')
         if card_v3 and (not isinstance(card,dict) or set(card)!=card_fields
                 or any(type(card[k]) is not int or card[k]<0 for k in card_fields-{'completed_pages','selected_per_query'})
                 or not isinstance(card['completed_pages'],list) or not isinstance(card['selected_per_query'],list)
@@ -168,7 +273,9 @@ class GalleryTaskAutomation(models.Model):
             message+=' · 卡片销量明确 %s / 100 · 补充候选 %s · 视觉已判断 %s / %s' % (card['known_products'],card['supplemental'],card['visual_done'],card['visual_required'])
         if gallery is not None:
             message='图库采集 · 已完成 %s / %s 件 · 已跳过 %s 件' % (gallery['completed'],gallery['total'],gallery['skipped'])
-        self._set({'status_detail':dict(progress,code='research_collection_progress',request_id=request_id,lease_epoch=epoch,message=message)})
+        values={'status_detail':dict(progress,code='research_collection_progress',request_id=request_id,lease_epoch=epoch,message=message)}
+        if gallery is not None:values['research_gallery_progress']=gallery
+        self._set(values)
         return self._envelope()
 
     image_qc_key = fields.Char(readonly=True, index=True)
@@ -968,10 +1075,13 @@ class CollectionWorkbench(models.Model):
         if not task or task.case_id != case or task.task_type != 'research.bestseller' or task.state != 'succeeded' or task.snapshot_id != self._wb_snapshot(case):
             raise ValidationError('研究任务或快照无效')
         task._authorize('worker')
+        return self._library_research_import_result(case, task, task.result, candidate_images)
+
+    def _library_research_import_result(self, case, task, result, candidate_images):
         config = task.snapshot_id.payload.get('collection_config')
         if not case.collection or not isinstance(config, dict) or not isinstance(candidate_images, dict):
             raise ValidationError('缺少独立采集配置')
-        validate_result('research.bestseller', task.result)
+        validate_result('research.bestseller', result)
         source = task.snapshot_id.payload
         refs = source.get('source_image_artifact_ids') or []
         if not source.get('source_sku') or not refs:
@@ -984,11 +1094,11 @@ class CollectionWorkbench(models.Model):
             verified_image(raw, art.mime_type)
             if hashlib.sha256(raw).hexdigest() != art.digest:
                 raise ValidationError('源图摘要不匹配')
-        supplemental=task.result.get('supplemental_candidates',[])
+        supplemental=result.get('supplemental_candidates',[])
         card_v3=config.get('strategy') in ('card-visual-v3','card-home-v4','shein-home-v1')
         if supplemental and not card_v3:
             raise ValidationError('当前采集策略不支持补充候选')
-        candidates = task.result['candidates'] + supplemental
+        candidates = result['candidates'] + supplemental
         expected_keys = {c['platform'] + ':' + c['item_id'] for c in candidates}
         if set(candidate_images) - expected_keys:
             raise ValidationError('未知候选图片')
@@ -999,6 +1109,8 @@ class CollectionWorkbench(models.Model):
             external_key = canonical_hash(['research_candidate', case.company_id.id, task.id, candidate['platform'], candidate['item_id']])
             existing = library.search([('company_id', '=', case.company_id.id), ('external_key', '=', external_key)], limit=1)
             if existing:
+                if task.state != 'succeeded' and ((existing.payload or {}).get('research_candidate') != candidate or existing.task_id != task or existing.snapshot_id != task.snapshot_id):
+                    raise ValidationError('已有图库记录与本次商品证据不一致')
                 done.append(existing.id)
                 continue
             image = candidate.get('images') or candidate.get('image') or candidate_images.get(key)
@@ -1048,7 +1160,7 @@ class CollectionWorkbench(models.Model):
                     if url.scheme != 'https' or not url.hostname or url.username or url.password:
                         raise ValidationError('图片来源无效')
                     self._library_image(case, item)
-                gallery = {'schema_version':'1', 'evidence':task.result['evidence'], 'reference_item_id':candidate['item_id'], 'selected_variant':{'candidate':candidate['item_id']}, 'observed_at':candidate['observed_at'], 'gallery_manifest_hash':canonical_hash(images), 'completeness_status':'complete', 'images':images}
+                gallery = {'schema_version':'1', 'evidence':result['evidence'], 'reference_item_id':candidate['item_id'], 'selected_variant':{'candidate':candidate['item_id']}, 'observed_at':candidate['observed_at'], 'gallery_manifest_hash':canonical_hash(images), 'completeness_status':'complete', 'images':images}
                 validate_gallery(gallery)
                 payload = dict(gallery, source_snapshot=source, research_candidate=candidate)
                 bounded(payload)
@@ -1060,9 +1172,9 @@ class CollectionWorkbench(models.Model):
                 done.append(check.id)
             except (ValidationError, ValueError, TypeError, KeyError):
                 pending.append(key)
-        if pending:
+        if pending and task.state == 'succeeded':
             task._set({'status_detail':{'code':'research_images_pending','message':'部分候选缺少可验证图片或不满足条件，等待处理。','pending_count':len(pending)}})
-        elif (task.status_detail or {}).get('code') == 'research_images_pending':
+        elif task.state == 'succeeded' and (task.status_detail or {}).get('code') == 'research_images_pending':
             task._set({'status_detail':None})
         return {'library_ids':done, 'pending':pending}
 
