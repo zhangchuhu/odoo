@@ -100,6 +100,13 @@ def test_waiting_request_does_not_launch(tmp_path):
 
 
 class DispatcherTests(unittest.TestCase):
+    def test_gallery_prompt_attempts_visible_verification_before_waiting(self):
+        from optimization_worker.interactive_dispatcher import research_prompt
+        prompt=research_prompt({'action':'collect_candidate_images'})
+        self.assertIn('reserve_captcha_attempt',prompt)
+        self.assertIn('验证码自行消失',prompt)
+        self.assertIn('两次',prompt)
+
     def test_shein_home_prompt_uses_card_sales_and_required_reviews(self):
         from optimization_worker.interactive_dispatcher import research_prompt
         prompt=research_prompt({'action':'browse_research','context':{'snapshot':{'payload':{'collection_config':{'strategy':'shein-home-v1'}}}}})
