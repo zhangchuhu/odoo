@@ -11,6 +11,26 @@ function galleryPhotoCount(container, isVisible) {
   return totals.size === 1 ? [...totals][0] : null;
 }
 
+function mercadoPhotoOrder(container,isVisible) {
+  if(!container)return null;
+  const buttons=[...container.querySelectorAll('button[aria-label]')],photos=new Map();let total=null;
+  for(const button of buttons) {
+    const match=/^Imagen\s+(\d+)\s+de\s+(\d+)\b/i.exec(button.getAttribute('aria-label') || '');
+    if(!match)continue;
+    const index=Number(match[1]),count=Number(match[2]),image=button.querySelector?.('img');
+    if(!isVisible(button) || count<1 || count>100 || index<1 || index>count || (total!==null && total!==count) ||
+       photos.has(index) || !image?.complete || !image.currentSrc)return null;
+    try {
+      const url=new URL(image.currentSrc),host=(url.hostname||'').toLowerCase();
+      if(url.protocol!=='https:' || !(host==='mlstatic.com'||host.endsWith('.mlstatic.com')) || url.port || url.username || url.password)return null;
+      photos.set(index,url.href);total=count;
+    } catch (_) {return null;}
+  }
+  if(total===null || photos.size!==total)return null;
+  const order=Array.from({length:total},(_,i)=>photos.get(i+1));
+  return order.every(Boolean)?order:null;
+}
+
 function galleryError(code, message) {
   throw Error(code + '：' + message);
 }
@@ -85,8 +105,10 @@ function readVisibleGallery(platform, doc, isVisible, {includeVideo = false} = {
     ? '.ui-pdp-variations [aria-checked="true"], .ui-pdp-variations [aria-pressed="true"], .ui-pdp-variations__selected'
     : '.product-intro__color [aria-checked="true"], .product-intro__size [aria-checked="true"], .product-intro__color-title, .product-intro__color-block_active';
   const variation = [...doc.querySelectorAll(selectors)].filter(isVisible).map(el => [el.getAttribute('aria-label'), el.getAttribute('title'), el.innerText].filter(Boolean).join(' ').trim());
-  return {rows, variation, ...(includeVideo ? {kind:video ? 'video' : 'photo'} : {}), sourceArea:viewer ? 'viewer' : 'gallery', slidePosition, slideTotal,
+  const result={rows, variation, ...(includeVideo ? {kind:video ? 'video' : 'photo'} : {}), sourceArea:viewer ? 'viewer' : 'gallery', slidePosition, slideTotal,
     photoTotal:mercado ? galleryPhotoCount(gallery,isVisible) : null};
+  if(mercado) {const photoOrder=mercadoPhotoOrder(gallery,isVisible);if(photoOrder)result.photoOrder=photoOrder;}
+  return result;
 }
 // Validate the current visible item again immediately before clicking its own
 // viewer control. Neither a hidden next slide nor a guessed URL is consulted.

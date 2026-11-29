@@ -100,6 +100,53 @@ for (const [directory, platform, item, product, cdn] of [
     assert.deepEqual(appendImage(null,observed,1,1).images,[original]);
   });
 
+  if (platform === 'shein-us') test('SHEIN submits ordered evidence without taking a screenshot',async()=>{
+    const {submitGalleryV2}=require('../shein_extension/gallery_capture.js');
+    const api=setup();api.tabs.sendMessage=async()=>({...page,sourceArea:'viewer',photoOrder:[source]});
+    api.tabs.captureVisibleTab=async()=>{throw Error('screenshot must not be called');};
+    const draft=appendImage(null,page,1,1),hash='a'.repeat(64);
+    const result=await submitGalleryV2(api,binding,draft,async(op,event)=>{
+      assert.equal(op,'gallery_capture');assert.equal(event.screenshot,undefined);
+      assert.equal(event.gallery_evidence.version,'gallery_evidence_v2');
+      assert.deepEqual(event.gallery_evidence.photos,[{order:0,thumbnail:source,source}]);
+      return {ok:true,identity,image_count:1,evidence_version:'gallery_evidence_v2',evidence_sha256:hash};
+    },async()=>binding);
+    assert.equal(result.confirmed,hash);
+  });
+
+  if (platform === 'mercado-libre-mx') test('Mercado submits ordered evidence without taking a screenshot',async()=>{
+    const {submitGalleryV2}=require('../chrome_extension/gallery_capture.js');
+    const api=setup();api.tabs.sendMessage=async()=>({...page,sourceArea:'viewer',photoOrder:[source]});
+    api.tabs.captureVisibleTab=async()=>{throw Error('screenshot must not be called');};
+    const draft=appendImage(null,page,1,1),hash='a'.repeat(64);
+    const result=await submitGalleryV2(api,binding,draft,async(op,event)=>{
+      assert.equal(op,'gallery_capture');assert.equal(event.screenshot,undefined);
+      assert.equal(event.gallery_evidence.version,'gallery_evidence_v2');
+      assert.deepEqual(event.gallery_evidence.photos,[{order:0,thumbnail:source,source}]);
+      return {ok:true,identity,image_count:1,evidence_version:'gallery_evidence_v2',evidence_sha256:hash};
+    },async()=>binding);
+    assert.equal(result.confirmed,hash);
+  });
+
+  test(platform+' rejects a gallery that changes between the two pre-submit observations',async()=>{
+    const {submitGalleryV2}=require('../'+directory+'/gallery_capture.js');
+    const api=setup();let reads=0;
+    api.tabs.sendMessage=async()=>({...page,sourceArea:'viewer',photoOrder:[++reads===1?source:cdn+'/different.jpg']});
+    const draft=appendImage(null,page,1,1);let called=false;
+    await assert.rejects(submitGalleryV2(api,binding,draft,async()=>{called=true;},async()=>binding),/顺序|变化/);
+    assert.equal(called,false);
+  });
+
+  if (platform === 'mercado-libre-mx') test('Mercado exposes order only when every labeled photo thumbnail is visible',()=>{
+    const thumb=(n,url)=>({visible:true,getAttribute:()=>`Imagen ${n} de 2`,querySelector:()=>({complete:true,currentSrc:url})});
+    const buttons=[thumb(1,cdn+'/a-V.webp'),thumb(2,cdn+'/b-V.webp')];
+    const gallery={visible:true,querySelectorAll:q=>q==='img'?[img(source)]:q==='button[aria-label]'?buttons:[]};
+    const d={querySelectorAll:q=>q.startsWith('.ui-pdp-gallery')?[gallery]:[]};
+    assert.deepEqual(readVisibleGallery(platform,d,el=>el.visible).photoOrder,[cdn+'/a-V.webp',cdn+'/b-V.webp']);
+    buttons[1].visible=false;
+    assert.equal(readVisibleGallery(platform,d,el=>el.visible).photoOrder,undefined);
+  });
+
   if (platform === 'shein-us') test('SHEIN never accepts an image when visible order is unavailable', () => {
     assert.throws(()=>appendImage(null,{...page,sourceArea:'gallery'},1,1),/无法核验.*顺序/);
     assert.throws(()=>appendImage(null,{...page,sourceArea:'viewer'},1,1),/无法核验.*顺序/);

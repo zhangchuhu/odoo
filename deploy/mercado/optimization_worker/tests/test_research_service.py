@@ -5,6 +5,14 @@ from pathlib import Path
 from optimization_worker.research_service import ResearchService
 
 class Tests(unittest.TestCase):
+    def test_only_existing_gallery_uses_screenshot_free_readiness(self):
+        from optimization_worker.research_service import research_dispatch_ready
+        calls=[]
+        full=lambda:calls.append('full') or False
+        gallery=lambda:calls.append('gallery') or True
+        self.assertTrue(research_dispatch_ready({'action':'collect_candidate_images','state':'candidate_images_pending'},full,gallery))
+        self.assertFalse(research_dispatch_ready({'action':'browse_research','state':'prepared'},full,gallery))
+        self.assertEqual(calls,['gallery','full'])
     def test_completed_gallery_import_is_processed_without_browser_dispatch(self):
         from unittest.mock import patch
         from optimization_worker.research_service import process_candidate_import_step

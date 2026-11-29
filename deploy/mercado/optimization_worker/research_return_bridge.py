@@ -603,9 +603,11 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
             raise ValueError('Original does not match the next gallery image')
         raw = read_saved_original(gallery_save_path(bridge.save_directory, step))
         manifest = current['collector_pending']['gallery_manifests'][step['identity']]
-        screenshot = manifest['screenshot_path']
-        if hashlib.sha256(Path(screenshot).read_bytes()).hexdigest() != manifest['screenshot_sha256']:
-            raise ValueError('Original gallery screenshot changed')
+        screenshot = None
+        if not manifest.get('gallery_evidence'):
+            screenshot = manifest['screenshot_path']
+            if hashlib.sha256(Path(screenshot).read_bytes()).hexdigest() != manifest['screenshot_sha256']:
+                raise ValueError('Original gallery screenshot changed')
         with tempfile.TemporaryDirectory(prefix='research-original-') as directory:
             source_file = Path(directory) / 'image'
             source_file.write_bytes(raw)

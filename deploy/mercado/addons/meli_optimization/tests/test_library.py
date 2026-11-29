@@ -19,6 +19,12 @@ class LibraryCase(TransactionCase):
         self.ui = self.env['meli.optimization.case']
 
     def test_running_research_candidate_import_is_scoped_and_idempotent(self):
+        self._check_running_research_candidate_import(False)
+
+    def test_running_research_candidate_import_without_screenshot(self):
+        self._check_running_research_candidate_import(True)
+
+    def _check_running_research_candidate_import(self,no_screenshot):
         image='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGgAAACEAIHJde6SAAAAAElFTkSuQmCC'
         values={'source_sku':'SKU','image_data':image,'image_mime':'image/png','platform':'shein-us','min_sold':500,'min_reviews':20,'min_rating':4.1,'result_limit':5,'strategy':'shein-home-v1'}
         d=self.ui.workbench_collection_create(values);self.start_collection(d)
@@ -40,6 +46,10 @@ class LibraryCase(TransactionCase):
         candidate['images']=[{'artifact_id':str(img['artifact_id']),'image_id':'123:0','order':0,'role':'reference','source':candidate['image_url'],'mime_type':'image/png','sha256':img['digest'],'width':1,'height':1,'evidence_ids':['e']}]
         result={'schema_version':'1','evidence':[{'id':'e','source':'odoo-artifact:%s:sha256:%s' % (ev['artifact_id'],ev['digest']),'observed_at':'2026-11-15T00:00:00Z'}],'status':'complete','candidates':[candidate],'supplemental_candidates':[]}
         payload={'identity':identity,'result':result,'evidence_artifact_id':str(ev['artifact_id']),'evidence_digest':ev['digest'],'images':[{'key':identity+':0','artifact_id':str(img['artifact_id']),'digest':img['digest']}],'screenshot_sha256':hashlib.sha256(base64.b64decode(image)).hexdigest(),'screenshot':image}
+        if no_screenshot:
+            payload.pop('screenshot');payload.pop('screenshot_sha256')
+            payload['gallery_evidence']={'version':'gallery_evidence_v2','platform':'shein-us','identity':identity,'variant':'grey',
+                'photos':[{'order':0,'thumbnail':candidate['image_url'],'source':candidate['image_url']}]}
         task._set({'research_gallery_progress':{'total':2,'completed':0,'skipped':0,'current':identity,'stage':'import','retry':0,'items':[{'identity':identity,'state':'processing','library_id':None,'reason':''},{'identity':'shein-us:124','state':'pending','library_id':None,'reason':''}]}})
         first=task.research_candidate_import(token,epoch,request,payload)
         self.assertEqual(task.state,'running');self.assertEqual(first,task.research_candidate_import(token,epoch,request,payload))
@@ -50,6 +60,9 @@ class LibraryCase(TransactionCase):
         self.assertEqual(self.env['meli.optimization.library'].sudo().search_count([('task_id','=',task.id)]),1)
         with self.assertRaises(ValidationError):task.research_candidate_import(token,epoch,request,dict(payload,evidence_digest='0'*64))
         with self.assertRaises(ValidationError):task.research_candidate_import(token,epoch,request,dict(payload,screenshot='AAAA'))
+        if no_screenshot:
+            altered=json.loads(json.dumps(payload));altered['gallery_evidence']['photos'][0]['thumbnail']='https://cdn.sheincdn.com/wrong.png'
+            with self.assertRaises(ValidationError):task.research_candidate_import(token,epoch,request,altered)
         altered=json.loads(json.dumps(payload));altered['result']['candidates'][0]['sold_lower_bound']=900
         with self.assertRaises(ValidationError):task.research_candidate_import(token,epoch,request,altered)
         altered=json.loads(json.dumps(payload));altered['images'][0]['artifact_id']='999'

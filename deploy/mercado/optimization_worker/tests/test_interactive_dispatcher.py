@@ -836,7 +836,7 @@ class ResearchStagePromptTests(unittest.TestCase):
         from optimization_worker.interactive_dispatcher import research_prompt
         prompt=research_prompt({'request_id':'r','action':'collect_candidate_images','collector_plan':{'queries':['a','b','c']}})
         for step in ('打开当前合格商品图库', '确认当前任务与窗口', '打开任务专属标签', 'guard_active=true',
-                     '保留原请求', 'gallery_manifests', '回传有序图库清单与详情截图', 'image_saved'):
+                     '保留原请求', 'gallery_manifests', '回传有序图库清单', 'image_saved'):
             self.assertIn(step, prompt)
         for search_action in ('第 1、2、3 组', 'Collect current search query', '切换到已绑定任务标签'):
             self.assertNotIn(search_action, prompt)

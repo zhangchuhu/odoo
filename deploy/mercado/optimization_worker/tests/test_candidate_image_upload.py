@@ -15,6 +15,41 @@ def png(color):
 
 
 class CandidateUploadTest(unittest.TestCase):
+    def test_v2_candidate_import_accepts_verified_receipt_and_reconciles(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            store=SessionStore(Path(tmp)/'host.sqlite','test')
+            with store._db() as db:store._put(db,{'request_id':'r','state':'candidate_images_pending','collector_pending':{}})
+            proof={'version':'gallery_evidence_v2','value':'fixture'};payload={'identity':'shein-us:1','gallery_evidence':proof}
+            receipt={'identity':'shein-us:1','library_id':42,'gallery_evidence_sha256':canonical_hash(proof),'payload_hash':canonical_hash(payload)}
+            class Client:
+                def import_research_candidate(self,*args):return receipt
+            with patch('optimization_worker.candidate_image_upload.prepare_candidate_import',return_value=payload):
+                self.assertEqual(upload.import_candidate(store,'r',{},'shein-us:1',Client(),lambda:None),receipt)
+                self.assertEqual(upload.import_candidate(store,'r',{},'shein-us:1',Client(),lambda:None),receipt)
+    def test_prepare_candidate_import_without_screenshot(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store=SessionStore(Path(tmp)/'host.sqlite','test')
+            plan={'request_id':'r','company_id':2,'case_id':3,'snapshot_id':4,'input_hash':'h'};plan['digest']=canonical_hash(plan)
+            source='https://img.ltwebstatic.com/a.webp';digest='a'*64
+            image={'artifact_id':'11','source':source,'order':0,'sha256':digest}
+            candidate={'platform':'shein-us','item_id':'1','url':'https://us.shein.com/a-p-1.html','images':[image],'gallery_image_urls':[source]}
+            evidence={'version':'gallery_evidence_v2','platform':'shein-us','identity':'shein-us:1','variant':'grey',
+                      'photos':[{'order':0,'thumbnail':'https://img.ltwebstatic.com/a_thumbnail_220x293.webp','source':source}]}
+            pending={'ledger_v1':True,'artifact_id':'10','digest':'d','result':{'schema_version':'1','evidence':[{'id':'e'}],'status':'complete','candidates':[candidate]},
+                     'gallery_manifests':{'shein-us:1':{'detail_url':candidate['url'],'images':[source],'gallery_evidence':evidence,'evidence_sha256':canonical_hash(evidence)}},
+                     'candidate_uploads':{'shein-us:1:0':{'state':'confirmed','ledger_v1':True,'artifact_id':'11','digest':digest,'source':source,'order':0}}}
+            with store._db() as db:store._put(db,{'request_id':'r','state':'candidate_images_pending','collector_plan':plan,'collector_pending':pending})
+            payload=upload.prepare_candidate_import(store,'r',{'company_id':2,'snapshot_id':4,'input_hash':'h'},'shein-us:1',lambda:None)
+            self.assertEqual(payload['gallery_evidence'],evidence);self.assertNotIn('screenshot',payload)
+            with store._db() as db:
+                record=store._get(db,'r');record['collector_pending']['candidate_import_v1']=True
+                record['collector_pending']['candidate_imports']={'shein-us:1':{'state':'confirmed','library_id':42}}
+                store._put(db,record)
+            class Client:
+                research_ledger_enabled=True
+                def seal_research_manifest(self,claim,request,intents):return {'request_id':request,'intent_count':len(intents),'coverage':'unknown'}
+            self.assertEqual(upload.finish(store,'r',{'company_id':2,'snapshot_id':4,'input_hash':'h'},lambda:None,require_manifest=True,client=Client()),1)
     def test_finish_refuses_unconfirmed_candidate_import(self):
         with tempfile.TemporaryDirectory() as tmp:
             store=SessionStore(Path(tmp)/'host.sqlite','test');plan={'request_id':'r','company_id':2,'case_id':3,'snapshot_id':4,'input_hash':'h'};plan['digest']=canonical_hash(plan)

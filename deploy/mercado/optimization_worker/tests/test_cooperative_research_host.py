@@ -102,6 +102,17 @@ class CooperativeTest(unittest.TestCase):
         finally:
             host.stop_new_claims(); host.worker_thread.join(1)
 
+    def test_existing_gallery_can_dispatch_without_visual_probe_but_revocation_still_blocks(self):
+        calls=[]
+        class Worker:
+            def once(self,**kwargs):return 'idle'
+        gate=ClaimGate(lambda:False)
+        host=CooperativeResearchHost(gate,Worker(),lambda:calls.append('gallery'),dispatch_ready=lambda:True)
+        try:
+            self.assertEqual(host.tick(),'running');self.assertEqual(calls,['gallery'])
+            gate.revoke();self.assertEqual(host.tick(),'waiting');self.assertEqual(calls,['gallery'])
+        finally:host.stop_new_claims();host.worker_thread.join(1)
+
     def test_process_restart_rechecks_probe_and_does_not_assume_ready(self):
         state=[False]; called=[]; raw=Client(); gate=ClaimGate(lambda:state[0]); client=GatedClient(raw,gate)
         class Worker:

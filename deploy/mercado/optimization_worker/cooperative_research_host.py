@@ -72,7 +72,7 @@ class GatedClient:
         return self._gate.claim(invoke,on_unavailable=lambda:self._set_status('waiting_for_host'))
 
 class CooperativeResearchHost:
-    def __init__(self, gate, worker, dispatch, *, poll_seconds=5, idle_poll_seconds=None, dispatch_needed=None, status_provider=None, isolate_unknown=None, local_progress=None):
+    def __init__(self, gate, worker, dispatch, *, poll_seconds=5, idle_poll_seconds=None, dispatch_needed=None, status_provider=None, isolate_unknown=None, local_progress=None, dispatch_ready=None):
         from .runtime import Worker
         if isinstance(worker, Worker) and (not isinstance(worker.client, GatedClient) or worker.client._gate is not gate):
             raise ValueError('Worker must use this host claim gate')
@@ -94,6 +94,7 @@ class CooperativeResearchHost:
         self.status_provider = status_provider
         self.isolate_unknown = isolate_unknown
         self.local_progress = local_progress
+        self.dispatch_ready = dispatch_ready
         self.last_outcome = None
 
     def _run_worker(self):
@@ -157,7 +158,9 @@ class CooperativeResearchHost:
             if not needed and self.status_provider is not None:
                 if self.last_outcome == 'host_pending': return 'running'
                 return self.status_provider()
-            if needed and self.gate.ready():
+            with self.gate.lock:
+                ready=(self.gate.enabled and (self.dispatch_ready() is True if self.dispatch_ready is not None else self.gate._ready())) if needed else False
+            if needed and ready:
                 try:
                     outcome=self.dispatch()
                 except Exception as exc:
