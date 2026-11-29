@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import re
+import sqlite3
 import time
 import uuid
 from pathlib import Path
@@ -28,11 +29,11 @@ def gallery_captcha_proof(ledger, request, claim, identity):
     with closing(sqlite3.connect(str(ledger),timeout=10)) as db:
         if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='home_verification_watch'").fetchone():return False
         if not ready(db,request,scope):return False
-        row=db.execute('SELECT stage,expected,verified_at FROM home_verification_watch WHERE request_id=? AND company_id=? AND task_id=? AND snapshot_id=? AND lease_epoch=?',(request,*scope)).fetchone()
-    if not row or row[0]!='detail':return False
+        row=db.execute("SELECT stage,expected,verified_at,event_id FROM home_verification_watch WHERE request_id=? AND company_id=? AND task_id=? AND snapshot_id=? AND lease_epoch=? AND status='ready'",(request,*scope)).fetchone()
+    if not row or row[0] not in ('detail','gallery'):return False
     expected=json.loads(row[1])
     if expected.get('product_id')!=product or expected.get('platform','mercado-libre-mx')!=platform:return False
-    return row[2]
+    return {'verified_at':row[2],'event_id':row[3]}
 
 
 def gallery_captcha_ready(ledger, request, claim, identity):
@@ -267,6 +268,10 @@ def resume_waiting_gallery(journal, store, client, dispatcher, task_id=None):
                     saved.pop('gallery_resume_in_flight',None)
                 journal.save(saved)
             continue
+        if captcha_proof:
+            from .home_verification_watch import consume
+            with sqlite3.connect(str(ledger),timeout=10) as db,db:
+                consume(db,request,tuple(archived['claim'].get(k) for k in ('company_id','id','snapshot_id','lease_epoch')),event_id=captcha_proof['event_id'])
         return True
     return False
 

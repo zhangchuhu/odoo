@@ -209,7 +209,7 @@ class ReturnBridge:
             if not isinstance(result,dict) or set(result)!={'attempt'} or type(result['attempt']) is not int or result['attempt'] not in (1,2):raise ValueError('Invalid verification reservation')
             return {'accepted':True,'captcha':result}
         if operation=='arm_home_verification':
-            if not isinstance(result,dict) or set(result)!={'stage'} or result['stage'] not in ('search','detail'):raise ValueError('Invalid verification watch')
+            if not isinstance(result,dict) or set(result)!={'stage'} or result['stage'] not in ('search','detail','gallery'):raise ValueError('Invalid verification watch')
             return {'accepted':True,'watch':result}
         if operation=='candidate_failure':
             if not isinstance(result,dict) or result.get('decision') not in ('retry','skipped'): raise ValueError('Invalid candidate failure result')
@@ -433,11 +433,18 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
         from .home_verification_watch import initialize,arm
         broker=supervisor.active_broker if supervisor else None
         stage=data['stage']
-        if (stage not in ('search','detail') or not broker or broker.challenge.get('version') not in (5,6)
+        if (stage not in ('search','detail','gallery') or not broker or broker.challenge.get('version') not in (5,6)
                 or not broker.anchor_guard_alive() or broker.fence() is not True):raise ValueError('Current homepage browser required')
         if stage=='search':
             if not broker.query_verified or broker.watch_only:raise ValueError('Verified current search required')
             expected={'query':broker.challenge['query']}
+        elif stage=='gallery':
+            if not broker.watch_only or not broker.guard_alive(broker.session):raise ValueError('Verified current gallery required')
+            step=next_gallery_step(store.inspect(request_id)) or {}
+            identity=step.get('identity')
+            if not isinstance(identity,str) or not identity.startswith(broker.challenge['platform']+':'):
+                raise ValueError('Current gallery candidate required')
+            expected={'product_id':identity.split(':',1)[1]}
         else:
             from .collector_progress import handle_progress
             if not broker.watch_only or not broker.guard_alive(broker.session):raise ValueError('Verified current detail required')
@@ -451,7 +458,7 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
         task=(c['company_id'],c['id'],c['snapshot_id'],c['lease_epoch'])
         browser={'tab_id':broker.tab,'window_id':broker.window,'session_id':broker.session}
         with closing(sqlite3.connect(str(ledger_path))) as db,db:
-            db.execute('BEGIN IMMEDIATE');initialize(db);arm(db,request_id,task,stage,expected,browser,fence=lambda:(renew() or True))
+            db.execute('BEGIN IMMEDIATE');initialize(db);arm(db,request_id,task,stage,expected,browser,fence=lambda:(renew() or True),supersede=stage=='gallery')
         return {'stage':stage}
     def binding_status(c,data):
         nonlocal last_progress

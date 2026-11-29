@@ -37,9 +37,9 @@
   const verificationWatch=document.getElementById('home-watch-verification');
   if(typeof verificationWatch?.addEventListener === 'function')verificationWatch.addEventListener('click',async()=>{
     try {
-      if(!selected || !enabled || !requestId)throw Error('请先连接当前任务');
+      if(!requestId)throw Error('缺少原任务标识');
       const tab=await chrome.tabs.get(target),session=await sessionId();
-      const result=await chrome.runtime.sendMessage({type:'home_verification_watch_start',request_id:requestId,tab_id:target,window_id:tab.windowId,session_id:session});
+      const result=await chrome.runtime.sendMessage({type:'home_verification_watch_start',request_id:requestId,tab_id:target,window_id:tab.windowId,session_id:session,rearm:!selected || !enabled});
       if(result?.ok!==true)throw Error('验证观察未准备好');
       show('已开启验证观察，页面恢复后将自动继续任务');
     } catch(error) { show(error?.message || '验证观察启动失败'); }

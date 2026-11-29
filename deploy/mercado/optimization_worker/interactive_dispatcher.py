@@ -206,7 +206,7 @@ def research_prompt(action):
                 '遇到验证码先保存进度；平台自动放行时核对页面后继续。'
                 '确认是可由浏览器交互的验证码后，每次交互前先调用 reserve_captcha_attempt，'
                 '提供当前 stage 和本次唯一 action_id，取得 accepted 与 attempt 后才能进行一次交互；'
-                '需短信或邮箱信息、能力不可用或两次失败时，在已核验的搜索或详情阶段先调用 arm_home_verification，'
+                '需短信或邮箱信息、能力不可用或两次失败时，在已核验的搜索、详情或图库阶段先调用 arm_home_verification（图库阶段使用 gallery），'
                 '随后在绑定采集器点击“验证完成后自动恢复任务”，再调用 page_blocked 返回 captcha_required 并停止。'
                 '若观察启动失败，仍调用 page_blocked 保留检查点，由用户手动恢复。'
                 '视觉候选接口没有待办不代表页面不可读，应按后台进度继续详情或完成。'
