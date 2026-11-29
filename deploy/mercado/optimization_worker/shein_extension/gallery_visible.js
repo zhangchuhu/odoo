@@ -15,6 +15,24 @@ function galleryError(code, message) {
   throw Error(code + '：' + message);
 }
 
+function sheinPhotoOrder(doc, isVisible) {
+  const viewers=[...doc.querySelectorAll('ul.big-picture__thumbs')].filter(isVisible);
+  if(viewers.length!==1)return null;
+  const items=[...viewers[0].querySelectorAll(':scope > li')], urls=[];
+  for(const item of items) {
+    if(!isVisible(item))return null;
+    if(item.querySelector('.thumbs-video'))continue;
+    const image=item.querySelector('img');
+    if(!image || !image.complete || !image.currentSrc)return null;
+    try {
+      const url=new URL(image.currentSrc);
+      if(url.protocol!=='https:' || !/(^|\.)(ltwebstatic|sheincdn)\.com$/.test(url.hostname) || url.port || url.username || url.password)return null;
+      urls.push(url.href);
+    } catch (_) {return null;}
+  }
+  return urls.length ? urls : null;
+}
+
 // Only use loaded image URLs from the visible main gallery, including its opened viewer.
 function readVisibleGallery(platform, doc, isVisible) {
   const mercado = platform === 'mercado-libre-mx';
@@ -80,7 +98,9 @@ function readVisibleGallery(platform, doc, isVisible) {
     ? '.ui-pdp-variations [aria-checked="true"], .ui-pdp-variations [aria-pressed="true"], .ui-pdp-variations__selected'
     : '.product-intro__color [aria-checked="true"], .product-intro__size [aria-checked="true"], .product-intro__color-title, .product-intro__color-block_active';
   const variation = [...doc.querySelectorAll(selectors)].filter(isVisible).map(el => [el.getAttribute('aria-label'), el.getAttribute('title'), el.innerText].filter(Boolean).join(' ').trim());
-  return {rows, variation, sourceArea:viewer ? 'viewer' : 'gallery', slidePosition, slideTotal,
+  const result={rows, variation, sourceArea:viewer ? 'viewer' : 'gallery', slidePosition, slideTotal,
     photoTotal:mercado ? galleryPhotoCount(gallery,isVisible) : null};
+  if(!mercado) {const photoOrder=sheinPhotoOrder(doc,isVisible);if(photoOrder)result.photoOrder=photoOrder;}
+  return result;
 }
 if (typeof module !== 'undefined') module.exports = {readVisibleGallery};

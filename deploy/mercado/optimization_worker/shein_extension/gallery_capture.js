@@ -20,6 +20,28 @@
     return JSON.stringify([detailUrl(page.page_url), sku, page.variation]);
   }
 
+  function imageKey(source) {
+    const url=new URL(source);
+    return url.hostname.toLowerCase()+url.pathname.replace(/_thumbnail_\d+(?:x\d*)?(?:\.[a-z0-9]+)?$/i,'');
+  }
+  function checkPhotoOrder(page, images, total) {
+    if(!Array.isArray(page.photoOrder))return;
+    if(page.photoOrder.length!==total || images.some((source,index)=>imageKey(source)!==imageKey(page.photoOrder[index])))
+      throw Error('已记录的图片顺序与当前规格图库不一致，请重新核验');
+  }
+  async function resetUnconfirmedGallery(api,binding,identity,nonce) {
+    if(typeof nonce!=='string' || !/^[A-Za-z0-9-]{1,100}$/.test(nonce))throw Error('无效的草稿备份编号');
+    const key='verified-gallery:'+binding.request_id+':'+identity;
+    const draft=(await api.storage.local.get(key))[key];
+    if(!draft)return false;
+    if(draft.identity!==identity || draft.confirmed)throw Error('已确认的图库不能重置');
+    const backup='verified-gallery-backup:'+binding.request_id+':'+identity+':'+nonce;
+    if((await api.storage.local.get(backup))[backup])throw Error('草稿备份编号已存在');
+    await api.storage.local.set({[backup]:draft});
+    await api.storage.local.remove(key);
+    return true;
+  }
+
   async function observe(api, binding, identity) {
     const tab = await api.tabs.get(binding.tab_id);
     const [active] = await api.tabs.query({active:true, windowId:binding.window_id});
@@ -75,6 +97,8 @@
     const key = variantKey(page);
     if (!draft) draft = {identity:page.identity, detail_url:detailUrl(page.page_url), variant:key, total, images:[]};
     if (draft.identity !== page.identity || draft.variant !== key || draft.total !== total) throw Error('当前规格、商品或图片总数与已记录清单不一致');
+    checkPhotoOrder(page,draft.images,total);
+    checkPhotoOrder(page,[...draft.images.slice(0,position-1),image.url],total);
     if (draft.images[position-1] === image.url) return draft;
     if (draft.confirmed || position !== draft.images.length + 1 || draft.images.includes(image.url)) throw Error('图片顺序或原图地址与已记录清单冲突');
     return {...draft, images:[...draft.images,image.url]};
@@ -91,6 +115,7 @@
       const now = await currentBinding();
       if (Object.keys(binding).some(key => now[key] !== binding[key])) throw Error('采集任务或浏览器绑定已变化');
       const page = await observe(api,binding,draft.identity);
+      checkPhotoOrder(page,draft.images,draft.total);
       if (Number.isSafeInteger(page.photoTotal) && page.photoTotal > 0 && draft.total !== page.photoTotal) {
         throw Error('已记录的图片总数与当前规格可核验的照片总数不一致');
       }
@@ -132,7 +157,7 @@
     }
   }
 
-  if (typeof module !== 'undefined') module.exports = {appendImage, submitGallery, observe, inspectGallery, readCandidatePhoto};
+  if (typeof module !== 'undefined') module.exports = {appendImage, submitGallery, observe, inspectGallery, readCandidatePhoto, resetUnconfirmedGallery};
   globalThis.readCandidatePhoto=readCandidatePhoto;
   if (typeof document === 'undefined') return;
   const el = id => document.getElementById(id);
@@ -144,9 +169,11 @@
   const status = el('capture-status');
   const links = el('capture-links');
   const buttons = ['capture-add','capture-restore','capture-submit','capture-inspect','capture-download'].map(el);
+  const resetButton=el('capture-reset');
 
   function render(draft) {
     el('capture-download').hidden = !draft?.confirmed;
+    if(resetButton)resetButton.hidden=!draft || !!draft.confirmed;
     links.replaceChildren();
     for (const source of draft?.images || []) {
       const item = document.createElement('li');
@@ -230,4 +257,16 @@
 
   el('capture-product').addEventListener('input',()=>{el('capture-download').hidden=true;links.replaceChildren();status.textContent='';el('capture-preview').textContent='';});
   buttons.forEach((button,i)=>button.addEventListener('click',()=>run(['add','restore','submit','inspect','download'][i])));
+  resetButton?.addEventListener('click',async()=>{
+    if(buttons.some(button=>button.disabled))return;
+    buttons.forEach(button=>{button.disabled=true;});resetButton.disabled=true;
+    try {
+      const binding=await currentGalleryBinding(),identity=candidateIdentity(platform,el('capture-product').value);
+      await navigator.locks.request('gallery-reset:'+binding.request_id+':'+identity,async()=>{
+        await resetUnconfirmedGallery(chrome,binding,identity,crypto.randomUUID());
+      });
+      render(null);status.textContent='旧草稿已备份，请按页面顺序重新核验图片。';
+    } catch(error) {status.textContent=error.message || '图库草稿重置失败';}
+    finally {buttons.forEach(button=>{button.disabled=false;});resetButton.disabled=false;}
+  });
 })();

@@ -83,6 +83,40 @@ for (const [directory, platform, item, product, cdn] of [
     assert.throws(()=>appendImage(first,page,2,2), /冲突/);
   });
 
+  if (platform === 'shein-us') test('SHEIN rejects a saved draft whose order differs from the visible gallery', async () => {
+    const a='https://img.ltwebstatic.com/a_thumbnail_900x.webp';
+    const b='https://img.ltwebstatic.com/b_thumbnail_900x.webp';
+    const c='https://img.ltwebstatic.com/c_thumbnail_900x.webp';
+    const order=['https://img.ltwebstatic.com/b_thumbnail_220x293.webp','https://img.ltwebstatic.com/a_thumbnail_220x293.webp','https://img.ltwebstatic.com/c_thumbnail_220x293.webp'];
+    const wrong={identity,detail_url:product,variant:JSON.stringify([product,[],['红色']]),total:3,images:[a,b]};
+    assert.throws(()=>appendImage(wrong,{...page,photoOrder:order,rows:[{url:c}]},3,3),/顺序/);
+    const api=setup();api.tabs.sendMessage=async()=>({...page,photoOrder:order});
+    await assert.rejects(submitGallery(api,binding,{...wrong,images:[a,b,c]},async()=>{throw Error('must not submit');},async()=>binding),/顺序/);
+  });
+
+  if (platform === 'shein-us') test('SHEIN reads the complete visible photo list and excludes video', () => {
+    const photo=url=>({visible:true,querySelector:q=>q==='.thumbs-video'?null:{complete:true,currentSrc:url}});
+    const video={visible:true,querySelector:q=>q==='.thumbs-video'?{}:null};
+    const list={visible:true,querySelectorAll:()=>[video,photo(cdn+'/a_thumbnail_220x293.webp'),photo(cdn+'/b_thumbnail_220x293.webp')]};
+    const base=doc([img(source)]), original=base.querySelectorAll;
+    base.querySelectorAll=q=>q==='ul.big-picture__thumbs'?[list]:original(q);
+    assert.deepEqual(readVisibleGallery(platform,base,el=>el.visible).photoOrder,[cdn+'/a_thumbnail_220x293.webp',cdn+'/b_thumbnail_220x293.webp']);
+    list.querySelectorAll=()=>[video,{...photo(cdn+'/a_thumbnail_220x293.webp'),visible:false}];
+    assert.equal(readVisibleGallery(platform,base,el=>el.visible).photoOrder,undefined);
+  });
+
+  if (platform === 'shein-us') test('reset archives an unconfirmed draft and never removes a confirmed manifest', async () => {
+    const {resetUnconfirmedGallery}=require('../shein_extension/gallery_capture.js');
+    const key='verified-gallery:req:'+identity, state={[key]:{identity,images:[source],total:2}};
+    const api={storage:{local:{get:async k=>({[k]:state[k]}),set:async o=>Object.assign(state,o),remove:async k=>delete state[k]}}};
+    await resetUnconfirmedGallery(api,binding,identity,'nonce');
+    assert.equal(state[key],undefined);
+    assert.deepEqual(state['verified-gallery-backup:req:'+identity+':nonce'].images,[source]);
+    state[key]={identity,images:[source],total:1,confirmed:'receipt'};
+    await assert.rejects(resetUnconfirmedGallery(api,binding,identity,'other'),/已确认/);
+    assert.equal(state[key].confirmed,'receipt');
+  });
+
   test(platform+' confirms the scoped host receipt and preserves its first screenshot hash on replay', async () => {
     const api=setup();
     const draft=appendImage(null,page,1,1);
