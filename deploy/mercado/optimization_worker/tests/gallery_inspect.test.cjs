@@ -38,7 +38,12 @@ for (const [ext, platform, item, url] of [
     const mismatch=api({...page,identity:platform+':other'});
     await assert.rejects(inspectGallery(mismatch,3,page.identity),/身份/);
     assert.throws(()=>appendImage(null,page,1,5),/照片总数/);
-    assert.equal(appendImage(null,page,1,4).total,4);
-    assert.equal(appendImage(null,{...page,photoTotal:null},1,4).total,4);
+    if (platform==='shein-us') {
+      assert.throws(()=>appendImage(null,page,1,4),/无法核验.*顺序/);
+      assert.throws(()=>appendImage(null,{...page,photoTotal:null},1,4),/无法核验.*顺序/);
+    } else {
+      assert.equal(appendImage(null,page,1,4).total,4);
+      assert.equal(appendImage(null,{...page,photoTotal:null},1,4).total,4);
+    }
   });
 }
