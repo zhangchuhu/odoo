@@ -39,7 +39,7 @@
 - 新建 `deploy/mercado/tests/test_activity_ads.py`（纯逻辑）；新建 `deploy/mercado/addons/meli_optimization/tests/test_activity_ads.py`（权限、RPC 与模拟平台）；更新对应 `tests/__init__.py`、`deploy/mercado/tests/test_workbench_ui.mjs` 和 `test_workbench_browser.py`。
 - 能力核验结果记录于 `docs/superpowers/plans/2026-12-01-activity-ads-capabilities.md`；不保存令牌及用户敏感数据。
 
-## 任务 1：核实平台能力和现有数据身份
+### Task 1: 核实平台能力和现有数据身份
 
 **产出：** 能力矩阵：每个读取/写入动作列明官方文档、真实只读响应所证明的字段、身份与粒度、授权、分页、回读、错误与未验证项。特别核实可选广告组列表与加入动作、活动候选/报名、价格和折扣的适用类型，区分 CBT 与站点商品。
 
@@ -48,7 +48,7 @@
 - [ ] 对未确认的写能力标记“不可用及原因”，不以假设替代接口验证。若只读能力也不可用，完成可辨识的不可用状态，不阻塞其他能力。
 - [ ] 提交能力矩阵，作为后续接口实现的唯一平台依据。
 
-## 任务 2：只读服务、缓存和作用范围
+### Task 2: 只读服务、缓存和作用范围
 
 **接口：** `workbench_activity_ads_get(case_id, section)` 读取本地快照；`workbench_activity_ads_refresh(case_id, section)` 显式刷新并返回同一结构，`section` 仅为 `ads` 或 `promotions`。统一返回 `status`、`scope`、`observed_at`、`updated_at`、`complete`、`data`、`reason`；状态区分 `never_loaded`、`ok`、`empty`、`partial`、`error`。失败时保留上次成功内容并标记过期。
 
@@ -56,7 +56,7 @@
 - [ ] 实现授权身份解析、独立缓存及上面两个 RPC；基于现有 BFF 的授权与所有权策略，范围无法核实标记 `scope_unknown`。缓存按公司、店铺、站点、商品和分区隔离；变体仅用于展示上下文，不伪造变体级指标。
 - [ ] 使用 `python deploy/mercado/tests/run_optimization_odoo.py` 执行 Odoo 集成测试，预期全部通过；提交代码及测试。
 
-## 任务 3：广告指标和活动分类
+### Task 3: 广告指标和活动分类
 
 **接口：** `seven_day_range(now, site_zone)` 返回站点时区前七个完整自然日；`summarize_ads(days)` 返回原始指标、CTR、ACOS、ROAS、完整性与币种；`classify_promotions(rows)` 只按已验证平台字段返回 `enrolled`、`eligible`、`unknown`。
 
@@ -64,7 +64,7 @@
 - [ ] 在 `domain/activity_ads.py` 实现纯函数；复用已验证的站点时区映射和商品级广告来源，商品身份或归因无法确认时显示不可用，不合并不同币种。
 - [ ] 使用 `.venv/bin/python -m unittest deploy.mercado.tests.test_activity_ads` 和 `python deploy/mercado/tests/run_optimization_odoo.py` 验证；确认全部通过后提交。
 
-## 任务 4：操作记录与加入已有广告组
+### Task 4: 操作记录与加入已有广告组
 
 **接口：** `workbench_ad_group_options(case_id)` 返回经核验的同店铺同站点可选组；`workbench_ad_group_preflight(case_id, group_id)` 返回范围、状态及预检版本；`workbench_ad_group_submit(case_id, group_id, preflight_version)` 返回操作状态和回执。`workbench_activity_operation_reconcile(operation_id)` 仅回读未决操作。
 
@@ -72,7 +72,7 @@
 - [ ] 实现本地操作记录、服务端权限、目标锁/唯一约束及审计；确认时重新核验并持久化操作，平台受理后回读，不能确认则 `pending_reconcile`。仅在任务 1 核实有可靠写入和回读能力时启用写操作。
 - [ ] Odoo 模拟测试通过；记录缺失权限/接口时按钮禁用与原因；提交。
 
-## 任务 5：活动报名
+### Task 5: 活动报名
 
 **接口：** `workbench_promotion_preflight(case_id, promotion_id, offer)` 返回平台最新资格、建议值、可输入范围、影响范围和预检版本；`workbench_promotion_submit(case_id, promotion_id, offer, preflight_version)` 使用任务 4 的操作记录及回读机制。`offer` 只接受经核实的价格或折扣字段。
 
@@ -80,7 +80,7 @@
 - [ ] 实现活动类型映射和平台规则校验；预检结果与提交时最新值不同时返回需重新确认，不写入。平台不支持的输入方式、权限或范围清楚标记不可用。
 - [ ] 运行 Odoo 模拟测试并确认通过；提交。
 
-## 任务 6：工作台界面与交互
+### Task 6: 工作台界面与交互
 
 **接口：** 前端仅调用任务 2、4、5 的 RPC；进入页签调用 `get`，用户点击刷新调用 `refresh`。操作提示使用服务端返回的范围和预检版本。
 
@@ -89,7 +89,7 @@
 - [ ] 实现确认弹窗、禁止重复点击、页面离开后恢复操作状态；界面只展示可信的活动规则及补贴，无法确认时标记未知。
 - [ ] 运行 `node --test deploy/mercado/tests/test_workbench_ui.mjs deploy/mercado/tests/test_workbench_actions.mjs`，及 `python deploy/mercado/tests/run_optimization_odoo.py --http --browser`；修正实际测试运行环境后要求全部通过，提交。
 
-## 任务 7：集成、部署及验收
+### Task 7: 集成、部署及验收
 
 - [ ] 运行 `python deploy/mercado/tests/run_unit.py`、`python deploy/mercado/tests/run_optimization_odoo.py --http --browser` 和任务 3、6 的专项测试；检查日志无凭证且差异仅包含本需求。
 - [ ] 开发分支推送后，在部署目录确认当前分支、工作区和服务状态；通过快进更新到同一开发提交，按项目既有流程升级模块和刷新资产。不得覆盖部署目录未提交内容。
