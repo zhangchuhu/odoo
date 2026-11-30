@@ -534,10 +534,12 @@ class ScreeningCase(TransactionCase):
 
     def test_live_provider_rejects_wrong_parent_token_before_search(self):
         from types import SimpleNamespace
+        from ..domain.screening import ScreeningCheckError
         from ..models import screening
         with patch.object(type(self.shop), '_token', return_value='isolated-token'), patch.object(screening.transport, 'send', return_value=SimpleNamespace(status=200, json=lambda: {'id': 'wrong'})) as send:
-            with self.assertRaises(ValidationError):
+            with self.assertRaises(ScreeningCheckError) as error:
                 self.ui._screen_collect(self.shop, self.criteria)
+            self.assertEqual((error.exception.stage, error.exception.code), ('authorization', 'seller_mismatch'))
             self.assertEqual(send.call_args.args[1], '/users/me')
 
     def test_case_shop_link_cannot_cross_company(self):
