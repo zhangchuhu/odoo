@@ -12,6 +12,7 @@ class ActivitySnapshot(models.Model):
 
     cache_key = fields.Char(required=True, index=True)
     payload = fields.Json(required=True)
+    ownership_denied = fields.Boolean()
     _unique_scope = models.Constraint('UNIQUE(cache_key)', 'Activity snapshot already exists.')
 
 
@@ -45,10 +46,29 @@ class ActivityWorkbench(models.Model):
         # Only the authorized binding above constructs keys for this internal model.
         return self.env['meli.optimization.activity.snapshot'].sudo().search([('cache_key', '=', key)], limit=1)
 
+    def _activity_lock_snapshot(self, key):
+        # PostgreSQL raises 40001 when another transaction created or updated this
+        # key after our snapshot. Odoo retries the entire RPC with a fresh snapshot.
+        self.env.cr.execute("""
+            INSERT INTO meli_optimization_activity_snapshot (cache_key, payload)
+            VALUES (%s, '{}'::jsonb)
+            ON CONFLICT (cache_key) DO UPDATE SET cache_key = EXCLUDED.cache_key
+            RETURNING id
+        """, (key,))
+        return self.env['meli.optimization.activity.snapshot'].sudo().browse(self.env.cr.fetchone()[0])
+
+    def _activity_denied(self, entry):
+        return dict(status='error', reason='ownership_denied', scope='scope_unknown',
+                    data={}, observed_at=False, updated_at=fields.Datetime.to_string(entry.write_date),
+                    complete=False)
+
     @api.model
     def workbench_activity_ads_get(self, case_id, section):
         _, _, key = self._activity_binding(case_id, section)
-        return self._activity_previous(key).payload or dict(
+        entry = self._activity_previous(key)
+        if entry.ownership_denied:
+            return self._activity_denied(entry)
+        return entry.payload or dict(
             status='never_loaded', scope='scope_unknown', observed_at=False, updated_at=False,
             complete=False, data={}, reason=False)
 
@@ -66,27 +86,31 @@ class ActivityWorkbench(models.Model):
     @api.model
     def workbench_activity_ads_refresh(self, case_id, section):
         shop, item, key = self._activity_binding(case_id, section)
-        self.env.cr.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))', (key,))
-        entry = self._activity_previous(key)
+        entry = self._activity_lock_snapshot(key)
         previous = entry.payload or {}
         try:
             self._activity_verify_item(shop, item)
             result = self._activity_ads_fetch(shop, item, section)
         except service.BffError as exc:
-            reason = {401: 'authorization_unavailable', 403: 'scope_unknown',
+            if exc.status == 403:
+                entry.write({'ownership_denied': True})
+                return self._activity_denied(entry)
+            reason = {401: 'authorization_unavailable',
                       404: 'resource_unconfirmed', 429: 'rate_limited'}.get(exc.status, 'platform_read_failed')
             result = dict(status='error', reason=reason)
-        except (AccessError, ValidationError, OSError, ValueError):
+        except AccessError:
+            entry.write({'ownership_denied': True})
+            return self._activity_denied(entry)
+        except (ValidationError, OSError, ValueError):
             result = dict(status='error', reason='platform_read_failed')
         now = fields.Datetime.to_string(fields.Datetime.now())
+        if result['status'] == 'error' and entry.ownership_denied:
+            return self._activity_denied(entry)
         if result['status'] == 'error':
             result = dict(status='error', reason=result['reason'], scope='scope_unknown',
                           data=previous.get('data', {}), observed_at=previous.get('observed_at', False))
         else:
             result = dict(result, observed_at=now)
         result.update(updated_at=now, complete=result['status'] in ('ok', 'empty'))
-        if entry:
-            entry.write({'payload': result})
-        else:
-            entry.create({'cache_key': key, 'payload': result})
+        entry.write({'payload': result, 'ownership_denied': False})
         return result

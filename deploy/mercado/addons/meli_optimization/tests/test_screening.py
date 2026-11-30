@@ -283,6 +283,50 @@ class ScreeningCase(TransactionCase):
         self.assertEqual(failed['data'], result['data'])
         self.assertEqual(failed['observed_at'], result['observed_at'])
 
+    def test_activity_wrong_owner_hides_seeded_snapshot(self):
+        from odoo.addons.meli_bff import service
+        case = self.ui.workbench_create(dict(shop=self.shop.name, site_id='MLM', item_id='MLM1', title='Dress'))
+        refresh = self.ui.workbench_activity_ads_refresh
+        with patch.object(type(self.ui), '_activity_verify_item'), patch.object(
+                type(self.ui), '_activity_ads_fetch', return_value=dict(status='ok', data={'cost': 10}, scope='item', reason=False)):
+            refresh(case['id'], 'ads')
+        with patch.object(service.client, 'send') as send, patch.object(type(self.shop), '_token', return_value='test'):
+            send.return_value.status = 200
+            send.return_value.peek_json.return_value = dict(id='MLM1', site_id='MLM', seller_id='888')
+            denied = refresh(case['id'], 'ads')
+        self.assertEqual(denied['reason'], 'ownership_denied')
+        self.assertEqual(denied['data'], {})
+        self.assertEqual(self.ui.workbench_activity_ads_get(case['id'], 'ads'), denied)
+
+    def test_activity_foreign_company_denies_both_rpcs(self):
+        company = self.env['res.company'].create({'name': 'Foreign activity company'})
+        shop = self.env['meli.independent.store'].with_company(company).create(dict(
+            name='Foreign activity shop', seller_id='8', marketplace_seller_id='9', site='MLM'))
+        foreign = self.env['meli.optimization.case'].with_company(company)
+        batch = self.env['meli.optimization.batch'].with_company(company).create({'name': 'Foreign activity'})
+        case = foreign.create(dict(name='Foreign listing', shop_id=shop.id, batch_id=batch.id))
+        for rpc in (self.ui.workbench_activity_ads_get, self.ui.workbench_activity_ads_refresh):
+            with self.assertRaises(AccessError):
+                rpc(case.id, 'ads')
+
+    def test_concurrent_first_activity_snapshot_retries(self):
+        from uuid import uuid4
+        from psycopg2.errors import SerializationFailure
+        from odoo import api, SUPERUSER_ID
+        key = 'race/' + uuid4().hex
+        with self.env.registry.cursor() as stale, self.env.registry.cursor() as first:
+            old = api.Environment(stale, SUPERUSER_ID, {})['meli.optimization.case']
+            new = api.Environment(first, SUPERUSER_ID, {})['meli.optimization.case']
+            self.assertFalse(old._activity_previous(key))
+            row = new._activity_lock_snapshot(key)
+            first.commit()
+            with self.assertRaises(SerializationFailure):
+                old._activity_lock_snapshot(key)
+            stale.rollback()
+            self.assertEqual(old._activity_lock_snapshot(key).id, row.id)
+            old._activity_previous(key).unlink()
+            stale.commit()
+
     def test_activity_ads_rejects_mismatched_binding(self):
         case = self.ui.workbench_create(dict(shop=self.shop.name, site_id='MLM', item_id='MLM1', title='Dress'))
         record = self.ui.browse(case['id'])
