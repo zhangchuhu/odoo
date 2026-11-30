@@ -681,11 +681,16 @@ export class OptimizationWorkbench extends Component {
         [selection[pos],selection[dest]]=[selection[dest],selection[pos]];
         this.state.imagePublishSelection=selection;
     }
+    imagePublishSelectionMatches() {
+        const p=this.state.imagePublishPreview;
+        if (!p || !Array.isArray(this.state.imagePublishSelection)) return false;
+        const checked=p.image_indices || (p.all_desired_value || []).map((_,i)=>i);
+        return checked.length === this.state.imagePublishSelection.length && checked.every((value,i)=>value===this.state.imagePublishSelection[i]);
+    }
     async startImagePublish() {
         const p=this.state.imagePublishPreview;
         if (!p || this.state.detail?.id !== p.case_id) return;
-        const checked=p.image_indices || (p.all_desired_value || []).map((_,i)=>i);
-        if (this.state.imagePublishSelection && JSON.stringify(checked) !== JSON.stringify(this.state.imagePublishSelection)) return;
+        if (this.state.imagePublishSelection && !this.imagePublishSelectionMatches()) return;
         if (p.target?.selected_variant_id && !this.state.imagePublishSkuConfirmed) return;
         const context={version:this.navigationVersion,case_id:p.case_id,revision:this.state.detail.revision};
         await this.perform(async () => {

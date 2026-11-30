@@ -74,6 +74,17 @@ test('changed image selection cannot be published before it is rechecked', async
     ui.rpc=async(...args)=>{calls.push(args);return {id:9}};
     await ui.startImagePublish();assert.deepEqual(calls,[]);
 });
+test('publish template uses component selection check without accessing JSON global', async () => {
+    const ui=fixture();
+    ui.state.imagePublishPreview={image_indices:[2,0],all_desired_value:[{},{},{}]};
+    ui.state.imagePublishSelection=[2,0];
+    assert.equal(ui.imagePublishSelectionMatches(),true);
+    ui.state.imagePublishSelection=[0,2];
+    assert.equal(ui.imagePublishSelectionMatches(),false);
+    const xml=await readFile(new URL('../addons/meli_optimization/static/src/workbench.xml', import.meta.url),'utf8');
+    assert.match(xml,/this\.imagePublishSelectionMatches\(\)/);
+    assert.doesNotMatch(xml,/JSON\.stringify\(state\.imagePublishSelection/);
+});
 test('publication sends each step once and stops when an outcome needs reconciliation', async () => {
     const ui=fixture(), calls=[]; ui.navigationVersion=1;ui.disposed=false;ui.notification={add() {}};
     ui.state.imagePublishPreview={case_id:1,proposal_id:7,proposal_digest:'p',digest:'d'};
