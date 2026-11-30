@@ -298,6 +298,91 @@ class ScreeningCase(TransactionCase):
         self.assertEqual(receipt['state'], 'blocked')
         self.assertFalse(receipt['receipt'])
 
+    def test_ad_group_verified_adapter_outcomes(self):
+        from unittest.mock import Mock
+        case_id = self.ui.workbench_create(dict(shop=self.shop.name, site_id='MLM', item_id='MLM1', title='Dress'))['id']
+        adapter = Mock()
+        candidate = dict(id='1', seller_id='9', site_id='MLM', item_id='MLM1',
+                         scope='item', status='eligible', revision='1')
+        scheduled = []
+        with patch.object(type(self.ui), '_ad_group_adapter', return_value=adapter), patch.object(
+                type(self.ui), '_ad_group_schedule', side_effect=lambda op: scheduled.append(op.id)):
+            preflight = self.ui.workbench_ad_group_preflight
+            submit = self.ui.workbench_ad_group_submit
+            for bad in ({'seller_id': '8'}, {'site_id': 'MLA'}, {'status': 'joined'}, {'scope': 'family'}):
+                adapter.options.return_value = [dict(candidate, **bad)]
+                self.assertFalse(preflight(case_id, '1')['enabled'])
+                self.assertFalse(self.ui.workbench_ad_group_options(case_id)['options'])
+            for target, outcome, readback, state in [
+                    ('2', 'accepted', 'confirmed', 'confirmed'),
+                    ('3', 'rejected', 'unknown', 'rejected'),
+                    ('4', 'timeout', 'confirmed', 'confirmed'),
+                    ('5', 'timeout', 'not_applied', 'not_applied'),
+                    ('6', 'timeout', 'unknown', 'pending_reconcile')]:
+                adapter.options.return_value = [dict(candidate, id=target)]
+                version = preflight(case_id, target)['preflight_version']
+                adapter.options.return_value[0]['revision'] = '2'
+                with self.assertRaises(ValidationError):
+                    submit(case_id, target, version)
+                version = preflight(case_id, target)['preflight_version']
+                adapter.submit.reset_mock()
+                adapter.submit.return_value = (outcome, 'receipt-123')
+                adapter.submit.side_effect = TimeoutError if outcome == 'timeout' else None
+                adapter.readback.return_value = readback
+                first = submit(case_id, target, version)
+                self.assertEqual(first, submit(case_id, target, version))
+                self.assertEqual(scheduled, [first['operation_id']])
+                self.assertTrue(self.ui._ad_group_claim(first['operation_id']))
+                self.assertFalse(self.ui._ad_group_claim(first['operation_id']))
+                self.ui._ad_group_dispatch(scheduled.pop())
+                result = self.ui.workbench_activity_operation_reconcile(first['operation_id'])
+                self.assertEqual(result['state'], state)
+                if outcome != 'timeout':
+                    self.assertEqual(result['receipt'], 'receipt-123')
+                if state == 'pending_reconcile':
+                    adapter.readback.return_value = 'confirmed'
+                    self.assertEqual(self.ui.workbench_activity_operation_reconcile(first['operation_id'])['state'], 'confirmed')
+                adapter.submit.assert_called_once()
+            user = self.env['res.users'].create(dict(name='No ad access', login='no-group-access'))
+            with self.assertRaises(AccessError):
+                self.ui.with_user(user).workbench_activity_operation_reconcile(first['operation_id'])
+
+    def test_ad_group_concurrent_fence(self):
+        from odoo import api, SUPERUSER_ID
+        from psycopg2.errors import SerializationFailure
+        from unittest.mock import Mock
+        from uuid import uuid4
+        name = 'ad-fence-' + uuid4().hex
+        adapter = Mock()
+        adapter.options.return_value = [dict(id='7', seller_id='9999', site_id='MLM', item_id='MLM1',
+                                             scope='item', status='eligible', revision='1')]
+        adapter.submit.return_value = ('accepted', 'receipt-7')
+        adapter.readback.return_value = 'confirmed'
+        with self.env.registry.cursor() as setup:
+            env = api.Environment(setup, SUPERUSER_ID, {})
+            env['meli.independent.store'].create(dict(name=name, seller_id='8888', marketplace_seller_id='9999', site='MLM'))
+            vals = dict(shop=name, site_id='MLM', item_id='MLM1', title='test')
+            cases = [env['meli.optimization.case'].workbench_create(vals)['id'] for _ in range(2)]
+            setup.commit()
+        def race_shop(ui, shop_id):
+            return ui.env['meli.independent.store'].browse(shop_id)
+
+        with patch.object(type(self.ui), '_screen_shop', race_shop), patch.object(
+                type(self.ui), '_ad_group_adapter', return_value=adapter), self.env.registry.cursor() as first, self.env.registry.cursor() as stale:
+            one = api.Environment(first, SUPERUSER_ID, {})['meli.optimization.case']
+            two = api.Environment(stale, SUPERUSER_ID, {})['meli.optimization.case']
+            v1 = one.workbench_ad_group_preflight(cases[0], '7')['preflight_version']
+            v2 = two.workbench_ad_group_preflight(cases[1], '7')['preflight_version']
+            operation = one.workbench_ad_group_submit(cases[0], '7', v1)
+            first.commit()
+            with self.assertRaises(SerializationFailure):
+                two.workbench_ad_group_submit(cases[1], '7', v2)
+            stale.rollback()
+            result = two.workbench_ad_group_submit(cases[1], '7', v2)
+            self.assertEqual(result['operation_id'], operation['operation_id'])
+            self.assertEqual(result['state'], 'confirmed')
+            adapter.submit.assert_called_once()
+
     def test_activity_ads_cache_lifecycle(self):
         preview = self.preview()
         with patch.object(type(self.ui), '_screen_collect', return_value=self.collected()):
