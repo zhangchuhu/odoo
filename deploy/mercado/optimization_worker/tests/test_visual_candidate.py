@@ -93,7 +93,7 @@ class VisualCandidateTests(unittest.TestCase):
             self.assertTrue(receipt['accepted'])
             self.assertEqual(receipt,call(request))
             request['data']['features']=['different cut']
-            self.assertEqual(call(request),{'accepted':False})
+            self.assertEqual(call(request),{'accepted':False,'code':'visual_decision_conflict'})
         with sqlite3.connect(self.ledger) as db:
             self.assertEqual(db.execute('SELECT COUNT(*) FROM collector_details').fetchone()[0],1)
             self.assertEqual(db.execute('SELECT COUNT(*) FROM visual_verdicts').fetchone()[0],1)

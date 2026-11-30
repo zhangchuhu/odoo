@@ -353,6 +353,13 @@ class VisualCandidate:
             outcome=record_visual_observation(db,self.key,ordinal,eligible[ordinal]['identity'],design['primary'],data['candidate_primary'],
                 design['secondary'],data['secondary'],source_style,candidate_style,fence=live)
             if not live():raise ValueError('Current lease required')
+            existing=db.execute('SELECT receipt FROM visual_verdicts WHERE scope=? AND ordinal=?',(self.scope,ordinal)).fetchone()
+            if existing:
+                previous=json.loads(existing[0])
+                if (previous.get('identity')!=identity or previous.get('classification')!=outcome['level']
+                        or previous.get('images')!=photo_receipts):
+                    raise ValueError('Existing visual decision conflicts with current candidate')
+                return previous
             receipt=dict(submission_id=data['submission_id'],identity=identity,ordinal=ordinal,classification=outcome['level'],
                          status='qualified' if outcome['level'] in ('highly_similar','competitor','broad_competitor') else 'rejected',images=photo_receipts,
                          saved_at=datetime.now(timezone.utc).isoformat())

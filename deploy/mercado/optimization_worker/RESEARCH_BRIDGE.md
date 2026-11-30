@@ -87,7 +87,12 @@ For a visual candidate, show the product's main gallery and choose **核验并�
 Read the saved photo via `visual_candidate_status`, compare it with the source
 image, then call `submit_visual_verdict` with `submission_id`, `receipts`,
 `candidate_primary`, `secondary`, `styles`, `occasions`, and `features` using
-the existing card-v3 design vocabulary. After all candidates are assessed,
+the existing card-v3 design vocabulary. A rejected verdict can include a fixed
+`code` such as `visual_decision_conflict`, `visual_photo_unverified`,
+`visual_photo_mismatch`, `visual_detail_changed` or `visual_invalid_input`.
+Report the actual fixed code in the page diagnostic; a rejected verdict or
+`visual_photo_slot_invalid` does not establish that the product page is unreadable.
+After all candidates are assessed,
 stage and submit the result, and complete the requested galleries. Preserve
 confirmed checkpoints if the page, browser, or verification is unavailable.
 
