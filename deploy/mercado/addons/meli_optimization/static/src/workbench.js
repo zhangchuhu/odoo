@@ -202,7 +202,12 @@ export class OptimizationWorkbench extends Component {
         const a = this.state.activity;
         return this.activityRequest('workbench_activity_ads_' + (refresh ? 'refresh' : 'get'), [this.state.detail.id, a.section], result => {
             a.snapshot = result;
-            if (!refresh || result.reason === 'ownership_denied') a.operations = result.operations || [];
+            if (result.reason === 'ownership_denied') {
+                this.activitySerial++;
+                Object.assign(a, {busy:false, dialog:null, operation:null, operations:[]});
+            } else if (!refresh) {
+                a.operations = result.operations || [];
+            }
         });
     }
     activityMetric(key) {
@@ -212,12 +217,14 @@ export class OptimizationWorkbench extends Component {
     }
     activityOptions() {
         const a = this.state.activity;
+        if (a.snapshot?.reason === 'ownership_denied') return;
         return this.activityRequest('workbench_ad_group_options',[this.state.detail.id],result => {
             a.dialog = {kind:'ad_group', options:result.options, reason:result.reason, target:'', check:null};
         });
     }
     activityCheck(row) {
         const a = this.state.activity;
+        if (a.snapshot?.reason === 'ownership_denied' || (!row && !a.dialog)) return;
         if (row) a.dialog = {kind:'promotion', target:row.promotion_id, name:row.name, check:null, amount:''};
         const d = a.dialog, field = d.check?.field;
         const args = [this.state.detail.id, d.target];
@@ -232,7 +239,7 @@ export class OptimizationWorkbench extends Component {
     }
     activitySubmit() {
         const a = this.state.activity, d = a.dialog;
-        if (!d?.valid || !d.check?.enabled) return;
+        if (a.snapshot?.reason === 'ownership_denied' || !d?.valid || !d.check?.enabled) return;
         const args = [this.state.detail.id, d.target];
         if (d.kind === 'promotion') args.push(d.check.offer);
         args.push(d.check.preflight_version);
@@ -258,8 +265,14 @@ export class OptimizationWorkbench extends Component {
         a.operations = [{...result,target}, ...(a.operations || []).filter(row => row.operation_id !== result.operation_id)];
     }
     reconcileActivity(operation) {
+        if (this.state.activity.snapshot?.reason === 'ownership_denied') return;
         return this.activityRequest('workbench_activity_operation_reconcile',[operation.operation_id],
             result => this.recordActivityOperation(result, operation.target));
+    }
+    activityPricingModel(model) {
+        if (model === 'listing_price') return '商品挂牌价';
+        if (model === 'net_proceeds') return '卖家净收入';
+        return '未知';
     }
     activityState(state) {
         return {pending_reconcile:'待平台核对',confirmed:'已确认成功',rejected:'平台已拒绝',

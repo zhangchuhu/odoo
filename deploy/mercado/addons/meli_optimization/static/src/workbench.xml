@@ -149,7 +149,7 @@
               </dl>
               <header>
                 <h3>所属广告组</h3>
-                <button t-if="state.data.can_edit" t-att-disabled="a.busy" t-on-click="activityOptions">加入已有广告组</button>
+                <button t-if="state.data.can_edit" t-att-disabled="a.busy || s.reason === 'ownership_denied'" t-on-click="activityOptions">加入已有广告组</button>
               </header>
               <p t-foreach="data.groups || []" t-as="g" t-key="g_index">
                 <t t-esc="g.name || g.id"/> · ID <t t-esc="g.ad_group_external_id || g.id"/> · <t t-esc="g.status || '状态未知'"/>
@@ -199,6 +199,7 @@
                 <t t-if="d.kind === 'promotion'">
                   <p>活动类型 <t t-esc="d.check.type || '未知'"/> · 开始 <t t-esc="d.check.starts_at || '—'"/> · 报名截止 <t t-esc="d.check.deadline || '—'"/>
                   </p>
+                  <p>报价口径：<t t-esc="activityPricingModel(d.check.pricing_model)"/></p>
                   <p>当前价 <t t-esc="d.check.current_price ?? '—'"/> · 建议值 <t t-esc="d.check.suggestion ?? '—'"/> · <t t-esc="d.check.currency || '币种未知'"/>
                   </p>
                   <p>平台补贴 <t t-esc="d.check.platform_share ?? '未知'"/> · 卖家承担 <t t-esc="d.check.seller_share ?? '未知'"/>
