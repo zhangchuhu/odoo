@@ -128,7 +128,7 @@ def batch_update_payload(step):
     from .image_publish import picture_update_payload
     if not isinstance(step, dict) or step.get('kind') != 'update' or not isinstance(step.get('variants'), dict) or not step['variants']:
         raise ValueError('图片更新步骤无效')
-    payload = picture_update_payload(step.get('root'))
+    payload = picture_update_payload(step.get('root'), max_count=None if step.get('variant_only_root') is True else 50)
     variations = []
     for identifier, refs in step['variants'].items():
         if not isinstance(identifier, str) or not re.fullmatch(r'[0-9]{1,30}', identifier):
@@ -151,7 +151,7 @@ def select_publish_images(images, indices):
     return [images[i] for i in indices]
 
 
-def group_picture_capacity(root, variants, selected_ids, root_limit, variant_limit, desired_count):
+def group_picture_capacity(root, variants, selected_ids, root_limit, variant_limit, desired_count, variant_only=False):
     if (not isinstance(root, list) or len(root) != len(set(root)) or not root
             or not isinstance(variants, list) or not isinstance(selected_ids, list) or not selected_ids
             or type(root_limit) is not int or type(variant_limit) is not int
@@ -174,9 +174,9 @@ def group_picture_capacity(root, variants, selected_ids, root_limit, variant_lim
     exclusive = set(target) - other
     retained = len(root) - len(exclusive)
     return {'root_count': len(root), 'target_count': len(target), 'retained_count': retained,
-            'exclusive_count': len(exclusive), 'max_new': max(0, min(root_limit - retained, variant_limit)),
+            'exclusive_count': len(exclusive), 'max_new': variant_limit if variant_only else max(0, min(root_limit - retained, variant_limit)),
             'final_count': retained + desired_count, 'root_limit': root_limit, 'variant_limit': variant_limit,
-            'existing_exceeds_limit': len(root) > root_limit or any(len(refs) > variant_limit for refs in mapping.values())}
+            'existing_exceeds_limit': (not variant_only and len(root) > root_limit) or any(len(refs) > variant_limit for refs in mapping.values())}
 
 
 def propose_limit_reduction(root, variants, selected_ids, root_limit, variant_limit):
@@ -198,7 +198,7 @@ def propose_limit_reduction(root, variants, selected_ids, root_limit, variant_li
                          for key, refs in mapping.items()}, 'removed': list(candidates[:amount])}
 
 
-def plan_global_batches(root, variants, selected_ids, new_ids, root_limit, variant_limit):
+def plan_global_batches(root, variants, selected_ids, new_ids, root_limit, variant_limit, enforce_root_limit=True):
     """Use the Global Selling update endpoint for every intermediate state."""
     def valid(value):
         return isinstance(value,list) and bool(value) and all(isinstance(x,str) and x for x in value) and len(value)==len(set(value))
@@ -222,15 +222,15 @@ def plan_global_batches(root, variants, selected_ids, new_ids, root_limit, varia
             if not inserted: final_root.extend(new_ids);inserted=True
         else: final_root.append(pic)
     if not inserted: final_root.extend(new_ids)
-    if len(final_root)>root_limit or len(new_ids)>variant_limit: raise ValueError('最终图片数量超限')
-    if len(root)>root_limit or any(len(refs)>variant_limit for refs in mapping.values()): raise ValueError('现有图片数量超限')
+    if (enforce_root_limit and len(final_root)>root_limit) or len(new_ids)>variant_limit: raise ValueError('最终图片数量超限')
+    if (enforce_root_limit and len(root)>root_limit) or any(len(refs)>variant_limit for refs in mapping.values()): raise ValueError('现有图片数量超限')
     current_root, current_target, steps = list(root), list(target), []
     for number,picture in enumerate(new_ids):
         if len(current_target)>=variant_limit:
             old=next((p for p in current_target if p in target),None)
             if old is None: raise ValueError('无法安全释放规格图片空间')
             current_target.remove(old)
-        if len(current_root)>=root_limit:
+        if enforce_root_limit and len(current_root)>=root_limit:
             old=next((p for p in current_root if p in exclusive),None)
             if old is None: raise ValueError('无法安全释放图片空间')
             current_root.remove(old); exclusive.remove(old)
@@ -240,7 +240,10 @@ def plan_global_batches(root, variants, selected_ids, new_ids, root_limit, varia
         if final:
             current_root=list(final_root);current_target=list(new_ids)
         state={k:(list(current_target) if k in selected else list(v)) for k,v in mapping.items()}
-        steps.append({'kind':'update','root':list(current_root),'variants':state,'final':final})
+        step = {'kind':'update','root':list(current_root),'variants':state,'final':final}
+        if not enforce_root_limit:
+            step['variant_only_root'] = True
+        steps.append(step)
     return steps
 
 

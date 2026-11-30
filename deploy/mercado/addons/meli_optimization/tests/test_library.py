@@ -1086,8 +1086,9 @@ class LibraryCase(TransactionCase):
             parent['variations'][0]['picture_ids'].append('333-CBT123_012026')
             responses['/categories/CBT321']['settings']['max_pictures_per_item']=2
             excess=self.ui.workbench_image_publish_preview(destination['id'], unified['id'], unified['digest'], '12', [0])
-            self.assertEqual(excess['unavailable_code'], 'existing_picture_limit')
-            self.assertFalse(excess['execution_available'])
+            self.assertIsNone(excess['unavailable_code'])
+            self.assertTrue(excess['execution_available'])
+            self.assertEqual(excess['target']['picture_limit_policy'], 'variant_only_v1')
             self.assertEqual(excess['capacity']['final_count'], 2)
             parent['pictures'].pop()
             parent['variations'][0]['picture_ids'].pop()

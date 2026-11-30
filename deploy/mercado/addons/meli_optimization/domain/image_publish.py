@@ -68,8 +68,8 @@ def image_upload_form(raw, mime, boundary):
     return prefix + raw + b'\r\n--' + marker + b'--\r\n', 'multipart/form-data; boundary=' + boundary
 
 
-def picture_update_payload(picture_ids):
-    if (not isinstance(picture_ids, list) or not 1 <= len(picture_ids) <= 50
+def picture_update_payload(picture_ids, max_count=50):
+    if (not isinstance(picture_ids, list) or not picture_ids or (max_count is not None and len(picture_ids) > max_count)
             or any(not isinstance(value, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,100}', value) for value in picture_ids)
             or len(set(picture_ids)) != len(picture_ids)):
         raise ValueError('图片 ID 列表无效或重复')
@@ -153,7 +153,8 @@ def reserve_step(progress, nonce):
         batch = progress.get('batch')
         if not batch:
             plan = plan_global_batches(target['picture_ids'], target['variants'], target['selected_group_variant_ids'],
-                                uploaded, min(50, target['picture_limit']), target['variant_picture_limit'])
+                                uploaded, min(50, target['picture_limit']), target['variant_picture_limit'],
+                                enforce_root_limit=target.get('picture_limit_policy') != 'variant_only_v1')
             initial = {'root':target['picture_ids'], 'variants':{v['id']:v['picture_ids'] for v in target['variants']}}
             batch = start_plan(plan, initial)
         batch = reserve_batch_step(batch, nonce)
@@ -258,7 +259,7 @@ def resolve_target(item, parent, item_id, site, seller_id, marketplace_seller_id
     if not isinstance(pictures, list) or any(not isinstance(p, dict) for p in pictures):
         raise ValueError('商品图片列表不完整')
     old = [p.get('id') for p in pictures]
-    picture_update_payload(old)
+    picture_update_payload(old, max_count=None)
     choices = []
     for entry in variations:
         if not isinstance(entry, dict) or type(entry.get('id')) not in (int, str):
@@ -370,7 +371,7 @@ def collect_preflight(get, item_id, site, seller_id, marketplace_seller_id, logi
     if not isinstance(pictures, list) or any(not isinstance(p, dict) for p in pictures):
         raise ValueError('平台图片列表不可用')
     picture_ids = [p.get('id') for p in pictures]
-    picture_update_payload(picture_ids)
+    picture_update_payload(picture_ids, max_count=None if target['model'] == 'traditional' and target.get('variants') else 50)
     displayed_pictures = []
     for picture in pictures:
         try:

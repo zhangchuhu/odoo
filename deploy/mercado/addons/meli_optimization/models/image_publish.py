@@ -154,9 +154,14 @@ class ImagePublishingWorkbench(models.Model):
         capacity = None
         limit_code = None
         if target.get('selected_group_variant_ids'):
+            variant_only = target['model'] == 'traditional'
+            if variant_only:
+                target['picture_limit_policy'] = 'variant_only_v1'
             capacity = group_picture_capacity(target['picture_ids'], target['variants'], target['selected_group_variant_ids'],
-                                              min(50, target['picture_limit']), target['variant_picture_limit'], desired_count)
-            if capacity['existing_exceeds_limit']:
+                                              min(50, target['picture_limit']), target['variant_picture_limit'], desired_count,
+                                              variant_only=variant_only)
+            capacity['variant_only'] = variant_only
+            if capacity['existing_exceeds_limit'] and not variant_only:
                 try:
                     reduction = propose_limit_reduction(target['picture_ids'], target['variants'], target['selected_group_variant_ids'],
                                                         min(50, target['picture_limit']), target['variant_picture_limit'])
@@ -174,7 +179,8 @@ class ImagePublishingWorkbench(models.Model):
             else:
                 try:
                     plan = plan_global_batches(target['picture_ids'], target['variants'], target['selected_group_variant_ids'],
-                                               placeholders, min(50, target['picture_limit']), target['variant_picture_limit'])
+                                               placeholders, min(50, target['picture_limit']), target['variant_picture_limit'],
+                                               enforce_root_limit=not variant_only)
                 except ValueError as exc:
                     raise ValidationError('无法安全规划图片发布：%s' % exc) from exc
                 target['batch_steps'] = len(plan)
@@ -272,7 +278,8 @@ class ImagePublishingWorkbench(models.Model):
             raise ValidationError('平台状态已变化，不能切换发布方式')
         target=progress['target']
         plan=plan_global_batches(current['root'], [{'id':key,'picture_ids':value} for key,value in current['variants'].items()],
-            target['selected_group_variant_ids'], progress['uploaded'], min(50,target['picture_limit']), target['variant_picture_limit'])
+            target['selected_group_variant_ids'], progress['uploaded'], min(50,target['picture_limit']), target['variant_picture_limit'],
+            enforce_root_limit=target.get('picture_limit_policy') != 'variant_only_v1')
         batch=start_plan(plan,current)
         case._lock()
         row._lock()

@@ -6,6 +6,42 @@ batch = importlib.import_module('optimization_unit.domain.image_batch_plan')
 
 
 class ImageBatchPlanTest(unittest.TestCase):
+    def test_new_publication_reserves_variant_only_plan_and_legacy_remains_restricted(self):
+        publishing=importlib.import_module('optimization_unit.domain.image_publish')
+        root=[f'p{i}' for i in range(15)]
+        variants=[{'id':'1','picture_ids':root[:8]},{'id':'2','picture_ids':root[8:]}]
+        target={'picture_ids':root,'variants':variants,'selected_group_variant_ids':['1'],
+                'picture_limit':12,'variant_picture_limit':10}
+        progress={'phase':'ready','model':'traditional_group','uploaded':[f'n{i}' for i in range(9)],'total':9,'target':target}
+        with self.assertRaisesRegex(ValueError,'最终'):
+            publishing.reserve_step(progress,'a'*32)
+        target['picture_limit_policy']='variant_only_v1'
+        reserved=publishing.reserve_step(progress,'a'*32)
+        self.assertEqual(reserved['operation'],'update')
+        self.assertEqual(len(reserved['batch']['plan'][-1]['root']),16)
+
+    def test_variant_only_update_accepts_gallery_larger_than_fifty(self):
+        root=[f'p{i}' for i in range(55)]
+        variants=[{'id':'1','picture_ids':['p0']},{'id':'2','picture_ids':['p1']}]
+        steps=batch.plan_global_batches(root,variants,['1'],['new'],12,10,enforce_root_limit=False)
+        payload=batch.batch_update_payload(steps[-1])
+        self.assertEqual(len(payload['pictures']),55)
+        self.assertEqual(payload['variations'][1]['picture_ids'],['p1'])
+
+    def test_variant_only_policy_allows_product_gallery_above_category_item_limit(self):
+        root = [f'p{i}' for i in range(15)]
+        variants = [{'id':str(i), 'picture_ids':root[:8]} for i in range(4)] + [{'id':'other', 'picture_ids':root[8:]}]
+        new = [f'n{i}' for i in range(9)]
+        capacity = batch.group_picture_capacity(root, variants, ['0','1','2','3'], 12, 10, 9, variant_only=True)
+        self.assertEqual((capacity['max_new'], capacity['final_count']), (10,16))
+        steps = batch.plan_global_batches(root, variants, ['0','1','2','3'], new, 12, 10, enforce_root_limit=False)
+        self.assertEqual(steps[-1]['root'], new + root[8:])
+        self.assertTrue(all(step['variants']['other'] == root[8:] for step in steps))
+        self.assertTrue(all(0 < len(step['variants']['0']) <= 10 for step in steps))
+        self.assertTrue(all(step['variants']['0'] == step['variants']['3'] for step in steps))
+        with self.assertRaisesRegex(ValueError, '最终'):
+            batch.plan_global_batches(root, variants, ['0','1','2','3'], new+['n9','n10'], 12, 10, enforce_root_limit=False)
+
     def test_reduction_proposal_preserves_other_variants_and_one_target_image(self):
         root = [f'p{i}' for i in range(15)]
         variants = [{'id': '1', 'picture_ids': root[:8]}, {'id': '2', 'picture_ids': root[8:]}]
