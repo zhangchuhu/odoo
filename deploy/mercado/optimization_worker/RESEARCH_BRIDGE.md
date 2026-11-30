@@ -5,6 +5,18 @@
 ## Homepage research (`card-home-v4`)
 
 This section applies only when the snapshot explicitly selects `card-home-v4`.
+For Mercado México, classify a one-piece dress resembling the user's reference
+as `dress`, with subtype and first search anchor `vestido fiesta`, when its
+visible overall design combines a dressy lace or openwork appearance, a defined
+waist and a flared midi-to-long skirt. A shirt collar, short sleeves, buttons or
+ruffles may provide supporting evidence but are not individually mandatory. Use
+`party` / `fiesta` in the style or occasion when the visual impression supports
+it. Do not use this rule for every lace dress: casual, beach, sleepwear or
+clearly incompatible garments retain their observed category and style. If the
+image is ambiguous, record uncertainty instead of inventing party details. The
+internal category remains `dress`; this is a subtype and search anchor, not a
+Mercado category ID or a claim that suggestions are popular.
+
 Read the task source image first. Before binding the search plan, call
 `prepare_suggestions` with `source_artifact_id`, `viewed_source_sha256`,
 `category`, and `anchor`. Use an accessible Mercado México browser to read the
@@ -184,21 +196,21 @@ Each Dispatcher invocation configures a fresh, randomly named Codex permission p
 ```json
 {
   "platform": "mercado-libre-mx",
-  "queries": ["vestido camisero", "vestido camisero encaje botones", "vestido camisero romántico"],
+  "queries": ["vestido fiesta", "vestido fiesta encaje botones", "vestido fiesta romántico"],
   "category": "dress",
   "result_limit": 10,
   "source_artifact_id": "222",
   "viewed_source_sha256": "bc44049920df9d5c511855581c1d59c03a1d7da1fcb3963e8c8389a0dd67ada3",
   "visual_profile": {
-    "category_code": "dress", "category": "vestido", "subtype": "vestido camisero",
+    "category_code": "dress", "category": "vestido", "subtype": "vestido fiesta",
     "silhouette": "falda de corte A", "fit": "entallado en cintura y falda amplia", "color": "rosa",
-    "style_codes": ["romantic", "elegant"], "style": ["romántico", "elegante"],
+    "style_codes": ["party", "romantic"], "style": ["fiesta", "romántico"],
     "selling_point_codes": ["shirt_collar", "short_sleeve", "button_front", "lace", "belted", "a_line"],
     "selling_points": ["cuello camisero", "manga corta", "botones frontales", "encaje", "con cinturón", "corte A"],
     "construction": ["encaje", "manga corta", "botones frontales"],
     "defining_features": ["cuello camisero", "falda amplia", "cinturón"], "exclusions": ["pantalones"],
     "scene_codes": ["semiformal_event"], "use_scene": ["evento semiformal"], "query_language": "es-MX",
-    "query_seeds": ["vestido camisero", "vestido camisero encaje botones", "vestido camisero romántico"]
+    "query_seeds": ["vestido fiesta", "vestido fiesta encaje botones", "vestido fiesta romántico"]
   }
 }
 ```

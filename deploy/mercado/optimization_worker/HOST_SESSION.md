@@ -100,6 +100,12 @@ must equal `category_code`. `query_language` is `es-MX` for Mercado Mexico and
 all accepted category/style/scene/selling-point codes, bilingual mappings, field
 bounds, query roles, and forbidden color/size terms. The full profile and source
 digest bind to the immutable plan and are revalidated on import and recovery.
+For Mercado Mexico, a dress resembling the reference party dress—dressy lace or
+openwork, defined waist and flared midi-to-long skirt—uses category code `dress`
+and subtype / initial category anchor `vestido fiesta`. A collar, short sleeves,
+buttons and ruffles can support the judgment but need not all be present. Do not
+automatically assign casual, beach or sleepwear lace dresses to party style;
+record uncertainty when the source image does not support the distinction.
 Existing legacy requests without `collection_config` keep the previous plan format.
 The following is a **synthetic schema example**, not a visual observation; replace
 all fields and the digest with actual task-bound values before submission:
