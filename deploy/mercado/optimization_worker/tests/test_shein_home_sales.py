@@ -4,6 +4,35 @@ from optimization_worker.shein_home_sales import parse_sales, classify_sales, ra
 
 
 class SheinHomeSalesTest(unittest.TestCase):
+    def test_visual_photo_scopes_are_isolated_across_leases(self):
+        from optimization_worker.visual_candidate import VisualCandidate
+        claim={'id':1,'snapshot_id':2,'company_id':3,'input_hash':'h'}
+        plan={'platform':'shein-us','strategy':'shein-home-v1'}
+        one=VisualCandidate(':memory:',('request-a','digest-a',1),plan,{},claim)
+        two=VisualCandidate(':memory:',('request-b','digest-b',2),plan,{},claim)
+        self.assertNotEqual(one.scope,two.scope)
+
+    def test_recovery_copies_confirmed_visual_receipts_without_changing_history(self):
+        import json,sqlite3
+        from optimization_worker.visual_candidate import VisualCandidate,restore_visual_receipts
+        db=sqlite3.connect(':memory:');self.addCleanup(db.close)
+        db.execute('CREATE TABLE visual_photos(id TEXT PRIMARY KEY,scope TEXT,ordinal INTEGER,photo INTEGER,metadata TEXT,download TEXT,sha TEXT,file TEXT,observed_at TEXT,download_id INTEGER,final_url TEXT,UNIQUE(scope,ordinal,photo))')
+        db.execute('CREATE TABLE visual_verdicts(scope TEXT,ordinal INTEGER,submission TEXT,digest TEXT,receipt TEXT,PRIMARY KEY(scope,ordinal),UNIQUE(scope,submission))')
+        db.execute('CREATE TABLE card_v3_visual_evidence(request_id TEXT,plan_digest TEXT,lease_epoch INTEGER,ordinal INTEGER,body TEXT)')
+        claim={'id':1,'snapshot_id':2,'company_id':3,'input_hash':'h'};plan={'platform':'shein-us','strategy':'shein-home-v1'}
+        old=('old','old-digest',1);new=('01234567-89ab-4cde-8fab-0123456789ab','new-digest',2)
+        source=VisualCandidate(':memory:',old,plan,{},claim);target=VisualCandidate(':memory:',new,plan,{},claim)
+        token='a'*32;sha='b'*64;meta={'source':'https://img.sheincdn.com/a.jpg'}
+        receipt={'identity':'shein-us:123','classification':'competitor','images':[{'receipt':token,'source':meta['source'],'sha256':sha}]}
+        db.execute('INSERT INTO visual_photos VALUES (?,?,?,?,?,?,?,?,?,?,?)',(token,source.legacy_scope,0,1,json.dumps(meta),'old',sha,sha+'.jpg','t',1,meta['source']))
+        db.execute('INSERT INTO visual_verdicts VALUES (?,?,?,?,?)',(source.legacy_scope,0,'old','digest',json.dumps(receipt)))
+        db.execute('INSERT INTO card_v3_visual_evidence VALUES (?,?,?,?,?)',(*new,0,json.dumps({'identity':'123','result':{'level':'competitor'}})))
+        checked=[];restore_visual_receipts(db,old,new,source,target,lambda filename,digest:checked.append((filename,digest)))
+        saved=json.loads(db.execute('SELECT receipt FROM visual_verdicts WHERE scope=?',(target.scope,)).fetchone()[0])
+        self.assertNotEqual(saved['images'][0]['receipt'],token)
+        self.assertEqual(saved['identity'],receipt['identity']);self.assertEqual(checked,[(sha+'.jpg',sha)])
+        self.assertEqual(json.loads(db.execute('SELECT receipt FROM visual_verdicts WHERE scope=?',(source.legacy_scope,)).fetchone()[0]),receipt)
+        restore_visual_receipts(db,old,new,source,target,lambda *_:self.fail('duplicate verification'))
     def test_explicit_english_product_sales(self):
         for text, expected in [('100+ sold',100), ('+100 sold',100), ('1,200+ sold',1200), ('1.2k+ sold',1200), ('500 sold',500)]:
             with self.subTest(text=text): self.assertEqual(parse_sales(text), expected)

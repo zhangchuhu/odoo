@@ -22,10 +22,42 @@ def fail(code, message):
     raise CollectorProgressError(code, message)
 
 
+def restore_visual_receipts(db,source_key,target_key,source_review,target_review,verify_photo):
+    """Copy only confirmed decisions into a new request, keeping old records intact."""
+    source_scopes=(source_review.scope,source_review.legacy_scope)
+    for ordinal,raw in db.execute('SELECT ordinal,body FROM card_v3_visual_evidence WHERE request_id=? AND plan_digest=? AND lease_epoch=? ORDER BY ordinal',target_key).fetchall():
+        evidence=json.loads(raw); old=None;old_scope=None
+        for scope in dict.fromkeys(source_scopes):
+            row=db.execute('SELECT receipt FROM visual_verdicts WHERE scope=? AND ordinal=?',(scope,ordinal)).fetchone()
+            if row and json.loads(row[0]).get('identity')==source_review.plan['platform']+':'+evidence['identity']:
+                old=json.loads(row[0]);old_scope=scope;break
+        if not old or old.get('classification')!=evidence['result']['level'] or not old.get('images'):
+            raise ValueError('Historical visual decision is missing or changed')
+        if db.execute('SELECT 1 FROM visual_verdicts WHERE scope=? AND ordinal=?',(target_review.scope,ordinal)).fetchone():
+            continue
+        images=[]
+        for photo in old['images']:
+            row=db.execute('SELECT photo,metadata,sha,file,observed_at,download_id,final_url FROM visual_photos WHERE id=? AND scope=? AND ordinal=?',(photo['receipt'],old_scope,ordinal)).fetchone()
+            if not row or row[2]!=photo.get('sha256') or json.loads(row[1]).get('source')!=photo.get('source'):
+                raise ValueError('Historical visual image is missing or changed')
+            verify_photo(row[3],row[2])
+            token=secrets.token_hex(16);suffix=Path(row[3]).suffix
+            filename=f'Odoo-Research/{target_key[0]}/{target_key[2]}/{token}{suffix}'
+            db.execute('INSERT INTO visual_photos(id,scope,ordinal,photo,metadata,download,sha,file,observed_at,download_id,final_url) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+                       (token,target_review.scope,ordinal,row[0],row[1],filename,row[2],row[3],row[4],row[5],row[6]))
+            images.append(dict(receipt=token,source=photo['source'],sha256=photo['sha256']))
+        saved=dict(old,images=images)
+        db.execute('INSERT INTO visual_verdicts(scope,ordinal,submission,digest,receipt) VALUES (?,?,?,?,?)',
+                   (target_review.scope,ordinal,'restored-'+secrets.token_hex(16),canonical_hash(saved),json.dumps(saved)))
+
+
 class VisualCandidate:
     def __init__(self, ledger, key, plan, config, claim):
         self.ledger, self.key, self.plan, self.config, self.claim = ledger, key, plan, config, claim
-        self.scope = canonical_hash([claim[k] for k in ('id', 'snapshot_id', 'company_id', 'input_hash')] + [plan])
+        base=[claim[k] for k in ('id', 'snapshot_id', 'company_id', 'input_hash')] + [plan]
+        self.legacy_scope=canonical_hash(base)
+        self.scope=(canonical_hash(base+['visual-request-v1',key[0],key[2]])
+                    if plan.get('strategy') in ('card-home-v4','shein-home-v1') else self.legacy_scope)
 
     def open(self):
         db = sqlite3.connect(self.ledger)

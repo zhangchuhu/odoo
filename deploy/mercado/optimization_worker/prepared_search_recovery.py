@@ -262,6 +262,13 @@ def restore_card_v3_checkpoint(ledger,store,runs,client,request_id,claim,renew):
             db.execute('BEGIN IMMEDIATE')
             restore_scope(db,(rid,source_digest,epoch),(request_id,digest,claim['lease_epoch']),plan_hash,plan_hash,
                           authorize=lambda:True,fence=lambda:(renew() or True))
+            if plan.get('strategy') in ('card-home-v4','shein-home-v1'):
+                from .visual_candidate import VisualCandidate,restore_visual_receipts
+                old_claim=next(run['claim'] for run in runs if run.get('request_id')==rid and run.get('claim',{}).get('lease_epoch')==epoch)
+                source_key=(rid,source_digest,epoch);target_key=(request_id,digest,claim['lease_epoch'])
+                source_review=VisualCandidate(ledger.path,source_key,plan,None,old_claim)
+                target_review=VisualCandidate(ledger.path,target_key,plan,None,claim)
+                restore_visual_receipts(db,source_key,target_key,source_review,target_review,lambda filename,sha:source_review.photo(store.files,filename,sha))
         return True
     return False
 
