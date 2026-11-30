@@ -9,6 +9,19 @@ from optimization_worker.archived_recovery import recover_archived
 
 
 class ScopedGalleryTest(unittest.TestCase):
+    def test_repeated_readable_observations_do_not_change_resume_checkpoint(self):
+        from optimization_worker.archived_recovery import captcha_resume_marker
+        with tempfile.TemporaryDirectory() as directory:
+            ledger=Path(directory)/'ledger'
+            import sqlite3
+            with sqlite3.connect(ledger) as db:
+                db.execute('CREATE TABLE verification_watch_diagnostics (event_id INTEGER,code TEXT,source TEXT)')
+                db.execute("INSERT INTO verification_watch_diagnostics VALUES (1,'page_cleared','extension')")
+                db.execute("INSERT INTO verification_watch_diagnostics VALUES (2,'page_cleared','extension')")
+                db.execute("INSERT INTO verification_watch_diagnostics VALUES (3,'page_blocked','extension')")
+            claim={'company_id':2,'id':42,'snapshot_id':3}
+            self.assertEqual(captcha_resume_marker(ledger,claim,{'event_id':1}),captcha_resume_marker(ledger,claim,{'event_id':2}))
+            self.assertNotEqual(captcha_resume_marker(ledger,claim,{'event_id':2}),captcha_resume_marker(ledger,claim,{'event_id':3}))
     def test_captcha_clearance_must_match_current_gallery_and_lease(self):
         import sqlite3
         from optimization_worker.archived_recovery import gallery_captcha_ready
