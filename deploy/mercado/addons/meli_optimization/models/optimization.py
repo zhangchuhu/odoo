@@ -7,7 +7,8 @@ from datetime import datetime, timedelta, timezone
 
 from odoo import api, fields, models
 from odoo.exceptions import AccessError, ValidationError
-from ..domain import canonical_hash, validate_input, validate_result, validate_lease, validate_transition, DomainError
+from ..domain import (canonical_hash, is_size_chart, validate_input, validate_result,
+                      validate_lease, validate_transition, verify_size_chart_draft, DomainError)
 
 PREFIX = 'meli.optimization.'
 MAX_JSON = 256 * 1024
@@ -743,16 +744,27 @@ class Task(models.Model):
         elif kind == 'skip':
             if (self.task_type != 'image.generate' or not isinstance(body, dict)
                     or set(body) != {'code', 'message', 'request_id', 'evidence'}
-                    or body['code'] != 'reference_insufficient'
+                    or body['code'] not in ('reference_insufficient', 'size_chart_review_required')
                     or not isinstance(body['message'], str) or not body['message'].strip() or len(body['message']) > 4096
                     or not isinstance(body['request_id'], str) or not body['request_id'] or len(body['request_id']) > 200):
                 raise ValidationError('Invalid image skip report')
             evidence = body['evidence']
-            fields_required = {'input_hash','snapshot_id','generation_plan_id','target_artifact_id','source_artifact_ids','artifact_digests','regions','texts'}
+            chart_review = body['code'] == 'size_chart_review_required'
+            fields_required = {'input_hash','snapshot_id','generation_plan_id','target_artifact_id','source_artifact_ids','artifact_digests'}
+            fields_required |= {'chart_text', 'size_chart_draft'} if chart_review else {'regions', 'texts'}
             if (not isinstance(evidence, dict) or set(evidence) != fields_required
                     or evidence['input_hash'] != canonical_hash(self.payload) or evidence['snapshot_id'] != self.snapshot_id.id
-                    or any(evidence[k] != self.payload.get(k) for k in ('generation_plan_id','target_artifact_id','source_artifact_ids'))
-                    or not isinstance(evidence['regions'], list) or not isinstance(evidence['texts'], list)
+                    or any(evidence[k] != self.payload.get(k) for k in ('generation_plan_id','target_artifact_id','source_artifact_ids'))):
+                raise ValidationError('Skip evidence does not match the task inputs')
+            if chart_review:
+                headings = evidence['chart_text']
+                if not isinstance(headings, list) or not is_size_chart(headings):
+                    raise ValidationError('Size chart heading verification required')
+                try:
+                    verify_size_chart_draft(evidence['size_chart_draft'], evidence['source_artifact_ids'])
+                except ValueError as exc:
+                    raise ValidationError(str(exc)) from exc
+            elif (not isinstance(evidence['regions'], list) or not isinstance(evidence['texts'], list)
                     or not any(isinstance(x, dict) and x.get('decision') == 'unsupported' for x in evidence['regions'] + evidence['texts'])):
                 raise ValidationError('Skip evidence does not match the task inputs')
             refs = [evidence['target_artifact_id']] + evidence['source_artifact_ids']

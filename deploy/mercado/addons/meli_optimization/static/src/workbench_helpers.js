@@ -75,7 +75,7 @@ export function imagePlanGroups(tasks, artifacts, snapshotId) {
             const selected = rows ? rows.map(row => row.task) : group.tasks;
             const total = selected.length;
             const completed = selected.filter(t => t?.state === 'succeeded').length;
-            const skipped = selected.filter(t => t?.state === 'skipped').length;
+            const skipped = selected.filter(t => t?.state === 'skipped' && !sizeChartReviewWaiting(t)).length;
             const failed = selected.filter(t => ['failed','cancelled'].includes(t?.state)).length;
             const done = completed + skipped + failed;
             const summary = done < total ? '处理中' : failed ? '部分失败' : completed ? '已完成' : '已结束，无可用图片';
@@ -178,12 +178,15 @@ export function groupImageTasks(tasks) {
         const counted = [...current.values()];
         group.total = counted.length;
         group.completed = counted.filter(task => task.state === 'succeeded').length;
-        group.skipped = counted.filter(task => task.state === 'skipped').length;
+        group.skipped = counted.filter(task => task.state === 'skipped' && !sizeChartReviewWaiting(task)).length;
     }
     return groups;
 }
 export function imageReviewWaiting(task) {
     return task?.task_type === 'image.generate' && task.state === 'running' && task.status_detail?.code === 'host_review_required';
+}
+function sizeChartReviewWaiting(task) {
+    return task.status_detail?.code === 'size_chart_review_required';
 }
 export function workbenchLocation(value) {
     value = value && typeof value === 'object' && !Array.isArray(value) ? value : {};

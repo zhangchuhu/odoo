@@ -372,3 +372,11 @@ Screenshots and their hashes are retained in the host's private session files; t
 are not currently uploaded as independently verifiable server-side evidence. A
 structurally valid record does not by itself prove the screenshot/image came from
 the stated page. No real browser action is performed by this CLI.
+
+### Size chart review
+
+When `next` returns `read_size_chart`, inspect the target and all bound source images. Submit `size-chart --request-id ID --file REPORT.json` before invoking image generation. The report has exactly two keys, `viewed_digests` (copy the verified input path-to-SHA mapping) and `draft` (the result below).
+
+- When the source chart is clear, set `draft.issue` to null and set `draft.values` to `reference_id`, `model_id`, `unit`, `sizes`, and `measurements`. Read the ordered size labels from the bound source chart. Use the source artifact IDs as strings. Use `cm` or `in` only when the source labels its measurement unit, otherwise use null. The measurements object may contain `vest_chest`, `vest_length`, `trouser_waist`, `trouser_length`, and `hip`. Each column has one cell per size in source order, as a numeric string, null for a missing value, or `"unreadable"`. Leave out columns absent from the source. Use a separate bound source image for the model inset.
+- When the draft cannot be verified, use `reference_missing`, `reference_conflict`, `size_labels_unclear`, or `no_complete_columns` in `draft.issue` and set `draft.values` to null. The editor will see the diagnosis.
+- The task records the bound evidence and draft for an editor to review. Preview and save use the Odoo renderer.

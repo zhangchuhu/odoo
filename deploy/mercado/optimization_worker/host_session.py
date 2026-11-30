@@ -21,7 +21,7 @@ import uuid
 
 from PIL import Image
 
-from .domain import canonical_hash, validate_result
+from .domain import canonical_hash, is_size_chart, validate_result, verify_size_chart_draft
 
 QC_CHECKS = ('garment_construction', 'color_material', 'garment_details',
              'identity_pose', 'accessories', 'scene_lighting_framing', 'text_layout')
@@ -66,9 +66,10 @@ class SessionPending(Exception):
 
 class SessionSkipped(Exception):
     """A pre-dispatch image has no supported source evidence."""
-    def __init__(self, message, evidence=None):
+    def __init__(self, message, evidence=None, *, code='reference_insufficient'):
         self.message = message
         self.evidence = evidence
+        self.code = code
         super().__init__(message)
 
 
@@ -506,6 +507,8 @@ class SessionStore:
                     action['inventory'] = copy.deepcopy(r.get('confirmed_inventory') or r['adaptation_inventory'])
                     action['missing_instances'] = r.get('missing_instances', [])
                     action['adaptation_required'] = True
+                    if r.get('confirmed_inventory') and is_size_chart(r['confirmed_inventory']['visible_text']):
+                        action.update(action='read_size_chart', adaptation_required=False)
             elif r['task_type'] == 'image.generate':
                 action.update(action='generate', ordered_image_paths=r['ordered_image_paths'],
                               input_digests=self._digests(r['ordered_image_paths']))
@@ -539,6 +542,18 @@ class SessionStore:
             self._put(db, r)
             return True
 
+    def size_chart(self, request_id, report):
+        with self._db() as db:
+            r = self._get(db, request_id)
+            if (r['task_type'] != 'image.generate' or r['state'] != 'planning' or r.get('retired')
+                    or not is_size_chart((r.get('confirmed_inventory') or {}).get('visible_text', []))
+                    or not isinstance(report, dict) or set(report) != {'viewed_digests', 'draft'}):
+                raise ValueError('Size chart reading is not pending')
+            self._verify_views(r, report['viewed_digests'])
+            verify_size_chart_draft(report['draft'], r['payload']['source_artifact_ids'])
+            r.update(state='skipped', reason='size_chart_review_required', size_chart_draft=copy.deepcopy(report['draft']))
+            self._put(db, r)
+
     def adaptation(self, request_id, report):
         """Persist a report only against the original inspected task inputs."""
         from .image_adaptation import assess_adaptation, adapt_text
@@ -548,6 +563,8 @@ class SessionStore:
                     or not (r.get('confirmed_inventory') or r.get('adaptation_inventory')) or not isinstance(report, dict)
                     or set(report) != {'viewed_digests', 'regions', 'texts'}):
                 raise ValueError('Adaptation is not pending')
+            if is_size_chart((r.get('confirmed_inventory') or {}).get('visible_text', [])):
+                raise ValueError('Size chart review required')
             self._verify_views(r, report['viewed_digests'])
             refs = r['payload']['source_artifact_ids']
             digests = {ref: r['context']['artifacts'][ref]['digest'] for ref in refs}
@@ -591,6 +608,8 @@ class SessionStore:
             source_ids = r['payload']['source_artifact_ids']
             source_digests = {ref: r['context']['artifacts'][ref]['digest'] for ref in source_ids}
             inventory = r.get('confirmed_inventory')
+            if inventory and is_size_chart(inventory['visible_text']):
+                raise ValueError('Size chart review required')
             infographic = plan.get('classification') == 'infographic'
             if inventory is not None and not infographic:
                 raise ValueError('Confirmed infographic cannot change classification')
@@ -1299,17 +1318,23 @@ class SessionProvider:
         record = self.store.inspect(request_id)
         if record.get('retired'):
             raise SessionPending()
-        if task_type == 'image.generate' and record['state'] == 'skipped' and record.get('reason') == 'reference_insufficient':
-            issues = record.get('adaptation_unsupported') or []
-            if not issues or record.get('quality_cycle') or record.get('generation_digests'):
+        if task_type == 'image.generate' and record['state'] == 'skipped':
+            if record.get('quality_cycle') or record.get('generation_digests'):
                 raise SessionUnknown()
             payload = record['payload']
             refs = [payload['target_artifact_id']] + payload['source_artifact_ids']
             evidence = {'input_hash':canonical_hash(payload), 'snapshot_id':record['context']['snapshot']['snapshot_id'],
                         'generation_plan_id':payload['generation_plan_id'], 'target_artifact_id':payload['target_artifact_id'],
                         'source_artifact_ids':payload['source_artifact_ids'],
-                        'artifact_digests':{ref:record['context']['artifacts'][ref]['digest'] for ref in refs},
-                        'regions':record['adaptation_report']['regions'], 'texts':record['adaptation_report']['texts']}
+                        'artifact_digests':{ref:record['context']['artifacts'][ref]['digest'] for ref in refs}}
+            if record.get('reason') == 'size_chart_review_required':
+                evidence.update(size_chart_draft=record['size_chart_draft'],
+                                chart_text=record['confirmed_inventory']['visible_text'])
+                raise SessionSkipped('尺码表待核对，可从原图生成预览后保存', evidence, code='size_chart_review_required')
+            issues = record.get('adaptation_unsupported') or []
+            if record.get('reason') != 'reference_insufficient' or not issues:
+                raise SessionUnknown()
+            evidence.update(regions=record['adaptation_report']['regions'], texts=record['adaptation_report']['texts'])
             raise SessionSkipped('参考图无法支持目标构图：' + '；'.join(x['detail'] for x in issues)[:3000], evidence)
         if record['state'] == 'waiting' and record.get('reason') in SessionBlocked.MESSAGES:
             raise SessionBlocked(record['reason'])
@@ -1478,7 +1503,7 @@ def replay_saved_image(store, client, journal, request_id):
 def main():
     from .client import Client
     parser = argparse.ArgumentParser(description='Codex host-session bridge; no tool calls from Python')
-    parser.add_argument('command', choices=('next', 'plan', 'adaptation', 'inventory', 'dispatch', 'submit', 'image', 'replay-image', 'gallery', 'qc', 'compare', 'error', 'reconcile', 'resume', 'inspect', 'archive-image', 'service-error', 'retry-service'))
+    parser.add_argument('command', choices=('next', 'plan', 'adaptation', 'inventory', 'size-chart', 'dispatch', 'submit', 'image', 'replay-image', 'gallery', 'qc', 'compare', 'error', 'reconcile', 'resume', 'inspect', 'archive-image', 'service-error', 'retry-service'))
     parser.add_argument('--request-id')
     parser.add_argument('--file', type=Path)
     parser.add_argument('--capabilities', type=Path)
@@ -1501,7 +1526,7 @@ def main():
         output = {'accepted': True}
         if command == 'next':
             synchronize_live(client, store, os.environ.get('OPTIMIZATION_JOURNAL', '~/.local/state/optimization-worker/journal.sqlite'))
-        if command in ('plan', 'adaptation', 'inventory', 'dispatch', 'image', 'gallery', 'submit', 'qc', 'compare', 'resume', 'service-error', 'retry-service', 'error'):
+        if command in ('plan', 'adaptation', 'inventory', 'size-chart', 'dispatch', 'image', 'gallery', 'submit', 'qc', 'compare', 'resume', 'service-error', 'retry-service', 'error'):
             fence(client, os.environ.get('OPTIMIZATION_JOURNAL', '~/.local/state/optimization-worker/journal.sqlite'), request)
         if command == 'next':
             if request:
@@ -1512,6 +1537,7 @@ def main():
         elif command == 'plan': store.plan(request, _read_json(args.file))
         elif command == 'adaptation': store.adaptation(request, _read_json(args.file))
         elif command == 'inventory': store.inventory(request, _read_json(args.file))
+        elif command == 'size-chart': store.size_chart(request, _read_json(args.file))
         elif command == 'dispatch': output = store.dispatch(request, _read_json(args.capabilities), _read_json(args.views))
         elif command == 'submit': store.submit(request, _read_json(args.file), _read_json(args.capabilities))
         elif command == 'image': store.image(request, args.file, client, args.attempt_id, args.invocation_id)
