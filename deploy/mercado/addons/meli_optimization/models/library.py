@@ -18,6 +18,19 @@ from ..domain import canonical_hash, validate_gallery, validate_result, card_v3_
 from ..domain.historical_rating import historical_rating
 
 
+def _same_verified_gallery(previous, candidate):
+    if not isinstance(previous,dict) or not isinstance(candidate,dict):return False
+    if any(previous.get(key)!=candidate.get(key) or not isinstance(candidate.get(key),str) or not candidate[key] for key in ('platform','item_id')):return False
+    old=previous.get('images');new=candidate.get('images')
+    if not isinstance(old,list) or not isinstance(new,list) or not old or len(old)!=len(new):return False
+    for first,second in zip(old,new):
+        if not isinstance(first,dict) or not isinstance(second,dict):return False
+        source=first.get('source');digest=first.get('sha256')
+        if not isinstance(source,str) or not source or not isinstance(digest,str) or not re.fullmatch(r'[0-9a-f]{64}',digest):return False
+        if (source,digest)!=(second.get('source'),second.get('sha256')):return False
+    return True
+
+
 def _visible_review_lower_bound(value):
     if not isinstance(value, str) or len(value) > 100:
         return None
@@ -199,7 +212,7 @@ class GalleryTaskAutomation(models.Model):
         if prior:
             if prior.digest!=digest or prior.worker_uid.id!=self.env.uid: raise ValidationError('商品入库证据冲突')
             return dict(prior.receipt)
-        output=case._library_research_import_result(case,self,result,{})
+        output=case._library_research_import_result(case,self,result,{},allow_same_gallery=True)
         if output['pending'] or len(output['library_ids'])!=1: raise ValidationError('商品图库校验未通过')
         returned={'identity':identity,'library_id':output['library_ids'][0],'payload_hash':digest}
         if screenshot_free:
@@ -1094,7 +1107,7 @@ class CollectionWorkbench(models.Model):
         task._authorize('worker')
         return self._library_research_import_result(case, task, task.result, candidate_images)
 
-    def _library_research_import_result(self, case, task, result, candidate_images):
+    def _library_research_import_result(self, case, task, result, candidate_images, *, allow_same_gallery=False):
         config = task.snapshot_id.payload.get('collection_config')
         if not case.collection or not isinstance(config, dict) or not isinstance(candidate_images, dict):
             raise ValidationError('缺少独立采集配置')
@@ -1126,7 +1139,9 @@ class CollectionWorkbench(models.Model):
             external_key = canonical_hash(['research_candidate', case.company_id.id, task.id, candidate['platform'], candidate['item_id']])
             existing = library.search([('company_id', '=', case.company_id.id), ('external_key', '=', external_key)], limit=1)
             if existing:
-                if task.state != 'succeeded' and ((existing.payload or {}).get('research_candidate') != candidate or existing.task_id != task or existing.snapshot_id != task.snapshot_id):
+                previous=(existing.payload or {}).get('research_candidate')
+                matches=(previous==candidate or (allow_same_gallery and _same_verified_gallery(previous,candidate)))
+                if task.state != 'succeeded' and (not matches or existing.task_id != task or existing.snapshot_id != task.snapshot_id):
                     raise ValidationError('已有图库记录与本次商品证据不一致')
                 done.append(existing.id)
                 continue

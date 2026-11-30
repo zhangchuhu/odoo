@@ -40,6 +40,18 @@ def gallery_captcha_ready(ledger, request, claim, identity):
     return bool(gallery_captcha_proof(ledger,request,claim,identity))
 
 
+def captcha_resume_marker(ledger,claim,proof):
+    """Do not treat repeated readable-page signals as new verification progress."""
+    scope=tuple(claim.get(k) for k in ('company_id','id','snapshot_id'))
+    with sqlite3.connect(str(ledger),timeout=10) as db:
+        exists=lambda name:bool(db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",(name,)).fetchone())
+        row=db.execute('SELECT challenge_id FROM captcha_challenge_events WHERE company_id=? AND task_id=? AND snapshot_id=? AND closed_at IS NULL',scope).fetchone() if exists('captcha_challenge_events') else None
+        challenge=row[0] if row else None
+        count=db.execute('SELECT count(*) FROM captcha_attempt_reservations WHERE company_id=? AND task_id=? AND snapshot_id=? AND challenge_id=?',(*scope,challenge)).fetchone()[0] if challenge and exists('captcha_attempt_reservations') else 0
+        observed_block=db.execute("SELECT 1 FROM verification_watch_diagnostics WHERE event_id=? AND source='extension' AND code='page_blocked'",(proof['event_id'],)).fetchone() if exists('verification_watch_diagnostics') else None
+    return {'challenge':challenge,'attempts':count,'observed_block_event':proof['event_id'] if observed_block else None}
+
+
 def _revalidate_visual_v2(db,key,photo_scope,plan,config,collector_id,data,observed):
     from .visual_v2_finalize import snapshot_evidence,build_result
     if snapshot_evidence(db,key,photo_scope,plan,collector_id)!=data:
@@ -246,7 +258,7 @@ def resume_waiting_gallery(journal, store, client, dispatcher, task_id=None):
             images = _confirmed_images(pending)
             step = next_gallery_step(dict(host,state='candidate_images_pending'))
             checkpoint_fields=[pending['artifact_id'],pending['digest'],images,step]
-            if captcha_proof:checkpoint_fields.extend(['captcha_verified',captcha_proof])
+            if captcha_proof:checkpoint_fields.extend(['captcha_verified',captcha_resume_marker(ledger,archived['claim'],captcha_proof)])
             checkpoint = canonical_hash(checkpoint_fields)
         except (KeyError,TypeError,ValueError):
             continue

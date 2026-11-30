@@ -18,6 +18,17 @@ class LibraryCase(TransactionCase):
         super().setUp()
         self.ui = self.env['meli.optimization.case']
 
+    def test_reuse_requires_identical_ordered_verified_gallery(self):
+        from ..models.library import _same_verified_gallery
+        image={'source':'https://img.sheincdn.com/a.jpg','sha256':'a'*64,'artifact_id':'1'}
+        old={'platform':'shein-us','item_id':'123','images':[image],'rating':4.49}
+        fresh={'platform':'shein-us','item_id':'123','images':[dict(image,artifact_id='2')],'rating':4.5}
+        self.assertTrue(_same_verified_gallery(old,fresh))
+        self.assertFalse(_same_verified_gallery(old,dict(fresh,item_id='456')))
+        self.assertFalse(_same_verified_gallery(old,dict(fresh,images=[dict(image,sha256='b'*64)])))
+        self.assertFalse(_same_verified_gallery(old,dict(fresh,images=[dict(image,source='https://img.sheincdn.com/b.jpg')])))
+        self.assertFalse(_same_verified_gallery(dict(old,images=[]),dict(fresh,images=[])))
+
     def test_running_research_candidate_import_is_scoped_and_idempotent(self):
         self._check_running_research_candidate_import(False)
 
@@ -58,6 +69,14 @@ class LibraryCase(TransactionCase):
         self.assertEqual(task.research_candidate_import_status(token,epoch,request,identity),first)
         self.assertIsNone(task.research_candidate_import_status(token,epoch,request,'shein-us:999'))
         self.assertEqual(self.env['meli.optimization.library'].sudo().search_count([('task_id','=',task.id)]),1)
+        changed=json.loads(json.dumps(payload['result']))
+        changed['candidates'][0]['observed_at']='2026-11-16T00:00:00Z'
+        case=task.case_id.sudo()
+        with self.assertRaises(ValidationError):case._library_research_import_result(case,task,changed,{})
+        reused=case._library_research_import_result(case,task,changed,{},allow_same_gallery=True)
+        self.assertEqual(reused['library_ids'],[first['library_id']])
+        changed['candidates'][0]['images'][0]['sha256']='a'*64
+        with self.assertRaises(ValidationError):case._library_research_import_result(case,task,changed,{},allow_same_gallery=True)
         with self.assertRaises(ValidationError):task.research_candidate_import(token,epoch,request,dict(payload,evidence_digest='0'*64))
         with self.assertRaises(ValidationError):task.research_candidate_import(token,epoch,request,dict(payload,screenshot='AAAA'))
         if no_screenshot:
