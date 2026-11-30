@@ -1,8 +1,34 @@
 """Fail-closed screening. Counts paid gross units; refunds/returns are not deducted."""
+from contextlib import contextmanager
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
 SITE_ZONES = {'MLM': 'America/Mexico_City', 'MLB': 'America/Sao_Paulo', 'MLC': 'America/Santiago', 'MCO': 'America/Bogota', 'MPE': 'America/Lima'}
+
+
+class ScreeningCheckError(ValueError):
+    def __init__(self, stage, code, message, details=None):
+        super().__init__(message)
+        self.stage = stage
+        self.code = code
+        self.details = details or {}
+
+
+@contextmanager
+def screening_check(stage, code, message):
+    try:
+        yield
+    except ScreeningCheckError:
+        raise
+    except (ValueError, TypeError, KeyError, AttributeError) as exc:
+        raise ScreeningCheckError(stage, code, message, {'exception_type': type(exc).__name__}) from exc
+
+
+def normalize_item_tags(item):
+    tags = item.get('tags')
+    if isinstance(tags, list) and all(isinstance(tag, str) for tag in tags):
+        return dict(item, tags=sorted(tags))
+    return item
 
 
 def timestamp(value):
@@ -205,7 +231,8 @@ def collect_shop(get, seller_id, criteria):
                     lines.append(dict(item_id=item['id'], variation_id=item.get('variation_id'), quantity=line.get('quantity')))
                 orders.append(dict(id=oid, seller_id=str(seller_id), site_id=criteria['site_id'], date_created=raw.get('date_created'), status=raw.get('status'), lines_complete=True, lines=lines))
         return orders
-    identities = paged(product_path, [], True)
+    with screening_check('listing_search', 'invalid_listing_search', 'Listing search evidence is incomplete or invalid'):
+        identities = paged(product_path, [], True)
     def read_products():
         products = []
         for ref in identities:
@@ -216,11 +243,28 @@ def collect_shop(get, seller_id, criteria):
             if product.get('id') != item or product.get('site_id') != criteria['site_id'] or str(product.get('seller_id')) != str(seller_id):
                 raise ValueError('Product ownership mismatch')
             # Keep only fields needed by the immutable snapshot; never persist buyer data.
-            products.append({k: product.get(k) for k in ('id', 'seller_id', 'site_id', 'title', 'available_quantity', 'variations', 'attributes', 'thumbnail', 'pictures', 'seller_custom_field', 'cbt_item_id', 'tags', 'catalog_listing', 'user_product_id')})
+            products.append(normalize_item_tags({k: product.get(k) for k in ('id', 'seller_id', 'site_id', 'title', 'available_quantity', 'variations', 'attributes', 'thumbnail', 'pictures', 'seller_custom_field', 'cbt_item_id', 'tags', 'catalog_listing', 'user_product_id')}))
         return products
-    products = read_products()
-    orders = read_orders()
-    if orders != read_orders() or identities != paged(product_path, [], True) or products != read_products():
-        raise ValueError('Shop changed during collection; retry a fresh observation')
+    with screening_check('product_details', 'invalid_product_details', 'Product detail or ownership evidence is invalid'):
+        products = read_products()
+    with screening_check('orders', 'invalid_orders', 'Order details or pagination evidence is incomplete or invalid'):
+        orders = read_orders()
+    with screening_check('verify_orders', 'invalid_order_verification', 'Order evidence could not be verified on the second pass'):
+        confirmed_orders = read_orders()
+        if orders != confirmed_orders:
+            raise ScreeningCheckError('verify_orders', 'orders_changed', 'Order evidence changed between reads',
+                                      {'first_count': len(orders), 'second_count': len(confirmed_orders)})
+    with screening_check('verify_listings', 'invalid_listing_verification', 'Listing search could not be verified on the second pass'):
+        confirmed_identities = paged(product_path, [], True)
+        if identities != confirmed_identities:
+            raise ScreeningCheckError('verify_listings', 'listing_search_changed', 'Listing search changed between reads',
+                                      {'first_count': len(identities), 'second_count': len(confirmed_identities)})
+    with screening_check('verify_products', 'invalid_product_verification', 'Product detail could not be verified on the second pass'):
+        confirmed_products = read_products()
+        changed = [{'item_id': first['id'], 'fields': [key for key in first if first[key] != second[key]]}
+                   for first, second in zip(products, confirmed_products) if first != second]
+        if changed:
+            raise ScreeningCheckError('verify_products', 'product_details_changed', 'Product details changed between reads',
+                                      {'changed_count': len(changed), 'items': changed[:10]})
     digest = hashlib.sha256(json.dumps(orders, sort_keys=True).encode()).hexdigest()
     return products, orders, dict(orders_complete=True, provider='mercadolibre-cbt-v1', order_count=len(orders), orders_digest=digest, pagination='offset-total-two-pass', consistency='two-pass-observation-not-atomic-platform-snapshot')

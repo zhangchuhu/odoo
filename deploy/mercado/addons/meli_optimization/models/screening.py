@@ -1,4 +1,5 @@
 """Authenticated, idempotent automatic screening. External reads precede DB locks."""
+import logging
 import re
 from datetime import datetime, timezone
 from odoo import api, fields, models
@@ -9,9 +10,14 @@ from odoo.addons.meli_platform_adapter import transport
 from .optimization import PREFIX, ExactJson, bounded
 from ..domain import product_facts_from_snapshot, validate_result
 from ..domain.screening_resume import ReplayReads, CollectionPending, CheckpointExpired, observation_window
-from ..domain.screening import parse_criteria, screen_products, collect_shop, timestamp, sku_size
+from ..domain.screening import (
+    ScreeningCheckError, collect_shop, normalize_item_tags, parse_criteria,
+    screen_products, screening_check, sku_size, timestamp,
+)
 from ..domain.image_publish import resolve_target
 from ..domain.variant_groups import traditional_groups, bind_site_variations
+
+_logger = logging.getLogger(__name__)
 
 
 class Screening(models.Model):
@@ -75,37 +81,58 @@ class ScreeningWorkbench(models.Model):
             execute_tool='optimization_screen_execute', batch_id=row.batch_id.id or None)
 
     def _screen_collect(self, shop, criteria, checkpoint=None):
-        token = shop._token()
+        with screening_check('authorization', 'shop_token_unavailable', 'The shop token could not be read'):
+            token = shop._token()
         def get(path, query=()):
-            response = transport.send('GET', path, token=token, query=query, timeout=30)
+            if path == '/users/me' or path == '/marketplace/users/' + shop.seller_id:
+                stage = 'authorization'
+            elif path == '/marketplace/orders/search':
+                stage = 'order_search'
+            elif path.startswith('/marketplace/orders/'):
+                stage = 'order_details'
+            elif path.endswith('/items/search'):
+                stage = 'listing_search'
+            else:
+                stage = 'parent_details' if path.startswith('/marketplace/items/CBT') else 'product_details'
+            try:
+                response = transport.send('GET', path, token=token, query=query, timeout=30)
+            except (OSError, transport.BffError) as exc:
+                raise ScreeningCheckError(stage, 'platform_request_failed', 'Platform request could not be completed',
+                                          {'exception_type': type(exc).__name__}) from exc
             if not 200 <= response.status < 300:
                 status = response.status
                 response.close()
-                raise ValidationError(f'店铺完整数据不可用 (HTTP {status})；未创建优化批次，请核验账户接口权限')
-            return response.json()
+                raise ScreeningCheckError(stage, 'platform_http_error', f'Platform returned HTTP {status}', {'http_status': status})
+            with screening_check(stage, 'invalid_platform_response', 'Platform response could not be decoded'):
+                try:
+                    return response.json()
+                except transport.BffError as exc:
+                    raise ScreeningCheckError(stage, 'invalid_platform_response', 'Platform response could not be decoded',
+                                              {'exception_type': type(exc).__name__}) from exc
         if checkpoint is not None:
             get = ReplayReads(checkpoint, get).get
         identity = get('/users/me')
         if str(identity.get('id')) != shop.seller_id:
-            raise ValidationError('授权令牌与店铺主 Seller 不匹配；未采集商品或创建批次')
+            raise ScreeningCheckError('authorization', 'seller_mismatch', '授权令牌与店铺主 Seller 不匹配')
         mapping = get('/marketplace/users/' + shop.seller_id)
         markets = mapping.get('marketplaces')
         if str(mapping.get('user_id')) != shop.seller_id or not isinstance(markets, list):
-            raise ValidationError('无法验证店铺主账户与站点映射')
+            raise ScreeningCheckError('authorization', 'invalid_site_mapping', '无法验证店铺主账户与站点映射')
         matches = [m for m in markets if isinstance(m, dict) and str(m.get('user_id')) == shop.marketplace_seller_id
             and m.get('site_id') == shop.site and (not shop.logistic_type or m.get('logistic_type') == shop.logistic_type)]
         if len(matches) != 1:
-            raise ValidationError('站点 Seller、站点或物流映射已改变，请重新授权店铺')
+            raise ScreeningCheckError('authorization', 'site_mapping_changed', '站点 Seller、站点或物流映射已改变')
         products,orders,source=collect_shop(get, shop.marketplace_seller_id, criteria)
         product_criteria=dict(criteria,require_all_skus_in_stock=False)
-        matched={p['id'] for p in screen_products(products,orders,product_criteria,shop.marketplace_seller_id,source.get('orders_complete'))['matches']}
+        with screening_check('apply_criteria', 'invalid_screening_evidence', 'Sales or inventory evidence could not be evaluated'):
+            matched={p['id'] for p in screen_products(products,orders,product_criteria,shop.marketplace_seller_id,source.get('orders_complete'))['matches']}
         verified=[]
         for product in products:
             if product['id'] not in matched:continue
             try:
                 parent_id=product.get('cbt_item_id')
                 if not isinstance(parent_id,str) or not re.fullmatch(r'CBT[0-9]+',parent_id):raise ValueError('缺少母商品身份')
-                parent=get('/marketplace/items/'+parent_id)
+                parent=normalize_item_tags(get('/marketplace/items/'+parent_id))
                 target=resolve_target(product,parent,product['id'],shop.site,shop.seller_id,shop.marketplace_seller_id,shop.logistic_type)
                 if target['model']!='traditional':raise ValueError('User Product 图片变体尚未核验')
                 groups=traditional_groups(parent)
@@ -118,10 +145,12 @@ class ScreeningWorkbench(models.Model):
                 product['_verified_variant_groups']=groups
                 product['_verified_parent_id']=parent_id
                 verified.append((product,parent_id,parent))
+            except ScreeningCheckError:
+                raise
             except (ValueError,TypeError,KeyError) as exc:
                 product['_variant_error']=str(exc)[:300]
         for product,parent_id,previous_parent in verified:
-            if get('/marketplace/items/'+parent_id) != previous_parent:
+            if normalize_item_tags(get('/marketplace/items/'+parent_id)) != previous_parent:
                 product.pop('_verified_variant_groups',None)
                 product['_variant_error']='母商品变体或图片在采集期间发生变化'
         source['variant_groups_checked']=True
@@ -207,10 +236,19 @@ class ScreeningWorkbench(models.Model):
                 'resume_action': 'execute_same_preview', 'job_checkpoint': checkpoint}
             row._set({'outcome': state})
             return {k: v for k, v in state.items() if k != 'job_checkpoint'}
-        except (ValueError, TypeError, KeyError, AttributeError, ValidationError, transport.BffError):
+        except (ValueError, TypeError, KeyError, AttributeError, ValidationError, transport.BffError) as exc:
             # Discard incomplete observations. Retrying recollects the same frozen
             # window with fresh reads; no partial result can be mistaken for zero.
+            error = exc if isinstance(exc, ScreeningCheckError) else ScreeningCheckError(
+                'evaluate', 'screening_evaluation_failed', 'Screening evidence could not be evaluated',
+                {'exception_type': type(exc).__name__})
+            diagnostic = {'at': datetime.now(timezone.utc).isoformat(), 'stage': error.stage,
+                          'code': error.code, 'message': str(error), 'details': error.details}
+            completed_reads = len(checkpoint.get('responses', []))
+            _logger.warning('Screening preview %s shop %s failed after %s reads: %s',
+                            row.id, shop.id, completed_reads, diagnostic)
             state = {'preview_id': row.id, 'job_state': 'failed', 'code': 'collection_failed',
+                'completed_reads': completed_reads, 'diagnostic': diagnostic,
                 'message': '完整销售/库存证据不可验证；未创建批次。核验账户权限或数据变化后重试原预览。', 'resume_action': 'execute_same_preview_recollects'}
             row._set({'outcome': state})
             return state

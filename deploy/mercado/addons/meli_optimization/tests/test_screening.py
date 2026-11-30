@@ -472,17 +472,23 @@ class ScreeningCase(TransactionCase):
             self.assertEqual(self.ui.screening_execute(preview['id'], preview['digest'])['matched'], 1)
 
     def test_failed_collection_retries_fresh_without_duplicate_batch(self):
+        from ..domain.screening import ScreeningCheckError
         preview = self.preview()
         checkpoints = []
         def collect(model, shop, criteria, checkpoint):
             checkpoints.append(dict(checkpoint))
             if len(checkpoints) == 1:
                 checkpoint['responses'] = [{'unverified': True}]
-                raise ValueError('source changed')
+                raise ScreeningCheckError('verify_products', 'product_details_changed', 'Product details changed between reads')
             return self.collected()
         with patch.object(type(self.ui), '_screen_collect', collect):
             failed = self.ui.screening_execute(preview['id'], preview['digest'])
             self.assertEqual(failed['job_state'], 'failed')
+            self.assertEqual(failed['completed_reads'], 1)
+            self.assertEqual(failed['diagnostic']['stage'], 'verify_products')
+            self.assertEqual(failed['diagnostic']['code'], 'product_details_changed')
+            self.assertTrue(failed['diagnostic']['at'])
+            self.assertEqual(self.ui.screening_history()[0]['outcome'], failed)
             result = self.ui.screening_execute(preview['id'], preview['digest'])
         self.assertEqual(checkpoints[1], {'variant_schema':1})
         self.assertEqual(result['matched'], 1)
