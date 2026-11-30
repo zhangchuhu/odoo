@@ -282,6 +282,30 @@ class ScreeningCase(TransactionCase):
         self.assertEqual(result['data']['eligible'], [])
         self.assertEqual([r['id'] for r in result['data']['unknown']], ['shop'])
 
+    def test_v2_item_promotions_and_seller_catalog(self):
+        import io
+        import json
+        from unittest.mock import Mock
+        from odoo.addons.meli_bff import service
+
+        def response(payload):
+            return Mock(status=200, stream=io.BytesIO(json.dumps(payload).encode()))
+
+        candidate = dict(id='p', type='PRICE_DISCOUNT', status='candidate',
+                         price=0, original_price=10, currency_id='MXN')
+        seller = dict(results=[dict(candidate, price=9)], paging=dict(offset=0, total=1))
+        with patch.object(service, 'read_item_resource', return_value=response([candidate])), \
+                patch.object(service, 'read_seller_promotions', return_value=response(seller)):
+            result = self.ui._activity_promotions(self.shop, 'MLM1')
+        self.assertEqual(result['status'], 'ok')
+        self.assertFalse(result['data']['eligible'])
+        item, catalog = result['data']['unknown']
+        self.assertEqual((item['promotion_id'], item['scope'], item['item_id']),
+                         ('p', 'scope_unknown', 'MLM1'))
+        self.assertEqual(item['original_price'], 10)
+        self.assertNotIn('price', item)
+        self.assertNotIn('price', catalog)
+
     def test_promotion_offer_scope_and_observed_prices(self):
         common = dict(item_id='MLM1', promotion_id='p', type='SELLER_CAMPAIGN', status='candidate')
         rows = [dict(common, offer_id='A', variation_id=7, price=12.5, original_price=25,

@@ -43,9 +43,24 @@ def summarize_ads(days):
     return result
 
 
-def promotion_page(payload):
+def promotion_page(payload, *, item_v2=False):
     if isinstance(payload, list):
-        return payload, False
+        if not item_v2:
+            return payload, False
+        rows = []
+        for row in payload:
+            if (not isinstance(row, dict)
+                    or not all(isinstance(row.get(key), str) and row[key].strip()
+                               for key in ('type', 'status'))
+                    or ('id' in row and not isinstance(row['id'], str))):
+                raise ValueError('invalid v2 item promotion')
+            clean = dict(row)
+            if row.get('id'):
+                if row.get('promotion_id', row['id']) != row['id']:
+                    raise ValueError('conflicting promotion identifiers')
+                clean['promotion_id'] = row['id']
+            rows.append(clean)
+        return rows, True
     if not isinstance(payload, dict) or not isinstance(payload.get('results'), list):
         raise ValueError('invalid promotion response')
     rows = payload['results']

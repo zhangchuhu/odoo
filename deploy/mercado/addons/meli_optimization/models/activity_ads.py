@@ -227,7 +227,12 @@ class ActivityWorkbench(models.Model):
             body = response.stream.read(8 * 1024 * 1024 + 1)
             if len(body) > 8 * 1024 * 1024:
                 raise ValueError('response too large')
-            return promotion_page(json.loads(body))
+            payload = json.loads(body)
+            rows, complete = promotion_page(payload, item_v2=source == 'item')
+            if source == 'item' and isinstance(payload, list):
+                for row in rows:
+                    row.setdefault('item_id', item_id)
+            return rows, complete
         finally:
             response.close()
 

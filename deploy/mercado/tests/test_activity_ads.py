@@ -42,3 +42,14 @@ class ActivityAdsTest(unittest.TestCase):
 
     def test_unfinished_page(self):
         self.assertFalse(activity.promotion_page({'results': [], 'paging': {'offset':0,'total':2}})[1])
+
+    def test_v2_item_array_contract(self):
+        rows = [dict(id='p', type='DEAL', status='started')]
+        parsed, complete = activity.promotion_page(rows, item_v2=True)
+        self.assertTrue(complete)
+        self.assertEqual(parsed[0]['promotion_id'], 'p')
+        self.assertEqual(activity.promotion_page([], item_v2=True), ([], True))
+        self.assertFalse(activity.promotion_page(rows)[1])
+        for bad in [None, {}, dict(type='DOD', status=[]), dict(rows[0], promotion_id='q')]:
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                activity.promotion_page([bad], item_v2=True)
