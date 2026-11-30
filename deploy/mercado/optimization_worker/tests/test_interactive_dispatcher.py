@@ -116,6 +116,8 @@ class DispatcherTests(unittest.TestCase):
         self.assertIn('reserve_captcha_attempt',prompt)
         self.assertIn('验证码自行消失',prompt)
         self.assertIn('三次',prompt)
+        self.assertIn('缩略图与放大图不一致',prompt)
+        self.assertIn('gallery_not_available',prompt)
 
     def test_shein_home_prompt_uses_card_sales_and_required_reviews(self):
         from optimization_worker.interactive_dispatcher import research_prompt

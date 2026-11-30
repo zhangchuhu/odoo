@@ -138,6 +138,8 @@ def gallery_prompt(action):
         '确认当前标签守护可用，调用 finish（data 为空）并确认完成。candidates 为空且已显示完成时直接结束。'
         '仅当当前商品身份及图库绑定已核验、浏览器与扩展正常，且明确观察到单商品自身故障时，调用 candidate_failure，'
         'data 仅含当前 identity、stage（detail、gallery 或 image）和 code（gallery_navigation_failed、gallery_not_available、product_not_available、gallery_image_failed）。'
+        '当前商品已绑定且平台图库加载正常时，若明确观察到缩略图与放大图不一致，刷新或重新选择后仍无法核实当前商品的图库顺序，'
+        '应如实调用 candidate_failure，stage 为 gallery、code 为 gallery_not_available；不要仅结束执行而遗漏故障回执。'
         '不得将验证码、登录、浏览器、工具、绑定故障或原因未知的无进度当作商品故障。调用后立即结束本次执行，由宿主重新打开商品重试或继续下一件；不要在同一次执行中再次报告。'
         '遇到验证码先保留已记录的图库进度并等待平台自行放行，验证码自行消失后核对同一商品再继续。'
         '若仍需操作且页面允许，先调用 reserve_captcha_attempt，stage 为 gallery、action_id 为本次操作的唯一编号；'
