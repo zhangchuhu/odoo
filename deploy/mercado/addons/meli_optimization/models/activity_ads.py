@@ -65,6 +65,9 @@ class ActivityWorkbench(models.Model):
     @api.model
     def workbench_activity_ads_get(self, case_id, section):
         _, _, key = self._activity_binding(case_id, section)
+        owner = self._activity_previous(key.rsplit('/', 1)[0])
+        if owner.ownership_denied:
+            return self._activity_denied(owner)
         entry = self._activity_previous(key)
         if entry.ownership_denied:
             return self._activity_denied(entry)
@@ -86,24 +89,33 @@ class ActivityWorkbench(models.Model):
     @api.model
     def workbench_activity_ads_refresh(self, case_id, section):
         shop, item, key = self._activity_binding(case_id, section)
+        owner = self._activity_lock_snapshot(key.rsplit('/', 1)[0])
         entry = self._activity_lock_snapshot(key)
         previous = entry.payload or {}
+        verified = False
         try:
             self._activity_verify_item(shop, item)
+            verified = True
+            if owner.ownership_denied:
+                owner.write({'ownership_denied': False})
             result = self._activity_ads_fetch(shop, item, section)
         except service.BffError as exc:
-            if exc.status == 403:
-                entry.write({'ownership_denied': True})
-                return self._activity_denied(entry)
-            reason = {401: 'authorization_unavailable',
+            if exc.status == 403 and not verified:
+                owner.write({'ownership_denied': True})
+                return self._activity_denied(owner)
+            reason = {401: 'authorization_unavailable', 403: 'authorization_unavailable',
                       404: 'resource_unconfirmed', 429: 'rate_limited'}.get(exc.status, 'platform_read_failed')
             result = dict(status='error', reason=reason)
         except AccessError:
-            entry.write({'ownership_denied': True})
-            return self._activity_denied(entry)
+            if not verified:
+                owner.write({'ownership_denied': True})
+                return self._activity_denied(owner)
+            result = dict(status='error', reason='authorization_unavailable')
         except (ValidationError, OSError, ValueError):
             result = dict(status='error', reason='platform_read_failed')
         now = fields.Datetime.to_string(fields.Datetime.now())
+        if owner.ownership_denied:
+            return self._activity_denied(owner)
         if result['status'] == 'error' and entry.ownership_denied:
             return self._activity_denied(entry)
         if result['status'] == 'error':

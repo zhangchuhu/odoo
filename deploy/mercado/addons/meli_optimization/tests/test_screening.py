@@ -290,13 +290,34 @@ class ScreeningCase(TransactionCase):
         with patch.object(type(self.ui), '_activity_verify_item'), patch.object(
                 type(self.ui), '_activity_ads_fetch', return_value=dict(status='ok', data={'cost': 10}, scope='item', reason=False)):
             refresh(case['id'], 'ads')
+            refresh(case['id'], 'promotions')
+        with patch.object(type(self.ui), '_activity_verify_item'), patch.object(
+                type(self.ui), '_activity_ads_fetch', side_effect=service.BffError(403, 'resource denied')):
+            section_error = refresh(case['id'], 'ads')
+        self.assertEqual(section_error['reason'], 'authorization_unavailable')
+        self.assertEqual(self.ui.workbench_activity_ads_get(case['id'], 'promotions')['status'], 'ok')
         with patch.object(service.client, 'send') as send, patch.object(type(self.shop), '_token', return_value='test'):
             send.return_value.status = 200
             send.return_value.peek_json.return_value = dict(id='MLM1', site_id='MLM', seller_id='888')
             denied = refresh(case['id'], 'ads')
         self.assertEqual(denied['reason'], 'ownership_denied')
         self.assertEqual(denied['data'], {})
-        self.assertEqual(self.ui.workbench_activity_ads_get(case['id'], 'ads'), denied)
+        for section in ('ads', 'promotions'):
+            self.assertEqual(self.ui.workbench_activity_ads_get(case['id'], section), denied)
+
+    def test_activity_same_company_user_without_shop_read(self):
+        from odoo.addons.meli_bff.service import BffError
+        preview = self.preview()
+        with patch.object(type(self.ui), '_screen_collect', return_value=self.collected()):
+            case_id = self.ui.screening_execute(preview['id'], preview['digest'])['case_ids'][0]
+        user = self.env['res.users'].create(dict(name='Case editor', login='case-editor-only',
+            group_ids=[(6, 0, [self.env.ref('meli_optimization.group_editor').id])]))
+        ui = self.ui.with_user(user)
+        self.assertEqual(ui._wb_case(case_id).company_id, self.shop.company_id)
+        for rpc in (ui.workbench_activity_ads_get, ui.workbench_activity_ads_refresh):
+            with self.assertRaises(BffError) as denied:
+                rpc(case_id, 'ads')
+            self.assertEqual(denied.exception.status, 403)
 
     def test_activity_foreign_company_denies_both_rpcs(self):
         company = self.env['res.company'].create({'name': 'Foreign activity company'})
