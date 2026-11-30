@@ -543,6 +543,7 @@ class WorkbenchBrowserCase(HttpCase):
             """, login='admin', timeout=60)
 
     def test_single_product_effects_tab_with_partial_history(self):
+        from unittest.mock import Mock
         from datetime import timedelta
         import socket
         import time
@@ -579,7 +580,26 @@ class WorkbenchBrowserCase(HttpCase):
                     time.sleep(0.2)
             return handle
 
-        with patch.object(ChromeBrowser, 'remote_debugging_port', 55441), patch.object(ChromeBrowser, '_spawn_chrome', fixed):
+        adapter = Mock()
+        adapter.candidate.return_value = dict(
+            id='promo', seller_id='9', site_id='MLM', item_id='MLM91919191', scope='item',
+            status='eligible', revision='1', type='DEAL', field='price', minimum='12',
+            maximum='19', suggestion='15.5', precision=2, currency='MXN', current_price='20',
+            stock=5, deadline='2099-01-01 00:00:00', pricing_model='listing_price')
+        local_get = type(ui).workbench_activity_ads_get
+
+        from odoo import api
+
+        @api.model
+        def verified_fixture(model, case_id, section):
+            snapshot = local_get(model, case_id, section)
+            if section == 'promotions':
+                snapshot['data'] = {'eligible': [dict(promotion_id='promo', scope='item', name='Fixture deal')]}
+            return snapshot
+
+        with patch.object(type(ui), 'workbench_activity_ads_get', verified_fixture), \
+                patch.object(type(ui), '_promotion_adapter', return_value=adapter), \
+                patch.object(ChromeBrowser, 'remote_debugging_port', 55441), patch.object(ChromeBrowser, '_spawn_chrome', fixed):
             self.browser_js('/odoo/action-%s' % action, r"""
                 (async () => {
                     const wait = async f => {for (let i=0;i<120;i++) {const x=f();if(x)return x;await new Promise(r=>setTimeout(r,100));}throw Error('Effects UI timeout');};
@@ -605,6 +625,13 @@ class WorkbenchBrowserCase(HttpCase):
                     const filter=activity.querySelector('select');
                     filter.value='eligible';filter.dispatchEvent(new Event('change',{bubbles:true}));
                     await wait(()=>activity.querySelectorAll('article').length===1 && activity.querySelector('article h3').textContent==='可报名');
+                    button(activity,'核验报名条件').click();
+                    await wait(()=> {
+                        const dialog = activity.querySelector('[role=dialog]');
+                        return dialog?.textContent.includes('确认活动报名') &&
+                            dialog.textContent.includes('商品挂牌价') && dialog.textContent.includes('MXN') &&
+                            dialog.querySelector('input')?.value === '15.5' && !button(dialog,'确认提交').disabled;
+                    });
                     console.log('test successful');
                 })().catch(e=>console.error(e));
             """, login='admin', timeout=45)
