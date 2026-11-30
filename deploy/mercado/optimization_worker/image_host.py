@@ -11,7 +11,7 @@ from pathlib import Path
 from .host_session import fence, synchronize_live
 from .text_host import proxy_environment
 
-ACTIONS = {'select_references', 'read_inventory', 'adjudicate_inventory', 'generate',
+ACTIONS = {'select_references', 'read_inventory', 'adjudicate_inventory', 'read_size_chart', 'generate',
            'review_candidate', 'review_best_candidate', 'compare_candidates', 'replay_saved_image'}
 
 def diagnostic(stage, code, request, action, *, exit_code=None, duration=None, message=None, task_id=None):
@@ -65,6 +65,9 @@ def run_one(store, client, journal, runner=subprocess.run):
               "Before selecting references inspect every image and submit selected_reference_ids, "
               "source_evidence and exact viewed_digests from the action. Do not gate generation on color metadata. "
               "When the action says adaptation_required, submit a complete adaptation report using the host-session adaptation command before the revised plan. "
+              "For read_size_chart, inspect every bound source image and submit host-session size-chart with --file. "
+              "Use the size chart schema documented in HOST_SESSION.md. Read measurements only from the current source garment chart. "
+              "If source charts conflict, report reference_conflict. The editor must verify the draft before any image is saved. "
               "Distinguish target-only details from source facts; a missing target button alone is not a reason to skip. "
               "Use real view_image observations; do not invent visual judgments, tool results or QC. "
               "Follow the returned action, including exact invocation and ID bindings. "

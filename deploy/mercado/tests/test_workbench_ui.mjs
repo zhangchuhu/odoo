@@ -37,6 +37,16 @@ test('image task queue includes the skip count', () => {
     const group = helpers.groupImageTasks(tasks)[0];
     assert.equal(group.skipped, 1);
 });
+test('a pending size chart stays in progress until the same slot has a saved image', () => {
+    const plan = {operation:'garment_swap',snapshot_id:3,selected_indices:[0],target_artifact_ids:['a']};
+    const base = {task_type:'image.generate',generation_plan_id:'8',snapshot_id:3,target_artifact_id:'a'};
+    const waiting = {...base,id:1,state:'skipped',status_detail:{code:'size_chart_review_required'}};
+    const getGroup = tasks => helpers.imagePlanGroups(tasks,[{id:8,payload:plan}],3)[0];
+    const pending = getGroup([waiting]);
+    assert.deepEqual([pending.done,pending.skipped,pending.summary],[0,0,'处理中']);
+    const saved = getGroup([waiting,{...base,id:2,state:'succeeded'}]);
+    assert.deepEqual([saved.done,saved.rows[0].task.id,saved.summary],[1,2,'已完成']);
+});
 test('image task queue counts a target once when it has attempts', () => {
     const base={task_type:'image.generate',generation_plan_id:'8',snapshot_id:3};
     const tasks=[{...base,id:1,target_artifact_id:'a',state:'failed'},

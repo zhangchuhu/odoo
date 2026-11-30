@@ -294,7 +294,7 @@ class Worker:
                     except SessionFailure as exc:
                         results.put(('terminal', exc.code))
                     except SessionSkipped as exc:
-                        results.put(('skipped', {'message':exc.message, 'evidence':exc.evidence}))
+                        results.put(('skipped', {'code':exc.code, 'message':exc.message, 'evidence':exc.evidence}))
                     except SessionBlocked as exc:
                         results.put(('blocked', exc))
                     except SessionPending:
@@ -349,7 +349,7 @@ class Worker:
             if record['phase'] == 'provider_skip_checkpoint':
                 checkpoint('failed')
             if record.get('provider_skipped') and record['phase'] == 'terminal_checkpoint':
-                submit('skip', {'code':'reference_insufficient', 'message':record['provider_skipped']['message'],
+                submit('skip', {'code':record['provider_skipped'].get('code', 'reference_insufficient'), 'message':record['provider_skipped']['message'],
                                 'evidence':record['provider_skipped']['evidence'], 'request_id':record['request_id']})
                 return record['outcome']
             if record['phase'] == 'provider_terminal':

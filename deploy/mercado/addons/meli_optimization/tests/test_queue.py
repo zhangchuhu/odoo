@@ -9,6 +9,52 @@ from odoo.exceptions import AccessError, ValidationError
 
 @tagged('post_install', '-at_install')
 class OptimizationQueueCase(TransactionCase):
+    def test_size_chart_preview_replaces_only_verified_slot(self):
+        from io import BytesIO
+        from PIL import Image
+        from ..domain import canonical_hash
+
+        ui = self.env['meli.optimization.case']
+        detail = ui.workbench_create({'shop': 'test', 'item_id': 'SIZE-CHART', 'title': 'Test'})
+        case_id, snapshot_id = detail['id'], detail['snapshot']['id']
+        artifacts = self.env['meli.optimization.artifact']
+        images = []
+        for color in ('white', 'brown', 'blue'):
+            stream = BytesIO()
+            Image.new('RGB', (50, 60), color).save(stream, 'PNG')
+            data = stream.getvalue()
+            images.append(artifacts.create({'case_id': case_id, 'data': base64.b64encode(data),
+                                            'mime_type': 'image/png', 'digest': hashlib.sha256(data).hexdigest()}))
+        reference, model, target = map(str, [image.id for image in images])
+        plan_payload = {'case_id': case_id, 'snapshot_id': snapshot_id, 'operation': 'garment_swap',
+                        'source_artifact_ids': [reference, model], 'target_artifact_ids': [target]}
+        plan = artifacts.create({'case_id': case_id, 'mime_type': 'application/json',
+                                 'payload': plan_payload, 'digest': canonical_hash(plan_payload)})
+        payload = {'schema_version': '1', 'generation_plan_id': str(plan.id),
+                   'source_artifact_ids': [reference, model], 'target_artifact_id': target}
+        task = self.env['meli.optimization.task'].browse(ui.workbench_task(case_id, 'image.generate', payload))
+        claim = task.claim(['image.generate'])
+        token, epoch = claim['lease_token'], claim['lease_epoch']
+        task.checkpoint(token, epoch, 'intent', {'request_id': 'chart-draft', 'state': 'unknown'})
+        task.checkpoint(token, epoch, 'no-dispatch', {'request_id': 'chart-draft', 'state': 'failed'})
+        values = {'reference_id': reference, 'model_id': model, 'unit': None, 'sizes': ['CH', 'M'],
+                  'measurements': {'vest_chest': ['90', '94'], 'trouser_waist': ['80', 'unreadable']}}
+        evidence = {key: payload[key] for key in ('generation_plan_id', 'source_artifact_ids', 'target_artifact_id')}
+        evidence.update(input_hash=canonical_hash(payload), snapshot_id=snapshot_id, chart_text=['Guía de tallas'],
+                        size_chart_draft={'issue': None, 'values': values},
+                        artifact_digests={str(image.id): image.digest for image in images})
+        task.skip(token, epoch, 'skip', {'code': 'size_chart_review_required', 'message': '尺码表待核对',
+                                        'request_id': 'chart-draft', 'evidence': evidence})
+        preview = ui.workbench_size_chart(case_id, task.id, values)
+        self.assertEqual(preview['report']['columns'], {'vest_chest': ['90', '94']})
+        with self.assertRaises(ValidationError):
+            ui.workbench_size_chart(case_id, task.id, values, 'old-preview')
+        saved = ui.workbench_size_chart(case_id, task.id, values, preview['review_digest'])
+        self.assertEqual(ui.workbench_size_chart(case_id, task.id, values, preview['review_digest']), saved)
+        self.assertEqual(task.state, 'skipped')
+        proposal = ui.workbench_image_plan_propose(case_id, plan.id, [saved['task_id']])
+        self.assertEqual(proposal['payload']['desired_value'][0]['artifact_id'], str(saved['artifact_id']))
+
     def test_image_skip_requires_resolved_request_and_is_idempotent(self):
         ui = self.env['meli.optimization.case']
         detail = ui.workbench_create({'shop':'test','item_id':'SKIP-IMAGE','title':'Test'})

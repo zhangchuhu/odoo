@@ -1,5 +1,10 @@
+import hashlib
+import tempfile
 import unittest
+from pathlib import Path
 
+from optimization_worker.domain import canonical_hash
+from optimization_worker.host_session import SessionProvider, SessionSkipped, SessionStore
 from optimization_worker.image_adaptation import assess_adaptation
 
 
@@ -49,3 +54,40 @@ class AdaptationTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'unsupported product text'):
             adapt_text(['One shoulder top'], self.sources, [
                 {'index':0, 'decision':'unsupported', 'source_ids':[], 'replacement':''}])
+
+    def test_verified_size_chart_routes_to_editor_before_generation(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            store = SessionStore(root / 'host.sqlite', 'fixture')
+            payload = {'source_artifact_ids': ['1', '2'], 'target_artifact_id': '3', 'generation_plan_id': '4'}
+            images = {}
+            artifacts = {}
+            for ref in ('1', '2', '3'):
+                path = root / ref
+                raw = ref.encode()
+                path.write_bytes(raw)
+                images[ref] = str(path)
+                artifacts[ref] = {'digest': hashlib.sha256(raw).hexdigest()}
+            context = {'artifacts': artifacts, 'snapshot': {'snapshot_id': 281}}
+            inventory = {'visible_text': ['Disponible en tallas CH y M']}
+            with store._db() as db:
+                store._put(db, {'request_id': 'r', 'task_type': 'image.generate', 'state': 'planning',
+                                'payload': payload, 'context': context, 'images': images,
+                                'binding': canonical_hash({'kind': 'image.generate', 'payload': payload, 'context': context}),
+                                'confirmed_inventory': inventory})
+            self.assertEqual(store.next(request_id='r')['action'], 'select_references')
+            with store._db() as db:
+                record = store._get(db, 'r')
+                record['confirmed_inventory']['visible_text'] = ['Carta de Tamaños de la Ropa']
+                store._put(db, record)
+            action = store.next(request_id='r')
+            self.assertEqual(action['action'], 'read_size_chart')
+            draft = {'issue': None, 'values': {'reference_id': '1', 'model_id': '2', 'unit': None,
+                     'sizes': ['CH', 'M'], 'measurements': {'vest_chest': ['90', '94'], 'hip': [None, 'unreadable']}}}
+            with self.assertRaisesRegex(ValueError, 'Original views'):
+                store.size_chart('r', {'viewed_digests': {}, 'draft': draft})
+            store.size_chart('r', {'viewed_digests': action['input_digests'], 'draft': draft})
+            with self.assertRaises(SessionSkipped) as caught:
+                SessionProvider(store).run('image.generate', payload, context, 'r')
+            self.assertEqual(caught.exception.code, 'size_chart_review_required')
+            self.assertEqual(caught.exception.evidence['size_chart_draft'], draft)
