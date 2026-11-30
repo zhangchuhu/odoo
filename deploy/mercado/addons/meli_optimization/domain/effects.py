@@ -114,3 +114,13 @@ def aggregate_orders(orders, item_id, variant_ids, known_ids):
                 ambiguous = True
     return {'listing': ('ok', {'orders': len(total_orders), 'units': total_units}),
             'variant': ('partial' if ambiguous else 'ok', {'orders': len(variant_orders), 'units': variant_units})}
+
+
+def exact_visit_total(rows, item_id, start):
+    if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict):
+        return None
+    row = rows[0]
+    if row.get('item_id') != item_id or row.get('date_from') != start or row.get('date_to') != start:
+        return None
+    value = row.get('total_visits')
+    return value if type(value) is int and value >= 0 else None

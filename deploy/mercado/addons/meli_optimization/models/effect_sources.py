@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 from odoo.addons.meli_bff import service
 from odoo.addons.meli_platform_adapter import transport
 
-from ..domain.effects import aggregate_orders
+from ..domain.effects import aggregate_orders, exact_visit_total
 from ..domain.screening import SITE_ZONES, timestamp
 
 
@@ -104,9 +104,23 @@ def read_item_daily_visits(shop, item_id, day):
     if not timedelta(hours=23) <= end - start <= timedelta(hours=25):
         raise SourceIssue('visit_day_boundary_unverified')
     rows = [row for row in data.get('results', []) if timestamp(row['date']).date() == day]
-    if len(rows) != 1 or type(rows[0].get('total')) is not int or rows[0]['total'] < 0:
+    total = rows[0].get('total') if len(rows) == 1 else None
+    if not rows:
+        # The time-window API omits days with no visits. Ask for the exact
+        # day and require an explicit count with matching boundaries.
+        ds = day.isoformat()
+        response = transport.send('GET', '/items/visits', token=shop._token(), timeout=15,
+                                  query=[('ids', item_id), ('date_from', ds), ('date_to', ds)])
+        try:
+            if response.status == 200:
+                total = exact_visit_total(response.peek_json_array(), item_id, start.isoformat())
+            else:
+                _response(response)
+        finally:
+            response.close()
+    if type(total) is not int or total < 0:
         raise SourceIssue('visit_day_missing', retry=True)
-    return 'ok', {'visits': rows[0]['total'], 'day_basis': 'platform_visits',
+    return 'ok', {'visits': total, 'day_basis': 'platform_visits',
                   'start': start.isoformat(), 'end': end.isoformat()}
 
 

@@ -54,3 +54,10 @@ class EffectsTest(unittest.TestCase):
         unrelated = {'id': '10', 'status': 'unknown', 'order_items': [{'item': {'id': 'MLM2'}, 'quantity': 1}]}
         data = effects.aggregate_orders([unrelated], 'MLM1', {'3'}, {'3'})
         self.assertEqual(data['listing'], ('ok', {'orders': 0, 'units': 0}))
+
+    def test_exact_visit_report_accepts_explicit_zero_with_matching_id_and_boundary(self):
+        start = '2026-11-03T00:00:00-04:00'
+        row = {'item_id': 'MLM1', 'date_from': start, 'date_to': start, 'total_visits': 0}
+        self.assertEqual(effects.exact_visit_total([row], 'MLM1', start), 0)
+        self.assertIsNone(effects.exact_visit_total([dict(row, item_id='MLM2')], 'MLM1', start))
+        self.assertIsNone(effects.exact_visit_total([dict(row, date_to='2026-11-04T00:00:00-04:00')], 'MLM1', start))
