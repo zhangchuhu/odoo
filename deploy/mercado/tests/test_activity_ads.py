@@ -53,3 +53,14 @@ class ActivityAdsTest(unittest.TestCase):
         for bad in [None, {}, dict(type='DOD', status=[]), dict(rows[0], promotion_id='q')]:
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 activity.promotion_page([bad], item_v2=True)
+
+    def test_v2_item_wrapper_is_unverified(self):
+        wrapper = dict(results=[], paging=dict(offset=0, total=0))
+        self.assertEqual(activity.promotion_page(wrapper, item_v2=True), ([], False))
+        self.assertEqual(activity.promotion_page(wrapper), ([], True))
+
+    def test_v2_malformed_promotion_identifier(self):
+        for invalid in [True, 1, None, {}, '  ']:
+            row = dict(type='DEAL', status='started', offer_id='offer', promotion_id=invalid)
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                activity.promotion_page([row], item_v2=True)
