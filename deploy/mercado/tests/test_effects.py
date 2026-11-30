@@ -49,3 +49,8 @@ class EffectsTest(unittest.TestCase):
         lines[0]['item'].pop('variation_id')
         self.assertEqual(effects.aggregate_orders([{'id': '10', 'status': 'paid', 'order_items': lines}],
                          'MLM1', {'3'}, {'3', '4'})['variant'][0], 'partial')
+
+    def test_unrelated_order_status_cannot_block_the_pilot_listing(self):
+        unrelated = {'id': '10', 'status': 'unknown', 'order_items': [{'item': {'id': 'MLM2'}, 'quantity': 1}]}
+        data = effects.aggregate_orders([unrelated], 'MLM1', {'3'}, {'3'})
+        self.assertEqual(data['listing'], ('ok', {'orders': 0, 'units': 0}))

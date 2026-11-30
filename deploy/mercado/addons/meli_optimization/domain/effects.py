@@ -91,15 +91,16 @@ def aggregate_orders(orders, item_id, variant_ids, known_ids):
         if oid in seen:
             raise ValueError('duplicate_order')
         seen.add(oid)
+        matching_lines = [line for line in order['order_items'] if line['item']['id'] == item_id]
+        if not matching_lines:
+            continue
         if order['status'] in ('cancelled', 'canceled', 'confirmed', 'payment_required', 'payment_in_process',
                                'partially_paid', 'pending', 'invalid', 'refunded'):
             continue
         if order['status'] != 'paid':
             raise ValueError('unknown_order_status')
-        for line in order['order_items']:
+        for line in matching_lines:
             item = line['item']
-            if item['id'] != item_id:
-                continue
             quantity = line['quantity']
             if type(quantity) is not int or quantity <= 0:
                 raise ValueError('unknown_order_quantity')
