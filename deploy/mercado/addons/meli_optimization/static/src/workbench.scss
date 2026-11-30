@@ -143,3 +143,9 @@
     img {width:54px;height:64px;object-fit:contain;background:#f6f8fb;border-radius:4px;}}
   .mw-collection-image-empty {display:flex;width:54px;height:64px;align-items:center;justify-content:center;background:#f6f8fb;color:#99a6b7;font-size:10px;}
 }
+
+.mw-effects {
+    .mw-effect-detail { margin: 1rem; }
+    td small, th small { display: block; font-weight: normal; }
+    .mw-effect-cell { display: inline-block; margin-inline-end: 1rem; }
+}

@@ -35,6 +35,15 @@ class ImagePublication(models.Model):
     progress = ExactJson()
     _unique_preview = models.Constraint('UNIQUE(case_id, proposal_id, preview_digest, attempt)', 'Image publication attempt already exists')
 
+    def _set(self, vals):
+        result = super()._set(vals)
+        if vals.get('state') == 'published':
+            for row in self:
+                progress = row.progress or {}
+                row.case_id._effect_record_publication(
+                    row, progress.get('reconciled_at') or progress.get('last_completed_at') or fields.Datetime.now())
+        return result
+
 
 class ImagePublicationTargetFence(models.Model):
     _name = PREFIX + 'image.publication.target.fence'

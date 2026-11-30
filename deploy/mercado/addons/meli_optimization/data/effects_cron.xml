@@ -1,0 +1,11 @@
+<odoo>
+    <record id="cron_effect_sync" model="ir.cron">
+        <field name="name">Mercado product effects</field>
+        <field name="model_id" ref="model_meli_optimization_effect_sync"/>
+        <field name="state">code</field>
+        <field name="code">model._cron_effect_sync()</field>
+        <field name="interval_number">5</field>
+        <field name="interval_type">minutes</field>
+        <field name="active" eval="True"/>
+    </record>
+</odoo>

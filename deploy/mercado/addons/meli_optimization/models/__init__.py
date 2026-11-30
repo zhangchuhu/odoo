@@ -16,3 +16,4 @@ from . import callback_probe
 
 from . import bestseller_import
 from . import size_chart
+from . import effects
