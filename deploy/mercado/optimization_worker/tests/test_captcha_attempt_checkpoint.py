@@ -88,3 +88,25 @@ class CaptchaAttemptCheckpointTests(unittest.TestCase):
         self.assertEqual(rows,[(e,'host_report') for e in ('action_started','tool_succeeded','page_blocked')])
         with self.assertRaises(ValueError):record_attempt_diagnostic(self.db,self.task,self.challenge,'action-a','tool_failed',fence=lambda:True)
         with self.assertRaises(ValueError):record_attempt_diagnostic(self.db,self.task,self.challenge,'action-a','tab_closed',fence=lambda:False)
+
+    def test_unstarted_attempt_reason_is_recorded_without_guessing(self):
+        from optimization_worker.captcha_attempt_checkpoint import record_attempt_diagnostic, finalize_unstarted_attempts
+        request='12345678-1234-4234-8234-123456789abc'
+        reserve_attempt(self.db,self.task,self.challenge,'unstarted',fence=lambda:True)
+        record_attempt_diagnostic(self.db,self.task,self.challenge,'unstarted','attempt_reserved',fence=lambda:True,request_id=request,lease_epoch=1)
+        self.assertEqual(finalize_unstarted_attempts(self.db,self.task,request,1,fence=lambda:True),1)
+        self.assertEqual(finalize_unstarted_attempts(self.db,self.task,request,1,fence=lambda:True),0)
+        events=[r[0] for r in self.db.execute('SELECT event FROM captcha_attempt_diagnostics ORDER BY rowid')]
+        self.assertEqual(events,['attempt_reserved','action_not_started_unknown'])
+
+    def test_reported_no_action_and_started_action_are_distinct(self):
+        from optimization_worker.captcha_attempt_checkpoint import record_attempt_diagnostic,finalize_unstarted_attempts
+        request='12345678-1234-4234-8234-123456789abc'
+        for action in ('human','started'):
+            reserve_attempt(self.db,self.task,self.challenge,action,fence=lambda:True)
+            record_attempt_diagnostic(self.db,self.task,self.challenge,action,'attempt_reserved',fence=lambda:True,request_id=request,lease_epoch=1)
+        record_attempt_diagnostic(self.db,self.task,self.challenge,'human','action_not_started_human_required',fence=lambda:True,request_id=request,lease_epoch=1)
+        record_attempt_diagnostic(self.db,self.task,self.challenge,'started','action_started',fence=lambda:True,request_id=request,lease_epoch=1)
+        self.assertEqual(finalize_unstarted_attempts(self.db,self.task,request,1,fence=lambda:True),0)
+        with self.assertRaises(ValueError):record_attempt_diagnostic(self.db,self.task,self.challenge,'human','action_started',fence=lambda:True,request_id=request,lease_epoch=1)
+        with self.assertRaises(ValueError):record_attempt_diagnostic(self.db,self.task,self.challenge,'started','action_not_started_uncertain',fence=lambda:True,request_id=request,lease_epoch=1)

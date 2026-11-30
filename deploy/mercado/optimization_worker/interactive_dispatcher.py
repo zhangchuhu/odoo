@@ -143,6 +143,7 @@ def gallery_prompt(action):
         '若仍需操作且页面允许，先调用 reserve_captcha_attempt，stage 为 gallery、action_id 为本次操作的唯一编号；'
         '取得 accepted 后用浏览器尝试一次交互并重新观察，同一个验证码最多三次。需要短信或邮箱码、能力不可用、三次失败或无法确认时才等待。'
         '预约成功后使用 captcha_attempt_diagnostic 携带相同 action_id 和 event：实际调用浏览器操作前记 action_started；工具返回成功记 tool_succeeded，失败记 tool_failed；'
+        '预约后若不执行操作，在等待前如实记录 action_not_started_human_required、action_not_started_control_unavailable、action_not_started_browser_unavailable 或 action_not_started_uncertain，不要猜测原因。'
         '随后按实际观察记 page_blocked、page_cleared、page_changed、tab_closed、browser_unavailable 或 page_unknown。工具返回成功不代表验证通过；禁止记录验证码内容、网址、坐标或原始错误。'
         '若验证码仍无法处理，或看到登录失效、页面无法读取，用 page_blocked 返回 captcha_required、login_required 或 page_unreadable，'
         '并附 diagnostic 的 stage、symptom、page_type、tab_match：stage 为 gallery、binding 或 unknown；'
@@ -184,6 +185,7 @@ def research_prompt(action):
                 '首次提交前不要调用 reconcile_evidence，只有提交后结果不确定时才对账。'
                 '完成图库回传后结束；遇到验证码先等待其自动完成，若验证码自行消失则继续；'
                 '若仍需操作且页面允许，先按桥文档调用 reserve_captcha_attempt，再控制浏览器尝试验证；'
+                '预约后若不执行操作，在等待前用相同 action_id 和 captcha_attempt_diagnostic 如实记录 action_not_started_human_required、action_not_started_control_unavailable、action_not_started_browser_unavailable 或 action_not_started_uncertain；不能猜测。'
                 '只在需要短信或邮箱码、尝试次数用尽或无法完成时才上报 captcha_required。'
                 '连接失败时保留已确认进度，按桥文档如实回传原因，不编造证据。'
                 '任务数据：\n'+json.dumps(action,ensure_ascii=False))
@@ -222,6 +224,7 @@ def research_prompt(action):
                 '确认是可由浏览器交互的验证码后，每次交互前先调用 reserve_captcha_attempt，'
                 '提供当前 stage 和本次唯一 action_id，取得 accepted 与 attempt 后才能进行一次交互；'
                 '预约后使用 captcha_attempt_diagnostic 携带相同 action_id 和 event：调用浏览器前记 action_started，工具返回记 tool_succeeded 或 tool_failed，'
+                '若预约后未操作，在等待前如实记录 action_not_started_human_required、action_not_started_control_unavailable、action_not_started_browser_unavailable 或 action_not_started_uncertain。'
                 '重新观察后记 page_blocked、page_cleared、page_changed、tab_closed、browser_unavailable 或 page_unknown；禁止传验证码内容、网址、坐标或原始错误。'
                 '需短信或邮箱信息、能力不可用或三次失败时，在已核验的搜索、详情或图库阶段先调用 arm_home_verification（图库阶段使用 gallery），'
                 '随后在绑定采集器点击“验证完成后自动恢复任务”，再调用 page_blocked 返回 captcha_required 并停止。'

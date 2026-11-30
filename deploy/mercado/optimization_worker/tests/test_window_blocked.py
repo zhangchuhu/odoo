@@ -117,6 +117,16 @@ class BrowserBlockerTest(unittest.TestCase):
                 self.assertEqual(bridge.call(request,'reserve_captcha_attempt',{'stage':'detail','action_id':'second'})['captcha']['attempt'],2)
                 self.assertEqual(bridge.call(request,'reserve_captcha_attempt',{'stage':'gallery','action_id':'third'})['captcha']['attempt'],3)
                 with self.assertRaises(ValueError):bridge.call(request,'reserve_captcha_attempt',{'stage':'search','action_id':'fourth'})
+                bridge.call(request,'captcha_attempt_diagnostic',{'action_id':'first','event':'action_not_started_human_required'})
+                bridge.call(request,'captcha_attempt_diagnostic',{'action_id':'second','event':'action_started'})
+                bridge.call(request,'page_blocked',{'code':'captcha_required'})
+                import sqlite3
+                with sqlite3.connect(Path(tmp)/'ledger') as db:
+                    events=db.execute('SELECT action_id,event FROM captcha_attempt_diagnostics ORDER BY rowid').fetchall()
+                self.assertIn(('first','action_not_started_human_required'),events)
+                self.assertIn(('second','action_started'),events)
+                self.assertIn(('third','action_not_started_unknown'),events)
+                self.assertNotIn(('second','action_not_started_unknown'),events)
                 bridge.close()
 
     def test_page_block_preserves_partial_receipts_and_waits_for_operator(self):

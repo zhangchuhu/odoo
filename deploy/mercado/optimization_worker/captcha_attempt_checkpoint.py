@@ -99,7 +99,9 @@ def reserve_attempt(db,task,challenge,action,*,fence):
 def record_attempt_diagnostic(db,task,challenge,action,event,*,fence,request_id=None,lease_epoch=None):
     """Store only fixed host-reported states; no page, input or tool payload."""
     _check(task,challenge)
-    allowed={'action_started','tool_succeeded','tool_failed','page_blocked','page_cleared',
+    allowed={'attempt_reserved','action_not_started_human_required','action_not_started_control_unavailable',
+             'action_not_started_browser_unavailable','action_not_started_uncertain','action_not_started_unknown',
+             'action_started','tool_succeeded','tool_failed','page_blocked','page_cleared',
              'page_changed','tab_closed','browser_unavailable','page_unknown'}
     if (not isinstance(action,str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,100}',action)
             or not isinstance(event,str) or event not in allowed or not callable(fence) or fence() is not True
@@ -111,6 +113,10 @@ def record_attempt_diagnostic(db,task,challenge,action,event,*,fence,request_id=
         raise ValueError('Reserved attempt required')
     prior=db.execute('SELECT request_id,lease_epoch FROM captcha_attempt_diagnostics WHERE company_id=? AND task_id=? AND snapshot_id=? AND challenge_id=? AND action_id=? ORDER BY rowid LIMIT 1',key).fetchone()
     if prior and prior!=(request_id,lease_epoch):raise ValueError('Attempt diagnostic scope changed')
+    if event=='action_started' and db.execute("SELECT 1 FROM captcha_attempt_diagnostics WHERE company_id=? AND task_id=? AND snapshot_id=? AND challenge_id=? AND action_id=? AND event LIKE 'action_not_started_%'",key).fetchone():
+        raise ValueError('Attempt was reported as not started')
+    if event.startswith('action_not_started_') and db.execute("SELECT 1 FROM captcha_attempt_diagnostics WHERE company_id=? AND task_id=? AND snapshot_id=? AND challenge_id=? AND action_id=? AND (event='action_started' OR (event LIKE 'action_not_started_%' AND event!=?))",(*key,event)).fetchone():
+        raise ValueError('Attempt already has a start or no-action reason')
     if event in ('tool_succeeded','tool_failed') and not db.execute("SELECT 1 FROM captcha_attempt_diagnostics WHERE company_id=? AND task_id=? AND snapshot_id=? AND challenge_id=? AND action_id=? AND event='action_started'",key).fetchone():
         raise ValueError('Action start required')
     if event in ('tool_succeeded','tool_failed') and db.execute("SELECT 1 FROM captcha_attempt_diagnostics WHERE company_id=? AND task_id=? AND snapshot_id=? AND challenge_id=? AND action_id=? AND event=?",(*key,'tool_failed' if event=='tool_succeeded' else 'tool_succeeded')).fetchone():
@@ -118,3 +124,16 @@ def record_attempt_diagnostic(db,task,challenge,action,event,*,fence,request_id=
     if fence() is not True:raise ValueError('Active lease required')
     db.execute("INSERT OR IGNORE INTO captcha_attempt_diagnostics(company_id,task_id,snapshot_id,challenge_id,action_id,event,source,created_at,request_id,lease_epoch) VALUES (?,?,?,?,?,?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now'),?,?)",(*key,event,'host_report',request_id,lease_epoch))
     return True
+
+
+def finalize_unstarted_attempts(db,task,request_id,lease_epoch,*,fence):
+    """Record missing start/reason reports on a wait; do not infer actual browser actions."""
+    rows=db.execute('''SELECT challenge_id,action_id FROM captcha_attempt_diagnostics d
+        WHERE company_id=? AND task_id=? AND snapshot_id=? AND request_id=? AND lease_epoch=?
+          AND event='attempt_reserved' AND NOT EXISTS (
+            SELECT 1 FROM captcha_attempt_diagnostics x WHERE x.company_id=d.company_id AND x.task_id=d.task_id
+              AND x.snapshot_id=d.snapshot_id AND x.challenge_id=d.challenge_id AND x.action_id=d.action_id
+              AND (x.event='action_started' OR x.event LIKE 'action_not_started_%'))''',(*task,request_id,lease_epoch)).fetchall()
+    for challenge,action in rows:
+        record_attempt_diagnostic(db,task,challenge,action,'action_not_started_unknown',fence=fence,request_id=request_id,lease_epoch=lease_epoch)
+    return len(rows)
