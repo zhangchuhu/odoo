@@ -282,6 +282,22 @@ class ScreeningCase(TransactionCase):
         self.assertEqual(result['data']['eligible'], [])
         self.assertEqual([r['id'] for r in result['data']['unknown']], ['shop'])
 
+    def test_ad_group_disabled_submit_is_audited_once(self):
+        preview = self.preview()
+        with patch.object(type(self.ui), '_screen_collect', return_value=self.collected()):
+            case_id = self.ui.screening_execute(preview['id'], preview['digest'])['case_ids'][0]
+        self.assertFalse(self.ui.workbench_ad_group_options(case_id)['options'])
+        preflight = self.ui.workbench_ad_group_preflight(case_id, 123)
+        self.assertFalse(preflight['enabled'])
+        submit = self.ui.workbench_ad_group_submit
+        with self.assertRaises(ValidationError):
+            submit(case_id, 123, 'stale')
+        first = submit(case_id, 123, preflight['preflight_version'])
+        self.assertEqual(first, submit(case_id, 123, preflight['preflight_version']))
+        receipt = self.ui.workbench_activity_operation_reconcile(first['operation_id'])
+        self.assertEqual(receipt['state'], 'blocked')
+        self.assertFalse(receipt['receipt'])
+
     def test_activity_ads_cache_lifecycle(self):
         preview = self.preview()
         with patch.object(type(self.ui), '_screen_collect', return_value=self.collected()):

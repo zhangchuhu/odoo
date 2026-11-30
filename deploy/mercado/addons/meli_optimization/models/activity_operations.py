@@ -35,7 +35,7 @@ class ActivityOperationWorkbench(models.Model):
     @api.model
     def workbench_ad_group_preflight(self, case_id, group_id):
         self._activity_binding(case_id, 'ads')
-        self._wb_case(case_id).check_access('write')
+        self._wb_case(case_id, edit=True).check_access('write')
         if isinstance(group_id, bool) or not isinstance(group_id, (str, int)) or not re.fullmatch(
                 '[1-9][0-9]{0,19}', str(group_id)):
             raise ValidationError('请选择有效广告组')
