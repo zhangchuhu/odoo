@@ -282,6 +282,23 @@ class ScreeningCase(TransactionCase):
         self.assertEqual(result['data']['eligible'], [])
         self.assertEqual([r['id'] for r in result['data']['unknown']], ['shop'])
 
+    def test_promotion_offer_scope_and_observed_prices(self):
+        common = dict(item_id='MLM1', promotion_id='p', type='SELLER_CAMPAIGN', status='candidate')
+        rows = [dict(common, offer_id='A', variation_id=7, price=12.5, original_price=25,
+                     suggested_discounted_price=10, currency_id='MXN'),
+                dict(common, offer_id='B', variation_ids=[8], price=False, currency_id=None)]
+        with patch.object(type(self.ui), '_activity_promotion_page', side_effect=[(rows, True), ([], True)]):
+            data = self.ui._activity_promotions(self.shop, 'MLM1')['data']
+        self.assertFalse(data['eligible'])
+        first, second = data['unknown']
+        self.assertEqual((first['scope'], first['offer_id'], first['variation_id']),
+                         ('scope_unknown', 'A', 7))
+        self.assertEqual((first['price'], first['discount_percentage'], first['suggested_discounted_price'],
+                          first['currency_id']), (12.5, 50, 10, 'MXN'))
+        self.assertEqual((second['offer_id'], second['variation_ids']), ('B', [8]))
+        self.assertNotIn('price', second)
+        self.assertNotIn('currency_id', second)
+
     def test_promotion_confirmation_and_recovery(self):
         from unittest.mock import Mock
         case = self.ui.workbench_create(dict(shop=self.shop.name, site_id='MLM', item_id='MLM1', title='Dress'))['id']
@@ -915,8 +932,11 @@ class ScreeningCase(TransactionCase):
         from types import SimpleNamespace
         from ..models import screening
         with patch.object(type(self.shop), '_token', return_value='isolated-token'), patch.object(screening.transport, 'send', return_value=SimpleNamespace(status=200, json=lambda: {'id': 'wrong'})) as send:
-            with self.assertRaises(ValidationError):
+            from ..domain.screening import ScreeningCheckError
+            with self.assertRaises(ScreeningCheckError) as error:
                 self.ui._screen_collect(self.shop, self.criteria)
+            self.assertEqual((error.exception.stage, error.exception.code), ('authorization', 'seller_mismatch'))
+            send.assert_called_once()
             self.assertEqual(send.call_args.args[1], '/users/me')
 
     def test_case_shop_link_cannot_cross_company(self):

@@ -63,7 +63,7 @@ def classify_promotions(rows):
             status = status.get('id')
         group = 'unknown'
         if row.get('source') == 'item' and row.get('promotion_id'):
-            if status == 'candidate':
+            if status == 'candidate' and row.get('scope') == 'item' and not row.get('offer_id'):
                 group = 'eligible'
             elif status == 'started' and row.get('offer_id'):
                 group = 'enrolled'

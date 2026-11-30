@@ -193,7 +193,12 @@ export class OptimizationWorkbench extends Component {
             const result = await this.rpc(method, args);
             if (current()) apply(result);
         } catch (err) {
-            if (current()) a.error = err.data?.message || err.message || '请求失败';
+            if (current()) {
+                a.error = err.data?.message || err.message || '请求失败';
+                if (method === 'workbench_activity_ads_refresh' && a.snapshot) {
+                    a.snapshot = {...a.snapshot, status:'error', reason:'platform_read_failed'};
+                }
+            }
         } finally {
             if (current()) a.busy = false;
         }
@@ -209,6 +214,12 @@ export class OptimizationWorkbench extends Component {
                 a.operations = result.operations || [];
             }
         });
+    }
+    activityGroupId(group) {
+        const id = group.id;
+        if (typeof id === 'number' && Number.isSafeInteger(id) && id > 0) return String(id);
+        if (typeof id === 'string' && /^[1-9][0-9]*$/.test(id)) return id;
+        return '未知';
     }
     activityMetric(key) {
         const value = this.state.activity.snapshot?.data?.summary?.[key];

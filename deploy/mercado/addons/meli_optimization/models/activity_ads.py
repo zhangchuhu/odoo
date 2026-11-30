@@ -68,6 +68,14 @@ class ActivityWorkbench(models.Model):
                     data={}, observed_at=False, updated_at=fields.Datetime.to_string(entry.write_date),
                     complete=False)
 
+    def _activity_safe_snapshot(self, section, snapshot):
+        data = snapshot.get('data') or {}
+        if section == 'promotions' and data:
+            rows = [dict(row, scope='scope_unknown')
+                    for group in ('enrolled', 'eligible', 'unknown') for row in data.get(group, [])]
+            return dict(snapshot, data=classify_promotions(rows))
+        return snapshot
+
     @api.model
     def workbench_activity_ads_get(self, case_id, section):
         _, _, key = self._activity_binding(case_id, section)
@@ -90,7 +98,7 @@ class ActivityWorkbench(models.Model):
             operations = [dict(operation_id=row.id, target=row.target, state=row.state)
                           for row in self.env['meli.optimization.activity.operation'].sudo().search(
                               [('case_id', '=', case_id), ('binding', '=', key)], order='id desc')]
-        return dict(snapshot, operations=operations)
+        return dict(self._activity_safe_snapshot(section, snapshot), operations=operations)
 
     def _activity_verify_item(self, shop, item_id):
         response = service.marketplace_item_read(self.env, shop, item_id)
@@ -180,8 +188,28 @@ class ActivityWorkbench(models.Model):
                 if isinstance(row.get('status'), dict) and isinstance(row['status'].get('id'), str):
                     clean['status'] = {'id': row['status'].get('id')}
                 bound = source == 'item' and row.get('item_id') == item_id
+                price_fields = ('price', 'original_price', 'suggested_discounted_price')
+                for field in price_fields if bound and row.get('type') in ('SELLER_CAMPAIGN', 'PRICE_DISCOUNT') else ():
+                    value = row.get(field)
+                    if type(value) in (int, float) and 0 <= value < float('inf'):
+                        clean[field] = value
+                for field in ('variation_id', 'variation_ids'):
+                    value = row.get(field)
+                    identifiers = value if isinstance(value, list) else [value]
+                    if identifiers and all(type(v) in (str, int) and str(v).strip() for v in identifiers):
+                        clean[field] = value
+                currency = row.get('currency_id')
+                if bound and isinstance(currency, str) and re.fullmatch('[A-Z]{3}', currency):
+                    clean['currency_id'] = currency
+                    price, original = clean.get('price'), clean.get('original_price')
+                    if price is not None and original and 0 < price <= original:
+                        clean['discount_percentage'] = round(100 * (1 - price / original), 2)
+                if clean.get('price') == 0 and clean.get('status') in ('candidate', {'id': 'candidate'}):
+                    clean.pop('price')
+                # Item binding proves listing identity only. No verified contract
+                # identifies the applicable variants or a unique enrollment target.
                 rows.append(dict(clean, source=source if bound or source == 'seller' else 'unverified',
-                                 scope='item' if bound else 'scope_unknown'))
+                                 scope='scope_unknown'))
         if not received:
             return dict(status='error', reason=reasons[0])
         return dict(status='partial' if reasons else ('ok' if rows else 'empty'),
@@ -208,7 +236,7 @@ class ActivityWorkbench(models.Model):
         shop, item, key = self._activity_binding(case_id, section)
         owner = self._activity_lock_snapshot(key.rsplit('/', 1)[0])
         entry = self._activity_lock_snapshot(key)
-        previous = entry.payload or {}
+        previous = self._activity_safe_snapshot(section, entry.payload or {})
         verified = False
         try:
             self._activity_verify_item(shop, item)

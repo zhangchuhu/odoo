@@ -152,7 +152,7 @@
                 <button t-if="state.data.can_edit" t-att-disabled="a.busy || s.reason === 'ownership_denied'" t-on-click="activityOptions">加入已有广告组</button>
               </header>
               <p t-foreach="data.groups || []" t-as="g" t-key="g_index">
-                <t t-esc="g.name || g.id"/> · ID <t t-esc="g.ad_group_external_id || g.id"/> · <t t-esc="g.status || '状态未知'"/>
+                <t t-esc="g.name || '名称未知'"/> · ID <t t-esc="activityGroupId(g)"/> · <t t-esc="g.status || '状态未知'"/>
               </p>
             </t>
             <t t-else="">
@@ -168,8 +168,10 @@
                     <strong t-esc="row.name || row.promotion_id || row.id"/> · <t t-esc="row.type || '类型未知'"/> · <t t-esc="row.status?.id || row.status || '状态未知'"/>
                     <p>有效期 <t t-esc="row.start_date || '—'"/> 至 <t t-esc="row.finish_date || '—'"/> · 报名截止 <t t-esc="row.deadline_date || '—'"/>
                     </p>
+                    <p t-if="row.offer_id">Offer ID <t t-esc="row.offer_id"/></p>
+                    <p>活动价 <t t-esc="row.price ?? '未知'"/> · 原价 <t t-esc="row.original_price ?? '未知'"/> · 建议折后价 <t t-esc="row.suggested_discounted_price ?? '未知'"/> · 按原价计算的折扣（%） <t t-esc="row.discount_percentage ?? '未知'"/> · <t t-esc="row.currency_id || '币种未知'"/></p>
                     <p t-esc="row.scope === 'item' ? '整条商品链接，包含其他变体' : '商品范围待核验'"/>
-                    <button t-if="g[0] === 'eligible' and state.data.can_edit" t-att-disabled="a.busy" t-on-click="() =&gt; this.activityCheck(row)">核验报名条件</button>
+                    <button t-if="g[0] === 'eligible' and row.scope === 'item' and !row.offer_id and state.data.can_edit" t-att-disabled="a.busy" t-on-click="() =&gt; this.activityCheck(row)">核验报名条件</button>
                     <p t-if="g[0] === 'unknown'">尚未取得商品资格凭据。<button t-att-disabled="a.busy" t-on-click="() =&gt; this.readActivity(true)">重新核验资格</button>
                     </p>
                   </div>
@@ -199,7 +201,8 @@
                 <t t-if="d.kind === 'promotion'">
                   <p>活动类型 <t t-esc="d.check.type || '未知'"/> · 开始 <t t-esc="d.check.starts_at || '—'"/> · 报名截止 <t t-esc="d.check.deadline || '—'"/>
                   </p>
-                  <p>报价口径：<t t-esc="activityPricingModel(d.check.pricing_model)"/></p>
+                  <p t-if="row.offer_id">Offer ID <t t-esc="row.offer_id"/></p>
+                    <p>报价口径：<t t-esc="activityPricingModel(d.check.pricing_model)"/></p>
                   <p>当前价 <t t-esc="d.check.current_price ?? '—'"/> · 建议值 <t t-esc="d.check.suggestion ?? '—'"/> · <t t-esc="d.check.currency || '币种未知'"/>
                   </p>
                   <p>平台补贴 <t t-esc="d.check.platform_share ?? '未知'"/> · 卖家承担 <t t-esc="d.check.seller_share ?? '未知'"/>

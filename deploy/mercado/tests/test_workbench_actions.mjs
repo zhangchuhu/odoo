@@ -565,3 +565,22 @@ test('promotion confirmation displays the verified pricing model and labels unkn
     assert.equal(ui.activityPricingModel('other'),'未知');
     assert.equal(ui.activityPricingModel(undefined),'未知');
 });
+
+test('failed activity refresh keeps the last observation and marks it stale', async () => {
+    const ui = fixture(); ui.activitySerial = 0;
+    ui.state.tab = 'activity';
+    ui.rpc = async () => ({status:'ok', observed_at:'2026-12-01', data:{groups:[{id:7}]}});
+    await ui.openActivity('ads');
+    ui.rpc = async () => {throw new Error('offline');};
+    await ui.readActivity(true);
+    const {snapshot, error} = ui.state.activity;
+    assert.equal(snapshot.status, 'error');
+    assert.equal(snapshot.observed_at, '2026-12-01');
+    assert.equal(snapshot.data.groups[0].id, 7);
+    assert.equal(error, 'offline');
+    const xml = await readFile(new URL('../addons/meli_optimization/static/src/workbench.xml', import.meta.url), 'utf8');
+    assert.equal(ui.activityGroupId({id:42, ad_group_external_id:'MLM123'}), '42');
+    assert.equal(ui.activityGroupId({id:'MLM123'}), '未知');
+    assert.ok(xml.includes('ID <t t-esc="activityGroupId(g)"'));
+    assert.ok(!xml.includes('g.ad_group_external_id'));
+});

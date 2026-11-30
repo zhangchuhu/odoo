@@ -34,7 +34,7 @@ class ActivityAdsTest(unittest.TestCase):
         self.assertFalse(activity.summarize_ads(days[:-1])['complete'])
 
     def test_scoped_status(self):
-        rows = [dict(source='item', promotion_id='p', status={'id': 'candidate'}),
+        rows = [dict(source='item', promotion_id='p', scope='item', status={'id': 'candidate'}),
                 dict(source='item', promotion_id='q', offer_id='o', status='started'),
                 dict(source='seller', id='s', status='started')]
         groups = activity.classify_promotions(rows)
