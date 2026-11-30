@@ -340,30 +340,82 @@ class ScreeningCase(TransactionCase):
                 if outcome != 'timeout':
                     self.assertEqual(result['receipt'], 'receipt-123')
                 if state == 'pending_reconcile':
+                    self.assertEqual(submit(case_id, target, version), result)
+                    self.assertFalse(scheduled)
                     adapter.readback.return_value = 'confirmed'
                     self.assertEqual(self.ui.workbench_activity_operation_reconcile(first['operation_id'])['state'], 'confirmed')
                 adapter.submit.assert_called_once()
+                if state in ('rejected', 'not_applied'):
+                    with self.assertRaises(ValidationError):
+                        submit(case_id, target, version)
+                    fresh = preflight(case_id, target)['preflight_version']
+                    retry = submit(case_id, target, fresh)
+                    self.assertNotEqual(first['operation_id'], retry['operation_id'])
+                    self.assertEqual(scheduled.pop(), retry['operation_id'])
+                else:
+                    self.assertEqual(submit(case_id, target, version)['operation_id'], first['operation_id'])
+            adapter.options.return_value = [dict(candidate, id='8')]
+            stale = preflight(case_id, '8')['preflight_version']
+            first = submit(case_id, '8', stale)
+            self.ui._ad_group_claim(first['operation_id'])
+            adapter.options.return_value[0]['revision'] = '2'
+            self.ui._ad_group_dispatch(scheduled.pop())
+            self.assertEqual(self.ui.workbench_activity_operation_reconcile(first['operation_id'])['state'], 'blocked')
+            adapter.options.return_value[0]['revision'] = '1'
+            with self.assertRaises(ValidationError):
+                submit(case_id, '8', stale)
+            retry = submit(case_id, '8', preflight(case_id, '8')['preflight_version'])
+            self.assertNotEqual(first['operation_id'], retry['operation_id'])
+            other = self.env['res.users'].create(dict(name='Other editor', login='other-ad-editor',
+                group_ids=[(6, 0, self.ui.env.user.group_ids.ids)]))
+            other_ui = self.ui.with_user(other)
+            second = other_ui.workbench_create(dict(shop=self.shop.name, site_id='MLM', item_id='MLM1', title='Other'))['id']
+            self.env['ir.rule'].create(dict(name='Isolate original case for second editor',
+                model_id=self.env['ir.model']._get_id('meli.optimization.case'),
+                domain_force=f"[('id','!=',{case_id})] if user.id == {other.id} else []"))
+            other_version = other_ui.workbench_ad_group_preflight(second, '8')['preflight_version']
+            with self.assertRaises(AccessError):
+                other_ui.workbench_ad_group_submit(second, '8', other_version)
             user = self.env['res.users'].create(dict(name='No ad access', login='no-group-access'))
             with self.assertRaises(AccessError):
                 self.ui.with_user(user).workbench_activity_operation_reconcile(first['operation_id'])
 
     def test_ad_group_concurrent_fence(self):
+        for _ in range(2):
+            self._run_ad_group_fence_race()
+
+    def _run_ad_group_fence_race(self):
         from odoo import api, SUPERUSER_ID
         from psycopg2.errors import SerializationFailure
         from unittest.mock import Mock
         from uuid import uuid4
-        name = 'ad-fence-' + uuid4().hex
+        identity = str(uuid4().int)
+        name = 'ad-fence-' + identity
+        item = 'MLM' + identity[-15:]
         adapter = Mock()
-        adapter.options.return_value = [dict(id='7', seller_id='9999', site_id='MLM', item_id='MLM1',
+        adapter.options.return_value = [dict(id='7', seller_id=identity, site_id='MLM', item_id=item,
                                              scope='item', status='eligible', revision='1')]
         adapter.submit.return_value = ('accepted', 'receipt-7')
         adapter.readback.return_value = 'confirmed'
         with self.env.registry.cursor() as setup:
             env = api.Environment(setup, SUPERUSER_ID, {})
-            env['meli.independent.store'].create(dict(name=name, seller_id='8888', marketplace_seller_id='9999', site='MLM'))
-            vals = dict(shop=name, site_id='MLM', item_id='MLM1', title='test')
+            shop = env['meli.independent.store'].create(dict(name=name, seller_id=identity, marketplace_seller_id=identity, site='MLM'))
+            vals = dict(shop=name, site_id='MLM', item_id=item, title='test')
             cases = [env['meli.optimization.case'].workbench_create(vals)['id'] for _ in range(2)]
+            batches = env['meli.optimization.case'].browse(cases).batch_id.ids
+            shop_id = shop.id
             setup.commit()
+
+        def clean():
+            with self.env.registry.cursor() as cleanup:
+                cleanup.execute('DELETE FROM meli_optimization_activity_operation WHERE case_id = ANY(%s)', (cases,))
+                cleanup.execute('DELETE FROM meli_optimization_snapshot WHERE case_id = ANY(%s)', (cases,))
+                cleanup.execute('DELETE FROM meli_optimization_case WHERE id = ANY(%s)', (cases,))
+                cleanup.execute('DELETE FROM meli_optimization_batch WHERE id = ANY(%s)', (batches,))
+                cleanup.execute('DELETE FROM meli_independent_store WHERE id = %s', (shop_id,))
+                cleanup.commit()
+
+        self.addCleanup(clean)
         def race_shop(ui, shop_id):
             return ui.env['meli.independent.store'].browse(shop_id)
 

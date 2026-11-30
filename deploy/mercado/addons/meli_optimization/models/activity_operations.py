@@ -23,6 +23,8 @@ class ActivityOperation(models.Model):
     preflight_version = fields.Char(required=True)
     receipt = fields.Char()
     dispatch_claimed = fields.Boolean(default=False)
+    target_identity = fields.Char(index=True)
+    released = fields.Boolean()
     fence = fields.Char(required=True)
     _unique_fence = models.Constraint('UNIQUE(fence)', 'Operation already recorded.')
 
@@ -76,12 +78,30 @@ class ActivityOperationWorkbench(models.Model):
         row = rows[0] if len(rows) == 1 else {}
         scope, status, revision = (row.get(key) for key in ('scope', 'status', 'revision'))
         enabled = scope == 'item' and status == 'eligible' and isinstance(revision, str) and bool(revision)
-        version = digest([case_id, binding, str(group_id), scope, status, revision])
+        _, fence = self._ad_group_fence(shop, item, str(group_id))
+        version = digest([case_id, binding, str(group_id), scope, status, revision, fence])
         reason = '' if enabled else ('商品已在广告组中' if status == 'joined' else REASON)
         return dict(enabled=enabled, scope='item' if scope == 'item' else 'unknown',
                     state='ready' if enabled else 'blocked', reason=reason, preflight_version=version)
 
+    def _ad_group_fence(self, shop, item, target):
+        identity = digest([shop.marketplace_seller_id, shop.site, item, target])
+        closed = self.env['meli.optimization.activity.operation'].sudo().search(
+            [('target_identity', '=', identity), ('released', '=', True)], order='id desc', limit=1)
+        # Keep each unique fence forever: even a transaction that saw an earlier
+        # generation cannot insert a second operation into that generation.
+        return identity, digest([identity, closed.id]) if closed else identity
+
+    def _ad_group_close(self, operation, state):
+        values = {'state': state}
+        if state in ('blocked', 'rejected', 'not_applied'):
+            values.update(released=True, target_identity=operation.target_identity or operation.fence)
+        operation.write(values)
+
     def _ad_group_result(self, operation):
+        _, _, binding = self._ad_group_scope(operation.case_id.id)
+        if operation.binding != binding:
+            raise AccessError('无法访问操作记录')
         return dict(operation_id=operation.id, state=operation.state, receipt=operation.receipt,
                     enabled=False, reason=REASON if operation.state == 'blocked' else '')
 
@@ -118,7 +138,7 @@ class ActivityOperationWorkbench(models.Model):
         except Exception:
             return
         if outcome in ('confirmed', 'not_applied'):
-            operation.write({'state': outcome})
+            self._ad_group_close(operation, outcome)
 
     def _ad_group_claim(self, operation_id):
         operation = self.env['meli.optimization.activity.operation'].sudo().browse(operation_id)
@@ -136,7 +156,7 @@ class ActivityOperationWorkbench(models.Model):
         shop, item, binding = self._ad_group_scope(operation.case_id.id)
         preflight = self.workbench_ad_group_preflight(operation.case_id.id, operation.target)
         if binding != operation.binding or not preflight['enabled'] or preflight['preflight_version'] != operation.preflight_version:
-            operation.write({'state': 'blocked'})
+            self._ad_group_close(operation, 'blocked')
             return
         adapter = self._ad_group_adapter()
         try:
@@ -146,7 +166,7 @@ class ActivityOperationWorkbench(models.Model):
         if isinstance(receipt, str) and re.fullmatch('[A-Za-z0-9_.-]{1,100}', receipt):
             operation.write({'receipt': receipt})
         if outcome == 'rejected':
-            operation.write({'state': 'rejected'})
+            self._ad_group_close(operation, 'rejected')
         else:
             self._ad_group_readback(operation, adapter, shop, item)
 
@@ -156,7 +176,7 @@ class ActivityOperationWorkbench(models.Model):
         result = self.workbench_ad_group_preflight(case_id, group_id)
         target = str(group_id)
         audit = self.env['meli.optimization.activity.operation'].sudo()
-        active_fence = digest([shop.marketplace_seller_id, shop.site, item, target])
+        identity, active_fence = self._ad_group_fence(shop, item, target)
         existing = audit.search([('fence', '=', active_fence)], limit=1)
         if existing:
             if existing.binding != binding:
@@ -168,12 +188,12 @@ class ActivityOperationWorkbench(models.Model):
         fence = active_fence if active else digest(['blocked', case_id, binding, target, preflight_version])
         self.env.cr.execute("""
             INSERT INTO meli_optimization_activity_operation
-                (case_id, binding, target, operator_id, state, preflight_version, fence,
+                (case_id, binding, target, operator_id, state, preflight_version, fence, target_identity,
                  create_uid, create_date, write_uid, write_date)
-            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,NOW(),%s,NOW())
+            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,NOW(),%s,NOW())
             ON CONFLICT (fence) DO NOTHING RETURNING id
         """, (case_id, binding, target, self.env.uid, 'pending_reconcile' if active else 'blocked',
-              preflight_version, fence, self.env.uid, self.env.uid))
+              preflight_version, fence, identity, self.env.uid, self.env.uid))
         row = self.env.cr.fetchone()
         operation = audit.browse(row[0]) if row else audit.search([('fence', '=', fence)], limit=1)
         if operation.binding != binding:
