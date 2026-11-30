@@ -108,21 +108,28 @@ class ActivityWorkbench(models.Model):
             return dict(status='empty', reason='no_verified_ad_group', scope='item', data=data)
         days = []
         for day in dates:
+            failure = None
             try:
                 _, values = read_item_daily_ads(shop, item_id, date.fromisoformat(day), groups=groups)
             except (KeyError, TypeError, ValueError, AttributeError):
                 values = {'reason': 'invalid_source_response'}
+            except service.BffError as exc:
+                failure = 'authorization_required' if exc.status in (401, 403) else f'http_{exc.status}'
+            except OSError:
+                failure = 'platform_read_failed'
             except SourceIssue as exc:
                 if exc.code.startswith('http_') or exc.code == 'authorization_required':
-                    if not any('group_id' in row for row in days):
-                        return dict(status='error', reason=exc.code)
-                    days.append(dict(date=day, reason=exc.code))
-                    break
-                values = {'reason': exc.code}
+                    failure = exc.code
+                else:
+                    values = {'reason': exc.code}
+            if failure:
+                days.append(dict(date=day, reason=failure))
+                days.extend(dict(date=remaining, reason='not_fetched') for remaining in dates[len(days):])
+                return dict(status='error', reason=failure, diagnostics=dict(days=days, timezone=zone))
             days.append(dict(values, date=day))
         summary = summarize_ads(days)
         verified = any('group_id' in row for row in days)
-        reason = next((row['reason'] for row in days if 'reason' in row), 'incomplete_metrics')
+        reason = next((row['reason'] for row in days if 'reason' in row), summary['reason'])
         return dict(status='ok' if summary['complete'] else 'partial',
                     scope='item' if verified else 'scope_unknown',
                     reason=False if summary['complete'] else reason,
@@ -218,10 +225,11 @@ class ActivityWorkbench(models.Model):
         if result['status'] == 'error' and entry.ownership_denied:
             return self._activity_denied(entry)
         if result['status'] == 'error':
-            result = dict(status='error', reason=result['reason'], scope='scope_unknown',
-                          data=previous.get('data', {}), observed_at=previous.get('observed_at', False))
+            result = dict(result, scope=previous.get('scope', 'scope_unknown'),
+                          data=previous.get('data', {}), observed_at=previous.get('observed_at', False),
+                          updated_at=previous.get('updated_at', False), attempted_at=now)
         else:
-            result = dict(result, observed_at=now)
-        result.update(updated_at=now, complete=result['status'] in ('ok', 'empty'))
+            result = dict(result, observed_at=now, updated_at=now)
+        result['complete'] = result['status'] in ('ok', 'empty')
         entry.write({'payload': result, 'ownership_denied': False})
         return result

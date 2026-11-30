@@ -300,6 +300,30 @@ class ScreeningCase(TransactionCase):
         self.assertEqual(failed['data'], result['data'])
         self.assertEqual(failed['observed_at'], result['observed_at'])
 
+    def test_activity_ads_interrupted_refresh_preserves_success(self):
+        from odoo.addons.meli_optimization.models import activity_ads
+        case = self.ui.workbench_create(dict(shop=self.shop.name, site_id='MLM', item_id='MLM1', title='Dress'))
+        refresh = self.ui.workbench_activity_ads_refresh
+        with patch.object(type(self.ui), '_activity_verify_item'), patch.object(
+                type(self.ui), '_activity_ads_fetch', return_value=dict(status='ok', data={'cost': 10},
+                                                                        scope='item', reason=False)):
+            previous = refresh(case['id'], 'ads')
+        for code in ('http_503', 'http_429', 'authorization_required'):
+            with patch.object(type(self.ui), '_activity_verify_item'), patch.object(
+                    activity_ads, 'read_item_ad_groups', return_value=[{'id': 1}]), patch.object(
+                    activity_ads, 'read_item_daily_ads', side_effect=[('ok', {'group_id': '1'}),
+                                                                       activity_ads.SourceIssue(code)]) as read:
+                result = refresh(case['id'], 'ads')
+            self.assertEqual(read.call_count, 2)
+            self.assertEqual(result['status'], 'error')
+            for key in ('data', 'observed_at', 'updated_at', 'scope'):
+                self.assertEqual(result[key], previous[key])
+            diagnostics = result['diagnostics']['days']
+            self.assertEqual(len({day['date'] for day in diagnostics}), 7)
+            self.assertEqual([day.get('reason') for day in diagnostics],
+                             [None, code] + ['not_fetched'] * 5)
+            self.assertEqual(self.ui.workbench_activity_ads_get(case['id'], 'ads'), result)
+
     def test_activity_wrong_owner_hides_seeded_snapshot(self):
         from odoo.addons.meli_bff import service
         case = self.ui.workbench_create(dict(shop=self.shop.name, site_id='MLM', item_id='MLM1', title='Dress'))

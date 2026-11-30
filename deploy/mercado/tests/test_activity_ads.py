@@ -23,6 +23,11 @@ class ActivityAdsTest(unittest.TestCase):
         days[0]['currency'] = 'USD'
         days[1]['clicks'] = None
         result = activity.summarize_ads(days)
+        self.assertEqual(result['reason'], 'mixed_currency')
+        days[0]['currency'] = None
+        self.assertEqual(activity.summarize_ads(days)['reason'], 'missing_currency')
+        days[0]['currency'] = 'MXN'
+        self.assertEqual(activity.summarize_ads(days)['reason'], 'incomplete_metrics')
         self.assertIsNone(result['cost'])
         self.assertIsNone(result['ctr'])
         self.assertEqual(result['impressions'], 70)

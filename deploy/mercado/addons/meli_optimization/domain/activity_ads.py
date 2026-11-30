@@ -31,6 +31,15 @@ def summarize_ads(days):
                                          ('roas','ad_sales','cost')]:
         a, b = result[numerator], result[denominator]
         result[name] = a / b if a is not None and b else None
+    known = {code for code in currencies if isinstance(code, str) and re.fullmatch('[A-Z]{3}', code)}
+    result['reason'] = False
+    if not result['complete']:
+        if len(known) > 1:
+            result['reason'] = 'mixed_currency'
+        elif not currency:
+            result['reason'] = 'missing_currency'
+        else:
+            result['reason'] = 'incomplete_metrics'
     return result
 
 
