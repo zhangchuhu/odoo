@@ -18,3 +18,4 @@ from . import bestseller_import
 from . import size_chart
 from . import effects
 from . import activity_ads
+from . import activity_operations
