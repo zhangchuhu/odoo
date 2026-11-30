@@ -282,6 +282,51 @@ class ScreeningCase(TransactionCase):
         self.assertEqual(result['data']['eligible'], [])
         self.assertEqual([r['id'] for r in result['data']['unknown']], ['shop'])
 
+    def test_promotion_confirmation_and_recovery(self):
+        from unittest.mock import Mock
+        case = self.ui.workbench_create(dict(shop=self.shop.name, site_id='MLM', item_id='MLM1', title='Dress'))['id']
+        preflight = self.ui.workbench_promotion_preflight
+        submit = self.ui.workbench_promotion_submit
+        self.assertFalse(preflight(case, 'promo', {})['enabled'])
+        adapter = Mock()
+        row = dict(id='promo', seller_id='9', site_id='MLM', item_id='MLM1', scope='item',
+                   status='eligible', revision='1', type='DEAL', field='price', minimum='12',
+                   maximum='19', suggestion='15.5', precision=2, currency='MXN', current_price='20',
+                   stock=5, deadline='2099-01-01 00:00:00', pricing_model='listing_price')
+        adapter.candidate.return_value = row
+        offer = {'price': '14.50'}
+        with patch.object(type(self.ui), '_promotion_adapter', return_value=adapter), patch.object(
+                type(self.ui), '_ad_group_schedule'):
+            for status in ('joined', 'unknown'):
+                row['status'] = status
+                self.assertFalse(preflight(case, 'promo', offer)['enabled'])
+            row['status'] = 'eligible'
+            for invalid in ({'price': '14.501'}, {'price': '20'}, {'discount': '12'}):
+                self.assertFalse(preflight(case, 'promo', invalid)['enabled'])
+            result = preflight(case, 'promo', offer)
+            self.assertTrue(result['enabled'])
+            self.assertIn('全部变体', result['scope_label'])
+            for key, changed in (('status', 'unknown'), ('stock', 0), ('current_price', '19'),
+                                 ('scope', 'unknown'), ('deadline', '2001-01-01 00:00:00')):
+                before = row[key]
+                row[key] = changed
+                self.assertEqual(submit(case, 'promo', offer, result['preflight_version'])['state'], 'reconfirm')
+                row[key] = before
+            row['suggestion'] = '16'
+            self.assertEqual(submit(case, 'promo', offer, result['preflight_version'])['state'], 'reconfirm')
+            version = preflight(case, 'promo', offer)['preflight_version']
+            op = submit(case, 'promo', offer, version)
+            self.assertEqual(op, submit(case, 'promo', offer, version))
+            adapter.submit.side_effect = TimeoutError
+            adapter.readback.return_value = 'unknown'
+            self.assertTrue(self.ui._ad_group_claim(op['operation_id']))
+            self.ui._ad_group_dispatch(op['operation_id'])
+            reconcile = self.ui.workbench_activity_operation_reconcile
+            self.assertEqual(reconcile(op['operation_id'])['state'], 'pending_reconcile')
+            adapter.readback.return_value = 'confirmed'
+            self.assertEqual(reconcile(op['operation_id'])['state'], 'confirmed')
+            adapter.submit.assert_called_once()
+
     def test_ad_group_disabled_submit_is_audited_once(self):
         preview = self.preview()
         with patch.object(type(self.ui), '_screen_collect', return_value=self.collected()):
@@ -384,7 +429,10 @@ class ScreeningCase(TransactionCase):
         for _ in range(2):
             self._run_ad_group_fence_race()
 
-    def _run_ad_group_fence_race(self):
+    def test_promotion_concurrent_fence(self):
+        self._run_ad_group_fence_race(promotion=True)
+
+    def _run_ad_group_fence_race(self, promotion=False):
         from odoo import api, SUPERUSER_ID
         from psycopg2.errors import SerializationFailure
         from unittest.mock import Mock
@@ -395,6 +443,10 @@ class ScreeningCase(TransactionCase):
         adapter = Mock()
         adapter.options.return_value = [dict(id='7', seller_id=identity, site_id='MLM', item_id=item,
                                              scope='item', status='eligible', revision='1')]
+        adapter.candidate.return_value = dict(id='7', seller_id=identity, site_id='MLM', item_id=item,
+            scope='item', status='eligible', revision='1', type='DEAL', field='discount',
+            minimum='5', maximum='25', suggestion='10', precision=1, currency='MXN',
+            current_price='25', stock=10, deadline='2099-01-01 00:00:00', pricing_model='listing_price')
         adapter.submit.return_value = ('accepted', 'receipt-7')
         adapter.readback.return_value = 'confirmed'
         with self.env.registry.cursor() as setup:
@@ -420,17 +472,27 @@ class ScreeningCase(TransactionCase):
             return ui.env['meli.independent.store'].browse(shop_id)
 
         with patch.object(type(self.ui), '_screen_shop', race_shop), patch.object(
-                type(self.ui), '_ad_group_adapter', return_value=adapter), self.env.registry.cursor() as first, self.env.registry.cursor() as stale:
+                type(self.ui), '_promotion_adapter' if promotion else '_ad_group_adapter', return_value=adapter), self.env.registry.cursor() as first, self.env.registry.cursor() as stale:
             one = api.Environment(first, SUPERUSER_ID, {})['meli.optimization.case']
             two = api.Environment(stale, SUPERUSER_ID, {})['meli.optimization.case']
-            v1 = one.workbench_ad_group_preflight(cases[0], '7')['preflight_version']
-            v2 = two.workbench_ad_group_preflight(cases[1], '7')['preflight_version']
-            operation = one.workbench_ad_group_submit(cases[0], '7', v1)
+            def preflight(ui, case):
+                if promotion:
+                    return ui.workbench_promotion_preflight(case, '7', {})
+                return ui.workbench_ad_group_preflight(case, '7')
+
+            def submit(ui, case, version):
+                if promotion:
+                    return ui.workbench_promotion_submit(case, '7', {}, version)
+                return ui.workbench_ad_group_submit(case, '7', version)
+
+            v1 = preflight(one, cases[0])['preflight_version']
+            v2 = preflight(two, cases[1])['preflight_version']
+            operation = submit(one, cases[0], v1)
             first.commit()
             with self.assertRaises(SerializationFailure):
-                two.workbench_ad_group_submit(cases[1], '7', v2)
+                submit(two, cases[1], v2)
             stale.rollback()
-            result = two.workbench_ad_group_submit(cases[1], '7', v2)
+            result = submit(two, cases[1], v2)
             self.assertEqual(result['operation_id'], operation['operation_id'])
             self.assertEqual(result['state'], 'confirmed')
             adapter.submit.assert_called_once()

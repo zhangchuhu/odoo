@@ -1,4 +1,5 @@
 """Case-authorized advertising operations with a durable single-dispatch fence."""
+from decimal import Decimal, InvalidOperation
 import hashlib
 import json
 import re
@@ -21,6 +22,7 @@ class ActivityOperation(models.Model):
     state = fields.Selection([(s, s) for s in (
         'blocked', 'pending_reconcile', 'confirmed', 'rejected', 'not_applied')], required=True)
     preflight_version = fields.Char(required=True)
+    offer = fields.Json()
     receipt = fields.Char()
     dispatch_claimed = fields.Boolean(default=False)
     target_identity = fields.Char(index=True)
@@ -44,6 +46,11 @@ class ActivityOperationWorkbench(models.Model):
         shop, item, binding = self._activity_binding(case_id, 'ads')
         self._wb_case(case_id, edit=True).check_access('write')
         return shop, item, binding
+
+    def _operation_scope(self, operation):
+        if operation.offer:
+            return self._promotion_scope(operation.case_id.id)
+        return self._ad_group_scope(operation.case_id.id)
 
     def _ad_group_candidates(self, adapter, shop, item):
         if adapter is None:
@@ -99,11 +106,15 @@ class ActivityOperationWorkbench(models.Model):
         operation.write(values)
 
     def _ad_group_result(self, operation):
-        _, _, binding = self._ad_group_scope(operation.case_id.id)
+        _, _, binding = self._operation_scope(operation)
         if operation.binding != binding:
             raise AccessError('无法访问操作记录')
-        return dict(operation_id=operation.id, state=operation.state, receipt=operation.receipt,
-                    enabled=False, reason=REASON if operation.state == 'blocked' else '')
+        reason = '活动预检已变化，请重新核验' if operation.offer else REASON
+        result = dict(operation_id=operation.id, state=operation.state, receipt=operation.receipt,
+                      enabled=False, reason=reason if operation.state == 'blocked' else '')
+        if operation.offer:
+            result['offer'] = operation.offer
+        return result
 
     def _ad_group_schedule(self, operation):
         registry, uid = self.env.registry, self.env.uid
@@ -153,14 +164,18 @@ class ActivityOperationWorkbench(models.Model):
         self._ad_group_lock(operation)
         if operation.state != 'pending_reconcile' or not operation.dispatch_claimed:
             return
-        shop, item, binding = self._ad_group_scope(operation.case_id.id)
-        preflight = self.workbench_ad_group_preflight(operation.case_id.id, operation.target)
+        shop, item, binding = self._operation_scope(operation)
+        if operation.offer:
+            preflight = self.workbench_promotion_preflight(operation.case_id.id, operation.target, operation.offer)
+        else:
+            preflight = self.workbench_ad_group_preflight(operation.case_id.id, operation.target)
         if binding != operation.binding or not preflight['enabled'] or preflight['preflight_version'] != operation.preflight_version:
             self._ad_group_close(operation, 'blocked')
             return
-        adapter = self._ad_group_adapter()
+        adapter = self._promotion_adapter() if operation.offer else self._ad_group_adapter()
         try:
-            outcome, receipt = adapter.submit(shop, item, operation.target, operation.id)
+            args = (operation.offer,) if operation.offer else ()
+            outcome, receipt = adapter.submit(shop, item, operation.target, operation.id, *args)
         except Exception:
             outcome, receipt = 'unknown', None
         if isinstance(receipt, str) and re.fullmatch('[A-Za-z0-9_.-]{1,100}', receipt):
@@ -175,14 +190,19 @@ class ActivityOperationWorkbench(models.Model):
         shop, item, binding = self._ad_group_scope(case_id)
         result = self.workbench_ad_group_preflight(case_id, group_id)
         target = str(group_id)
+        return self._submit_activity(case_id, shop, item, binding, target, result, preflight_version)
+
+    def _submit_activity(self, case_id, shop, item, binding, target, result, preflight_version, offer=None):
         audit = self.env['meli.optimization.activity.operation'].sudo()
-        identity, active_fence = self._ad_group_fence(shop, item, target)
+        identity, active_fence = self._ad_group_fence(shop, item, ("promotion:" + target) if offer else target)
         existing = audit.search([('fence', '=', active_fence)], limit=1)
         if existing:
             if existing.binding != binding:
                 raise AccessError('广告组操作归属不匹配')
             return self._ad_group_result(existing)
         if preflight_version != result['preflight_version']:
+            if offer:
+                return dict(result, state='reconfirm')
             raise ValidationError('预检已过期')
         active = result['enabled']
         fence = active_fence if active else digest(['blocked', case_id, binding, target, preflight_version])
@@ -198,6 +218,8 @@ class ActivityOperationWorkbench(models.Model):
         operation = audit.browse(row[0]) if row else audit.search([('fence', '=', fence)], limit=1)
         if operation.binding != binding:
             raise AccessError('广告组操作归属不匹配')
+        if row and offer:
+            operation.write({"offer": offer})
         if row and active:
             self._ad_group_schedule(operation)
         return self._ad_group_result(operation)
@@ -209,10 +231,86 @@ class ActivityOperationWorkbench(models.Model):
         operation = self.env['meli.optimization.activity.operation'].sudo().browse(operation_id).exists()
         if not operation:
             raise AccessError('无法访问操作记录')
-        shop, item, binding = self._ad_group_scope(operation.case_id.id)
+        shop, item, binding = self._operation_scope(operation)
         if binding != operation.binding:
             raise AccessError('无法访问操作记录')
         self._ad_group_lock(operation)
         if operation.state == 'pending_reconcile':
-            self._ad_group_readback(operation, self._ad_group_adapter(), shop, item)
+            self._ad_group_readback(operation, self._promotion_adapter() if operation.offer else self._ad_group_adapter(), shop, item)
         return self._ad_group_result(operation)
+
+    def _promotion_adapter(self):
+        return None
+
+    def _promotion_scope(self, case_id):
+        scope = self._activity_binding(case_id, 'promotions')
+        self._wb_case(case_id, edit=True).check_access('write')
+        return scope
+
+    @api.model
+    def workbench_promotion_preflight(self, case_id, promotion_id, offer):
+        shop, item, binding = self._promotion_scope(case_id)
+        if not isinstance(promotion_id, str) or not re.fullmatch(r'[A-Za-z0-9_.-]{1,128}', promotion_id):
+            raise ValidationError('无效活动标识')
+        result = dict(enabled=False, state='blocked', scope='unknown', scope_label='范围待核验',
+                      reason='尚未核实本店活动报名、报价规则及回读方式')
+        adapter = self._promotion_adapter()
+        try:
+            row = adapter.candidate(shop, item, promotion_id) if adapter else None
+        except Exception:
+            row = None
+        _, fence = self._ad_group_fence(shop, item, 'promotion:' + promotion_id)
+        result['preflight_version'] = digest([case_id, binding, promotion_id, fence])
+        if not isinstance(row, dict) or any(row.get(k) != v for k, v in (
+                ('seller_id', shop.marketplace_seller_id), ('item_id', item),
+                ('site_id', shop.site), ('id', promotion_id))):
+            return result
+        keys = ('type', 'name', 'status', 'scope', 'revision', 'field', 'minimum', 'maximum',
+                'suggestion', 'precision', 'currency', 'current_price', 'stock', 'deadline',
+                'pricing_model', 'platform_share', 'seller_share', 'starts_at')
+        result.update({key: row.get(key) for key in keys})
+        if row.get('scope') == 'item':
+            result['scope_label'] = '影响该商品全部变体'
+        field = row.get('field')
+        if (row.get('status') != 'eligible' or row.get('scope') != 'item'
+                or row.get('type') not in ('DEAL', 'LIGHTNING', 'SELLER_CAMPAIGN', 'PRICE_DISCOUNT')
+                or field not in ('price', 'discount') or not row.get('revision')
+                or row.get('pricing_model') not in ('listing_price', 'net_proceeds')
+                or not re.fullmatch('[A-Z]{3}', str(row.get('currency')))
+                or type(row.get('stock')) is not int or row['stock'] <= 0):
+            result['reason'] = '已参加活动' if row.get('status') == 'joined' else '资格、库存、范围或报价方式未经核实'
+            return result
+        try:
+            if fields.Datetime.to_datetime(row['deadline']) <= fields.Datetime.now():
+                return dict(result, reason='活动报名已截止')
+            precision = row['precision']
+            if type(precision) is not int or not 0 <= precision <= 8:
+                return result
+            def amount(raw):
+                if not re.fullmatch(r'[0-9]{1,16}(\.[0-9]{1,8})?', str(raw)):
+                    raise ValueError()
+                return Decimal(str(raw))
+            low, high, default = (amount(row[k]) for k in ('minimum', 'maximum', 'suggestion'))
+            if not (0 < low <= default <= high) or amount(row['current_price']) <= 0:
+                return result
+            if field == 'discount' and high > 100:
+                return result
+            if not isinstance(offer, dict) or set(offer) - {field}:
+                return dict(result, reason='不支持的报价字段')
+            value = amount(offer.get(field, default))
+            if not low <= value <= high or value.as_tuple().exponent < -precision:
+                return dict(result, reason='报价超出允许区间或精度')
+        except (InvalidOperation, ValueError, TypeError, KeyError):
+            return result
+        normalized = {field: format(value, 'f')}
+        version = digest([result['preflight_version'], [result[key] for key in keys], normalized])
+        return dict(result, enabled=True, state='ready', reason='', offer=normalized, preflight_version=version)
+
+    @api.model
+    def workbench_promotion_submit(self, case_id, promotion_id, offer, preflight_version):
+        shop, item, binding = self._promotion_scope(case_id)
+        result = self.workbench_promotion_preflight(case_id, promotion_id, offer)
+        if not result['enabled']:
+            return dict(result, state='reconfirm') if result['preflight_version'] != preflight_version else result
+        return self._submit_activity(case_id, shop, item, binding, promotion_id, result,
+                                     preflight_version, result['offer'])
