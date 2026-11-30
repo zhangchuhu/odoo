@@ -124,10 +124,15 @@ def read_item_daily_visits(shop, item_id, day):
                   'start': start.isoformat(), 'end': end.isoformat()}
 
 
-def read_item_daily_ads(shop, item_id, day, currency=None):
+def read_item_ad_groups(shop, item_id):
     def fetch(offset):
         return _response(service.read_product_ads(shop.env, shop, {'item_id': item_id, 'limit': 50, 'offset': offset}))
-    groups = _pages(fetch)
+    return _pages(fetch)
+
+
+def read_item_daily_ads(shop, item_id, day, currency=None, *, groups=None):
+    if groups is None:
+        groups = read_item_ad_groups(shop, item_id)
     if not groups:
         raise SourceIssue('no_verified_ad_group')
     # ITEM plus the exact external ID are durable listing identity. A family

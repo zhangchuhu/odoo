@@ -265,6 +265,23 @@ class ScreeningCase(TransactionCase):
     def collected(self, *args):
         return ([dict(id='MLM1', seller_id='9', site_id='MLM', title='Dress', available_quantity=20, variations=[])], [], dict(orders_complete=True, provider='isolated-test'))
 
+    def test_activity_ads_shared_group_has_no_metrics(self):
+        with patch('odoo.addons.meli_optimization.models.activity_ads.read_item_ad_groups',
+                   return_value=[{'id': 1, 'ad_group_type': 'FAMILY'}]):
+            result = self.ui._activity_ads_fetch(self.shop, 'MLM1', 'ads')
+        self.assertEqual(result['reason'], 'shared_or_ambiguous_ads')
+        self.assertEqual(result['scope'], 'scope_unknown')
+        self.assertIsNone(result['data']['summary']['impressions'])
+
+    def test_activity_promotion_unfinished_and_foreign_rows(self):
+        pages = [([dict(item_id='MLM2', promotion_id='other', status='candidate')], False),
+                 ([dict(id='shop', status='started')], True)]
+        with patch.object(type(self.ui), '_activity_promotion_page', side_effect=pages):
+            result = self.ui._activity_ads_fetch(self.shop, 'MLM1', 'promotions')
+        self.assertEqual(result['status'], 'partial')
+        self.assertEqual(result['data']['eligible'], [])
+        self.assertEqual([r['id'] for r in result['data']['unknown']], ['shop'])
+
     def test_activity_ads_cache_lifecycle(self):
         preview = self.preview()
         with patch.object(type(self.ui), '_screen_collect', return_value=self.collected()):

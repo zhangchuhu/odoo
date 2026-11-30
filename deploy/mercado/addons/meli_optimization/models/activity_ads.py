@@ -1,5 +1,11 @@
 """Local item-scoped snapshots for explicit platform reads."""
+import json
 import re
+from datetime import date, datetime, timezone
+
+from ..domain.activity_ads import classify_promotions, promotion_page, seven_day_range, summarize_ads
+from ..domain.screening import SITE_ZONES
+from .effect_sources import SourceIssue, read_item_ad_groups, read_item_daily_ads
 
 from odoo import api, fields, models
 from odoo.exceptions import AccessError, ValidationError
@@ -84,7 +90,100 @@ class ActivityWorkbench(models.Model):
             response.close()
 
     def _activity_ads_fetch(self, shop, item_id, section):
-        return dict(status='error', scope='scope_unknown', data={}, reason='source_unavailable')
+        if section == 'promotions':
+            return self._activity_promotions(shop, item_id)
+        zone = SITE_ZONES.get(shop.site)
+        if not zone:
+            return dict(status='error', reason='site_timezone_unknown')
+        try:
+            groups = read_item_ad_groups(shop, item_id)
+        except SourceIssue as exc:
+            return dict(status='partial' if exc.code == 'pagination_incomplete' else 'error',
+                        reason=exc.code, scope='scope_unknown', data={})
+        dates = seven_day_range(datetime.now(timezone.utc), zone)
+        data = dict(timezone=zone, date_from=dates[0], date_to=dates[-1], groups=[
+            {key: group[key] for key in ('id', 'name', 'status', 'ad_group_type', 'ad_group_external_id')
+             if key in group} for group in groups])
+        if not groups:
+            return dict(status='empty', reason='no_verified_ad_group', scope='item', data=data)
+        days = []
+        for day in dates:
+            try:
+                _, values = read_item_daily_ads(shop, item_id, date.fromisoformat(day), groups=groups)
+            except (KeyError, TypeError, ValueError, AttributeError):
+                values = {'reason': 'invalid_source_response'}
+            except SourceIssue as exc:
+                if exc.code.startswith('http_') or exc.code == 'authorization_required':
+                    if not any('group_id' in row for row in days):
+                        return dict(status='error', reason=exc.code)
+                    days.append(dict(date=day, reason=exc.code))
+                    break
+                values = {'reason': exc.code}
+            days.append(dict(values, date=day))
+        summary = summarize_ads(days)
+        verified = any('group_id' in row for row in days)
+        reason = next((row['reason'] for row in days if 'reason' in row), 'incomplete_metrics')
+        return dict(status='ok' if summary['complete'] else 'partial',
+                    scope='item' if verified else 'scope_unknown',
+                    reason=False if summary['complete'] else reason,
+                    data=dict(data, days=days, summary=summary))
+
+    def _activity_promotions(self, shop, item_id):
+        rows = []
+        reasons = []
+        received = False
+        for source in ('item', 'seller'):
+            try:
+                page, complete = self._activity_promotion_page(shop, item_id, source)
+            except service.BffError as exc:
+                reasons.append({401: 'authorization_unavailable', 403: 'authorization_unavailable',
+                                404: 'resource_unconfirmed', 429: 'rate_limited'}.get(exc.status, 'platform_read_failed'))
+                if exc.status in (401, 403, 429):
+                    if not rows:
+                        return dict(status='error', reason=reasons[-1])
+                    break
+                continue
+            except (OSError, ValueError):
+                reasons.append('platform_read_failed')
+                continue
+            received = True
+            if not complete:
+                reasons.append('pagination_incomplete')
+            for row in page:
+                if (not isinstance(row, dict)
+                        or ('item_id' in row and row['item_id'] != item_id)
+                        or ('site_id' in row and row['site_id'] != shop.site)
+                        or ('seller_id' in row and str(row['seller_id']) != shop.marketplace_seller_id)):
+                    reasons.append('identity_unverified')
+                    continue
+                keys = ('id', 'item_id', 'promotion_id', 'offer_id', 'name', 'type', 'status',
+                        'start_date', 'finish_date', 'deadline_date')
+                clean = {k: row[k] for k in keys if isinstance(row.get(k), (str, int))}
+                if isinstance(row.get('status'), dict) and isinstance(row['status'].get('id'), str):
+                    clean['status'] = {'id': row['status'].get('id')}
+                bound = source == 'item' and row.get('item_id') == item_id
+                rows.append(dict(clean, source=source if bound or source == 'seller' else 'unverified',
+                                 scope='item' if bound else 'scope_unknown'))
+        if not received:
+            return dict(status='error', reason=reasons[0])
+        return dict(status='partial' if reasons else ('ok' if rows else 'empty'),
+                    scope='item', data=classify_promotions(rows), reason=next(iter(reasons), False))
+
+    def _activity_promotion_page(self, shop, item_id, source):
+        if source == 'item':
+            response = service.read_item_resource(self.env, shop, {'item_id': item_id},
+                                                  '/marketplace/seller-promotions/items/' + item_id)
+        else:
+            response = service.read_seller_promotions(self.env, shop)
+        try:
+            if not 200 <= response.status < 300:
+                raise service.BffError(response.status, 'Promotion read failed')
+            body = response.stream.read(8 * 1024 * 1024 + 1)
+            if len(body) > 8 * 1024 * 1024:
+                raise ValueError('response too large')
+            return promotion_page(json.loads(body))
+        finally:
+            response.close()
 
     @api.model
     def workbench_activity_ads_refresh(self, case_id, section):

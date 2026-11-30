@@ -1,0 +1,39 @@
+from datetime import datetime, timezone
+import importlib.util
+from pathlib import Path
+import unittest
+
+path = Path(__file__).resolve().parents[1] / 'addons/meli_optimization/domain/activity_ads.py'
+spec = importlib.util.spec_from_file_location('activity_ads', path)
+activity = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(activity)
+
+
+class ActivityAdsTest(unittest.TestCase):
+    def test_calendar_dates(self):
+        now = datetime(2026, 3, 9, 4, tzinfo=timezone.utc)
+        dates = activity.seven_day_range(now, 'America/New_York')
+        self.assertEqual([dates[0], dates[-1]], ['2026-03-02', '2026-03-08'])
+
+    def test_granular_totals(self):
+        days = [dict(date=f'2026-03-0{i}', currency='MXN', clicks=2, impressions=10,
+                     cost=0, ad_sales=4, direct_units=1, direct_sales=1) for i in range(1, 8)]
+        self.assertEqual(activity.summarize_ads(days)['ctr'], .2)
+        self.assertIsNone(activity.summarize_ads(days)['roas'])
+        days[0]['currency'] = 'USD'
+        days[1]['clicks'] = None
+        result = activity.summarize_ads(days)
+        self.assertIsNone(result['cost'])
+        self.assertIsNone(result['ctr'])
+        self.assertEqual(result['impressions'], 70)
+        self.assertFalse(activity.summarize_ads(days[:-1])['complete'])
+
+    def test_scoped_status(self):
+        rows = [dict(source='item', promotion_id='p', status={'id': 'candidate'}),
+                dict(source='item', promotion_id='q', offer_id='o', status='started'),
+                dict(source='seller', id='s', status='started')]
+        groups = activity.classify_promotions(rows)
+        self.assertEqual([len(groups[key]) for key in ('eligible','enrolled','unknown')], [1,1,1])
+
+    def test_unfinished_page(self):
+        self.assertFalse(activity.promotion_page({'results': [], 'paging': {'offset':0,'total':2}})[1])
