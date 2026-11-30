@@ -113,7 +113,93 @@
           <div t-if="state.selections[task.id]?.length" class="mw-selection"><strong>已选顺序</strong><div t-foreach="state.selections[task.id]" t-as="index" t-key="index"><span><t t-esc="index_index + 1"/>. <t t-esc="rows(task.result)[index].text || rows(task.result)[index].image_id || rows(task.result)[index].item_id"/></span><button class="mw-button" t-on-click="() => this.move(task,index_index,-1)" t-att-disabled="index_index === 0" aria-label="向前移动">↑</button><button class="mw-button" t-on-click="() => this.move(task,index_index,1)" t-att-disabled="index_last" aria-label="向后移动">↓</button></div><button class="mw-button primary" t-on-click="() => this.propose(task)" t-att-disabled="state.loading">生成确切方案预览</button></div>
           <button t-if="state.data.can_edit and task.status_detail?.code === 'derived_action_failed'" class="mw-button" t-on-click="() => this.retryDerived(task)" t-att-disabled="state.loading">重试后续操作</button><button t-if="state.data.can_edit and task.task_type === 'gallery.collect' and selectable(task)" class="mw-button primary" t-on-click="() => this.importGallery(task)" t-att-disabled="state.loading">保存已验证图片到公司图库</button><details t-if="task.result"><summary>展开结果与审计证据</summary><pre t-esc="json(task.result)"/></details></article></section>
         <section t-elif="state.tab === 'proposals'" class="mw-card"><div class="mw-card-heading"><h2>变更方案与运营确认</h2></div><p class="mw-note">确认保存方案和输入版本，不会自动发布；图片发布需另行核验并确认。</p><div t-if="!state.detail.proposals.length" class="mw-empty">先在标题、爆款或图片结果中选择候选并生成预览。</div><article class="mw-task" t-foreach="state.detail.proposals" t-as="proposal" t-key="proposal.id"><div><strong>#<t t-esc="proposal.id"/> · <t t-esc="proposal.payload.action"/></strong><small t-esc="proposal.payload.scope"/></div><span class="mw-badge" t-esc="!proposal.current ? '输入已失效' : proposal.confirmed ? '已确认 · 未执行' : '待确认'"/><button class="mw-button" t-on-click="() => this.preview(proposal)">查看确切变更</button><button t-if="state.data.can_edit and proposal.current and proposal.confirmed and proposal.payload.action === 'images' and proposal.payload.task_ids" class="mw-button" t-on-click="() => this.previewImagePublish(proposal)" t-att-disabled="state.loading">核验平台发布范围</button></article><h3 t-if="state.detail.image_publications?.length">图片发布记录</h3><article class="mw-task" t-foreach="state.detail.image_publications || []" t-as="job" t-key="job.id"><div><strong>图片发布 #<t t-esc="job.id"/></strong><small>方案 #<t t-esc="job.proposal_id"/> · 图片已上传 <t t-esc="job.uploaded"/> / <t t-esc="job.total"/></small><p t-if="job.code" t-esc="job.code"/><details t-if="job.diagnostics?.length"><summary>执行诊断（<t t-esc="job.diagnostics.length"/> 条）</summary><pre t-esc="json(job.diagnostics)"/></details></div><span class="mw-badge" t-esc="({queued:'排队中',uploading:'上传中',linking:'绑定图片中',updating:'更新中',published:'已发布并核验',failed:'失败',reconciliation_required:'待核对'})[job.state] || job.state"/><button t-if="job.can_resume and state.data.can_edit" class="mw-button" t-on-click="() => this.resumeImagePublication(job)" t-att-disabled="state.loading">继续发布</button><button t-if="job.can_reconcile and state.data.can_edit" class="mw-button" t-on-click="() => this.reconcileImagePublication(job)" t-att-disabled="state.loading">核对平台结果</button><button t-if="job.can_abandon and state.data.can_edit" class="mw-button" t-on-click="() => this.abandonImagePublication(job)" t-att-disabled="state.loading">放弃本次未知上传</button></article></section>
-        <section t-elif="state.tab === 'activity' || state.tab === 'effects'" class="mw-card mw-empty"><i class="fa fa-plug"/><h2 t-esc="state.tab === 'activity' ? '活动与广告接口尚未接入' : '效果指标尚不可获取'"/><p t-esc="state.tab === 'activity' ? '当前没有已验证的活动资格、价格或广告资源接口，无法创建或执行此类操作。' : '当前没有平台生效记录及统计窗口数据。销量、访问、广告指标保持未知，不推断因果。'"/></section>
+        <section t-elif="state.tab === 'activity'" class="mw-card mw-empty">
+          <h2>活动与广告接口尚未接入</h2>
+          <p>当前无法创建或执行活动及广告变更。</p>
+        </section>
+        <section t-elif="state.tab === 'effects'" class="mw-card mw-effects">
+          <div class="mw-card-heading"><h2>效果观察</h2>
+            <div class="mw-actions">
+              <button class="mw-button" t-on-click="() => this.loadEffects(state.effects?.observation?.id)">刷新数据</button>
+              <button t-if="state.data.can_edit and state.effects?.identity.pilot" class="mw-button primary" t-on-click="syncEffects" t-att-disabled="state.loading">同步数据</button>
+            </div>
+          </div>
+          <p t-if="state.effectError" role="alert" t-esc="state.effectError"/>
+          <p t-elif="!state.effects">正在读取效果数据…</p>
+          <t t-else="">
+            <t t-set="effect" t-value="state.effects"/>
+            <p class="mw-note"><t t-esc="effect.identity.item_id"/> · <t t-esc="effect.identity.variant || '整条链接'"/> · <t t-esc="effect.identity.timezone"/></p>
+            <div class="mw-actions">
+              <label>统计范围 <select t-model="state.effectScope"><option value="listing">整条链接</option><option value="variant">当前变体</option><option value="ads">商品广告</option></select></label>
+              <label t-if="effect.versions.length">发布版本
+                <select t-on-change="(ev) => this.loadEffects(Number(ev.target.value))">
+                  <option t-foreach="effect.versions" t-as="version" t-key="version.id" t-att-value="version.id" t-att-selected="effect.observation?.id === version.id">
+                    #<t t-esc="version.id"/> · <t t-esc="version.date"/>
+                  </option>
+                </select>
+              </label>
+            </div>
+            <t t-set="report" t-value="effect.windows[state.effectScope]"/>
+            <p t-if="state.effectScope === 'ads'" class="mw-note">商品链接广告 · 直接归因按售出件数统计</p>
+            <p t-if="state.effectScope === 'listing' and effect.source_status.visits.state === 'done'" class="mw-note">访问与订单日桶口径未对齐时，链接下单转化率待核验。</p>
+            <p t-if="effect.hint" class="mw-note" t-esc="effect.hint"/>
+            <p t-if="state.effectScope === 'variant' and effect.latest_stock" class="mw-note">最近采样库存 <t t-esc="effect.latest_stock.stock"/> 件 · <t t-esc="Object.entries(effect.latest_stock.sizes).map(pair => pair.join(' ')).join(' · ')"/></p>
+            <h3>最近 7 天</h3>
+            <p t-if="report.recent.some(row => row.mixed)" class="mw-note">对比窗口跨越图片变更，供经营复盘。</p>
+            <div class="mw-library-select-table-wrap"><table class="mw-library-select-table">
+              <thead><tr><th>指标</th><th t-esc="effectRange(report.recent[0])"/><th t-esc="effectRange(report.recent[1])"/><th>变化</th></tr></thead>
+              <tbody><tr t-foreach="effectFields(state.effectScope)" t-as="metric" t-key="metric[0]">
+                <th t-esc="metric[1]"/><td t-esc="effectValue(report.recent[0], metric[0])"/><td t-esc="effectValue(report.recent[1], metric[0])"/><td t-esc="effectDelta(report.recent[0], report.recent[1], metric[0])"/>
+              </tr></tbody>
+            </table></div>
+            <h3>换图后逐周</h3>
+            <p t-if="!effect.observation">等待平台确认生效</p>
+            <t t-else="">
+              <p>平台核验日期 <t t-esc="effect.observation.date"/> · 发布 #<t t-esc="effect.observation.id"/></p>
+              <p t-if="!report.weeks.length">暂无完整的新版本自然日。</p>
+              <div t-if="report.weeks.length" class="mw-library-select-table-wrap"><table class="mw-library-select-table">
+                <thead><tr><th>指标</th><th>换图前基线 <small t-esc="effectRange(report.baseline)"/></th>
+                  <th t-foreach="report.weeks" t-as="week" t-key="week_index">第 <t t-esc="week_index + 1"/> 周 · <t t-esc="week.days"/>/7 天 <small t-esc="effectRange(week)"/></th>
+                </tr></thead>
+                <tbody><tr t-foreach="effectFields(state.effectScope)" t-as="metric" t-key="metric[0]">
+                  <th t-esc="metric[1]"/>
+                  <td t-esc="effectValue(report.baseline, metric[0])"/>
+                  <td t-foreach="report.weeks" t-as="week" t-key="week_index">
+                    <t t-esc="effectValue(week, metric[0])"/>
+                    <small t-if="week.days === 7" t-esc="effectDelta(week, report.baseline, metric[0])"/>
+                    <small t-if="week.ended">观察提前结束</small>
+                  </td>
+                </tr></tbody>
+              </table></div>
+            </t>
+            <details class="mw-effect-detail"><summary>逐日趋势与同期变动</summary>
+              <div class="mw-library-select-table-wrap"><table class="mw-library-select-table">
+                <thead><tr><th>日期</th><th>来源</th><th>指标</th></tr></thead>
+                <tbody><tr t-foreach="effect.daily.filter(d => d.scope === state.effectScope)" t-as="day" t-key="day.day + day.source">
+                  <td t-esc="day.day"/><td t-esc="({visits:'访问',orders:'订单',stock:'库存',ads:'广告'})[day.source]"/>
+                  <td><span t-if="day.state !== 'ok'">范围不完整 · </span><t t-foreach="effectFields(state.effectScope)" t-as="field" t-key="field[0]">
+                    <span t-if="day.values[field[0]] != null" class="mw-effect-cell"><t t-esc="field[1]"/> <t t-esc="day.values[field[0]]"/></span>
+                  </t><span t-if="day.values.sizes" t-esc="Object.entries(day.values.sizes).map(pair => pair.join(' ')).join(' · ')"/></td>
+                </tr></tbody>
+              </table></div>
+              <ul><li t-foreach="effect.events" t-as="event" t-key="event_index"><t t-esc="event.date"/> · <t t-esc="event.note"/></li></ul>
+              <form t-if="state.data.can_edit and effect.identity.pilot" class="mw-actions" t-on-submit.prevent="saveEffectEvent">
+                <label>日期 <input type="date" required="required" t-model="state.effectDraft.date"/></label>
+                <label>类型 <select t-model="state.effectDraft.type"><option value="price">价格</option><option value="promotion">促销</option><option value="stock">库存</option><option value="ads_enabled">广告启停</option><option value="budget">预算</option><option value="target_roas">目标 ROAS</option></select></label>
+                <label>说明 <input required="required" maxlength="500" t-model="state.effectDraft.note"/></label>
+                <button class="mw-button" t-att-disabled="state.loading">登记同期变动</button>
+              </form>
+            </details>
+            <details class="mw-effect-detail"><summary>数据同步状态</summary>
+              <p t-foreach="Object.entries(effect.source_status)" t-as="entry" t-key="entry[0]">
+                <t t-esc="({visits:'访问',orders:'订单',stock:'库存',ads:'广告'})[entry[0]]"/> ·
+                <t t-esc="({missing:'暂无数据',queued:'排队中',running:'同步中',done:'已读回',waiting:'等待核对'})[entry[1].state]"/>
+                <t t-if="entry[1].pending"> · 待处理 <t t-esc="entry[1].pending"/> 天</t>
+                <t t-if="entry[1].code"> · <t t-esc="({authorization_required:'待授权',shared_or_ambiguous_ads:'仅有多商品或归属不明的广告组',ad_day_missing:'广告当日数据缺失',visit_day_missing:'访问当日数据缺失'})[entry[1].code] || entry[1].code"/></t>
+              </p>
+            </details>
+          </t>
+        </section>
         <section t-elif="state.tab === 'audit'" class="mw-card"><div class="mw-card-heading"><h2>任务审计时间线</h2></div><div t-if="!state.detail.events.length" class="mw-empty">暂无审计事件</div><details class="mw-audit" t-foreach="state.detail.events" t-as="event" t-key="event.id"><summary><t t-esc="event.create_date"/> · <t t-esc="event.kind"/> · 任务 <t t-esc="event.task_id[0]"/></summary><pre t-esc="json(event.receipt)"/></details></section>
       </t>
       </t>

@@ -25,13 +25,20 @@ export class OptimizationWorkbench extends Component {
         const initialList = workbenchListPosition(storedLocation?.list);
         this.initialScrollTop = initialLocation.scrollTop;
         this.locationReady = false;
-        this.state = useState({ loading: false, error: '', data: null, detail: null, tab: 'snapshot', query: '', page: 0,
+        this.state = useState({ loading: false, effects: null, effectError: '', effectDraft: {date:'', type:'price', note:''}, effectScope:'listing', error: '', data: null, detail: null, tab: 'snapshot', query: '', page: 0,
             batch: '', status: '', shop: '', site: '', section: 'cases', modal: '', form: {}, variantShops: [], variantForm: {}, variantPreview: null, variantSelection: [], variantResults: null, taskType: 'product.facts',
             taskValues: {}, selections: {}, imagePlanSelections: {}, preview: null, imagePublishPreview: null, imagePublishVariant: '', imagePublishSkuConfirmed: false, imageDecision: null, collections: [], collectionStartStatus: null, collectionFilters: {query:'',platform:''}, collectionApplied: {}, library: [], librarySelection: null, libraryContext: null, libraryIndices: [], garmentArtifact: '', garmentUploadBusy: false, libraryQuery: '', librarySite: '', libraryFilters: {query:'', platform:'', dateFrom:'', dateTo:''}, libraryApplied: {}, libraryPage: 0, libraryPageSize: 50, libraryTotal: 0, libraryResults: [] });
         Object.assign(this.state, initialList);
         try { const saved = JSON.parse(sessionStorage.getItem(this.imagePlanKey) || '{}'); if (saved && typeof saved === 'object' && !Array.isArray(saved)) this.state.imagePlanSelections = saved; } catch {}
         this.tabs = [['snapshot','商品快照'],['facts','商品事实'],['tasks','任务队列'],['titles','标题候选'],['research','爆款研究'],
             ['gallery','类似爆款'],['images','图片与质检'],['proposals','变更确认'],['activity','活动与广告'],['effects','效果观察'],['audit','审计记录']];
+        useEffect(() => {
+            const caseId = this.state.detail?.id;
+            this.state.effects = null;
+            this.state.effectError = '';
+            if (caseId && this.state.tab === 'effects') this.loadEffects();
+            return () => { this.effectsRequest = (this.effectsRequest || 0) + 1; };
+        }, () => [this.state.detail?.id, this.state.tab]);
         this.taskLabels = {'product.facts':'整理商品事实','research.keywords':'关键词研究','research.bestseller':'爆款研究',
             'gallery.collect':'采集 SKU 图库','title.generate':'生成标题候选','image.generate':'逐图生成','image.qc':'图片质检'};
         this.labels = {cases:'商品流程', batches:'优化批次', waiting:'等待条件', failed:'失败任务', pending:'待确认方案'};
@@ -91,6 +98,73 @@ export class OptimizationWorkbench extends Component {
         return this.refresh();
     }
     modalKeydown(event) { if (event.key === 'Escape') this.state.modal = ''; }
+    async loadEffects(publicationId = null) {
+        const caseId = this.state.detail?.id;
+        const request = this.effectsRequest = (this.effectsRequest || 0) + 1;
+        this.state.effectError = '';
+        try {
+            const result = await this.rpc('workbench_effects', [caseId, publicationId]);
+            if (this.effectsRequest === request && this.state.detail?.id === caseId) this.state.effects = result;
+        } catch (error) {
+            if (this.effectsRequest === request) this.state.effectError = error.data?.message || error.message;
+        }
+    }
+    async syncEffects() {
+        const caseId = this.state.detail.id;
+        const publication = this.state.effects.observation?.id ?? null;
+        await this.perform(async () => {
+            await this.rpc('workbench_effect_sync', [caseId, publication]);
+            if (this.state.detail?.id === caseId) await this.loadEffects(publication);
+        }, '已加入效果数据同步队列');
+    }
+    async saveEffectEvent() {
+        const caseId = this.state.detail.id;
+        const {date, type, note} = this.state.effectDraft;
+        const publication = this.state.effects.observation?.id ?? null;
+        await this.perform(async () => {
+            await this.rpc('workbench_effect_event_add', [caseId, date, type, note]);
+            if (this.state.detail?.id === caseId) {
+                this.state.effectDraft.note = '';
+                await this.loadEffects(publication);
+            }
+        }, '已登记同期变动');
+    }
+    effectFields(scope) {
+        const ads = [['units_per_click','归因件数 / 点击'], ['cost_per_unit','每件广告花费'], ['ctr','广告 CTR'],
+            ['impressions','曝光'], ['clicks','点击'], ['cpc','平均点击成本'], ['direct_units','直接归因售出件数'],
+            ['cost','广告花费'], ['direct_sales','直接归因销售额'], ['acos','ACOS']];
+        if (this.state.effects?.observation?.kind !== 'detail_images') ads.unshift(...ads.splice(2, 1));
+        return {
+            listing: [['conversion','链接下单转化率'], ['visits','访问量（平台日桶）'], ['orders','已付款订单（站点日）'], ['units','售出件数'], ['conversion_orders','转化率分子订单（访问日桶）']],
+            variant: [['units','售出件数'], ['orders','已付款订单'], ['stock','期内最新库存'], ['out_of_size','断码天数']],
+            ads,
+        }[scope];
+    }
+    effectValue(row, key) {
+        const value = row?.metrics?.[key];
+        if (value == null) {
+            const denominators = {conversion:'visits', ctr:'impressions', units_per_click:'clicks',
+                cost_per_unit:'direct_units', cpc:'clicks', acos:'ad_sales'};
+            return row?.metrics?.[denominators[key]] === 0 ? '不可计算' : '缺数据';
+        }
+        if (['ctr','conversion','acos'].includes(key)) return (value * 100).toFixed(2) + '%';
+        const money = ['cost','cost_per_unit','cpc','direct_sales'].includes(key);
+        const number = Number(value).toLocaleString(undefined, {maximumFractionDigits: key === 'units_per_click' ? 4 : 2});
+        return money && row.currency ? number + ' ' + row.currency : number;
+    }
+    effectDelta(left, right, key) {
+        const before = right?.metrics?.[key], after = left?.metrics?.[key];
+        if (before == null || after == null || left.currency !== right.currency && ['cost','cost_per_unit','cpc','direct_sales','acos'].includes(key)) return '—';
+        const rate = ['ctr','conversion','acos'].includes(key);
+        const diff = (after - before) * (rate ? 100 : 1);
+        return (diff > 0 ? '+' : '') + Number(diff.toFixed(2)) + (rate ? ' 个百分点' : '');
+    }
+    effectRange(row) {
+        if (!row?.range) return '—';
+        const end = new Date(row.range[1] + 'T00:00:00Z');
+        end.setUTCDate(end.getUTCDate() - 1);
+        return row.range[0] + ' 至 ' + end.toISOString().slice(0, 10);
+    }
     async rpc(method, args) { return this.orm.call('meli.optimization.case', method, args); }
     async perform(action, message) {
         if (this.state.loading) return;
