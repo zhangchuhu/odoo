@@ -24,7 +24,7 @@ variant_workbench 的公司、店铺、站点商品与成员快照用于定位�
 |站点商品归属|GET /marketplace/items/{item_id}，未设版本头|id、site_id、seller_id 与所选店铺及商品一致|可受控查询|
 |解析广告主|GET /advertising/advertisers，api-version 1，product_id=PADS|advertisers 中 site_id 唯一匹配且 advertiser_id 为有效正整数|可受控查询|
 |查询商品现有组|GET /marketplace/advertising/{site}/advertisers/{advertiser}/product_ads/ad_groups/search，api-version 2|filters[item_ids]；id、ad_group_type、ad_group_external_id、date_created、campaign_id、advertiser_id|可受控查询，注册表 offset≤9950；效果来源另限 total≤1000|
-|广告日明细|GET A/ad_groups/{group}/ads，api-version 2|date_from=date_to，filters[item_ids]，metrics，paging 及上表六项指标|仅可在验证归属及标识后采用|
+|广告日明细|GET A/ad_groups/{group}/ads，api-version 2|请求 date_from=date_to、filters[item_ids] 和 metrics；源码读取分页 paging 及 results 行的 item_id、ad_group_id、advertiser_id、campaign_id 以核对身份，读取 metrics 内上表六项指标。行 currency_id 缺失时取计划币种或传入币种；行 status 仅作为昨日采集时观察到的当前状态。字段来源已由源码确认，当前店铺返回情况未知|仅可在验证归属及标识后采用|
 |广告计划回读|GET A/campaigns/{campaign}，api-version 2|id、currency_id、budget、roas_target；配置仅作当前观察|仅在计划归属链完整时采用|
 |列可选广告组|本店适用方法、路径、版本未核实|可加入资格、完整分页未知|禁用|
 |加入广告组|本店适用方法、路径、版本未核实|新增与迁移语义、目标资格及回读未知|禁用|
