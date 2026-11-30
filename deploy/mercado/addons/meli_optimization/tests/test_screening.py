@@ -265,6 +265,34 @@ class ScreeningCase(TransactionCase):
     def collected(self, *args):
         return ([dict(id='MLM1', seller_id='9', site_id='MLM', title='Dress', available_quantity=20, variations=[])], [], dict(orders_complete=True, provider='isolated-test'))
 
+    def test_activity_ads_cache_lifecycle(self):
+        preview = self.preview()
+        with patch.object(type(self.ui), '_screen_collect', return_value=self.collected()):
+            case_id = self.ui.screening_execute(preview['id'], preview['digest'])['case_ids'][0]
+        read = self.ui.workbench_activity_ads_get
+        refresh = self.ui.workbench_activity_ads_refresh
+        self.assertEqual(read(case_id, 'ads')['status'], 'never_loaded')
+        with patch.object(type(self.ui), '_activity_verify_item'), patch.object(
+                type(self.ui), '_activity_ads_fetch', return_value=dict(status='partial', data={'days': []}, reason='pagination_incomplete', scope='item')):
+            result = refresh(case_id, 'ads')
+        self.assertEqual(result['status'], 'partial')
+        self.assertEqual(read(case_id, 'promotions')['status'], 'never_loaded')
+        with patch.object(type(self.ui), '_activity_verify_item', side_effect=TimeoutError):
+            failed = refresh(case_id, 'ads')
+        self.assertEqual(failed['status'], 'error')
+        self.assertEqual(failed['data'], result['data'])
+        self.assertEqual(failed['observed_at'], result['observed_at'])
+
+    def test_activity_ads_rejects_mismatched_binding(self):
+        case = self.ui.workbench_create(dict(shop=self.shop.name, site_id='MLM', item_id='MLM1', title='Dress'))
+        record = self.ui.browse(case['id'])
+        snapshot = self.ui._wb_snapshot(record)
+        for mismatch in ({'shop_id': self.shop.id + 1}, {'company_id': -1}, {'seller_id': '404'}):
+            with self.subTest(mismatch=mismatch), patch.object(type(self.ui), '_wb_snapshot') as lookup:
+                lookup.return_value.payload = dict(snapshot.payload, **mismatch)
+                with self.assertRaises(ValidationError):
+                    self.ui.workbench_activity_ads_get(record.id, 'ads')
+
     def test_historical_gallery_shop_resolution_is_exact_and_authorized(self):
         detail = self.ui.workbench_create({'shop': self.shop.name, 'site_id': 'MLM', 'item_id': 'MLM1', 'title': 'Dress'})
         case = self.ui.browse(detail['id'])
