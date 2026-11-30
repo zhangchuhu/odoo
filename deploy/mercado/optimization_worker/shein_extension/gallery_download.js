@@ -156,7 +156,10 @@
 
   async function downloadVisualCandidatePhoto({api,requestId,checkpoint,observation,recheck}) {
     const step=await checkpoint('visual_photo_start',observation);
-    if(!step?.ok || step.source!==observation.source || !validSlot(step,requestId) || step.receipt!==step.token)
+    // A confirmed receipt can belong to a previous lease. The host has already
+    // verified the original bytes; an unconfirmed download must use this request.
+    const slotRequest=step?.confirmed===true && typeof step.filename==='string' ? step.filename.split('/')[1] : requestId;
+    if(!step?.ok || step.source!==observation.source || !validSlot(step,slotRequest) || step.receipt!==step.token)
       fail('visual_photo_slot_invalid','候选原图下载位置无法确认');
     if(step.confirmed)return step;
     const key='visual-photo:'+step.receipt;

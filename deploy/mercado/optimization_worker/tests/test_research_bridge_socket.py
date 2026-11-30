@@ -37,6 +37,17 @@ class Tests(unittest.TestCase):
                 self.assertEqual(send(server.path,{'operation':'page_blocked','data':{'code':'private-value'}}),{'accepted':True})
                 thread.join(2)
         self.assertEqual(events,[('page_blocked',True)])
+
+    def test_visual_rejection_returns_safe_diagnostic(self):
+        class Bridge:
+            request_id='bound'
+            def call(self,request,op,data):raise ValueError('Existing visual decision conflicts with current candidate')
+        with tempfile.TemporaryDirectory() as tmp:
+            with Server(Path(tmp)/'s',Bridge()) as server:
+                thread=threading.Thread(target=server.serve_once);thread.start()
+                result=send(server.path,{'operation':'submit_visual_verdict','data':{}})
+                thread.join(2)
+                self.assertEqual(result,{'accepted':False,'code':'visual_decision_conflict'})
     def test_home_protocol_responses_reach_the_child(self):
         responses = {
             'seal_suggestions': {'accepted': True, 'selection': {'queries': [{'query': 'a'}, {'query': 'b'}, {'query': 'c'}]}},

@@ -122,6 +122,14 @@ test('a confirmed visual photo receipt can be resumed without downloading again'
   assert.equal(result,receipt);
 });
 
+test('confirmed visual photo from a previous lease can be reused without downloading', async () => {
+  const {downloadVisualCandidatePhoto}=require('../shein_extension/gallery_download.js');
+  const token='a'.repeat(32),old='37aaa33c-cc79-4c56-be71-fb642fd4a37b',current='b4f76f03-a6f9-4253-a4d8-804ac888c04b',source='https://img.sheincdn.com/a.jpg';
+  const receipt={ok:true,source,receipt:token,token,confirmed:true,filename:`Odoo-Research/${old}/5/${token}.webp`};
+  assert.equal(await downloadVisualCandidatePhoto({api:{},requestId:current,observation:{source},checkpoint:async()=>receipt,recheck:async()=>{}}),receipt);
+  await assert.rejects(downloadVisualCandidatePhoto({api:{},requestId:current,observation:{source},checkpoint:async()=>({...receipt,confirmed:false}),recheck:async()=>{}}),/visual_photo_slot_invalid/);
+});
+
 test('SHEIN current product gallery supports the observed main-picture layout', () => {
   const {readVisibleGallery}=require('../shein_extension/gallery_visible.js');
   const img={complete:true,naturalWidth:900,naturalHeight:1200,currentSrc:'https://img.ltwebstatic.com/a.jpg',closest:()=>null,getBoundingClientRect:()=>({width:300,height:400})};

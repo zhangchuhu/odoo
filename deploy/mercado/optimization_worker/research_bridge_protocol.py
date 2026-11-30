@@ -10,6 +10,17 @@ _REJECT = b'{"accepted":false}'
 _ACCEPT = b'{"accepted":true}'
 _PLAN_GUIDANCE = '检查 category 与 visual_profile.category_code 一致；queries 与 query_seeds 一致，三条分别使用具体子类、构造特征、风格或场景，不能包含颜色尺码；校验其他字段及枚举。'
 _PLAN_REJECT = json.dumps({'accepted':False,'code':'invalid_plan','guidance':_PLAN_GUIDANCE}, ensure_ascii=False, separators=(',',':')).encode()
+_VISUAL_REJECTIONS={
+    'Existing visual decision conflicts with current candidate':'visual_decision_conflict',
+    'Visual decision conflict':'visual_decision_conflict',
+    'Visual decision submission conflict':'visual_decision_conflict',
+    'Unverified candidate photo':'visual_photo_unverified',
+    'Visual review requires verified candidate photo':'visual_photo_mismatch',
+    'Candidate detail differs from confirmed observation':'visual_detail_changed',
+    'Candidate page evidence differs':'visual_detail_changed',
+    'Invalid card-v3 verdict':'visual_invalid_input',
+    'No pending candidate':'visual_not_pending',
+}
 
 
 def _unique(pairs):
@@ -84,7 +95,10 @@ def handle_message(bridge, raw):
         if operation in ('visual_candidate_status','submit_visual_verdict') and result.get('accepted') is True and isinstance(result.get('visual'),dict):
             return json.dumps(result,ensure_ascii=False,separators=(',',':'),allow_nan=False).encode()
         return _ACCEPT if result == {'accepted':True} else _REJECT
-    except Exception:
+    except Exception as exc:
         if operation == 'window_blocked':
             bridge.window_blocker_rejected = True
+        if operation=='submit_visual_verdict':
+            code=_VISUAL_REJECTIONS.get(str(exc),'visual_unknown')
+            return json.dumps({'accepted':False,'code':code},separators=(',',':')).encode()
         return _REJECT

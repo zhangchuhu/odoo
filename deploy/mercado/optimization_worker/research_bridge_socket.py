@@ -7,7 +7,7 @@ import socket
 import stat
 import struct
 import sys
-from .research_bridge_protocol import handle_message, _PLAN_GUIDANCE
+from .research_bridge_protocol import handle_message, _PLAN_GUIDANCE, _VISUAL_REJECTIONS
 
 _MAX = 23 * 1024 * 1024
 CALL_TIMEOUT = 600
@@ -61,7 +61,10 @@ class Server:
                         from .research_return_bridge import _FIELDS
                         message=json.loads(raw);operation=message.get('operation') if isinstance(message,dict) else None
                         if operation in _FIELDS:
-                            self.on_event(operation,json.loads(result).get('accepted') is True)
+                            response=json.loads(result)
+                            self.on_event(operation,response.get('accepted') is True)
+                            if operation=='submit_visual_verdict' and response.get('accepted') is False and response.get('code') in {*_VISUAL_REJECTIONS.values(),'visual_unknown'}:
+                                self.on_event(operation+':'+response['code'],False)
                     except (ValueError,TypeError,UnicodeDecodeError,OSError): pass
             except (ValueError,OSError): result=b'{"accepted":false}'
             try: _send(conn,result)
@@ -85,11 +88,14 @@ def send(path,message):
     visual = (message.get('operation') in ('visual_candidate_status','submit_visual_verdict')
               and isinstance(response,dict) and set(response)=={'accepted','visual'}
               and response['accepted'] is True and isinstance(response['visual'],dict))
+    visual_rejected=(message.get('operation')=='submit_visual_verdict' and isinstance(response,dict)
+              and set(response)=={'accepted','code'} and response['accepted'] is False
+              and response['code'] in {*_VISUAL_REJECTIONS.values(),'visual_unknown'})
     home_key = {'seal_suggestions':'selection', 'home_expansion_options':'expansion',
                 'reserve_captcha_attempt':'captcha', 'arm_home_verification':'watch', 'candidate_failure':'failure'}.get(message.get('operation'))
     home = (home_key is not None and isinstance(response,dict) and set(response)=={'accepted',home_key}
             and response['accepted'] is True and isinstance(response[home_key],dict))
-    if response not in allowed and not binding and not prior and not visual and not home: raise ValueError('Invalid response')
+    if response not in allowed and not binding and not prior and not visual and not visual_rejected and not home: raise ValueError('Invalid response')
     return response
 
 
