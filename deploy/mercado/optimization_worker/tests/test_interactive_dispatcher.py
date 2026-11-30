@@ -115,7 +115,7 @@ class DispatcherTests(unittest.TestCase):
         prompt=research_prompt({'action':'collect_candidate_images'})
         self.assertIn('reserve_captcha_attempt',prompt)
         self.assertIn('验证码自行消失',prompt)
-        self.assertIn('两次',prompt)
+        self.assertIn('三次',prompt)
 
     def test_shein_home_prompt_uses_card_sales_and_required_reviews(self):
         from optimization_worker.interactive_dispatcher import research_prompt

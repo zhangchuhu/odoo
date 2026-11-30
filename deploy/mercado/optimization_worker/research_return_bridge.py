@@ -98,6 +98,25 @@ def next_gallery_step(record):
     return {'stage': 'finish'}
 
 
+def captcha_progress_checkpoint(db,record):
+    """Fingerprint confirmed work, without using browser state or claimed stage."""
+    plan=record.get('collector_plan') or {}
+    digest=plan.get('digest')
+    facts={'plan':digest}
+    if record.get('state')=='candidate_images_pending':
+        pending=record.get('collector_pending') or {}
+        facts['manifests']=len(pending.get('gallery_manifests') or {})
+        facts['confirmed_images']=sum(1 for row in (pending.get('candidate_uploads') or {}).values() if row.get('state')=='confirmed')
+        facts['imports']=sum(1 for row in (pending.get('candidate_imports') or {}).values() if row.get('state')=='confirmed')
+        facts['skips']=len(pending.get('gallery_skips') or [])
+    if isinstance(digest,str) and digest:
+        for table,column in (('query_cards','query_index'),('collector_details','detail_index')):
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",(table,)).fetchone():
+                # Inherited/replayed receipts do not add progress for the same index.
+                facts[table]=db.execute(f'SELECT count(DISTINCT {column}) FROM {table} WHERE plan_digest=?',(digest,)).fetchone()[0]
+    return json.dumps(facts,sort_keys=True,separators=(',',':'))
+
+
 def gallery_progress(record):
     if record.get('state')!='candidate_images_pending': return None
     pending=record['collector_pending']; rows=all_candidates(pending['result'])
@@ -206,7 +225,7 @@ class ReturnBridge:
                 raise ValueError('Invalid expansion options')
             return {'accepted':True,'expansion':result}
         if operation=='reserve_captcha_attempt':
-            if not isinstance(result,dict) or set(result)!={'attempt'} or type(result['attempt']) is not int or result['attempt'] not in (1,2):raise ValueError('Invalid verification reservation')
+            if not isinstance(result,dict) or set(result)!={'attempt'} or type(result['attempt']) is not int or result['attempt'] not in (1,2,3):raise ValueError('Invalid verification reservation')
             return {'accepted':True,'captcha':result}
         if operation=='arm_home_verification':
             if not isinstance(result,dict) or set(result)!={'stage'} or result['stage'] not in ('search','detail','gallery'):raise ValueError('Invalid verification watch')
@@ -416,34 +435,39 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
     def reserve_captcha_attempt(c,data):
         from contextlib import closing
         import sqlite3
-        from .captcha_attempt_checkpoint import initialize,reserve_attempt
+        from .captcha_attempt_checkpoint import initialize,reserve_attempt,current_challenge
         record=store.inspect(request_id);config=record.get('context',{}).get('snapshot',{}).get('payload',{}).get('collection_config',{})
         if (record.get('retired') or record.get('state') not in ('prepared','candidate_images_pending')
                 or not isinstance(config,dict) or config.get('strategy') not in ('card-home-v4','shein-home-v1')
                 or data['stage'] not in ('suggestions','search','detail','visual','gallery')):
             raise ValueError('Active homepage verification required')
         task=(c['company_id'],c['id'],c['snapshot_id'])
-        # A stable task-wide budget also prevents a changed reported stage from resetting attempts.
-        challenge=hashlib.sha256(('home-captcha:'+':'.join(map(str,task))).encode()).hexdigest()
         with closing(sqlite3.connect(str(ledger_path))) as db,db:
             db.execute('BEGIN IMMEDIATE');initialize(db)
+            challenge=current_challenge(db,task,captcha_progress_checkpoint(db,record),fence=lambda:claim()==c)
             attempt=reserve_attempt(db,task,challenge,data['action_id'],fence=lambda:(renew() or True))
         return {'attempt':attempt}
     def captcha_attempt_diagnostic(c,data):
         from contextlib import closing
         import sqlite3
-        from .captcha_attempt_checkpoint import initialize,record_attempt_diagnostic
+        from .captcha_attempt_checkpoint import initialize,record_attempt_diagnostic,mark_verified
         record=store.inspect(request_id);config=record.get('context',{}).get('snapshot',{}).get('payload',{}).get('collection_config',{})
         if (record.get('retired') or record.get('state') not in ('prepared','candidate_images_pending')
                 or not isinstance(config,dict) or config.get('strategy') not in ('card-home-v4','shein-home-v1')):
             raise ValueError('Active homepage verification required')
         task=(c['company_id'],c['id'],c['snapshot_id'])
-        challenge=hashlib.sha256(('home-captcha:'+':'.join(map(str,task))).encode()).hexdigest()
         with closing(sqlite3.connect(str(ledger_path))) as db,db:
             db.execute('BEGIN IMMEDIATE');initialize(db)
+            rows=db.execute('SELECT challenge_id FROM captcha_attempt_reservations WHERE company_id=? AND task_id=? AND snapshot_id=? AND action_id=?',(*task,data['action_id'])).fetchall()
+            if len(rows)!=1:raise ValueError('Unique reserved attempt required')
+            challenge=rows[0][0]
             # ReturnBridge.call already fenced the request remotely; this is
             # diagnostic-only and must not hold the ledger lock across HTTP.
             record_attempt_diagnostic(db,task,challenge,data['action_id'],data['event'],fence=lambda:claim()==c,request_id=request_id,lease_epoch=c['lease_epoch'])
+            if data['event']=='page_cleared':
+                key=(*task,challenge,data['action_id'])
+                if db.execute("SELECT 1 FROM captcha_attempt_diagnostics WHERE company_id=? AND task_id=? AND snapshot_id=? AND challenge_id=? AND action_id=? AND event='action_started'",key).fetchone():
+                    mark_verified(db,task,fence=lambda:claim()==c,challenge=challenge)
         return {}
     def arm_home_verification(c,data):
         import sqlite3

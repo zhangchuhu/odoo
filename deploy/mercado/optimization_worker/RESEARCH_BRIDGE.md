@@ -38,9 +38,12 @@ the user's configured threshold from supplemental candidates.
 For an interactive CAPTCHA, first wait briefly for noninteractive completion.
 Before each permitted interaction, call `reserve_captcha_attempt` with `stage`
 (`suggestions`, `search`, `detail`, `visual`, or `gallery`) and a unique
-`action_id`. A confirmed response returns attempt 1 or 2; repeating an ID is
-idempotent. The task-wide limit is two attempts, including across stages and
-leases. Never submit or log verification content or screenshots. If the
+`action_id`. A confirmed response returns attempt 1, 2 or 3; repeating an ID is
+idempotent. Each verification event has at most three attempts, retained across
+stages, browser reloads and leases. A new budget requires both a consumed verified
+page observation and subsequent durable collection progress. Historical task-wide
+attempts remain recorded as unassigned; their relationship to an event is unknown.
+Never submit or log verification content or screenshots. If the
 challenge requests a message/email code, the browser is unavailable, or the
 attempts are exhausted, call `arm_home_verification` with stage `search`,
 `detail`, or `gallery` when the current page is already bound (use `gallery`

@@ -82,6 +82,10 @@ def ready(db,request,task):
 def consume(db,request,task,*,event_id=None):
     key=_key(request,task)
     if event_id is not None and (type(event_id) is not int or event_id<1):raise ValueError('Invalid verification event')
+    row=db.execute("SELECT verified_at FROM home_verification_watch WHERE request_id=? AND company_id=? AND task_id=? AND snapshot_id=? AND lease_epoch=? AND status='ready'" + (" AND event_id=?" if event_id is not None else ""),key+((event_id,) if event_id is not None else ())).fetchone()
+    if row and db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='captcha_challenge_events'").fetchone():
+        from .captcha_attempt_checkpoint import mark_verified
+        mark_verified(db,task[:3],fence=lambda:True,verified_at=row[0])
     db.execute("UPDATE home_verification_watch SET status='consumed' WHERE request_id=? AND company_id=? AND task_id=? AND snapshot_id=? AND lease_epoch=? AND status='ready'" + (" AND event_id=?" if event_id is not None else ""),key+((event_id,) if event_id is not None else ()))
 
 
