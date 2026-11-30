@@ -674,7 +674,7 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
                 with closing(sqlite3.connect(str(ledger_path))) as ledger,ledger:
                     ledger.execute('BEGIN IMMEDIATE');initialize(ledger)
                     finalize_unstarted_attempts(ledger,(c['company_id'],c['id'],c['snapshot_id']),request_id,c['lease_epoch'],fence=lambda:claim()==c)
-            except (OSError,sqlite3.Error):
+            except (OSError,sqlite3.Error,KeyError,TypeError,ValueError):
                 import logging
                 logging.getLogger(__name__).warning('captcha_no_action_diagnostic_unavailable')
         with store._db() as db:
