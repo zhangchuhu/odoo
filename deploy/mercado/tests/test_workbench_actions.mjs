@@ -436,3 +436,84 @@ test('snapshot gallery sync is bound to case and revision and gallery keys are u
     assert.ok(xml.includes('t-on-click="syncSnapshotGallery"'));
     assert.equal(xml.includes('t-key="image.image_id"'),false);
 });
+
+test('activity navigation reads only its cache and ignores a late ads response', async () => {
+    const ui = fixture(), calls = [];
+    ui.state.tab = 'activity';
+    ui.activitySerial = 0;
+    let finish;
+    ui.rpc = async (method, args) => {
+        calls.push([method, ...args]);
+        if (args[1] === 'ads') return new Promise(resolve => { finish = resolve; });
+        return {status:'partial', data:{eligible:[]}};
+    };
+    const first = ui.openActivity('ads');
+    await ui.openActivity('promotions');
+    finish({status:'ok'});
+    await first;
+    assert.equal(ui.state.activity.snapshot.status, 'partial');
+    await ui.readActivity(true);
+    assert.deepEqual(calls, [
+        ['workbench_activity_ads_get',1,'ads'],
+        ['workbench_activity_ads_get',1,'promotions'],
+        ['workbench_activity_ads_refresh',1,'promotions']
+    ]);
+});
+test('activity metrics preserve zero and missing and preflight binds the edited offer', async () => {
+    const ui = fixture(), calls = [];
+    ui.state.tab = 'activity';
+    ui.state.activity = {snapshot:{data:{summary:{clicks:0,ctr:0.11}}}};
+    assert.equal(ui.activityMetric('clicks'), '0');
+    assert.equal(ui.activityMetric('ctr'), '11.00%');
+    assert.equal(ui.activityMetric('cost'), '—');
+    ui.rpc = async (method,args) => {
+        calls.push([method,...args]);
+        return method.endsWith('_submit') ? {state:'pending_reconcile'} :
+            {enabled:true,field:'price',scope:'item',offer:{price:args[2].price || '20'},preflight_version:'rev'};
+    };
+    await ui.activityCheck({promotion_id:'p1'});
+    ui.state.activity.dialog.amount = '19';
+    await ui.activityCheck();
+    await ui.activitySubmit();
+    assert.deepEqual(calls.at(-1), ['workbench_promotion_submit',1,'p1',{price:'19'},'rev']);
+    assert.equal(ui.state.activity.operation.state,'pending_reconcile');
+});
+test('group joining requires manual choice, server scope and one confirmed submit', async () => {
+    const ui = fixture(), calls = [];
+    ui.state.tab = 'activity';
+    ui.state.activity = {};
+    let finish;
+    ui.rpc = async (method, args) => {
+        calls.push([method,...args]);
+        if (method.endsWith('_options')) return {options:[{id:'3',name:'group'}]};
+        if (method.endsWith('_preflight')) return {enabled:true, scope:'item',preflight_version:'server_rev'};
+        return new Promise(resolve => { finish = resolve; });
+    };
+    await ui.activityOptions();
+    const d = ui.state.activity.dialog;
+    assert.equal(d.target,'');
+    assert.equal(d.check,null);
+    d.target='3';
+    await ui.activityCheck();
+    assert.equal(d.check.scope,'item');
+    const submitting=ui.activitySubmit();
+    await ui.activitySubmit();
+    finish({operation_id:8,state:'pending_reconcile'});
+    await submitting;
+    assert.deepEqual(calls.at(-1), ['workbench_ad_group_submit',1,'3','server_rev']);
+    assert.equal(calls.length,3);
+});
+test('refresh transport failure keeps observed snapshot and blocked preflight cannot submit', async () => {
+    const ui=fixture();
+    ui.state.tab='activity';
+    ui.state.activity={section:'ads',snapshot:{status:'ok',observed_at:'prior'}};
+    ui.rpc=async()=>{throw Error('offline');};
+    await ui.readActivity(true);
+    assert.equal(ui.state.activity.snapshot.observed_at,'prior');
+    assert.equal(ui.state.activity.error,'offline');
+    ui.rpc=async()=>({enabled:false,scope:'unknown',reason:'unverified'});
+    await ui.activityCheck({promotion_id:'P1'});
+    ui.rpc=async()=>assert.fail('blocked submit');
+    await ui.activitySubmit();
+    assert.equal(ui.state.activity.dialog.reason,'unverified');
+});

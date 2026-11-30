@@ -434,6 +434,12 @@ class ScreeningCase(TransactionCase):
             self.env['ir.rule'].create(dict(name='Isolate original case for second editor',
                 model_id=self.env['ir.model']._get_id('meli.optimization.case'),
                 domain_force=f"[('id','!=',{case_id})] if user.id == {other.id} else []"))
+            restored = self.ui.workbench_activity_ads_get(case_id, 'ads')['operations']
+            self.assertGreaterEqual(len([row for row in restored if row['state'] == 'pending_reconcile']), 2)
+            self.assertFalse(self.ui.workbench_activity_ads_get(case_id, 'promotions')['operations'])
+            self.assertFalse(other_ui.workbench_activity_ads_get(second, 'ads')['operations'])
+            with self.assertRaises(AccessError):
+                other_ui.workbench_activity_ads_get(case_id, 'ads')
             other_version = other_ui.workbench_ad_group_preflight(second, '8')['preflight_version']
             with self.assertRaises(AccessError):
                 other_ui.workbench_ad_group_submit(second, '8', other_version)
@@ -561,7 +567,7 @@ class ScreeningCase(TransactionCase):
             self.assertEqual(len({day['date'] for day in diagnostics}), 7)
             self.assertEqual([day.get('reason') for day in diagnostics],
                              [None, code] + ['not_fetched'] * 5)
-            self.assertEqual(self.ui.workbench_activity_ads_get(case['id'], 'ads'), result)
+            self.assertEqual(self.ui.workbench_activity_ads_get(case['id'], 'ads'), dict(result, operations=[]))
 
     def test_activity_wrong_owner_hides_seeded_snapshot(self):
         from odoo.addons.meli_bff import service

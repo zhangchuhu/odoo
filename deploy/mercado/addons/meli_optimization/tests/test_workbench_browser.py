@@ -592,6 +592,19 @@ class WorkbenchBrowserCase(HttpCase):
                     const scope=page.querySelector('select');
                     scope.value='ads';scope.dispatchEvent(new Event('change',{bubbles:true}));
                     await wait(()=>page.textContent.includes('广告 CTR'));
+                    (await wait(()=>[...document.querySelectorAll('.mw-tabs button')].find(b=>b.textContent.trim()==='活动与广告'))).click();
+                    const activity=await wait(()=>{const p=document.querySelector('.mw-activity');return p?.textContent.includes('尚未刷新') && p;});
+                    if (!activity.textContent.includes('近七日广告表现')) throw Error('Ads must open first');
+                    const button=(node,label)=>[...node.querySelectorAll('button')].find(b=>b.textContent.trim()===label);
+                    button(activity,'加入已有广告组').click();
+                    const dialog=await wait(()=>activity.querySelector('[role=dialog]'));
+                    if (!button(dialog,'确认提交').disabled || !dialog.textContent.includes('尚未核实')) throw Error('Unverified group must explain disabled confirmation');
+                    button(dialog,'关闭').click();
+                    activity.querySelectorAll('nav button')[1].click();
+                    await wait(()=>activity.textContent.includes('资格待核验') && activity.textContent.includes('尚未刷新'));
+                    const filter=activity.querySelector('select');
+                    filter.value='eligible';filter.dispatchEvent(new Event('change',{bubbles:true}));
+                    await wait(()=>activity.querySelectorAll('article').length===1 && activity.querySelector('article h3').textContent==='可报名');
                     console.log('test successful');
                 })().catch(e=>console.error(e));
             """, login='admin', timeout=45)

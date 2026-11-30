@@ -77,9 +77,20 @@ class ActivityWorkbench(models.Model):
         entry = self._activity_previous(key)
         if entry.ownership_denied:
             return self._activity_denied(entry)
-        return entry.payload or dict(
+        snapshot = entry.payload or dict(
             status='never_loaded', scope='scope_unknown', observed_at=False, updated_at=False,
             complete=False, data={}, reason=False)
+
+        operations = []
+        try:
+            self._wb_case(case_id, edit=True).check_access('write')
+        except AccessError:
+            pass
+        else:
+            operations = [dict(operation_id=row.id, target=row.target, state=row.state)
+                          for row in self.env['meli.optimization.activity.operation'].sudo().search(
+                              [('case_id', '=', case_id), ('binding', '=', key)], order='id desc')]
+        return dict(snapshot, operations=operations)
 
     def _activity_verify_item(self, shop, item_id):
         response = service.marketplace_item_read(self.env, shop, item_id)

@@ -113,9 +113,107 @@
           <div t-if="state.selections[task.id]?.length" class="mw-selection"><strong>已选顺序</strong><div t-foreach="state.selections[task.id]" t-as="index" t-key="index"><span><t t-esc="index_index + 1"/>. <t t-esc="rows(task.result)[index].text || rows(task.result)[index].image_id || rows(task.result)[index].item_id"/></span><button class="mw-button" t-on-click="() => this.move(task,index_index,-1)" t-att-disabled="index_index === 0" aria-label="向前移动">↑</button><button class="mw-button" t-on-click="() => this.move(task,index_index,1)" t-att-disabled="index_last" aria-label="向后移动">↓</button></div><button class="mw-button primary" t-on-click="() => this.propose(task)" t-att-disabled="state.loading">生成确切方案预览</button></div>
           <button t-if="state.data.can_edit and task.status_detail?.code === 'derived_action_failed'" class="mw-button" t-on-click="() => this.retryDerived(task)" t-att-disabled="state.loading">重试后续操作</button><button t-if="state.data.can_edit and task.task_type === 'gallery.collect' and selectable(task)" class="mw-button primary" t-on-click="() => this.importGallery(task)" t-att-disabled="state.loading">保存已验证图片到公司图库</button><details t-if="task.result"><summary>展开结果与审计证据</summary><pre t-esc="json(task.result)"/></details></article></section>
         <section t-elif="state.tab === 'proposals'" class="mw-card"><div class="mw-card-heading"><h2>变更方案与运营确认</h2></div><p class="mw-note">确认保存方案和输入版本，不会自动发布；图片发布需另行核验并确认。</p><div t-if="!state.detail.proposals.length" class="mw-empty">先在标题、爆款或图片结果中选择候选并生成预览。</div><article class="mw-task" t-foreach="state.detail.proposals" t-as="proposal" t-key="proposal.id"><div><strong>#<t t-esc="proposal.id"/> · <t t-esc="proposal.payload.action"/></strong><small t-esc="proposal.payload.scope"/></div><span class="mw-badge" t-esc="!proposal.current ? '输入已失效' : proposal.confirmed ? '已确认 · 未执行' : '待确认'"/><button class="mw-button" t-on-click="() => this.preview(proposal)">查看确切变更</button><button t-if="state.data.can_edit and proposal.current and proposal.confirmed and proposal.payload.action === 'images' and proposal.payload.task_ids" class="mw-button" t-on-click="() => this.previewImagePublish(proposal)" t-att-disabled="state.loading">核验平台发布范围</button></article><h3 t-if="state.detail.image_publications?.length">图片发布记录</h3><article class="mw-task" t-foreach="state.detail.image_publications || []" t-as="job" t-key="job.id"><div><strong>图片发布 #<t t-esc="job.id"/></strong><small>方案 #<t t-esc="job.proposal_id"/> · 图片已上传 <t t-esc="job.uploaded"/> / <t t-esc="job.total"/></small><p t-if="job.code" t-esc="job.code"/><details t-if="job.diagnostics?.length"><summary>执行诊断（<t t-esc="job.diagnostics.length"/> 条）</summary><pre t-esc="json(job.diagnostics)"/></details></div><span class="mw-badge" t-esc="({queued:'排队中',uploading:'上传中',linking:'绑定图片中',updating:'更新中',published:'已发布并核验',failed:'失败',reconciliation_required:'待核对'})[job.state] || job.state"/><button t-if="job.can_resume and state.data.can_edit" class="mw-button" t-on-click="() => this.resumeImagePublication(job)" t-att-disabled="state.loading">继续发布</button><button t-if="job.can_reconcile and state.data.can_edit" class="mw-button" t-on-click="() => this.reconcileImagePublication(job)" t-att-disabled="state.loading">核对平台结果</button><button t-if="job.can_abandon and state.data.can_edit" class="mw-button" t-on-click="() => this.abandonImagePublication(job)" t-att-disabled="state.loading">放弃本次未知上传</button></article></section>
-        <section t-elif="state.tab === 'activity'" class="mw-card mw-empty">
-          <h2>活动与广告接口尚未接入</h2>
-          <p>当前无法创建或执行活动及广告变更。</p>
+        <section t-elif="state.tab === 'activity'" class="mw-card mw-activity">
+          <h2>活动与广告</h2>
+          <t t-set="a" t-value="state.activity"/>
+          <t t-if="a">
+            <nav aria-label="活动与广告">
+              <button t-foreach="[['ads','商品广告'],['promotions','营销活动']]" t-as="tab" t-key="tab[0]" t-att-aria-pressed="a.section === tab[0]" t-on-click="() =&gt; this.openActivity(tab[0])" t-esc="tab[1]"/>
+            </nav>
+            <t t-set="s" t-value="a.snapshot || {}"/>
+            <t t-set="data" t-value="s.data || {}"/>
+            <header>
+              <h3 t-esc="a.section === 'ads' ? '近七日广告表现' : '营销活动'"/>
+              <button t-att-disabled="a.busy" t-on-click="() =&gt; this.readActivity(true)">刷新当前数据</button>
+            </header>
+            <p role="status">
+              <t t-if="a.busy">正在读取… </t>
+              <t t-esc="({never_loaded:'尚未刷新',partial:'部分结果',empty:'暂无已核实记录',ok:'已更新',error:'刷新失败'})[s.status]"/>
+              <t t-esc="activityReasons[s.reason] || s.reason || ''"/>
+              <t t-if="s.status === 'error' and s.observed_at"> · 显示上次取得的数据</t>
+              <t t-if="s.observed_at"> · 数据时间（UTC）<t t-esc="s.observed_at"/>
+              </t>
+            </p>
+            <p role="alert" t-if="a.error" t-esc="a.error"/>
+            <t t-if="a.section === 'ads'">
+              <p>统计范围：<t t-esc="s.scope === 'item' ? '整条商品链接，包含其他变体' : '待核验'"/>
+              </p>
+              <p>
+                <t t-esc="data.date_from || '—'"/> 至 <t t-esc="data.date_to || '—'"/> · <t t-esc="data.timezone || '时区未知'"/> · <t t-esc="data.summary?.currency || '币种未知'"/>
+              </p>
+              <dl>
+                <div t-foreach="Object.entries(activityMetrics)" t-as="metric" t-key="metric[0]">
+                  <dt t-esc="metric[1]"/>
+                  <dd t-esc="activityMetric(metric[0])"/>
+                </div>
+              </dl>
+              <header>
+                <h3>所属广告组</h3>
+                <button t-if="state.data.can_edit" t-att-disabled="a.busy" t-on-click="activityOptions">加入已有广告组</button>
+              </header>
+              <p t-foreach="data.groups || []" t-as="g" t-key="g_index">
+                <t t-esc="g.name || g.id"/> · ID <t t-esc="g.ad_group_external_id || g.id"/> · <t t-esc="g.status || '状态未知'"/>
+              </p>
+            </t>
+            <t t-else="">
+              <label>活动资格 <select t-model="a.filter">
+                  <option value="">全部</option>
+                  <option t-foreach="Object.entries(activityGroups)" t-as="g" t-key="g[0]" t-att-value="g[0]" t-esc="g[1]"/>
+                </select>
+              </label>
+              <t t-foreach="Object.entries(activityGroups)" t-as="g" t-key="g[0]">
+                <article t-if="!a.filter || a.filter === g[0]">
+                  <h3 t-esc="g[1]"/>
+                  <div t-foreach="data[g[0]] || []" t-as="row" t-key="row_index">
+                    <strong t-esc="row.name || row.promotion_id || row.id"/> · <t t-esc="row.type || '类型未知'"/> · <t t-esc="row.status?.id || row.status || '状态未知'"/>
+                    <p>有效期 <t t-esc="row.start_date || '—'"/> 至 <t t-esc="row.finish_date || '—'"/> · 报名截止 <t t-esc="row.deadline_date || '—'"/>
+                    </p>
+                    <p t-esc="row.scope === 'item' ? '整条商品链接，包含其他变体' : '商品范围待核验'"/>
+                    <button t-if="g[0] === 'eligible' and state.data.can_edit" t-att-disabled="a.busy" t-on-click="() =&gt; this.activityCheck(row)">核验报名条件</button>
+                    <p t-if="g[0] === 'unknown'">尚未取得商品资格凭据。<button t-att-disabled="a.busy" t-on-click="() =&gt; this.readActivity(true)">重新核验资格</button>
+                    </p>
+                  </div>
+                </article>
+              </t>
+            </t>
+            <div t-foreach="a.operations" t-as="op" t-key="op.operation_id">
+              <span>目标 <t t-esc="op.target"/> · <t t-esc="activityState(op.state)"/>
+              </span>
+              <button t-if="op.state === 'pending_reconcile'" t-att-disabled="a.busy" t-on-click="() =&gt; this.reconcileActivity(op)">核对平台状态</button>
+            </div>
+            <p t-if="a.operation">操作状态：<t t-esc="activityState(a.operation.state)"/>
+              <t t-esc="a.operation.reason"/>
+            </p>
+            <div t-if="a.dialog" class="mw-activity-dialog" role="dialog" aria-label="确认操作">
+              <t t-set="d" t-value="a.dialog"/>
+              <h3 t-esc="d.kind === 'promotion' ? '确认活动报名' : '确认加入广告组'"/>
+              <label t-if="d.kind === 'ad_group'">广告组 <select t-model="d.target" t-att-disabled="a.busy" t-on-change="() =&gt; { d.check = null; d.valid = false; }">
+                  <option value="">请选择</option>
+                  <option t-foreach="d.options" t-as="o" t-key="o.id" t-att-value="o.id" t-esc="o.name"/>
+                </select>
+              </label>
+              <p>商品 <t t-esc="state.detail.snapshot?.payload?.item_id || state.detail.name"/> · <t t-esc="d.name || d.target || '尚未选择'"/>
+              </p>
+              <t t-if="d.check">
+                <p t-esc="d.check.scope_label || (d.check.scope === 'item' ? '影响该商品全部变体' : '范围待核验')"/>
+                <t t-if="d.kind === 'promotion'">
+                  <p>活动类型 <t t-esc="d.check.type || '未知'"/> · 开始 <t t-esc="d.check.starts_at || '—'"/> · 报名截止 <t t-esc="d.check.deadline || '—'"/>
+                  </p>
+                  <p>当前价 <t t-esc="d.check.current_price ?? '—'"/> · 建议值 <t t-esc="d.check.suggestion ?? '—'"/> · <t t-esc="d.check.currency || '币种未知'"/>
+                  </p>
+                  <p>平台补贴 <t t-esc="d.check.platform_share ?? '未知'"/> · 卖家承担 <t t-esc="d.check.seller_share ?? '未知'"/>
+                  </p>
+                  <label t-if="d.check.field">
+                    <t t-esc="d.check.field === 'price' ? '活动价' : '折扣'"/>
+                    <input t-model="d.amount" t-att-disabled="a.busy" t-on-input="() =&gt; { d.valid = false; }"/>（<t t-esc="d.check.minimum ?? '—'"/> 至 <t t-esc="d.check.maximum ?? '—'"/>）</label>
+                </t>
+              </t>
+              <p t-if="d.reason" t-esc="d.reason"/>
+              <button t-att-disabled="a.busy || !d.target" t-on-click="() =&gt; this.activityCheck()">核验</button>
+              <button t-att-disabled="a.busy || !d.valid" t-on-click="activitySubmit">确认提交</button>
+              <button t-att-disabled="a.busy" t-on-click="() =&gt; { a.dialog = null; }">关闭</button>
+            </div>
+          </t>
         </section>
         <section t-elif="state.tab === 'effects'" class="mw-card mw-effects">
           <div class="mw-card-heading"><h2>效果观察</h2>

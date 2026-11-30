@@ -149,3 +149,19 @@
     td small, th small { display: block; font-weight: normal; }
     .mw-effect-cell { display: inline-block; margin-inline-end: 1rem; }
 }
+
+.mw-activity {
+    position: relative;
+    nav, header { display: flex; align-items: center; gap: 1rem; }
+    header { justify-content: space-between; margin: 1.25rem 0 .75rem; }
+    nav { border-bottom: 1px solid #d5dee8; padding-bottom: .75rem; }
+    button { border: 1px solid #bdccde; border-radius: .4rem; background: white; color: #244775; padding: .35rem .75rem; }
+    button:disabled { color: #64748b; background: #f1f5f9; }
+    article { margin-top: .75rem; }
+    dt { font-weight: 500; color: #53647a; }
+    button[aria-pressed="true"] { background: #2458ad; color: white; }
+    dl { display: grid; grid-template-columns: repeat(auto-fit,minmax(9rem,1fr)); gap: .75rem; }
+    dl > div, article { border: 1px solid #d5dee8; border-radius: .5rem; padding: 1rem; }
+    dd { font-size: 1.4rem; margin: .25rem 0 0; }
+    .mw-activity-dialog { position: fixed; z-index: 20; top: 50%; left: 50%; transform: translate(-50%,-50%); background: white; padding: 1.5rem; box-shadow: 0 8px 40px #26395155; border-radius: .75rem; max-width: 94vw; }
+}

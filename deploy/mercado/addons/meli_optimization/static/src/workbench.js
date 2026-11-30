@@ -39,6 +39,19 @@ export class OptimizationWorkbench extends Component {
             if (caseId && this.state.tab === 'effects') this.loadEffects();
             return () => { this.effectsRequest = (this.effectsRequest || 0) + 1; };
         }, () => [this.state.detail?.id, this.state.tab]);
+        this.activitySerial = 0;
+        useEffect(() => {
+            this.activitySerial++;
+            if (this.state.tab === 'activity' && this.state.detail?.id) this.openActivity('ads');
+            return () => { this.activitySerial++; };
+        }, () => [this.state.detail?.id, this.state.tab]);
+        this.activityMetrics = {impressions:'曝光', clicks:'点击', ctr:'点击率', cost:'花费', ad_sales:'广告销售额', direct_units:'直接归因件数', direct_sales:'直接归因销售额', acos:'ACOS', roas:'ROAS'};
+        this.activityReasons = {ownership_denied:'商品归属校验失败', authorization_unavailable:'店铺授权不可用', authorization_required:'需要店铺授权',
+            missing_currency:'币种缺失', mixed_currency:'涉及多种币种', incomplete_metrics:'部分指标缺失', pagination_incomplete:'分页不完整',
+            no_verified_ad_group:'没有已核实的广告组', site_timezone_unknown:'站点时区待核验', platform_read_failed:'平台读取失败',
+            rate_limited:'平台限流', shared_or_ambiguous_ads:'共享广告组或归属待核验', identity_unverified:'部分记录归属待核验',
+            resource_unconfirmed:'资源待核验', ad_day_missing:'部分日期缺少数据'};
+        this.activityGroups = {enrolled:'已参加', eligible:'可报名', unknown:'资格待核验'};
         this.taskLabels = {'product.facts':'整理商品事实','research.keywords':'关键词研究','research.bestseller':'爆款研究',
             'gallery.collect':'采集 SKU 图库','title.generate':'生成标题候选','image.generate':'逐图生成','image.qc':'图片质检'};
         this.labels = {cases:'商品流程', batches:'优化批次', waiting:'等待条件', failed:'失败任务', pending:'待确认方案'};
@@ -164,6 +177,93 @@ export class OptimizationWorkbench extends Component {
         const end = new Date(row.range[1] + 'T00:00:00Z');
         end.setUTCDate(end.getUTCDate() - 1);
         return row.range[0] + ' 至 ' + end.toISOString().slice(0, 10);
+    }
+    openActivity(section) {
+        this.activitySerial++;
+        this.state.activity = {section, busy:false, snapshot:null, error:'', dialog:null, filter:'', operations:[], operation:null};
+        return this.readActivity(false);
+    }
+    async activityRequest(method, args, apply) {
+        const a = this.state.activity, id = this.state.detail.id, serial = this.activitySerial;
+        if (a.busy) return;
+        const current = () => !this.disposed && this.activitySerial === serial && this.state.tab === 'activity' && this.state.detail?.id === id;
+        a.busy = true;
+        a.error = '';
+        try {
+            const result = await this.rpc(method, args);
+            if (current()) apply(result);
+        } catch (err) {
+            if (current()) a.error = err.data?.message || err.message || '请求失败';
+        } finally {
+            if (current()) a.busy = false;
+        }
+    }
+    readActivity(refresh) {
+        const a = this.state.activity;
+        return this.activityRequest('workbench_activity_ads_' + (refresh ? 'refresh' : 'get'), [this.state.detail.id, a.section], result => {
+            a.snapshot = result;
+            if (!refresh || result.reason === 'ownership_denied') a.operations = result.operations || [];
+        });
+    }
+    activityMetric(key) {
+        const value = this.state.activity.snapshot?.data?.summary?.[key];
+        if (typeof value !== 'number') return '—';
+        return ['ctr','acos'].includes(key) ? (value * 100).toFixed(2) + '%' : value.toLocaleString('zh-CN',{maximumFractionDigits:2});
+    }
+    activityOptions() {
+        const a = this.state.activity;
+        return this.activityRequest('workbench_ad_group_options',[this.state.detail.id],result => {
+            a.dialog = {kind:'ad_group', options:result.options, reason:result.reason, target:'', check:null};
+        });
+    }
+    activityCheck(row) {
+        const a = this.state.activity;
+        if (row) a.dialog = {kind:'promotion', target:row.promotion_id, name:row.name, check:null, amount:''};
+        const d = a.dialog, field = d.check?.field;
+        const args = [this.state.detail.id, d.target];
+        if (d.kind === 'promotion') args.push(field ? {[field]:d.amount} : {});
+        d.valid = false;
+        return this.activityRequest('workbench_' + d.kind + '_preflight', args, result => {
+            d.check = result;
+            d.reason = result.reason;
+            d.valid = result.enabled;
+            if (result.offer) d.amount = result.offer[result.field];
+        });
+    }
+    activitySubmit() {
+        const a = this.state.activity, d = a.dialog;
+        if (!d?.valid || !d.check?.enabled) return;
+        const args = [this.state.detail.id, d.target];
+        if (d.kind === 'promotion') args.push(d.check.offer);
+        args.push(d.check.preflight_version);
+        return this.activityRequest('workbench_' + d.kind + '_submit', args, result => {
+            if (result.state === 'reconfirm') {
+                d.check = result;
+                d.valid = result.enabled;
+                d.amount = result.offer?.[result.field] ?? d.amount;
+                d.reason = result.reason || '平台条件已变化，请重新确认';
+                return;
+            }
+            this.recordActivityOperation(result, d.target);
+            a.dialog = null;
+        });
+    }
+    recordActivityOperation(result, target) {
+        const a = this.state.activity;
+        if (!result.operation_id) {
+            a.operation = result;
+            return;
+        }
+        a.operation = null;
+        a.operations = [{...result,target}, ...(a.operations || []).filter(row => row.operation_id !== result.operation_id)];
+    }
+    reconcileActivity(operation) {
+        return this.activityRequest('workbench_activity_operation_reconcile',[operation.operation_id],
+            result => this.recordActivityOperation(result, operation.target));
+    }
+    activityState(state) {
+        return {pending_reconcile:'待平台核对',confirmed:'已确认成功',rejected:'平台已拒绝',
+            blocked:'操作受限',not_applied:'已核实未生效'}[state] || state;
     }
     async rpc(method, args) { return this.orm.call('meli.optimization.case', method, args); }
     async perform(action, message) {
