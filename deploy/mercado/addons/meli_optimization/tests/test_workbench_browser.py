@@ -541,3 +541,57 @@ class WorkbenchBrowserCase(HttpCase):
                     console.log('test successful');
                 })().catch(e=>console.error(e));
             """, login='admin', timeout=60)
+
+    def test_single_product_effects_tab_with_partial_history(self):
+        from datetime import timedelta
+        import socket
+        import time
+        from odoo import fields
+
+        admin = self.env.ref('base.user_admin')
+        admin.write({'group_ids': [(4, self.env.ref(group).id) for group in (
+            'meli_optimization.group_editor', 'meli_bff.group_reader', 'meli_oerp.group_mercadolibre_manager')]})
+        ui = self.env['meli.optimization.case'].with_user(admin)
+        shop = self.env['meli.independent.store'].create({
+            'name': 'Effects fixture', 'seller_id': '8', 'marketplace_seller_id': '9', 'site': 'MLM'})
+        detail = ui.workbench_create({'shop': shop.name, 'site_id': 'MLM', 'item_id': 'MLM91919191', 'title': 'Effects fixture'})
+        case = ui.browse(detail['id'])
+        identity = ui._effect_identity(case)
+        today = ui._effect_today(identity)
+        self.env['meli.optimization.effect.daily'].create([
+            dict(company_id=shop.company_id.id, shop_id=shop.id, item_id='MLM91919191',
+                 day=today - timedelta(days=i), scope='listing', source='visits', state='ok',
+                 values={'visits': 5}, pulled_at=fields.Datetime.now())
+            for i in range(1, 8)
+        ])
+        action = self.env.ref('meli_optimization.workbench_action').id
+        spawn = ChromeBrowser._spawn_chrome
+
+        def fixed(browser, cmd):
+            Path(browser.user_data_dir, 'DevToolsActivePort').write_text('55441\n/devtools/browser\n')
+            handle = spawn(browser, cmd)
+            # Give a cold Chrome startup time on a busy local validation machine.
+            for _ in range(60):
+                try:
+                    with socket.create_connection(('127.0.0.1', 55441), timeout=0.2):
+                        break
+                except OSError:
+                    time.sleep(0.2)
+            return handle
+
+        with patch.object(ChromeBrowser, 'remote_debugging_port', 55441), patch.object(ChromeBrowser, '_spawn_chrome', fixed):
+            self.browser_js('/odoo/action-%s' % action, r"""
+                (async () => {
+                    const wait = async f => {for (let i=0;i<120;i++) {const x=f();if(x)return x;await new Promise(r=>setTimeout(r,100));}throw Error('Effects UI timeout');};
+                    const caseLink=await wait(()=>[...document.querySelectorAll('.mw-table tbody tr')].find(r=>r.textContent.includes('MLM91919191'))?.querySelector('.mw-link'));
+                    caseLink.click();
+                    (await wait(()=>[...document.querySelectorAll('.mw-tabs button')].find(b=>b.textContent.trim()==='效果观察'))).click();
+                    const page=await wait(()=>{const p=document.querySelector('.mw-effects');return p?.textContent.includes('等待平台确认生效')&&p;});
+                    const visits=[...page.querySelectorAll('tr')].find(r=>r.textContent.includes('访问量'));
+                    if(!visits?.textContent.includes('35') || !visits?.textContent.includes('缺数据'))throw Error('Effects must keep results and missing values separate');
+                    const scope=page.querySelector('select');
+                    scope.value='ads';scope.dispatchEvent(new Event('change',{bubbles:true}));
+                    await wait(()=>page.textContent.includes('广告 CTR'));
+                    console.log('test successful');
+                })().catch(e=>console.error(e));
+            """, login='admin', timeout=45)

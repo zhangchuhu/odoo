@@ -155,9 +155,9 @@
             <h3>换图后逐周</h3>
             <p t-if="!effect.observation">等待平台确认生效</p>
             <t t-else="">
-              <p>平台核验日期 <t t-esc="effect.observation.date"/> · 发布 #<t t-esc="effect.observation.id"/></p>
+              <p>平台核验日期 <t t-esc="effect.observation.date"/> · 发布 #<t t-esc="effect.observation.id"/> · <t t-esc="({main_image:'首图',detail_images:'详情图',mixed:'整套图片'})[effect.observation.kind]"/></p>
               <p t-if="!report.weeks.length">暂无完整的新版本自然日。</p>
-              <div t-if="report.weeks.length" class="mw-library-select-table-wrap"><table class="mw-library-select-table">
+              <div t-if="report.baseline or report.weeks.length" class="mw-library-select-table-wrap"><table class="mw-library-select-table">
                 <thead><tr><th>指标</th><th>换图前基线 <small t-esc="effectRange(report.baseline)"/></th>
                   <th t-foreach="report.weeks" t-as="week" t-key="week_index">第 <t t-esc="week_index + 1"/> 周 · <t t-esc="week.days"/>/7 天 <small t-esc="effectRange(week)"/></th>
                 </tr></thead>
