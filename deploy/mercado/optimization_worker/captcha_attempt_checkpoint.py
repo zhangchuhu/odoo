@@ -1,8 +1,18 @@
 """Bounded, idempotent verification attempts scoped to a task snapshot."""
 import re
+import hashlib
+import secrets
+import time
+import json
 
 
 def initialize(db):
+    db.execute('''CREATE TABLE IF NOT EXISTS captcha_challenge_events (
+        challenge_id TEXT PRIMARY KEY,company_id INTEGER NOT NULL,task_id INTEGER NOT NULL,
+        snapshot_id INTEGER NOT NULL,progress TEXT NOT NULL,created REAL NOT NULL,
+        verified_at REAL,closed_at REAL,legacy_unattributed INTEGER NOT NULL DEFAULT 0)''')
+    db.execute('''CREATE UNIQUE INDEX IF NOT EXISTS captcha_one_open_event
+        ON captcha_challenge_events(company_id,task_id,snapshot_id) WHERE closed_at IS NULL''')
     db.execute('''CREATE TABLE IF NOT EXISTS captcha_attempt_reservations (
         company_id INTEGER NOT NULL,task_id INTEGER NOT NULL,snapshot_id INTEGER NOT NULL,
         challenge_id TEXT NOT NULL,action_id TEXT NOT NULL,attempt INTEGER NOT NULL,
@@ -29,17 +39,58 @@ def attempts(db,task,challenge):
     return db.execute('SELECT count(*) FROM captcha_attempt_reservations WHERE company_id=? AND task_id=? AND snapshot_id=? AND challenge_id=?',(*task,challenge)).fetchone()[0]
 
 
+def current_challenge(db,task,progress,*,fence):
+    """Return the unresolved event; a verified clear alone cannot reset its budget.
+
+    Caller holds an immediate transaction and supplies a host-derived durable progress
+    fingerprint, never a browser- or model-supplied challenge identity.
+    """
+    _check(task,'0'*64)
+    if not isinstance(progress,str) or not progress or not callable(fence) or fence() is not True:
+        raise ValueError('Invalid verification progress')
+    row=db.execute('SELECT challenge_id,progress,verified_at FROM captcha_challenge_events WHERE company_id=? AND task_id=? AND snapshot_id=? AND closed_at IS NULL',task).fetchone()
+    if row and (row[2] is None or not _progress_advanced(row[1],progress)):return row[0]
+    if row:
+        db.execute('UPDATE captcha_challenge_events SET closed_at=? WHERE challenge_id=? AND closed_at IS NULL',(time.time(),row[0]))
+    legacy=hashlib.sha256(('home-captcha:'+':'.join(map(str,task))).encode()).hexdigest()
+    legacy_count=attempts(db,task,legacy) if not row else 0
+    challenge=secrets.token_hex(32)
+    db.execute('INSERT INTO captcha_challenge_events(challenge_id,company_id,task_id,snapshot_id,progress,created,legacy_unattributed) VALUES (?,?,?,?,?,?,?)',(challenge,*task,progress,time.time(),legacy_count))
+    return challenge
+
+
+def _progress_advanced(previous,current):
+    try:
+        before=json.loads(previous);after=json.loads(current)
+        if not isinstance(before,dict) or not isinstance(after,dict):return False
+        gallery=('manifests','confirmed_images','imports','skips')
+        if any(type(after.get(k)) is int and after[k]>before.get(k,0) for k in gallery):return True
+        return (before.get('plan')==after.get('plan') and before.get('plan') is not None and
+                any(type(after.get(k)) is int and after[k]>before.get(k,0) for k in ('query_cards','collector_details')))
+    except (ValueError,TypeError):return False
+
+
+def mark_verified(db,task,*,fence,verified_at=None,challenge=None):
+    _check(task,'0'*64)
+    if not callable(fence) or fence() is not True:raise ValueError('Waiting task required')
+    when=time.time() if verified_at is None else verified_at
+    if challenge is not None:_check(task,challenge)
+    db.execute('UPDATE captcha_challenge_events SET verified_at=? WHERE company_id=? AND task_id=? AND snapshot_id=? AND closed_at IS NULL AND created<=?' + (' AND challenge_id=?' if challenge else ''),(when,*task,when)+((challenge,) if challenge else ()))
+
+
 def reserve_attempt(db,task,challenge,action,*,fence):
     _check(task,challenge)
     if not isinstance(action,str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,100}',action):raise ValueError('Invalid action identity')
     if not callable(fence) or fence() is not True:raise ValueError('Active lease required')
     key=(*task,challenge,action)
+    prior=db.execute('SELECT challenge_id FROM captcha_attempt_reservations WHERE company_id=? AND task_id=? AND snapshot_id=? AND action_id=?',(*task,action)).fetchall()
+    if any(row[0]!=challenge for row in prior):raise ValueError('Action identity already used by another verification')
     old=db.execute('SELECT attempt FROM captcha_attempt_reservations WHERE company_id=? AND task_id=? AND snapshot_id=? AND challenge_id=? AND action_id=?',key).fetchone()
     if old:return old[0]
     if fence() is not True:raise ValueError('Active lease required')
     db.execute('''INSERT OR IGNORE INTO captcha_attempt_reservations
         SELECT ?,?,?,?,?,count(*)+1 FROM captcha_attempt_reservations
-        WHERE company_id=? AND task_id=? AND snapshot_id=? AND challenge_id=? HAVING count(*)<2''',(*key,*task,challenge))
+        WHERE company_id=? AND task_id=? AND snapshot_id=? AND challenge_id=? HAVING count(*)<3''',(*key,*task,challenge))
     saved=db.execute('SELECT attempt FROM captcha_attempt_reservations WHERE company_id=? AND task_id=? AND snapshot_id=? AND challenge_id=? AND action_id=?',key).fetchone()
     if not saved:raise ValueError('Verification attempt limit reached')
     return saved[0]

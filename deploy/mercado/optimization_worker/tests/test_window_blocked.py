@@ -115,7 +115,8 @@ class BrowserBlockerTest(unittest.TestCase):
                 self.assertEqual(bridge.call(request,'reserve_captcha_attempt',first)['captcha']['attempt'],1)
                 self.assertEqual(bridge.call(request,'reserve_captcha_attempt',first)['captcha']['attempt'],1)
                 self.assertEqual(bridge.call(request,'reserve_captcha_attempt',{'stage':'detail','action_id':'second'})['captcha']['attempt'],2)
-                with self.assertRaises(ValueError):bridge.call(request,'reserve_captcha_attempt',{'stage':'gallery','action_id':'third'})
+                self.assertEqual(bridge.call(request,'reserve_captcha_attempt',{'stage':'gallery','action_id':'third'})['captcha']['attempt'],3)
+                with self.assertRaises(ValueError):bridge.call(request,'reserve_captcha_attempt',{'stage':'search','action_id':'fourth'})
                 bridge.close()
 
     def test_page_block_preserves_partial_receipts_and_waits_for_operator(self):

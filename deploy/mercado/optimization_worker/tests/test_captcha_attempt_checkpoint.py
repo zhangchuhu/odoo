@@ -13,8 +13,60 @@ class CaptchaAttemptCheckpointTests(unittest.TestCase):
         self.assertEqual(reserve_attempt(self.db,self.task,self.challenge,'action-a',fence=lambda:True),1)
         self.assertEqual(reserve_attempt(self.db,self.task,self.challenge,'action-a',fence=lambda:True),1)
         self.assertEqual(reserve_attempt(self.db,self.task,self.challenge,'action-b',fence=lambda:True),2)
-        with self.assertRaises(ValueError):reserve_attempt(self.db,self.task,self.challenge,'action-c',fence=lambda:True)
-        self.assertEqual(attempts(self.db,self.task,self.challenge),2)
+        self.assertEqual(reserve_attempt(self.db,self.task,self.challenge,'action-c',fence=lambda:True),3)
+        with self.assertRaises(ValueError):reserve_attempt(self.db,self.task,self.challenge,'action-d',fence=lambda:True)
+        self.assertEqual(attempts(self.db,self.task,self.challenge),3)
+
+    def test_new_event_requires_verified_clear_and_durable_progress(self):
+        from optimization_worker.captcha_attempt_checkpoint import current_challenge, mark_verified
+        first=current_challenge(self.db,self.task,'{"imports":1}',fence=lambda:True)
+        reserve_attempt(self.db,self.task,first,'a',fence=lambda:True)
+        self.assertEqual(current_challenge(self.db,self.task,'{"imports":2}',fence=lambda:True),first)
+        mark_verified(self.db,self.task,fence=lambda:True)
+        self.assertEqual(current_challenge(self.db,self.task,'{"imports":1}',fence=lambda:True),first)
+        self.assertEqual(current_challenge(self.db,self.task,'{"imports":0}',fence=lambda:True),first)
+        second=current_challenge(self.db,self.task,'{"imports":2}',fence=lambda:True)
+        self.assertNotEqual(first,second)
+        self.assertEqual(reserve_attempt(self.db,self.task,second,'b',fence=lambda:True),1)
+        self.assertEqual(attempts(self.db,self.task,first),1)
+        with self.assertRaises(ValueError):reserve_attempt(self.db,self.task,second,'a',fence=lambda:True)
+
+    def test_legacy_attempts_are_preserved_without_claiming_they_belong_to_event(self):
+        import hashlib
+        from optimization_worker.captcha_attempt_checkpoint import current_challenge
+        legacy=hashlib.sha256(('home-captcha:'+':'.join(map(str,self.task))).encode()).hexdigest()
+        reserve_attempt(self.db,self.task,legacy,'old-1',fence=lambda:True)
+        reserve_attempt(self.db,self.task,legacy,'old-2',fence=lambda:True)
+        current=current_challenge(self.db,self.task,'checkpoint',fence=lambda:True)
+        self.assertEqual(self.db.execute('SELECT legacy_unattributed FROM captcha_challenge_events WHERE challenge_id=?',(current,)).fetchone()[0],2)
+        self.assertEqual(attempts(self.db,self.task,legacy),2)
+        self.assertEqual(attempts(self.db,self.task,current),0)
+
+    def test_consumed_verified_watch_marks_only_active_event(self):
+        from optimization_worker.captcha_attempt_checkpoint import current_challenge
+        from optimization_worker.home_verification_watch import initialize as initialize_watch,arm,observe,consume
+        initialize_watch(self.db)
+        challenge=current_challenge(self.db,self.task,'{"imports":0}',fence=lambda:True)
+        scope=(*self.task,1);binding={'tab_id':1,'window_id':2,'session_id':'a'*32}
+        arm(self.db,'request',scope,'gallery',{'product_id':'123','platform':'shein-us'},binding,fence=lambda:True)
+        observe(self.db,'request',scope,binding,{'url':'https://us.shein.com/x-p-123.html','product_id':'123','blocked':False},authorize=lambda:True)
+        consume(self.db,'request',scope)
+        self.assertIsNotNone(self.db.execute('SELECT verified_at FROM captcha_challenge_events WHERE challenge_id=?',(challenge,)).fetchone()[0])
+        self.assertNotEqual(current_challenge(self.db,self.task,'{"imports":1}',fence=lambda:True),challenge)
+
+    def test_repeated_reservation_under_concurrency_never_exceeds_three(self):
+        import tempfile
+        from concurrent.futures import ThreadPoolExecutor
+        with tempfile.NamedTemporaryFile() as file:
+            with sqlite3.connect(file.name) as db:initialize(db)
+            def reserve(n):
+                try:
+                    with sqlite3.connect(file.name,timeout=10) as db:
+                        db.execute('BEGIN IMMEDIATE')
+                        return reserve_attempt(db,self.task,self.challenge,'action-'+str(n),fence=lambda:True)
+                except ValueError:return None
+            with ThreadPoolExecutor(max_workers=8) as pool:results=list(pool.map(reserve,range(8)))
+            self.assertEqual(sorted(x for x in results if x is not None),[1,2,3])
 
     def test_attempts_are_isolated_and_fenced(self):
         with self.assertRaises(ValueError):reserve_attempt(self.db,self.task,self.challenge,'action-a',fence=lambda:False)
