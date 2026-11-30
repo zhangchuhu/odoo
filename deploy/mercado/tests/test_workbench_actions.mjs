@@ -57,6 +57,23 @@ test('selecting a SKU requests a new preview scoped to that SKU', async () => {
     await ui.previewImagePublish({id:7,digest:'digest'},'12');
     assert.deepEqual(calls,[['workbench_image_publish_preview',[1,7,'digest','12']]]);
 });
+test('selected images and their order are rechecked and bound to publish', async () => {
+    const ui=fixture(), calls=[]; ui.navigationVersion=1;ui.disposed=false;
+    ui.state.imagePublishSelection=[2,0];
+    ui.rpc=async(method,args)=>{calls.push([method,args]);return {case_id:1,proposal_id:7,proposal_digest:'p',digest:'d',image_indices:[2,0],target:{selected_variant_id:'12'}}};
+    await ui.previewImagePublish({id:7,digest:'p'},'12',[2,0]);
+    assert.deepEqual(calls[0],['workbench_image_publish_preview',[1,7,'p','12',[2,0]]]);
+    ui.state.imagePublishSkuConfirmed=true;ui.runImagePublication=async()=>{};
+    await ui.startImagePublish();
+    assert.deepEqual(calls[1],['workbench_image_publish_start',[1,7,'p','d','12',true,[2,0]]]);
+});
+test('changed image selection cannot be published before it is rechecked', async () => {
+    const ui=fixture(), calls=[];ui.navigationVersion=1;ui.disposed=false;
+    ui.state.imagePublishPreview={case_id:1,proposal_id:7,proposal_digest:'p',digest:'d',image_indices:[2,0],target:{selected_variant_id:'12'}};
+    ui.state.imagePublishSelection=[0,2];ui.state.imagePublishSkuConfirmed=true;
+    ui.rpc=async(...args)=>{calls.push(args);return {id:9}};
+    await ui.startImagePublish();assert.deepEqual(calls,[]);
+});
 test('publication sends each step once and stops when an outcome needs reconciliation', async () => {
     const ui=fixture(), calls=[]; ui.navigationVersion=1;ui.disposed=false;ui.notification={add() {}};
     ui.state.imagePublishPreview={case_id:1,proposal_id:7,proposal_digest:'p',digest:'d'};

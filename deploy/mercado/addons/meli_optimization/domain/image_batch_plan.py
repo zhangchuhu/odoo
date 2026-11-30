@@ -141,6 +141,63 @@ def batch_update_payload(step):
     return payload
 
 
+def select_publish_images(images, indices):
+    if indices is None:
+        return list(images)
+    if (not isinstance(indices, list) or not indices
+            or any(type(i) is not int or i < 0 or i >= len(images) for i in indices)
+            or len(set(indices)) != len(indices)):
+        raise ValueError('图片选择无效')
+    return [images[i] for i in indices]
+
+
+def group_picture_capacity(root, variants, selected_ids, root_limit, variant_limit, desired_count):
+    if (not isinstance(root, list) or len(root) != len(set(root)) or not root
+            or not isinstance(variants, list) or not isinstance(selected_ids, list) or not selected_ids
+            or type(root_limit) is not int or type(variant_limit) is not int
+            or min(root_limit, variant_limit) < 1 or type(desired_count) is not int or desired_count < 0):
+        raise ValueError('发布输入或图片限制无效')
+    mapping = {}
+    for variant in variants:
+        identifier, refs = variant.get('id'), variant.get('picture_ids')
+        if (not isinstance(identifier, str) or identifier in mapping or not isinstance(refs, list)
+                or not refs or len(refs) != len(set(refs)) or not set(refs).issubset(root)):
+            raise ValueError('规格图片范围无效')
+        mapping[identifier] = refs
+    selected = set(selected_ids)
+    if len(selected) != len(selected_ids) or not selected.issubset(mapping):
+        raise ValueError('目标规格不存在')
+    target = mapping[selected_ids[0]]
+    if any(mapping[i] != target for i in selected):
+        raise ValueError('同组规格图片不一致')
+    other = {picture for key, refs in mapping.items() if key not in selected for picture in refs}
+    exclusive = set(target) - other
+    retained = len(root) - len(exclusive)
+    return {'root_count': len(root), 'target_count': len(target), 'retained_count': retained,
+            'exclusive_count': len(exclusive), 'max_new': max(0, min(root_limit - retained, variant_limit)),
+            'final_count': retained + desired_count, 'root_limit': root_limit, 'variant_limit': variant_limit,
+            'existing_exceeds_limit': len(root) > root_limit or any(len(refs) > variant_limit for refs in mapping.values())}
+
+
+def propose_limit_reduction(root, variants, selected_ids, root_limit, variant_limit):
+    """Produce a read-only candidate; platform capability must be verified separately."""
+    group_picture_capacity(root, variants, selected_ids, root_limit, variant_limit, 0)
+    selected = set(selected_ids)
+    mapping = {variant['id']: list(variant['picture_ids']) for variant in variants}
+    if any(len(refs) > variant_limit for key, refs in mapping.items() if key not in selected):
+        raise ValueError('其他规格图片已超限')
+    target = mapping[selected_ids[0]]
+    other = {p for key, refs in mapping.items() if key not in selected for p in refs}
+    candidates = [p for p in reversed(target) if p not in other]
+    amount = max(len(root) - root_limit, len(target) - variant_limit, 0)
+    if amount > len(candidates) or len(target) - amount < 1:
+        raise ValueError('无法安全收缩现有图片')
+    removed = set(candidates[:amount])
+    return {'root': [p for p in root if p not in removed],
+            'variants': {key: [p for p in refs if p not in removed] if key in selected else refs
+                         for key, refs in mapping.items()}, 'removed': list(candidates[:amount])}
+
+
 def plan_global_batches(root, variants, selected_ids, new_ids, root_limit, variant_limit):
     """Use the Global Selling update endpoint for every intermediate state."""
     def valid(value):

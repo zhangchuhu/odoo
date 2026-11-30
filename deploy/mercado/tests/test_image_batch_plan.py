@@ -6,6 +6,45 @@ batch = importlib.import_module('optimization_unit.domain.image_batch_plan')
 
 
 class ImageBatchPlanTest(unittest.TestCase):
+    def test_reduction_proposal_preserves_other_variants_and_one_target_image(self):
+        root = [f'p{i}' for i in range(15)]
+        variants = [{'id': '1', 'picture_ids': root[:8]}, {'id': '2', 'picture_ids': root[8:]}]
+        step = batch.propose_limit_reduction(root, variants, ['1'], 12, 10)
+        self.assertEqual(len(step['root']), 12)
+        self.assertEqual(step['variants']['2'], root[8:])
+        self.assertEqual(len(step['variants']['1']), 5)
+        self.assertTrue(set(step['variants']['1']).issubset(step['root']))
+
+    def test_reduction_proposal_never_removes_shared_or_last_target_image(self):
+        with self.assertRaises(ValueError):
+            batch.propose_limit_reduction(['a', 'shared', 'b'],
+                [{'id':'1','picture_ids':['a','shared']}, {'id':'2','picture_ids':['shared','b']}], ['1'], 1, 10)
+
+    def test_selected_images_keep_explicit_order_and_reject_invalid_indexes(self):
+        images = [{'artifact_id': str(i)} for i in range(3)]
+        self.assertEqual(batch.select_publish_images(images, [2, 0]), [images[2], images[0]])
+        for invalid in ([], [0, 0], [3], [-1], [True], ['1']):
+            with self.assertRaises(ValueError):
+                batch.select_publish_images(images, invalid)
+
+    def test_group_capacity_counts_shared_and_unreferenced_pictures(self):
+        root = [f'p{i}' for i in range(15)]
+        variants = [{'id': '1', 'picture_ids': root[:8]}, {'id': '2', 'picture_ids': root[8:14]}]
+        result = batch.group_picture_capacity(root, variants, ['1'], 12, 10, 9)
+        self.assertEqual(result['target_count'], 8)
+        self.assertEqual(result['retained_count'], 7)
+        self.assertEqual(result['max_new'], 5)
+        self.assertEqual(result['final_count'], 16)
+        self.assertTrue(result['existing_exceeds_limit'])
+
+    def test_group_capacity_keeps_shared_images(self):
+        root = ['a', 'shared', 'unused', 'b']
+        variants = [{'id': '1', 'picture_ids': ['a', 'shared']}, {'id': '2', 'picture_ids': ['shared', 'b']}]
+        result = batch.group_picture_capacity(root, variants, ['1'], 5, 10, 2)
+        self.assertEqual(result['retained_count'], 3)
+        self.assertEqual(result['max_new'], 2)
+        self.assertEqual(result['final_count'], 5)
+
     def test_ready_publication_state_uses_the_completed_operation(self):
         pmod=importlib.import_module('optimization_unit.domain.image_publish')
         self.assertEqual(pmod.ready_publication_state('update'), 'updating')

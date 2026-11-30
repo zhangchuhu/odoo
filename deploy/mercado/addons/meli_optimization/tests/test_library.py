@@ -1072,6 +1072,26 @@ class LibraryCase(TransactionCase):
             self.assertFalse(pending['execution_available']);self.assertEqual(pending['unavailable_code'],'variant_selection_required')
             selected=self.ui.workbench_image_publish_preview(destination['id'], unified['id'], unified['digest'], '12')
             self.assertTrue(selected['execution_available'])
+            self.assertEqual(selected['capacity']['target_count'], 1)
+            self.assertEqual(selected['capacity']['retained_count'], 1)
+            self.assertEqual(selected['capacity']['final_count'], 2)
+            subset=self.ui.workbench_image_publish_preview(destination['id'], unified['id'], unified['digest'], '12', [0])
+            self.assertEqual(subset['desired_value'], selected['desired_value'])
+            self.assertNotEqual(subset['digest'], selected['digest'])
+            with self.assertRaises(ValidationError):
+                self.ui.workbench_image_publish_start(destination['id'], unified['id'], unified['digest'], selected['digest'], '12', True, [0])
+            with self.assertRaises(ValidationError):
+                self.ui.workbench_image_publish_preview(destination['id'], unified['id'], unified['digest'], '12', [0, 0])
+            parent['pictures'].append({'id':'333-CBT123_012026'})
+            parent['variations'][0]['picture_ids'].append('333-CBT123_012026')
+            responses['/categories/CBT321']['settings']['max_pictures_per_item']=2
+            excess=self.ui.workbench_image_publish_preview(destination['id'], unified['id'], unified['digest'], '12', [0])
+            self.assertEqual(excess['unavailable_code'], 'existing_picture_limit')
+            self.assertFalse(excess['execution_available'])
+            self.assertEqual(excess['capacity']['final_count'], 2)
+            parent['pictures'].pop()
+            parent['variations'][0]['picture_ids'].pop()
+            responses['/categories/CBT321']['settings']['max_pictures_per_item']=12
             with self.assertRaises(ValidationError):
                 self.ui.workbench_image_publish_start(destination['id'], unified['id'], unified['digest'], selected['digest'], '12')
             variant_job=self.ui.workbench_image_publish_start(destination['id'], unified['id'], unified['digest'], selected['digest'], '12', True)

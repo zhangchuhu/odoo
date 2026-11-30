@@ -596,27 +596,45 @@ export class OptimizationWorkbench extends Component {
         });
     }
     preview(proposal) { this.state.preview={...proposal,case_id:this.state.detail.id,revision:this.state.detail.revision}; this.state.modal='preview'; }
-    async previewImagePublish(proposal, variantId=null) {
+    async previewImagePublish(proposal, variantId=null, imageIndices=null) {
         const context={version:this.navigationVersion,case_id:this.state.detail.id,revision:this.state.detail.revision};
         await this.perform(async () => {
             const args=[context.case_id,proposal.id,proposal.digest];
-            if (variantId) args.push(variantId);
+            if (variantId || imageIndices) args.push(variantId);
+            if (imageIndices) args.push(imageIndices);
             const preview=await this.rpc('workbench_image_publish_preview',args);
             if (!this.contextMatches(context)) return;
             this.state.imagePublishPreview={...preview,proposal_id:proposal.id};
             this.state.imagePublishVariant=variantId || '';
+            this.state.imagePublishSelection=imageIndices || (preview.all_desired_value || []).map((_, i) => i);
             this.state.imagePublishSkuConfirmed=false;
             this.state.modal='image-publish-preview';
         });
     }
+    togglePublishImage(index) {
+        const selection=this.state.imagePublishSelection || [];
+        this.state.imagePublishSelection=selection.includes(index) ? selection.filter(i=>i!==index) : [...selection,index];
+    }
+    movePublishImage(index, delta) {
+        const selection=[...(this.state.imagePublishSelection || [])], pos=selection.indexOf(index), dest=pos+delta;
+        if (pos < 0 || dest < 0 || dest >= selection.length) return;
+        [selection[pos],selection[dest]]=[selection[dest],selection[pos]];
+        this.state.imagePublishSelection=selection;
+    }
     async startImagePublish() {
         const p=this.state.imagePublishPreview;
         if (!p || this.state.detail?.id !== p.case_id) return;
+        const checked=p.image_indices || (p.all_desired_value || []).map((_,i)=>i);
+        if (this.state.imagePublishSelection && JSON.stringify(checked) !== JSON.stringify(this.state.imagePublishSelection)) return;
         if (p.target?.selected_variant_id && !this.state.imagePublishSkuConfirmed) return;
         const context={version:this.navigationVersion,case_id:p.case_id,revision:this.state.detail.revision};
         await this.perform(async () => {
             const args=[p.case_id,p.proposal_id,p.proposal_digest,p.digest];
             if (p.target?.selected_variant_id) args.push(p.target.selected_variant_id, true);
+            if (p.image_indices) {
+                if (!p.target?.selected_variant_id) args.push(null, false);
+                args.push(p.image_indices);
+            }
             const job=await this.rpc('workbench_image_publish_start',args);
             if (!this.contextMatches(context)) return;
             await this.runImagePublication(context,job.id);
