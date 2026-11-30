@@ -56,6 +56,14 @@ immediately before the browser interaction, `tool_succeeded` or `tool_failed`
 after it returns, then the observed state `page_blocked`, `page_cleared`,
 `page_changed`, `tab_closed`, `browser_unavailable`, or `page_unknown`. These
 are host reports, not independent proof that the page accepted the action.
+If an attempt was reserved but no interaction will be made, report exactly one
+of `action_not_started_human_required`, `action_not_started_control_unavailable`,
+`action_not_started_browser_unavailable`, or `action_not_started_uncertain` as
+the observed reason, using the same action ID. Do not guess. A missing report
+when the task waits is recorded as `action_not_started_unknown`; this means no
+start was reported, not proof that the browser was never operated. Reservation
+still consumes an attempt. Do not send `attempt_reserved` or the automatic
+unknown marker yourself.
 Never send verification text, images, URLs, coordinates, or raw tool errors.
 If `binding_status.failure_code` is `browser_unavailable`, report that code
 through `page_blocked` and stop. Page identity must be checked after any

@@ -435,7 +435,7 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
     def reserve_captcha_attempt(c,data):
         from contextlib import closing
         import sqlite3
-        from .captcha_attempt_checkpoint import initialize,reserve_attempt,current_challenge
+        from .captcha_attempt_checkpoint import initialize,reserve_attempt,current_challenge,record_attempt_diagnostic
         record=store.inspect(request_id);config=record.get('context',{}).get('snapshot',{}).get('payload',{}).get('collection_config',{})
         if (record.get('retired') or record.get('state') not in ('prepared','candidate_images_pending')
                 or not isinstance(config,dict) or config.get('strategy') not in ('card-home-v4','shein-home-v1')
@@ -446,11 +446,13 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
             db.execute('BEGIN IMMEDIATE');initialize(db)
             challenge=current_challenge(db,task,captcha_progress_checkpoint(db,record),fence=lambda:claim()==c)
             attempt=reserve_attempt(db,task,challenge,data['action_id'],fence=lambda:(renew() or True))
+            record_attempt_diagnostic(db,task,challenge,data['action_id'],'attempt_reserved',fence=lambda:claim()==c,request_id=request_id,lease_epoch=c['lease_epoch'])
         return {'attempt':attempt}
     def captcha_attempt_diagnostic(c,data):
         from contextlib import closing
         import sqlite3
         from .captcha_attempt_checkpoint import initialize,record_attempt_diagnostic,mark_verified
+        if data['event'] in ('attempt_reserved','action_not_started_unknown'):raise ValueError('Host-managed diagnostic')
         record=store.inspect(request_id);config=record.get('context',{}).get('snapshot',{}).get('payload',{}).get('collection_config',{})
         if (record.get('retired') or record.get('state') not in ('prepared','candidate_images_pending')
                 or not isinstance(config,dict) or config.get('strategy') not in ('card-home-v4','shein-home-v1')):
@@ -664,6 +666,17 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
                         source=step['source'], order=step['order'])
 
     def page_blocked(c, data):
+        if data['code']=='captcha_required':
+            import sqlite3
+            from contextlib import closing
+            from .captcha_attempt_checkpoint import initialize,finalize_unstarted_attempts
+            try:
+                with closing(sqlite3.connect(str(ledger_path))) as ledger,ledger:
+                    ledger.execute('BEGIN IMMEDIATE');initialize(ledger)
+                    finalize_unstarted_attempts(ledger,(c['company_id'],c['id'],c['snapshot_id']),request_id,c['lease_epoch'],fence=lambda:claim()==c)
+            except (OSError,sqlite3.Error):
+                import logging
+                logging.getLogger(__name__).warning('captcha_no_action_diagnostic_unavailable')
         with store._db() as db:
             record = store._get(db, request_id)
             state = record.get('state')
