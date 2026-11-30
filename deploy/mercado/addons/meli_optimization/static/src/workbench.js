@@ -5,6 +5,8 @@ import { useService } from '@web/core/utils/hooks';
 import { session } from '@web/session';
 import { candidateRows, displayValue, moveSelection, productFactsView, libraryMetadataOrigin, productSourceImages, groupResearchRetries, visibleCollectionTasks, groupImageTasks, imagePlanGroups, imageReviewWaiting, workbenchLocation, workbenchListPosition, collectionSubmission } from './workbench_helpers';
 
+const SIZE_CHART_FIELDS = ['vest_chest', 'vest_length', 'trouser_waist', 'trouser_length', 'hip'];
+
 export class OptimizationWorkbench extends Component {
     static template = 'meli_optimization.Workbench';
     static props = ['*'];
@@ -487,6 +489,63 @@ export class OptimizationWorkbench extends Component {
             }
         });
     }
+    sizeChartAvailable(task) {
+        const status = task?.status_detail;
+        if (task?.state !== 'skipped' || task.snapshot_id !== this.state.detail?.snapshot?.id) return false;
+        return status?.code === 'size_chart_review_required' || (
+            status?.code === 'reference_insufficient' && status.evidence?.texts?.some(row =>
+                /(?:(?:gu[ií]a|tabla|carta|cuadro)\s+de\s+(?:tallas|tamaños))|\bsize\s+(?:chart|guide)\b|尺码[表指南]/iu.test(row.replacement || ''))
+        );
+    }
+    openSizeChart(task) {
+        if (!this.sizeChartAvailable(task)) return;
+        const draft = task.status_detail.evidence.size_chart_draft;
+        const values = draft?.values;
+        const rows = values?.sizes.map((size, index) => [
+            size, ...SIZE_CHART_FIELDS.map(field => {
+                const cell = values.measurements[field]?.[index];
+                return cell === 'unreadable' ? '?' : (cell ?? '-');
+            }),
+        ].join(' ')).join('\n');
+        const context = { version: this.navigationVersion, case_id: this.state.detail.id, revision: this.state.detail.revision };
+        this.state.sizeChart = { task, context, issue: draft?.issue, reference: values?.reference_id || '',
+            model: values?.model_id || '', unit: values?.unit || '', rows: rows || '', preview: null };
+        this.state.modal = 'size-chart';
+    }
+    async previewSizeChart() {
+        const draft = this.state.sizeChart;
+        if (!draft || !this.contextMatches(draft.context)) return;
+        const rows = draft.rows.trim().split(/\r?\n/).map(line => line.trim().split(/\s+/));
+        if (rows.some(row => row.length !== 6)) {
+            this.notification.add('每行填写尺码和五个测量值。缺失填 -，看不清填 ?。', { type: 'danger' });
+            return;
+        }
+        const parseCell = value => value === '-' ? null : value === '?' ? 'unreadable' : value;
+        const values = {
+            reference_id: draft.reference, model_id: draft.model, unit: draft.unit || null,
+            sizes: rows.map(row => row[0]),
+            measurements: Object.fromEntries(SIZE_CHART_FIELDS.map((name, index) => [
+                name, rows.map(row => parseCell(row[index + 1])),
+            ])),
+        };
+        return this.perform(async () => {
+            const result = await this.rpc('workbench_size_chart', [draft.context.case_id, draft.task.id, values]);
+            if (this.contextMatches(draft.context) && this.state.modal === 'size-chart' && this.state.sizeChart === draft) {
+                draft.preview = { ...result, values };
+            }
+        });
+    }
+    async saveSizeChart() {
+        const draft = this.state.sizeChart;
+        if (!draft?.preview || !this.contextMatches(draft.context)) return;
+        return this.perform(async () => {
+            await this.rpc('workbench_size_chart', [draft.context.case_id, draft.task.id, draft.preview.values, draft.preview.review_digest]);
+            if (this.contextMatches(draft.context) && this.state.modal === 'size-chart' && this.state.sizeChart === draft) {
+                this.state.modal = '';
+                await this.load();
+            }
+        }, '尺码图已保存到原计划');
+    }
     async retryDerived(task) { return this.perform(async () => { const result = await this.rpc('workbench_retry_derived',[this.state.detail.id,task.id]); await this.load(); if (!result.ok) throw new Error('后续操作仍未完成，请检查任务详情'); }, '后续操作已完成'); }
     get groupedTasks() { return visibleCollectionTasks(groupResearchRetries(this.state.detail?.tasks || [], this.state.detail?.retry_events || []), this.state.detail); }
     get taskQueueGroups() { return groupImageTasks(this.groupedTasks); }
@@ -548,9 +607,10 @@ export class OptimizationWorkbench extends Component {
         return fields && typeof fields==='object' ? Object.entries(fields).map(([key,value])=>`${labels[key] || key}：${states[value] || '未知'}`).join('；') : '';
     }
     collectionImportFailed(task) { return !!this.state.detail?.collection && task.task_type === 'research.bestseller' && task.state === 'succeeded' && task.status_detail?.code === 'derived_action_failed'; }
-    taskStatusClass(task) { return this.collectionImportFailed(task) ? 'failed' : (imageReviewWaiting(task) || (task.state === 'running' && task.lease_expired) ? 'waiting' : task.state); }
+    taskStatusClass(task) { return this.collectionImportFailed(task) ? 'failed' : (imageReviewWaiting(task) || task.status_detail?.code === 'size_chart_review_required' || (task.state === 'running' && task.lease_expired) ? 'waiting' : task.state); }
     taskStatusLabel(task) {
         if (this.collectionImportFailed(task)) return '入库失败／待重试';
+        if (task.status_detail?.code === 'size_chart_review_required') return '尺码表待核对';
         if (task.state === 'running' && task.lease_expired) return '租约已过期';
         if (imageReviewWaiting(task)) return '待处理';
         if (task.task_type === 'image.generate' && task.state === 'succeeded' && task.result?.visual_qc?.status === 'manual_accepted') return '已完成 · 人工确认使用';

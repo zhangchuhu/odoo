@@ -91,6 +91,7 @@
               <details t-if="item.task.attempts?.length"><summary>领取记录（<t t-esc="item.task.attempts.length"/> 次）</summary><div t-foreach="item.task.attempts" t-as="attempt" t-key="attempt.epoch">第 <t t-esc="attempt.epoch"/> 次领取 · <t t-esc="attempt.created_at"/></div></details>
               <details t-if="item.task.result"><summary>展开结果与审计证据</summary><pre t-esc="json(item.task.result)"/></details>
               <div t-if="state.data.can_edit" class="mw-actions"><button t-if="expiredImageAvailable(item.task)" class="mw-button" t-on-click="() => this.openExpiredImage(item.task)" t-att-disabled="state.loading">重新生成</button><t t-if="imageDecisionAvailable(item.task)"><button class="mw-button" t-on-click="() => this.openImageDecision(item.task,'regenerate')" t-att-disabled="state.loading">重新生成</button><button class="mw-button" t-on-click="() => this.openImageDecision(item.task,'manual_accept')" t-att-disabled="state.loading">人工确认使用</button></t><button t-if="item.task.status_detail?.code === 'derived_action_failed'" class="mw-button" t-on-click="() => this.retryDerived(item.task)" t-att-disabled="state.loading">重试后续操作</button></div>
+              <button t-if="state.data.can_edit and sizeChartAvailable(item.task)" class="mw-button" t-on-click="() => this.openSizeChart(item.task)" t-att-disabled="state.loading">补做尺码表</button>
             </t><p t-else="">未找到对应任务</p>
             <label t-if="item.task?.state === 'succeeded' and state.data.can_edit" class="mw-choice"><input type="checkbox" t-att-checked="imagePlanSelection(plan).includes(item.task.id)" t-on-change="() => this.toggleImagePlan(plan,item.task.id)"/>加入图片方案</label>
           </article></div>
@@ -118,7 +119,7 @@
       </t>
     </main>
   </div>
-  <div t-if="state.modal" class="mw-modal-backdrop" t-on-keydown="modalKeydown"><section t-att-class="'mw-modal mw-card' + (state.modal === 'library-select' ? ' mw-library-select-modal' : '')" role="dialog" aria-modal="true" aria-labelledby="mw-dialog-title"><div class="mw-card-heading"><h2 id="mw-dialog-title" t-esc="state.modal === 'variant-create' ? '新建商品优化' : state.modal === 'expired-image' ? '重新生成图片' : state.modal === 'image-publish-preview' ? '平台发布范围核验' : state.modal === 'image-decision' ? (state.imageDecision?.action === 'regenerate' ? '重新生成候选图' : '人工确认使用候选图') : state.modal === 'snapshot-image' ? '上传源图并创建新快照' : state.modal === 'collection' ? '新建独立采集' : state.modal === 'library-select' ? '选择换装目标与源服装' : state.modal === 'library-detail' ? '图库来源与图片' : state.modal === 'task' ? '创建执行任务' : state.modal === 'preview' ? '确切变更预览' : state.modal === 'create' ? '新建商品优化' : '新增快照版本'"/><button class="mw-button" t-on-click="() => {state.modal='';}" aria-label="关闭对话框">×</button></div>
+  <div t-if="state.modal" class="mw-modal-backdrop" t-on-keydown="modalKeydown"><section t-att-class="'mw-modal mw-card' + (state.modal === 'library-select' ? ' mw-library-select-modal' : '')" role="dialog" aria-modal="true" aria-labelledby="mw-dialog-title"><div class="mw-card-heading"><h2 id="mw-dialog-title" t-esc="state.modal === 'variant-create' ? '新建商品优化' : state.modal === 'expired-image' ? '重新生成图片' : state.modal === 'image-publish-preview' ? '平台发布范围核验' : state.modal === 'size-chart' ? '补做尺码表' : state.modal === 'image-decision' ? (state.imageDecision?.action === 'regenerate' ? '重新生成候选图' : '人工确认使用候选图') : state.modal === 'snapshot-image' ? '上传源图并创建新快照' : state.modal === 'collection' ? '新建独立采集' : state.modal === 'library-select' ? '选择换装目标与源服装' : state.modal === 'library-detail' ? '图库来源与图片' : state.modal === 'task' ? '创建执行任务' : state.modal === 'preview' ? '确切变更预览' : state.modal === 'create' ? '新建商品优化' : '新增快照版本'"/><button class="mw-button" t-on-click="() => {state.modal='';}" aria-label="关闭对话框">×</button></div>
     <div t-if="state.modal === 'variant-create'" class="mw-form">
       <t t-if="!state.variantResults"><p t-if="!state.loading and !state.variantShops.length" class="mw-note">没有可用的已授权店铺，请检查店铺授权和读取权限。</p><label>授权店铺 *<select t-model="state.variantForm.shop_id" t-on-change="() => {state.variantPreview=null;state.variantSelection=[];}"><option value="">请选择店铺</option><option t-foreach="state.variantShops" t-as="shop" t-key="shop.id" t-att-value="shop.id"><t t-esc="shop.name"/> · <t t-esc="shop.site"/></option></select></label><label>商品 ID *<input t-model="state.variantForm.item_id" placeholder="MLM1234567890" t-on-input="() => {state.variantPreview=null;state.variantSelection=[];}"/></label><label>批次名称（可选）<input t-model="state.variantForm.batch_name" placeholder="手动优化批次"/></label><button class="mw-button" t-on-click="readVariants" t-att-disabled="state.loading || !state.variantForm.shop_id || !state.variantForm.item_id">读取商品</button>
       <t t-if="state.variantPreview"><p>商品：<strong t-esc="state.variantPreview.item.item_id"/> · <t t-esc="state.variantPreview.item.title"/></p><p class="mw-note">每个选中的图片变体创建一条优化记录，并同步对应原图。</p><button class="mw-button" t-on-click="toggleAllVariants" t-att-disabled="state.loading">全选 / 取消全选</button><div class="mw-library-select-table-wrap"><table class="mw-library-select-table"><thead><tr><th>选择</th><th>原图</th><th>图片变体</th><th>尺码</th><th>库存</th><th>图片</th><th>状态</th></tr></thead><tbody><tr t-foreach="state.variantPreview.item.groups" t-as="group" t-key="group.key"><td><input type="checkbox" t-att-disabled="!group.selectable || state.loading" t-att-checked="state.variantSelection.includes(group.key)" t-on-change="() => this.toggleVariant(group.key)"/></td><td><img t-if="group.picture_urls?.length and group.picture_urls[0]" t-att-src="group.picture_urls[0]" alt="变体原图" referrerpolicy="no-referrer" style="width:70px;height:80px;object-fit:contain"/></td><td t-esc="group.label"/><td t-esc="group.sizes.join('、') || '未知'"/><td t-esc="group.stock == null ? '未知' : group.stock"/><td><t t-esc="group.picture_ids.length"/> 张</td><td><span t-esc="group.reason || '可创建'"/><button t-if="group.existing_id" class="mw-button" t-on-click="() => this.openVariantCase(group.existing_id)">查看记录</button></td></tr></tbody></table></div><p>已选择 <t t-esc="state.variantSelection.length"/> 个变体。</p><button class="mw-button primary" t-on-click="createVariants" t-att-disabled="state.loading || !state.variantSelection.length">创建优化记录</button></t><button class="mw-button" t-on-click="manualCreateForm" t-att-disabled="state.loading">手动创建快照</button></t>
@@ -128,6 +129,38 @@
       <p>逐图任务 #<t t-esc="state.expiredImageTask.id"/> 的执行租约已过期。重新生成会将任务加入队列。</p>
       <p class="mw-note">原请求可能已经产生图片或费用；旧请求的结果不会作为本次结果。请确认后继续。</p>
       <button class="mw-button primary" t-att-disabled="state.loading">确认重新生成</button>
+    </form>
+    <form t-elif="state.modal === 'size-chart'" class="mw-form" t-on-submit.prevent="previewSizeChart">
+      <t t-set="chart" t-value="state.sizeChart"/>
+      <p t-if="chart.issue" class="mw-note" t-esc="({reference_missing:'未找到当前商品的尺码参考图',reference_conflict:'参考尺码表数据有冲突，请核对来源',size_labels_unclear:'尺码标签无法确认，请核对原图',no_complete_columns:'未找到完整的测量列'})[chart.issue]"/>
+      <label>尺码参考图
+        <select t-model="chart.reference" required="required" t-on-change="() => {chart.preview=null;}" t-att-disabled="state.loading">
+          <option value="">选择原商品尺码图</option>
+          <option t-foreach="chart.task.status_detail.evidence.source_artifact_ids" t-as="ref" t-key="ref" t-att-value="ref">参考图 #<t t-esc="ref"/></option>
+        </select>
+      </label>
+      <label>模特参考图
+        <select t-model="chart.model" required="required" t-on-change="() => {chart.preview=null;}" t-att-disabled="state.loading">
+          <option value="">选择原商品模特图</option>
+          <option t-foreach="chart.task.status_detail.evidence.source_artifact_ids" t-as="ref" t-key="ref" t-att-value="ref">参考图 #<t t-esc="ref"/></option>
+        </select>
+      </label>
+      <img t-if="chart.reference" t-att-src="libraryImage({artifact_id:chart.reference})" alt="尺码参考原图" style="width:100%;max-height:380px;object-fit:contain"/>
+      <img t-if="chart.model" t-att-src="libraryImage({artifact_id:chart.model})" alt="模特参考原图" style="width:100%;max-height:220px;object-fit:contain"/>
+      <label>原表单位
+        <select t-model="chart.unit" t-on-change="() => {chart.preview=null;}" t-att-disabled="state.loading">
+          <option value="">原表未标明</option><option value="cm">厘米</option><option value="in">英寸</option>
+        </select>
+      </label>
+      <label>每行依次填写尺码、背心胸围、背心衣长、裤腰、裤长、臀围
+        <textarea t-model="chart.rows" rows="6" maxlength="1200" required="required" t-on-input="() => {chart.preview=null;}" t-att-disabled="state.loading"/>
+      </label>
+      <p class="mw-note">用空格分隔各项。缺失填「-」，看不清填「?」，系统会删除对应整列和表头。</p>
+      <button class="mw-button" t-att-disabled="state.loading">生成预览</button>
+      <t t-if="chart.preview">
+        <img t-att-src="'data:image/png;base64,' + chart.preview.preview" alt="尺码表成图预览" style="width:100%;max-width:520px"/>
+        <button type="button" class="mw-button primary" t-on-click="saveSizeChart" t-att-disabled="state.loading">核对并保存到原计划</button>
+      </t>
     </form>
     <form t-elif="state.modal === 'image-decision' and state.imageDecision" class="mw-form" t-on-submit.prevent="submitImageDecision">
       <t t-set="decisionTask" t-value="state.imageDecision.task"/><t t-set="decisionEvidence" t-value="decisionTask.status_detail.review_evidence"/>
