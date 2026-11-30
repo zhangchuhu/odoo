@@ -323,8 +323,24 @@ class ScreeningCase(TransactionCase):
             self.ui._ad_group_dispatch(op['operation_id'])
             reconcile = self.ui.workbench_activity_operation_reconcile
             self.assertEqual(reconcile(op['operation_id'])['state'], 'pending_reconcile')
+            adapter.candidate.side_effect = TimeoutError
+            self.assertEqual(submit(case, 'promo', offer, version), op)
+            adapter.candidate.side_effect = None
             adapter.readback.return_value = 'confirmed'
             self.assertEqual(reconcile(op['operation_id'])['state'], 'confirmed')
+            row['status'] = 'joined'
+            self.assertEqual(submit(case, 'promo', offer, version)['operation_id'], op['operation_id'])
+            adapter.candidate.side_effect = TimeoutError
+            self.assertEqual(submit(case, 'promo', offer, version)['state'], 'confirmed')
+            adapter.candidate.side_effect = None
+            row['status'] = 'eligible'
+            other = {'price': '16'}
+            different_version = preflight(case, 'promo', other)['preflight_version']
+            for requested, token in ((other, different_version), (other, version), ({}, version)):
+                conflict = submit(case, 'promo', requested, token)
+                self.assertEqual(conflict['state'], 'blocked')
+                self.assertNotIn('operation_id', conflict)
+                self.assertNotIn('receipt', conflict)
             adapter.submit.assert_called_once()
 
     def test_ad_group_disabled_submit_is_audited_once(self):
@@ -493,8 +509,16 @@ class ScreeningCase(TransactionCase):
                 submit(two, cases[1], v2)
             stale.rollback()
             result = submit(two, cases[1], v2)
-            self.assertEqual(result['operation_id'], operation['operation_id'])
-            self.assertEqual(result['state'], 'confirmed')
+            if promotion:
+                self.assertEqual(result['state'], 'blocked')
+                self.assertNotIn('operation_id', result)
+                self.assertNotIn('receipt', result)
+                retry = submit(one, cases[0], v1)
+                self.assertEqual(retry['operation_id'], operation['operation_id'])
+                self.assertEqual(retry['state'], 'confirmed')
+            else:
+                self.assertEqual(result['operation_id'], operation['operation_id'])
+                self.assertEqual(result['state'], 'confirmed')
             adapter.submit.assert_called_once()
 
     def test_activity_ads_cache_lifecycle(self):
