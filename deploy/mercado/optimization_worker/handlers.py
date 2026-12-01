@@ -1,4 +1,6 @@
 """Resolve verified inputs and validate provider outputs before submission."""
+import re
+
 from .domain import DomainError, validate_input, validate_result, product_facts_from_snapshot
 
 TASK_TYPES = ('product.facts', 'research.keywords', 'research.bestseller', 'gallery.collect',
@@ -9,9 +11,49 @@ class CapabilityMissing(Exception):
     pass
 
 
+VISUAL_CATEGORY_FIELDS = frozenset({'服装类别', '类别', 'category'})
+
+
+def keyword_visual_facts(artifact):
+    from .facts_merge import BLOCKED_VALUE, VISUAL_FIELDS
+
+    result = artifact.get('payload') if isinstance(artifact, dict) else None
+    if not isinstance(result, dict):
+        return []
+    evidence, facts = result.get('evidence'), result.get('facts')
+    if not isinstance(evidence, list) or not isinstance(facts, list):
+        return []
+    image_ids = set()
+    for entry in evidence:
+        if not isinstance(entry, dict):
+            continue
+        ref, source = entry.get('id'), entry.get('source')
+        match = re.fullmatch(r'image:([1-9][0-9]*)', ref) if isinstance(ref, str) else None
+        if match and isinstance(source, str) and re.fullmatch(
+                r'artifact:' + match[1] + r':sha256:[0-9a-f]{64}', source):
+            image_ids.add(ref)
+    visual = []
+    for fact in facts:
+        if not isinstance(fact, dict) or fact.get('category') != 'visual':
+            continue
+        name, value, refs = (fact.get(k) for k in ('name', 'value', 'evidence_ids'))
+        if (isinstance(name, str) and name.strip().casefold() in VISUAL_FIELDS
+                and isinstance(value, str) and value.strip() and not BLOCKED_VALUE.search(value)
+                and isinstance(refs, list) and refs
+                and all(isinstance(ref, str) and ref in image_ids for ref in refs)):
+            visual.append({'name': name.strip(), 'value': value.strip()})
+    return visual
+
+
 def prepare(client, claim):
     kind, payload = claim['task_type'], claim['payload']
     validate_input(kind, payload)
+    if kind == 'research.keywords':
+        ref = payload['facts_artifact_id']
+        artifact = client.artifact(ref)
+        if str(artifact.get('artifact_id')) != ref or artifact.get('company_id') != claim['company_id']:
+            raise DomainError('invalid_input', 'Keyword facts artifact does not match task ownership')
+        return {'visual_facts': keyword_visual_facts(artifact), 'artifacts': {}}
     snapshot = client.snapshot(claim['snapshot_id'])
     if kind == 'product.facts' and payload['product_snapshot_id'] != str(claim['snapshot_id']):
         raise DomainError('invalid_input', 'Product snapshot does not match claim')
