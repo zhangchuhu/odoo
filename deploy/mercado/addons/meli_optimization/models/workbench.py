@@ -1,6 +1,10 @@
 """Session-authenticated operations facade. Never returns worker leases or credentials."""
+import re
+from datetime import datetime, timezone
+from odoo.addons.meli_platform_adapter import transport
+from ..domain.title_suggestions import STRATEGY
 from odoo import api, fields, models
-from odoo.exceptions import AccessError, ValidationError
+from odoo.exceptions import AccessError, UserError, ValidationError
 from .optimization import PREFIX, bounded
 from ..domain import canonical_hash, validate_result
 
@@ -19,6 +23,8 @@ class OperationsWorkbench(models.Model):
 
     title_flow_snapshot_id = fields.Many2one(PREFIX + 'snapshot', readonly=True, ondelete='restrict')
 
+    title_flow_strategy = fields.Char(readonly=True)
+
     @api.model_create_multi
     def create(self, vals_list):
         if 'default_title_flow_snapshot_id' in self.env.context or any('title_flow_snapshot_id' in v for v in vals_list):
@@ -34,9 +40,41 @@ class OperationsWorkbench(models.Model):
             raise ValidationError('需要商品快照')
         if snapshot.payload.get('site_id') != 'MLM':
             raise ValidationError('标题流程暂仅支持已确认的墨西哥站点 MLM')
-        case._set({'title_flow_snapshot_id': snapshot.id})
+        case._set({'title_flow_snapshot_id': snapshot.id, 'title_flow_strategy': STRATEGY})
         task = case._title_flow_advance()
         return {'task_id': task.id if task else False, 'stage': task.task_type if task else 'complete'}
+
+    def _mlm_title_limits(self, snapshot):
+        payload = snapshot.payload
+        # The completion worker reads only the store already bound to the locked case.
+        shop = self.shop_id or self._gallery_shop(self, payload)
+        if shop.company_id != self.company_id or shop.site != 'MLM':
+            raise ValidationError('店铺与当前商品公司或站点不匹配')
+        item_id = payload.get('item_id') or payload.get('id')
+        if not isinstance(item_id, str) or not re.fullmatch(r'MLM[0-9]+', item_id):
+            raise ValidationError('无法确认标题类目对应的站点商品')
+        token = shop._token()
+        def read(path):
+            response = transport.send('GET', path, token=token, query=(), timeout=12)
+            try:
+                if response.status not in (200, 206):
+                    raise ValidationError('标题类目读取失败，请重试一键标题优化')
+                return response.json()
+            finally:
+                response.close()
+        item = read('/marketplace/items/' + item_id)
+        category = item.get('category_id')
+        if (item.get('id') != item_id or item.get('site_id') != 'MLM'
+                or str(item.get('seller_id')) != str(shop.marketplace_seller_id)
+                or not isinstance(category, str) or not re.fullmatch(r'MLM[0-9]+', category)):
+            raise ValidationError('商品身份或墨西哥站类目无法确认')
+        data = read('/categories/' + category)
+        limit = (data.get('settings') or {}).get('max_title_length')
+        if data.get('id') != category or type(limit) is not int or limit <= 0:
+            raise ValidationError('类目标题长度上限缺失，请重试一键标题优化')
+        return {'max_title_length': limit, 'title_category_id': category,
+                'limit_source': '/categories/' + category,
+                'limit_observed_at': datetime.now(timezone.utc).isoformat()}
 
     def _title_flow_advance(self):
         self.ensure_one()
@@ -49,6 +87,8 @@ class OperationsWorkbench(models.Model):
         prior = {}
         for kind in ('product.facts', 'research.keywords', 'title.generate'):
             existing = tasks.filtered(lambda t: t.task_type == kind)
+            if kind != 'product.facts':
+                existing = existing.filtered(lambda t: t.payload.get('title_strategy') == (self.title_flow_strategy or None))
             if kind == 'research.keywords' and prior.get('product.facts'):
                 existing = existing.filtered(lambda t: t.payload.get('facts_artifact_id') == str(prior['product.facts']))
             if kind == 'title.generate' and prior.get('research.keywords'):
@@ -59,6 +99,10 @@ class OperationsWorkbench(models.Model):
                 if kind == 'product.facts': payload['product_snapshot_id'] = str(snap.id)
                 elif kind == 'research.keywords': payload.update(facts_artifact_id=str(prior['product.facts']), site_id=snap.payload['site_id'])
                 else: payload.update(facts_artifact_id=str(prior['product.facts']), keywords_artifact_id=str(prior['research.keywords']), language='es-MX')
+                if kind != 'product.facts' and self.title_flow_strategy:
+                    payload['title_strategy'] = self.title_flow_strategy
+                    if kind == 'title.generate':
+                        payload.update(self._mlm_title_limits(snap))
                 old = tasks.filtered(lambda t: t.title_flow_key == str(snap.id) + ':' + kind)
                 if old:
                     old._set({'title_flow_key': False})
@@ -485,5 +529,11 @@ class TitleFlowTask(models.Model):
         was_succeeded = self.state == 'succeeded'
         receipt = super().complete(token, epoch, key, body)
         if not was_succeeded and self.task_type in ('product.facts', 'research.keywords') and self.state == 'succeeded':
-            self.case_id.sudo()._title_flow_advance()
+            try:
+                with self.env.cr.savepoint():
+                    self.case_id.sudo()._title_flow_advance()
+            except (UserError, OSError, transport.BffError) as exc:
+                if self.task_type != 'research.keywords' or not self.payload.get('title_strategy'):
+                    raise
+                self._set({'status_detail': '关键词已保存，创建标题任务失败，请重试一键标题优化：' + str(exc)[:240]})
         return receipt

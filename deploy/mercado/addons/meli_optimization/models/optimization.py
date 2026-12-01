@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 
 from odoo import api, fields, models
 from odoo.exceptions import AccessError, ValidationError
+from ..domain.title_suggestions import STRATEGY, validate_keywords, validate_candidate
 from ..domain import (canonical_hash, is_size_chart, validate_input, validate_result,
                       validate_lease, validate_transition, verify_size_chart_draft, DomainError)
 
@@ -732,6 +733,32 @@ class Task(models.Model):
                 validate_result(self.task_type, body)
             except DomainError as exc:
                 raise ValidationError(str(exc)) from exc
+            if self.payload.get('title_strategy') == STRATEGY:
+                def source(key, expected_kind):
+                    ref = self.payload.get(key)
+                    if not isinstance(ref, str) or not ref.isdigit():
+                        raise ValidationError('标题输入证据无效')
+                    artifact = self.env[PREFIX + 'artifact'].sudo().browse(int(ref)).exists()
+                    if (not artifact or artifact.company_id != self.company_id
+                            or artifact.case_id != self.case_id or artifact.result_snapshot_id != self.snapshot_id
+                            or artifact.result_task_id.task_type != expected_kind):
+                        raise ValidationError('标题证据不属于当前商品快照')
+                    return artifact.payload
+                facts = source('facts_artifact_id', 'product.facts')
+                try:
+                    if self.task_type == 'research.keywords':
+                        validate_keywords(body, facts)
+                    elif self.task_type == 'title.generate':
+                        keywords = source('keywords_artifact_id', 'research.keywords')
+                        validate_keywords(keywords, facts)
+                        limit = self.payload['max_title_length']
+                        rows = [validate_candidate(row, keywords, limit) for row in body['candidates']]
+                        body = dict(body, candidates=rows, title_strategy=STRATEGY, max_title_length=limit,
+                                    visual_facts=keywords['visual_facts'], observations=keywords['observations'],
+                                    fallback_reason=keywords.get('fallback_reason') or '')
+                        validate_result(self.task_type, body)
+                except (ValueError, DomainError) as exc:
+                    raise ValidationError(str(exc)) from exc
             if self.task_type == 'image.generate':
                 self._validate_manual_review_decision(body)
                 image = body['image']

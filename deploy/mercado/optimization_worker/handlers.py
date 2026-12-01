@@ -53,14 +53,21 @@ def prepare(client, claim):
         artifact = client.artifact(ref)
         if str(artifact.get('artifact_id')) != ref or artifact.get('company_id') != claim['company_id']:
             raise DomainError('invalid_input', 'Keyword facts artifact does not match task ownership')
-        return {'visual_facts': keyword_visual_facts(artifact), 'artifacts': {}}
+        context = {'visual_facts': keyword_visual_facts(artifact), 'artifacts': {}}
+        if payload.get('title_strategy') == 'mlm-suggestions-v1':
+            snap = client.snapshot(claim['snapshot_id'])
+            listing = snap.get('payload') or {}
+            context['title_claim'] = {key:claim[key] for key in
+                                     ('id','company_id','snapshot_id','input_hash','lease_epoch','task_type')}
+            context['listing_context'] = {key:listing[key] for key in ('title','category_id') if key in listing}
+        return context
     snapshot = client.snapshot(claim['snapshot_id'])
     if kind == 'product.facts' and payload['product_snapshot_id'] != str(claim['snapshot_id']):
         raise DomainError('invalid_input', 'Product snapshot does not match claim')
     context = {'snapshot': snapshot, 'artifacts': {}}
     snapshot_payload = snapshot.get('payload')
     source_refs = []
-    if kind != 'image.qc' and isinstance(snapshot_payload, dict):
+    if kind != 'image.qc' and payload.get('title_strategy') != 'mlm-suggestions-v1' and isinstance(snapshot_payload, dict):
         source_refs = list(snapshot_payload.get('source_image_artifact_ids') or [])
         if kind == 'product.facts':
             source_refs.extend(row['artifact_id'] for row in (snapshot_payload.get('source_images') or []) if isinstance(row, dict) and row.get('artifact_id'))

@@ -1,0 +1,34 @@
+function run(argv) {
+    const [prefix, extractor, seconds] = argv;
+    const chrome = Application("Google Chrome");
+    if (!chrome.running()) throw Error("browser unavailable");
+    const deadline = Date.now() + Number(seconds) * 1000;
+    const win = chrome.Window().make();
+    try {
+        const tab = win.tabs[0];
+        tab.url = "https://www.mercadolibre.com.mx/";
+        const header = "if(location.origin!=='https://www.mercadolibre.com.mx') return null;" +
+            "const input=document.querySelector('input[name=as_word],input.nav-search-input'); if(!input) return null;";
+        function evaluate(body) {
+            return tab.execute({javascript:"(()=>{" + header + body + "})()"});
+        }
+        let entered = false;
+        while (Date.now() < deadline) {
+            delay(0.25);
+            if (tab.loading()) continue;
+            if (!entered) {
+                entered = evaluate("input.focus();input.value=" + JSON.stringify(prefix) +
+                    ";input.dispatchEvent(new Event('input',{bubbles:true}));input.dispatchEvent(new KeyboardEvent('keyup',{key:input.value.slice(-1),bubbles:true}));return true;");
+                continue;
+            }
+            const raw = evaluate(extractor +
+                "\nconst visible=e=>e.getClientRects().length>0 && getComputedStyle(e).visibility==='visible';" +
+                "const data=extractSuggestions(document,input," + JSON.stringify(prefix) + ",visible);" +
+                "const list=document.getElementById(input.getAttribute('aria-controls'));const opts=[...(list?.querySelectorAll('[role=option]')||[])].filter(visible);" +
+                "data.suggestions=data.suggestions.filter(r=>!opts[r.position-1].matches('[data-type=last_search],.sb-suggestions__item--visited'));" +
+                "if(!data.suggestions.length)data.state='unavailable';return JSON.stringify(data);");
+            if (raw && JSON.parse(raw).state === "observed") return raw;
+        }
+        return JSON.stringify({state:entered?"unavailable":"page_unavailable",suggestions:[]});
+    } finally {win.close();}
+}

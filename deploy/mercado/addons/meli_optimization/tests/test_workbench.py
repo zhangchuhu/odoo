@@ -4,6 +4,7 @@ from ..domain import canonical_hash
 import base64
 import io
 from PIL import Image
+from unittest.mock import patch
 
 
 @tagged('post_install', '-at_install')
@@ -171,16 +172,31 @@ class WorkbenchCase(TransactionCase):
         self.assertEqual(initial['stage'], 'product.facts')
         self.assertEqual(self.ui.workbench_title_flow(case.id)['task_id'], initial['task_id'])
         facts = self.env['meli.optimization.task'].browse(initial['task_id'])
-        evidence = [{'id': 'e', 'source': 'snapshot', 'observed_at': '2026-11-15T00:00:00Z'}]
+        evidence = [{'id': 'image:1', 'source': 'artifact:1:sha256:'+'a'*64, 'observed_at': '2026-11-15T00:00:00Z'}]
         claim = facts.claim(['product.facts'])
-        facts.complete(claim['lease_token'], claim['lease_epoch'], 'flow-facts', {'schema_version':'1','evidence':evidence,'facts':[{'name':'title','value':'Original','evidence_ids':['e']}],'uncertainties':[]})
+        facts.complete(claim['lease_token'], claim['lease_epoch'], 'flow-facts', {'schema_version':'1','evidence':evidence,'facts':[{'category':'visual','name':'服装类别','value':'vestido','evidence_ids':['image:1']}],'uncertainties':[]})
         keywords = self.env['meli.optimization.task'].search([('case_id','=',case.id),('task_type','=','research.keywords')])
         self.assertEqual(len(keywords), 1)
         claim = keywords.claim(['research.keywords'])
-        keywords.complete(claim['lease_token'], claim['lease_epoch'], 'flow-keywords', {'schema_version':'1','evidence':evidence,'status':'complete','keywords':[{'text':'vestido','evidence_ids':['e']}]})
+        with patch.object(type(case), '_mlm_title_limits', return_value={'max_title_length':60}):
+            keywords.complete(claim['lease_token'], claim['lease_epoch'], 'flow-keywords', {'schema_version':'1','evidence':evidence,'status':'complete','keywords':[{'text':'vestido','evidence_ids':['image:1']}], 'visual_facts':[{'id':'fact:1','name':'服装类别','value':'vestido'}], 'observations':[], 'accepted_ids':[], 'fallback_reason':'unavailable'})
         titles = self.env['meli.optimization.task'].search([('case_id','=',case.id),('task_type','=','title.generate')])
         self.assertEqual(len(titles), 1)
         self.assertEqual(self.ui.workbench_title_flow(case.id)['task_id'], titles.id)
+        claim = titles.claim(['title.generate'])
+        rows = [dict(text=f'Vestido {i}', fact_refs=['fact:1'], suggestion_refs=[],
+                     evidence_ids=['fact:1']) for i in range(10)]
+        body = dict(schema_version='1', candidates=rows,
+                    evidence=[dict(evidence[0], id='fact:1')], max_title_length=9999)
+        rows[0]['text'] = 'x'*61
+        with self.assertRaises(ValidationError):
+            titles.complete(claim['lease_token'], claim['lease_epoch'], 'invalid-long', body)
+        rows[0]['text'] = 'Vestido'
+        titles.complete(claim['lease_token'], claim['lease_epoch'], 'valid-titles', body)
+        self.assertEqual(titles.result['max_title_length'], 60)
+        self.assertEqual(titles.result['visual_facts'], keywords.result['visual_facts'])
+        self.assertEqual(titles.result['fallback_reason'], 'unavailable')
+
 
     def test_title_flow_does_not_advance_empty_keywords_or_stale_snapshot(self):
         detail = self.create_case()

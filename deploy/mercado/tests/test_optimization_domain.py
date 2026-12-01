@@ -24,6 +24,18 @@ def evidence():
     return [{'id': 'source:any-id', 'source': 'https://example.test/item',
              'observed_at': '2026-11-15T00:00:00Z'}]
 
+class TitleSuggestions(unittest.TestCase):
+    def test_title_length_and_source_verification(self):
+        kw = {'visual_facts': [{'id':'fact:1'}], 'accepted_ids':['suggest:1'],
+              'observations':[{'id':'suggest:1','text':'falda larga'}]}
+        row = {'text':'Falda larga ' + 'x'*48,'fact_refs':['fact:1'],
+               'suggestion_refs':['suggest:1'],'evidence_ids':['fact:1','suggest:1']}
+        self.assertEqual(len(domain.validate_candidate(row, kw, 60)['text']), 60)
+        for changes in ({'text':row['text']+'x'}, {'suggestion_refs':['other']},
+                        {'fact_refs':[]}, {'text':'Camisa rockera'}, {'evidence_ids':['forged']}):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                domain.validate_candidate(dict(row, **changes), kw, 60)
+
 class VariantPictureGroups(unittest.TestCase):
     def test_skipped_is_a_terminal_task_state(self):
         domain.validate_transition('running', 'skipped')
