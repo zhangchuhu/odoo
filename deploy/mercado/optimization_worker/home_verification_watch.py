@@ -47,7 +47,10 @@ def _binding(value):
 def arm(db,request,task,stage,expected,binding,*,fence,supersede=False):
     key=_key(request,task);ident=_binding(binding)
     if (not callable(fence) or fence() is not True or stage not in ('search','detail','gallery')
-            or not isinstance(expected,dict) or set(expected) not in (({'query'},{'query','platform'}) if stage=='search' else ({'product_id'},{'product_id','platform'}))
+            or not isinstance(expected,dict) or set(expected) not in (({'query'},{'query','platform'}) if stage=='search' else
+                ({'product_id'},{'product_id','platform'},{'product_id','platform','checkpoint'}))
+            or ('checkpoint' in expected and (stage!='gallery' or expected.get('platform')!='shein-us'
+                or not isinstance(expected['checkpoint'],str) or not re.fullmatch(r'[a-f0-9]{64}',expected['checkpoint'])))
             or ('platform' in expected and expected['platform'] not in ('shein-us','mercado-libre-mx'))
             or not isinstance(expected.get('query' if stage=='search' else 'product_id'),str) or not expected['query' if stage=='search' else 'product_id'].strip()):
         raise ValueError('Invalid verification watch')
@@ -69,8 +72,13 @@ def observe(db,request,task,binding,observed,*,authorize,event_id=None):
             or (event_id is not None and (type(event_id) is not int or event_id!=row[5]))
             or not resume_page_matches(row[0],json.loads(row[1]),observed)):
         raise ValueError('Verification page identity mismatch')
+    if row[4]=='ready':return True
     if authorize() is not True:raise ValueError('Waiting task required')
     db.execute("UPDATE home_verification_watch SET status='ready',verified_at=? WHERE request_id=? AND company_id=? AND task_id=? AND snapshot_id=? AND lease_epoch=? AND status IN ('armed','ready')",(time.time(),*key))
+    if row[0]=='gallery' and json.loads(row[1]).get('platform')=='shein-us':
+        db.execute("""INSERT INTO verification_watch_diagnostics(event_id,code,created_at,source)
+                      VALUES (?,'gallery_clearance_verified',strftime('%Y-%m-%dT%H:%M:%fZ','now'),'host')""",
+                   (row[5],))
     return True
 
 
@@ -89,6 +97,15 @@ def consume(db,request,task,*,event_id=None):
     db.execute("UPDATE home_verification_watch SET status='consumed' WHERE request_id=? AND company_id=? AND task_id=? AND snapshot_id=? AND lease_epoch=? AND status='ready'" + (" AND event_id=?" if event_id is not None else ""),key+((event_id,) if event_id is not None else ()))
 
 
+def suppress_gallery_recovery(db,event_id):
+    changed=db.execute("UPDATE home_verification_watch SET status='superseded' WHERE event_id=? AND status='ready'",
+                       (event_id,))
+    if changed.rowcount:
+        db.execute("""INSERT INTO verification_watch_diagnostics(event_id,code,created_at,source)
+                      VALUES (?,'gallery_resume_duplicate',strftime('%Y-%m-%dT%H:%M:%fZ','now'),'host')""",
+                   (event_id,))
+
+
 def armed_info(db,request,binding):
     ident=_binding(binding)
     rows=db.execute('''SELECT company_id,task_id,snapshot_id,lease_epoch,stage,expected,created,status,binding,event_id
@@ -101,7 +118,8 @@ def armed_info(db,request,binding):
 
 def record_watch_diagnostic(db,request,task,binding,event_id,code,*,authorize):
     allowed={'watch_started','page_blocked','page_cleared','page_changed','page_unreadable','tab_closed',
-             'tab_unavailable','receiver_unavailable','window_changed','observation_gap','watch_expired'}
+             'tab_unavailable','receiver_unavailable','window_changed','observation_gap','watch_expired',
+             'gallery_still_blocked','gallery_not_readable','gallery_checkpoint_missing'}
     if (type(event_id) is not int or event_id<1 or not isinstance(code,str) or code not in allowed
             or not callable(authorize) or authorize() is not True):raise ValueError('Invalid watch diagnostic')
     info=armed_info(db,request,binding)

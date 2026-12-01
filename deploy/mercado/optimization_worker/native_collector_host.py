@@ -212,6 +212,8 @@ def collector_completion(private, message):
 def verification_watch(private,message,*,origin,allowed_origin,allowed_platform=None):
     """Accept a trusted extension's readable-page signal for an existing wait."""
     from .home_verification_watch import armed_info,observe,initialize,arm,record_watch_diagnostic
+    from .home_resume_policy import shein_gallery_checkpoint
+    from .research_return_bridge import next_gallery_step
     base={'operation','request_id','tab_id','window_id','session_id'}
     op=message.get('operation') if isinstance(message,dict) else None
     fields=base if op in ('home_verification_info','home_verification_rearm_gallery') else base|{'page','event_id'} if op=='home_verification_observed' else base|{'event_id','code'} if op=='home_verification_diagnostic' else set()
@@ -228,7 +230,6 @@ def verification_watch(private,message,*,origin,allowed_origin,allowed_platform=
         with closing(sqlite3.connect(paths[0],timeout=.5)) as db,db:
             db.execute('BEGIN IMMEDIATE');initialize(db)
             if op=='home_verification_rearm_gallery':
-                from .research_return_bridge import next_gallery_step
                 def waiting_scope():
                     with closing(sqlite3.connect(paths[1].as_uri()+'?mode=ro',uri=True,timeout=.5)) as host,closing(sqlite3.connect(paths[2].as_uri()+'?mode=ro',uri=True,timeout=.5)) as journal:
                         row=host.execute('SELECT record FROM requests WHERE id=?',(request,)).fetchone()
@@ -241,7 +242,10 @@ def verification_watch(private,message,*,origin,allowed_origin,allowed_platform=
                     if not isinstance(identity,str) or ':' not in identity:return None
                     platform,product=identity.split(':',1)
                     if platform not in ('shein-us','mercado-libre-mx') or not product or (allowed_platform and platform!=allowed_platform):return None
-                    return scope,{'platform':platform,'product_id':product}
+                    expected={'platform':platform,'product_id':product}
+                    if platform=='shein-us':
+                        expected['checkpoint']=shein_gallery_checkpoint(record,step)
+                    return scope,expected
                 snapshot=waiting_scope()
                 if not snapshot:return {'ok':False}
                 task,expected=snapshot
@@ -261,7 +265,14 @@ def verification_watch(private,message,*,origin,allowed_origin,allowed_platform=
                           and claim.get('task_type')=='research.bestseller')
                 if op in ('home_verification_info','home_verification_diagnostic'):
                     return matching and (record.get('state') in ('prepared','candidate_images_pending') or (record.get('state')=='waiting' and record.get('reason')=='captcha_required'))
-                return matching and record.get('state')=='waiting' and record.get('reason')=='captcha_required' and run.get('done') is True and run.get('outcome')=='waiting'
+                if not (matching and record.get('state')=='waiting' and record.get('reason')=='captcha_required'
+                        and run.get('done') is True and run.get('outcome')=='waiting'):
+                    return False
+                if watch['expected'].get('platform')=='shein-us' and record.get('resume_state')=='candidate_images_pending':
+                    step=next_gallery_step(dict(record,state='candidate_images_pending')) or {}
+                    return (watch['stage']=='gallery' and step.get('identity')=='shein-us:'+watch['expected']['product_id']
+                            and watch['expected'].get('checkpoint')==shein_gallery_checkpoint(record,step))
+                return True
             if not authorized():return {'ok':False}
             if op=='home_verification_info':return {'ok':True,'stage':watch['stage'],'expected':watch['expected'],'event_id':watch['event_id']}
             if op=='home_verification_diagnostic':

@@ -351,7 +351,10 @@
   if (typeof chrome !== "undefined" && chrome.runtime?.onMessage) {
     chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       if (message?.type === "SHEIN_COLLECTOR_STATUS") {
-        sendResponse({error: detectBlockingWall(), page_url: location.href, search_ready: candidateCards().length > 0});
+        const galleryChallenge = message.gallery === true &&
+          /please click to complete the following actions to verify you are human/i.test(document.body?.innerText || '');
+        sendResponse({error: detectBlockingWall() || (galleryChallenge ? 'gallery_still_blocked' : null),
+          page_url: location.href, search_ready: candidateCards().length > 0});
       } else if (message?.type === "SHEIN_COLLECTOR_EXTRACT_SEARCH") {
         sendResponse(extractSearch(message.query, message.prior || [], message.limit));
       } else if (message?.type === "SHEIN_COLLECTOR_EXTRACT_HOME_SEARCH") {

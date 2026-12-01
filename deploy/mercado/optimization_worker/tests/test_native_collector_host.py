@@ -30,7 +30,12 @@ class NativeCollectorHostTests(unittest.TestCase):
    bad['event_id']+=1
    self.assertEqual(verification_watch(private,bad,origin='peer',allowed_origin='peer',allowed_platform='shein-us'),{'ok':False})
    bad['event_id']-=1
-   self.assertEqual(verification_watch(private,bad,origin='peer',allowed_origin='peer',allowed_platform='shein-us'),{'ok':True})
+   self.assertEqual(verification_watch(private,bad,origin='peer',allowed_origin='peer',allowed_platform='shein-us'),{'ok':False})
+   bad['page']['gallery']={'version':1,'checkpoint':info['expected']['checkpoint'],'area':'viewer','width':800,'height':900}
+   with patch('optimization_worker.research_return_bridge.next_gallery_step',return_value={'identity':'shein-us:456','stage':'image'}):
+    self.assertEqual(verification_watch(private,bad,origin='peer',allowed_origin='peer',allowed_platform='shein-us'),{'ok':False})
+   with patch('optimization_worker.research_return_bridge.next_gallery_step',return_value={'identity':'shein-us:456','stage':'manifest'}):
+    self.assertEqual(verification_watch(private,bad,origin='peer',allowed_origin='peer',allowed_platform='shein-us'),{'ok':True})
  def test_verification_signal_requires_original_waiting_task_and_verified_page(self):
   import os,sqlite3
   from optimization_worker.home_verification_watch import initialize,arm,ready

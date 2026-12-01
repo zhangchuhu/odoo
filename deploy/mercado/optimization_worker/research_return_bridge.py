@@ -484,7 +484,8 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
             expected={'query':broker.challenge['query']}
         elif stage=='gallery':
             if not broker.watch_only or not broker.guard_alive(broker.session):raise ValueError('Verified current gallery required')
-            step=next_gallery_step(store.inspect(request_id)) or {}
+            record=store.inspect(request_id)
+            step=next_gallery_step(record) or {}
             identity=step.get('identity')
             if not isinstance(identity,str) or not identity.startswith(broker.challenge['platform']+':'):
                 raise ValueError('Current gallery candidate required')
@@ -499,6 +500,9 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
                 raise ValueError('Verified current detail required')
             expected={'product_id':identity.split(':',1)[1]}
         if broker.challenge.get('version')==6:expected['platform']='shein-us'
+        if stage=='gallery' and expected.get('platform')=='shein-us':
+            from .home_resume_policy import shein_gallery_checkpoint
+            expected['checkpoint']=shein_gallery_checkpoint(record,step)
         task=(c['company_id'],c['id'],c['snapshot_id'],c['lease_epoch'])
         browser={'tab_id':broker.tab,'window_id':broker.window,'session_id':broker.session}
         with closing(sqlite3.connect(str(ledger_path))) as db,db:
