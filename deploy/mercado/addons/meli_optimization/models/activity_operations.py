@@ -1,5 +1,5 @@
 """Case-authorized advertising operations with a durable single-dispatch fence."""
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import hashlib
 import json
 import re
@@ -8,6 +8,7 @@ from odoo import api, fields, models
 from odoo.exceptions import AccessError, ValidationError
 
 
+from ..domain.storefront_prices import _rate
 from .ad_migration import AdMigration
 
 REASON = '未取得可迁入的广告计划，请检查店铺授权、广告组范围和计划状态'
@@ -275,7 +276,7 @@ class ActivityOperationWorkbench(models.Model):
         return scope
 
     @api.model
-    def workbench_promotion_preflight(self, case_id, promotion_id, offer):
+    def workbench_promotion_preflight(self, case_id, promotion_id, offer, mxn_amount=None):
         shop, item, binding = self._promotion_scope(case_id)
         if not isinstance(promotion_id, str) or not re.fullmatch(r'[A-Za-z0-9_.-]{1,128}', promotion_id):
             raise ValidationError('无效活动标识')
@@ -326,6 +327,23 @@ class ActivityOperationWorkbench(models.Model):
                 return result
             if not isinstance(offer, dict) or set(offer) - ({field,'start_date','finish_date'} if row.get('requires_dates') else {field}):
                 return dict(result, reason='不支持的报价字段')
+            if mxn_amount is not None:
+                if (field != 'price' or row.get('pricing_model') != 'listing_price' or
+                        row.get('currency') != 'USD' or shop.site != 'MLM' or field in offer):
+                    return dict(result, reason='当前活动不支持比索折算报价')
+                rate, at = _rate(lambda path, params: self._price_get(shop, path, params), {})
+                if rate is None:
+                    return dict(result, reason='未取得平台 USD→MXN 汇率，请重新核验或使用美元报价')
+                def pesos(value):
+                    return format((value * rate).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP), 'f')
+                result['fx'] = dict(rate=str(rate), at=at, minimum=pesos(low), maximum=pesos(high),
+                                    suggestion=pesos(default) if default is not None else None)
+                if mxn_amount == '':
+                    return dict(result, reason='请核对比索活动售价后点击核验')
+                if not isinstance(mxn_amount, str) or not re.fullmatch(r'[0-9]{1,14}(\.[0-9]{1,2})?', mxn_amount) or Decimal(mxn_amount) <= 0:
+                    return dict(result, reason='请输入大于零、最多两位小数的比索金额')
+                converted = (Decimal(mxn_amount) / rate).quantize(Decimal(1).scaleb(-precision), rounding=ROUND_HALF_UP)
+                offer = dict(offer, price=format(converted, 'f'))
             if default is None and field not in offer:
                 return dict(result, reason='请填写活动售价及活动时间')
             value = amount(offer.get(field, default))

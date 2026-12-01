@@ -218,11 +218,15 @@
                     <label>开始日期（站点当地日期）<input type="date" t-model="d.startDate" t-att-disabled="a.busy" t-on-input="() =&gt; { d.valid = false; }"/></label>
                     <label>结束日期（含首尾最多 14 天）<input type="date" t-model="d.finishDate" t-att-disabled="a.busy" t-on-input="() =&gt; { d.valid = false; }"/></label>
                   </div>
-                  <label t-if="d.check.field === 'price' and d.check.pricing_model === 'listing_price' and d.check.reference_price">报价方式
-                    <select t-model="d.mode" t-att-disabled="a.busy" t-on-change="() =&gt; { d.valid = false; }"><option value="price">填写活动售价</option><option value="discount">按折扣计算售价</option></select>
+                  <label t-if="d.check.field === 'price' and d.check.pricing_model === 'listing_price'">报价方式
+                    <select t-att-value="d.mode" t-att-disabled="a.busy" t-on-change="changeActivityPricingMode"><option value="price">填写活动售价（<t t-esc="d.check.currency"/>）</option><option t-if="d.check.currency === 'USD' and state.detail.snapshot?.payload?.site_id === 'MLM'" value="mxn">填写活动售价（MXN）</option><option t-if="d.check.reference_price" value="discount">按折扣计算售价</option></select>
                   </label>
                   <label t-if="d.mode === 'discount'">降价比例（%）<input t-model="d.discount" inputmode="decimal" t-att-disabled="a.busy" t-on-input="() =&gt; { d.valid = false; }"/>
                     折扣参考价 <t t-esc="d.check.reference_price"/> · 折后售价 <t t-esc="discountedActivityPrice(d) ?? '—'"/> <t t-esc="d.check.currency"/>
+                  </label>
+                  <label t-elif="d.mode === 'mxn'">活动售价（MXN）
+                    <input t-model="d.mxn" inputmode="decimal" t-att-disabled="a.busy" t-on-input="() =&gt; { d.valid = false; }"/>
+                    <t t-if="d.check.fx">参考范围 MXN <t t-esc="d.check.fx.minimum"/> 至 <t t-esc="d.check.fx.maximum"/> · 1 USD ≈ <t t-esc="d.check.fx.rate"/> MXN</t>
                   </label>
                   <label t-elif="d.check.field">
                     <t t-esc="d.check.field === 'price' ? (d.check.pricing_model === 'net_proceeds' ? '活动后卖家净收入' : '活动售价') : '降价比例（%）'"/>

@@ -682,3 +682,25 @@ test('single price sync updates detail and its row, and respects read-only permi
     assert.equal(ui.state.data.rows[0].prices, undefined);
     assert.match(notices[0], /部分成功 1 件/);
 });
+
+test('MXN input uses the server quote and submits only the verified USD amount', async () => {
+    const ui = fixture(), calls = [];
+    const d = {kind:'promotion', target:'P1', mode:'price', amount:'24', mxn:'', check:{field:'price'}};
+    ui.state.tab = 'activity';
+    ui.state.activity = {dialog:d};
+    ui.rpc = async (method,args) => {
+        calls.push([method,args]);
+        if (method.endsWith('_submit')) return {state:'reconfirm', enabled:false};
+        return {field:'price', enabled:!!args[3], fx:{suggestion:'473.44'},
+            offer:args[3] ? {price:'23.32'} : undefined, preflight_version:'verified'};
+    };
+    await ui.changeActivityPricingMode({target:{value:'mxn'}});
+    assert.equal(d.mxn,'473.44');
+    assert.equal(d.valid,false);
+    d.mxn='460';
+    await ui.activityCheck();
+    assert.deepEqual(calls[1][1],[1,'P1',{},'460']);
+    await ui.activitySubmit();
+    assert.deepEqual(calls[2][1],[1,'P1',{price:'23.32'},'verified']);
+    assert.equal(d.valid,false);
+});

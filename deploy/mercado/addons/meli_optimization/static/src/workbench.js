@@ -233,10 +233,17 @@ export class OptimizationWorkbench extends Component {
             a.dialog = {kind:'ad_group', options:result.options || [], currentCampaign:result.current_campaign_name || result.current_campaign_id, reason:result.reason, target:'', check:null};
         });
     }
+    changeActivityPricingMode(event) {
+        const d = this.state.activity.dialog;
+        d.valid = false;
+        d.mode = event.target.value;
+        d.reason = '';
+        if (d.mode === 'mxn') return this.activityCheck();
+    }
     activityCheck(row) {
         const a = this.state.activity;
         if (a.snapshot?.reason === 'ownership_denied' || (!row && !a.dialog)) return;
-        if (row) a.dialog = {kind:'promotion', target:row.action_target || row.promotion_id, name:row.name, check:null, amount:'', mode:'price', discount:'', startDate:'', finishDate:''};
+        if (row) a.dialog = {kind:'promotion', target:row.action_target || row.promotion_id, name:row.name, check:null, amount:'', mode:'price', mxn:'', discount:'', startDate:'', finishDate:''};
         const d = a.dialog, field = d.check?.field;
         const args = [this.state.detail.id, d.target];
         if (d.kind === 'promotion') {
@@ -246,18 +253,20 @@ export class OptimizationWorkbench extends Component {
                 d.reason = '请输入大于 0 且小于 100 的折扣百分比';
                 return;
             }
-            const offer = field && value !== '' && value != null ? {[field]:value} : {};
+            const offer = d.mode !== 'mxn' && field && value !== '' && value != null ? {[field]:value} : {};
             if (d.check?.type === 'PRICE_DISCOUNT') {
                 if (d.startDate) offer.start_date = d.startDate;
                 if (d.finishDate) offer.finish_date = d.finishDate;
             }
             args.push(offer);
+            if (d.mode === 'mxn') args.push(String(d.mxn ?? ''));
         }
         d.valid = false;
         return this.activityRequest('workbench_' + d.kind + '_preflight', args, result => {
             d.check = result;
             d.reason = result.reason;
             d.valid = result.enabled;
+            if (d.mode === 'mxn' && !d.mxn && result.fx?.suggestion) d.mxn = result.fx.suggestion;
             if (result.offer) d.amount = result.offer[result.field];
             if (d.mode === 'discount' && Number(this.discountedActivityPrice(d)) !== Number(d.amount)) {
                 d.valid = false;
@@ -295,9 +304,9 @@ export class OptimizationWorkbench extends Component {
                 d.valid = result.enabled;
                 d.amount = result.offer?.[result.field] ?? d.amount;
                 d.reason = result.reason || '平台条件已变化，请重新确认';
-                if (d.mode === 'discount') {
+                if (d.mode === 'discount' || d.mode === 'mxn') {
                     d.valid = false;
-                    d.reason = '平台条件已变化，请重新核验折后售价';
+                    d.reason = '平台条件已变化，请重新核验活动售价';
                 }
                 return;
             }
