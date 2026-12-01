@@ -723,4 +723,6 @@ test('title tab reports only the latest current snapshot keyword obstruction', (
     assert.equal(ui.titleFlowNotice,'缺少品类');
     ui.state.detail.tasks.unshift({id:13,snapshot_id:1,task_type:'research.keywords',state:'running'});
     assert.equal(ui.titleFlowNotice,'');
+    ui.state.detail.tasks[0].status_detail={code:'title_flow_blocked',message:'类目查询失败，请重试一键标题优化'};
+    assert.match(ui.titleFlowNotice,/类目查询失败/);
 });

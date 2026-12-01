@@ -25,6 +25,33 @@ def evidence():
              'observed_at': '2026-11-15T00:00:00Z'}]
 
 class TitleSuggestions(unittest.TestCase):
+    def test_only_current_request_observations_can_supply_keywords(self):
+        module = importlib.import_module('optimization_unit.domain.title_suggestions')
+        scope = ['request-a',1,2,3,4,'input-hash']
+        obs = dict(prefix='conjunto mujer',text='conjunto mujer falda',position=1,
+                   observed_at='2026-12-01T00:00:00Z')
+        digest = module.observation_digest(scope, obs)
+        obs.update(id='suggestion:' + digest[:24], evidence_sha256=digest)
+        body = dict(status='empty', observations=[obs], accepted_ids=[obs['id']],
+                    keywords=[{'text':obs['text'],'evidence_ids':[obs['id']]}])
+        module.validate_keywords(body, {}, observation_identity=scope)
+        for index in range(len(scope)):
+            changed = list(scope)
+            changed[index] = 'other'
+            with self.assertRaises(ValueError):
+                module.validate_keywords(body, {}, observation_identity=changed)
+        with self.assertRaises(ValueError):
+            module.validate_keywords(dict(body, accepted_ids=[]), {}, observation_identity=scope)
+
+    def test_title_must_use_distinguishing_part_of_suggestion(self):
+        kw = dict(visual_facts=[{'id':'f'}], accepted_ids=['s'],
+                  observations=[dict(id='s',prefix='conjunto mujer',text='conjunto mujer falda larga')])
+        row = dict(text='Conjuntos mujer faldas largas', fact_refs=['f'], suggestion_refs=['s'],
+                   evidence_ids=['f','s'])
+        domain.validate_candidate(row, kw, 60)
+        with self.assertRaises(ValueError):
+            domain.validate_candidate(dict(row, text='Conjunto mujer con blusa'), kw, 60)
+
     def test_title_length_and_source_verification(self):
         kw = {'visual_facts': [{'id':'fact:1'}], 'accepted_ids':['suggest:1'],
               'observations':[{'id':'suggest:1','text':'falda larga'}]}

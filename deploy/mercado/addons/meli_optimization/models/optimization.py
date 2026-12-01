@@ -747,7 +747,14 @@ class Task(models.Model):
                 facts = source('facts_artifact_id', 'product.facts')
                 try:
                     if self.task_type == 'research.keywords':
-                        validate_keywords(body, facts)
+                        identity = None
+                        if body.get('observations'):
+                            requests = self.request_ids.filtered(lambda r: r.state == 'succeeded' and not r.retry_superseded)
+                            if len(requests) != 1:
+                                raise ValidationError('联想观察缺少唯一的已完成请求')
+                            identity = [requests.request_id, self.id, self.company_id.id, self.snapshot_id.id,
+                                        epoch, canonical_hash(self.payload)]
+                        validate_keywords(body, facts, observation_identity=identity)
                     elif self.task_type == 'title.generate':
                         keywords = source('keywords_artifact_id', 'research.keywords')
                         validate_keywords(keywords, facts)

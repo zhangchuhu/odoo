@@ -41,7 +41,7 @@ def model_json(runner, env, prompt, schema):
 def keywords(action, ask, guard, read):
     facts = [dict(row, id=f'fact:{i}') for i,row in enumerate(action['context']['visual_facts'],1)]
     now = datetime.now(timezone.utc).isoformat()
-    result = dict(schema_version='1', title_strategy=STRATEGY, visual_facts=facts, observations=[],
+    result = dict(schema_version='1', title_strategy=STRATEGY, visual_facts=facts, observations=[], reads=[],
                   accepted_ids=[], keywords=[], evidence=[], fallback_reason='', status='empty',
                   reason='缺少原图核实的商品类别或套装组成，请核对原图。')
     if not any(f['name'].casefold() in VISUAL_CATEGORY_FIELDS for f in facts):
@@ -70,7 +70,7 @@ def keywords(action, ask, guard, read):
                      +json.dumps({'facts':facts,'options':[r for r in observations if r['id'] in viable]},ensure_ascii=False),
                      obj(ids=array(STRING)))
         viable = [i for i in viable if i in vetted['ids']]
-    result.update(status='partial', reason='', observations=observations, accepted_ids=viable,
+    result.update(status='partial', reason='', observations=observations, reads=seen.get('reads', []), accepted_ids=viable,
                   fallback_reason='' if viable else (seen['fallback_reason'] or 'no_relevant_suggestions'))
     result['evidence'] = [{'id':'facts-input','source':'原图核实的商品事实','observed_at':now}]
     rows = {r['id']:r for r in observations}

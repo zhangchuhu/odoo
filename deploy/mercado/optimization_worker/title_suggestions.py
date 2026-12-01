@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import time
 
 from .home_suggestions import _normalized
@@ -28,11 +29,13 @@ def read_suggestions(action, prefixes, *, fence):
         budget = 20
     deadline = time.monotonic() + budget
     prefixes = list(dict.fromkeys(prefixes))[:2]
-    extractor = (ROOT / 'chrome_extension/home_suggestions.js').read_text()
+    reads = []
     observations = []
     reason = 'no_suggestions'
     for index, prefix in enumerate(prefixes):
         normalized = _normalized(prefix)
+        report = {'prefix': prefix, 'observed_at': datetime.now(timezone.utc).isoformat(), 'state': 'browser_timeout'}
+        reads.append(report)
         remaining = deadline - time.monotonic()
         if remaining <= 1:
             reason = 'browser_timeout'
@@ -40,8 +43,7 @@ def read_suggestions(action, prefixes, *, fence):
         fence()
         try:
             response = subprocess.run(
-                ['/usr/bin/osascript', '-l', 'JavaScript', str(ROOT / 'title_suggestions.jxa'),
-                 prefix, extractor, str(max(.1, remaining / (len(prefixes) - index) - 1))],
+                [sys.executable, str(ROOT / 'title_browser_read.py'), prefix, str(max(.1, remaining / (len(prefixes) - index) - 1))],
                 check=True, text=True, capture_output=True, timeout=remaining)
             body = json.loads(response.stdout)
         except subprocess.TimeoutExpired:
@@ -49,8 +51,10 @@ def read_suggestions(action, prefixes, *, fence):
             break
         except (OSError, subprocess.CalledProcessError, ValueError):
             reason = 'browser_unavailable'
+            report['state'] = reason
             break
         fence()
+        report['state'] = body.get('state', 'unavailable')
         if body.get('state') != 'observed':
             if body.get('state') == 'page_unavailable':
                 reason = 'page_unavailable'
@@ -67,4 +71,4 @@ def read_suggestions(action, prefixes, *, fence):
             digest = hashlib.sha256(json.dumps([identity, evidence], sort_keys=True).encode()).hexdigest()
             observations.append(dict(evidence, id='suggestion:' + digest[:24], evidence_sha256=digest))
     fence()
-    return {'observations': observations, 'fallback_reason': '' if observations else reason}
+    return {'reads': reads, 'observations': observations, 'fallback_reason': '' if observations else reason}

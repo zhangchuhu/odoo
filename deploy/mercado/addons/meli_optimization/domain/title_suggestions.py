@@ -1,4 +1,6 @@
 """Shared input evidence checks for MLM autocomplete title batches."""
+import hashlib
+import json
 import re
 import unicodedata
 from datetime import datetime
@@ -24,7 +26,12 @@ def index_rows(rows):
     return result
 
 
-def validate_keywords(body, artifact):
+def observation_digest(identity, observation):
+    evidence = {key: observation[key] for key in ('prefix', 'text', 'position', 'observed_at')}
+    return hashlib.sha256(json.dumps([identity, evidence], sort_keys=True).encode()).hexdigest()
+
+
+def validate_keywords(body, artifact, *, observation_identity=None):
     facts = index_rows(body.get('visual_facts', []))
     observations = index_rows(body.get('observations', []))
     if not facts and body.get('status') != 'empty':
@@ -44,14 +51,35 @@ def validate_keywords(body, artifact):
                 or type(obs.get('position')) is not int or obs['position'] < 1
                 or datetime.fromisoformat(obs['observed_at']).tzinfo is None):
             raise ValueError('平台联想观察缺少有效来源')
-    refs(body.get('accepted_ids', []), observations)
+        digest = obs['evidence_sha256']
+        if (obs['id'] != 'suggestion:' + digest[:24] or
+                (observation_identity is not None and observation_digest(observation_identity, obs) != digest)):
+            raise ValueError('平台联想观察与本次任务请求不匹配')
+    accepted = set(refs(body.get('accepted_ids', []), observations))
+    cited = set()
+    for word in body.get('keywords', []):
+        for ref in word.get('evidence_ids', []):
+            if ref.startswith('suggestion:') or ref in observations:
+                if ref not in accepted or word.get('text') != observations[ref]['text']:
+                    raise ValueError('关键词与已采用的联想原文不符')
+                cited.add(ref)
+    if cited != accepted or accepted.intersection(facts):
+        raise ValueError('联想引用与已采用的关键词清单不一致')
 
 
 def meaningful_words(text):
     folded = unicodedata.normalize('NFKD', text.casefold())
     plain = ''.join(c for c in folded if not unicodedata.combining(c))
     stops = {'con', 'para', 'sin', 'del', 'las', 'los', 'una', 'uno', 'por'}
-    return {word.rstrip('s') for word in re.findall(r'[a-z0-9]+', plain)
+    def stem(word):
+        if word.endswith('ces'):
+            return word[:-3] + 'z'
+        if word.endswith(('nes', 'res', 'les')):
+            word = word[:-2]
+        elif word.endswith('s'):
+            word = word[:-1]
+        return word[:-1] if len(word) > 3 and word.endswith(('a', 'o')) else word
+    return {stem(word) for word in re.findall(r'[a-z0-9]+', plain)
             if len(word) > 2 and word not in stops}
 
 
@@ -67,7 +95,9 @@ def validate_candidate(row, keywords, limit):
     tokens = meaningful_words(text)
     for ref in refs(row.get('suggestion_refs'), accepted):
         source = meaningful_words(observed[ref]['text'])
-        if not source or len(tokens & source) < min(2, len(source)):
+        distinctive = source - meaningful_words(observed[ref].get('prefix', ''))
+        if (not source or len(tokens & source) < min(2, len(source))
+                or not distinctive.issubset(tokens)):
             raise ValueError('候选标题与引用的联想词不相符')
     if set(row.get('evidence_ids', [])) != set(row['fact_refs'] + row['suggestion_refs']):
         raise ValueError('标题与证据清单引用不一致')

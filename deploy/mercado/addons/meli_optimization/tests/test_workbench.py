@@ -178,8 +178,13 @@ class WorkbenchCase(TransactionCase):
         keywords = self.env['meli.optimization.task'].search([('case_id','=',case.id),('task_type','=','research.keywords')])
         self.assertEqual(len(keywords), 1)
         claim = keywords.claim(['research.keywords'])
-        with patch.object(type(case), '_mlm_title_limits', return_value={'max_title_length':60}):
+        with patch.object(type(case), '_mlm_title_limits', side_effect=ValidationError('类目暂不可用')):
             keywords.complete(claim['lease_token'], claim['lease_epoch'], 'flow-keywords', {'schema_version':'1','evidence':evidence,'status':'complete','keywords':[{'text':'vestido','evidence_ids':['image:1']}], 'visual_facts':[{'id':'fact:1','name':'服装类别','value':'vestido'}], 'observations':[], 'accepted_ids':[], 'fallback_reason':'unavailable'})
+        self.assertEqual(keywords.state, 'succeeded')
+        self.assertEqual(keywords.status_detail['code'], 'title_flow_blocked')
+        with patch.object(type(case), '_mlm_title_limits', return_value={'max_title_length':60}):
+            self.ui.workbench_title_flow(case.id)
+        self.assertFalse(keywords.status_detail)
         titles = self.env['meli.optimization.task'].search([('case_id','=',case.id),('task_type','=','title.generate')])
         self.assertEqual(len(titles), 1)
         self.assertEqual(self.ui.workbench_title_flow(case.id)['task_id'], titles.id)

@@ -32,5 +32,7 @@ class BrowserSuggestionsTests(unittest.TestCase):
         for error, reason in [(subprocess.TimeoutExpired('chrome', 1), 'browser_timeout'),
                               (FileNotFoundError(), 'browser_unavailable')]:
             run.side_effect = error
-            self.assertEqual(read_suggestions(self.action, ['vestido'], fence=lambda: True),
-                             {'observations': [], 'fallback_reason': reason})
+            result = read_suggestions(self.action, ['vestido'], fence=lambda: True)
+            self.assertEqual(result['observations'], [])
+            self.assertEqual(result['fallback_reason'], reason)
+            self.assertEqual(result['reads'][0]['state'], reason)

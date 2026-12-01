@@ -108,6 +108,11 @@ class OperationsWorkbench(models.Model):
                     old._set({'title_flow_key': False})
                 created = self.env[PREFIX + 'task'].sudo().create({'case_id': self.id, 'snapshot_id': snap.id, 'task_type': kind, 'payload': payload})
                 created._set({'title_flow_key': str(snap.id) + ':' + kind})
+                if kind == 'title.generate' and prior.get('research.keywords'):
+                    keyword_task = artifacts.browse(prior['research.keywords']).result_task_id
+                    detail = keyword_task.status_detail
+                    if isinstance(detail, dict) and detail.get('code') == 'title_flow_blocked':
+                        keyword_task._set({'status_detail': None})
                 return created
             if task.state != 'succeeded' or kind == 'title.generate':
                 return task
@@ -535,5 +540,6 @@ class TitleFlowTask(models.Model):
             except (UserError, OSError, transport.BffError) as exc:
                 if self.task_type != 'research.keywords' or not self.payload.get('title_strategy'):
                     raise
-                self._set({'status_detail': '关键词已保存，创建标题任务失败，请重试一键标题优化：' + str(exc)[:240]})
+                self._set({'status_detail': {'code': 'title_flow_blocked',
+                           'message': '关键词已保存，创建标题任务失败，请重试一键标题优化：' + str(exc)[:240]}})
         return receipt

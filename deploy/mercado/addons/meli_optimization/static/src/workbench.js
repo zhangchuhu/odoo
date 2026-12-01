@@ -898,7 +898,7 @@ export class OptimizationWorkbench extends Component {
         const detail = this.state.detail;
         const latest = detail?.tasks?.find(t => t.snapshot_id === detail.snapshot?.id && t.task_type === 'research.keywords');
         if (latest?.result?.status === 'empty') return latest.result.reason || '缺少可核实的商品品类，请核对原图。';
-        if (latest?.status_detail?.code === 'derived_action_failed') return latest.status_detail.message;
+        if (latest?.status_detail?.code === 'title_flow_blocked') return latest.status_detail.message;
         return '';
     }
     titleEvidence(result, row) {
