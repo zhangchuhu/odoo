@@ -608,3 +608,12 @@ test('operator discount converts verified listing price to a rounded amount befo
     assert.equal(calls.length,1);
     assert.equal(d.valid,false);
 });
+
+test('review uses the source campaign from the current preflight when a listing has moved', async () => {
+    const xml = await readFile(new URL('../addons/meli_optimization/static/src/workbench.xml', import.meta.url), 'utf8');
+    const expression = xml.match(/当前广告计划 <t t-esc="([^"]+)"/)[1];
+    const current = new Function('d', 'return ' + expression);
+    assert.equal(current({currentCampaign:'原先计划', check:{source_campaign_id:'27'}}), '27');
+    assert.equal(current({currentCampaign:'原先计划', check:{}}), '尚未核验');
+    assert.equal(current({currentCampaign:'原先计划', check:null}), '原先计划');
+});

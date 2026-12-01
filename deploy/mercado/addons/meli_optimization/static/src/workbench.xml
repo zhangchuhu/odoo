@@ -194,7 +194,7 @@
                   <option t-foreach="d.options" t-as="o" t-key="o.id" t-att-value="o.id" t-esc="(o.name || '未命名') + ' · ' + o.id + (o.status ? ' · ' + o.status : '')"/>
                 </select>
               </label>
-              <p t-if="d.kind === 'ad_group'">当前广告计划 <t t-esc="d.currentCampaign || d.check?.source_campaign_id || '尚未核验'"/></p>
+              <p t-if="d.kind === 'ad_group'">当前广告计划 <t t-esc="d.check ? (d.check.source_campaign_id || '尚未核验') : (d.currentCampaign || '尚未核验')"/></p>
               <p t-if="d.kind === 'ad_group' and d.check?.target_campaign_id">迁移路径 <t t-esc="d.check.source_campaign_id"/> → <t t-esc="d.check.target_campaign_id"/> · 当前投放状态 <t t-esc="d.check.ad_status || '未知'"/></p>
               <p>商品 <t t-esc="state.detail.snapshot?.payload?.item_id || state.detail.name"/> · <t t-esc="d.name || d.target || '尚未选择'"/>
               </p>
