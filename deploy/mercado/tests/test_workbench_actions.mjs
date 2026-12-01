@@ -584,3 +584,24 @@ test('failed activity refresh keeps the last observation and marks it stale', as
     assert.ok(xml.includes('ID <t t-esc="activityGroupId(g)"'));
     assert.ok(!xml.includes('g.ad_group_external_id'));
 });
+
+test('operator discount converts verified listing price to a rounded amount before preflight', async () => {
+    const ui = fixture(), calls = [];
+    ui.state.tab = 'activity';
+    const d = {kind:'promotion', target:'PRICE_DISCOUNT', mode:'discount', discount:'10',
+        check:{type:'PRICE_DISCOUNT', field:'price', pricing_model:'listing_price',current_price:'10.00',reference_price:'12.35',precision:2},
+        startDate:'2026-12-04T08:00',finishDate:'2026-12-05T16:00'};
+    ui.state.activity = {dialog:d};
+    assert.equal(ui.discountedActivityPrice(d),'11.12');
+    ui.rpc = async (method,args) => {
+        calls.push(args);
+        return {...d.check,enabled:true,offer:args[2],preflight_version:'v1'};
+    };
+    await ui.activityCheck();
+    assert.deepEqual(calls[0][2],{price:'11.12',start_date:d.startDate,finish_date:d.finishDate});
+    assert.equal(d.valid,true);
+    d.discount='100';
+    await ui.activityCheck();
+    assert.equal(calls.length,1);
+    assert.equal(d.valid,false);
+});

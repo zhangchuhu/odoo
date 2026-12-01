@@ -149,7 +149,7 @@
               </dl>
               <header>
                 <h3>所属广告组</h3>
-                <button t-if="state.data.can_edit" t-att-disabled="a.busy || s.reason === 'ownership_denied'" t-on-click="activityOptions">加入已有广告组</button>
+                <button t-if="state.data.can_edit" t-att-disabled="a.busy || s.reason === 'ownership_denied'" t-on-click="activityOptions">迁移广告</button>
               </header>
               <p t-foreach="data.groups || []" t-as="g" t-key="g_index">
                 <t t-esc="g.name || '名称未知'"/> · ID <t t-esc="activityGroupId(g)"/> · <t t-esc="g.status || '状态未知'"/>
@@ -171,7 +171,7 @@
                     <p t-if="row.offer_id">Offer ID <t t-esc="row.offer_id"/></p>
                     <p>活动价 <t t-esc="row.price ?? '未知'"/> · 原价 <t t-esc="row.original_price ?? '未知'"/> · 建议折后价 <t t-esc="row.suggested_discounted_price ?? '未知'"/> · 按原价计算的折扣（%） <t t-esc="row.discount_percentage ?? '未知'"/> · <t t-esc="row.currency_id || '币种未知'"/></p>
                     <p t-esc="row.scope === 'item' ? '整条商品链接，包含其他变体' : '商品范围待核验'"/>
-                    <button t-if="g[0] === 'eligible' and row.scope === 'item' and !row.offer_id and state.data.can_edit" t-att-disabled="a.busy" t-on-click="() =&gt; this.activityCheck(row)">核验报名条件</button>
+                    <button t-if="g[0] === 'eligible' and row.scope === 'item' and (row.actionable === true || (row.actionable === undefined and !row.offer_id and row.promotion_id)) and state.data.can_edit" t-att-disabled="a.busy" t-on-click="() =&gt; this.activityCheck(row)">核验报名条件</button>
                     <p t-if="g[0] === 'unknown'">尚未取得商品资格凭据。<button t-att-disabled="a.busy" t-on-click="() =&gt; this.readActivity(true)">重新核验资格</button>
                     </p>
                   </div>
@@ -188,12 +188,14 @@
             </p>
             <div t-if="a.dialog" class="mw-activity-dialog" role="dialog" aria-label="确认操作">
               <t t-set="d" t-value="a.dialog"/>
-              <h3 t-esc="d.kind === 'promotion' ? '确认活动报名' : '确认加入广告组'"/>
-              <label t-if="d.kind === 'ad_group'">广告组 <select t-model="d.target" t-att-disabled="a.busy" t-on-change="() =&gt; { d.check = null; d.valid = false; }">
+              <h3 t-esc="d.kind === 'promotion' ? '确认活动报名' : '确认迁移广告'"/>
+              <label t-if="d.kind === 'ad_group'">目标广告计划 <select t-model="d.target" t-att-disabled="a.busy" t-on-change="() =&gt; { d.check = null; d.valid = false; }">
                   <option value="">请选择</option>
-                  <option t-foreach="d.options" t-as="o" t-key="o.id" t-att-value="o.id" t-esc="o.name"/>
+                  <option t-foreach="d.options" t-as="o" t-key="o.id" t-att-value="o.id" t-esc="(o.name || o.id) + (o.status ? ' · ' + o.status : '')"/>
                 </select>
               </label>
+              <p t-if="d.kind === 'ad_group'">当前广告计划 <t t-esc="d.currentCampaign || d.check?.source_campaign_id || '尚未核验'"/></p>
+              <p t-if="d.kind === 'ad_group' and d.check?.target_campaign_id">迁移路径 <t t-esc="d.check.source_campaign_id"/> → <t t-esc="d.check.target_campaign_id"/> · 当前投放状态 <t t-esc="d.check.ad_status || '未知'"/></p>
               <p>商品 <t t-esc="state.detail.snapshot?.payload?.item_id || state.detail.name"/> · <t t-esc="d.name || d.target || '尚未选择'"/>
               </p>
               <t t-if="d.check">
@@ -206,8 +208,18 @@
                   </p>
                   <p>平台补贴 <t t-esc="d.check.platform_share ?? '未知'"/> · 卖家承担 <t t-esc="d.check.seller_share ?? '未知'"/>
                   </p>
-                  <label t-if="d.check.field">
-                    <t t-esc="d.check.field === 'price' ? '活动价' : '折扣'"/>
+                  <div t-if="d.check.type === 'PRICE_DISCOUNT'">
+                    <label>开始时间（站点当地时间）<input type="datetime-local" t-model="d.startDate" t-att-disabled="a.busy" t-on-input="() =&gt; { d.valid = false; }"/></label>
+                    <label>结束时间（站点当地时间）<input type="datetime-local" t-model="d.finishDate" t-att-disabled="a.busy" t-on-input="() =&gt; { d.valid = false; }"/></label>
+                  </div>
+                  <label t-if="d.check.field === 'price' and d.check.pricing_model === 'listing_price' and d.check.reference_price">报价方式
+                    <select t-model="d.mode" t-att-disabled="a.busy" t-on-change="() =&gt; { d.valid = false; }"><option value="price">填写活动售价</option><option value="discount">按折扣计算售价</option></select>
+                  </label>
+                  <label t-if="d.mode === 'discount'">降价比例（%）<input t-model="d.discount" inputmode="decimal" t-att-disabled="a.busy" t-on-input="() =&gt; { d.valid = false; }"/>
+                    折扣参考价 <t t-esc="d.check.reference_price"/> · 折后售价 <t t-esc="discountedActivityPrice(d) ?? '—'"/> <t t-esc="d.check.currency"/>
+                  </label>
+                  <label t-elif="d.check.field">
+                    <t t-esc="d.check.field === 'price' ? (d.check.pricing_model === 'net_proceeds' ? '活动后卖家净收入' : '活动售价') : '降价比例（%）'"/>
                     <input t-model="d.amount" t-att-disabled="a.busy" t-on-input="() =&gt; { d.valid = false; }"/>（<t t-esc="d.check.minimum ?? '—'"/> 至 <t t-esc="d.check.maximum ?? '—'"/>）</label>
                 </t>
               </t>

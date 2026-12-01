@@ -616,9 +616,9 @@ class WorkbenchBrowserCase(HttpCase):
                     const activity=await wait(()=>{const p=document.querySelector('.mw-activity');return p?.textContent.includes('尚未刷新') && p;});
                     if (!activity.textContent.includes('近七日广告表现')) throw Error('Ads must open first');
                     const button=(node,label)=>[...node.querySelectorAll('button')].find(b=>b.textContent.trim()===label);
-                    button(activity,'加入已有广告组').click();
+                    button(activity,'迁移广告').click();
                     const dialog=await wait(()=>activity.querySelector('[role=dialog]'));
-                    if (!button(dialog,'确认提交').disabled || !dialog.textContent.includes('尚未核实')) throw Error('Unverified group must explain disabled confirmation');
+                    if (!button(dialog,'确认提交').disabled || !dialog.textContent.includes('目标广告计划')) throw Error('Unverified group must explain disabled confirmation');
                     button(dialog,'关闭').click();
                     activity.querySelectorAll('nav button')[1].click();
                     await wait(()=>activity.textContent.includes('资格待核验') && activity.textContent.includes('尚未刷新'));

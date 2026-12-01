@@ -230,23 +230,58 @@ export class OptimizationWorkbench extends Component {
         const a = this.state.activity;
         if (a.snapshot?.reason === 'ownership_denied') return;
         return this.activityRequest('workbench_ad_group_options',[this.state.detail.id],result => {
-            a.dialog = {kind:'ad_group', options:result.options, reason:result.reason, target:'', check:null};
+            a.dialog = {kind:'ad_group', options:result.options || [], currentCampaign:result.current_campaign_name || result.current_campaign_id, reason:result.reason, target:'', check:null};
         });
     }
     activityCheck(row) {
         const a = this.state.activity;
         if (a.snapshot?.reason === 'ownership_denied' || (!row && !a.dialog)) return;
-        if (row) a.dialog = {kind:'promotion', target:row.promotion_id, name:row.name, check:null, amount:''};
+        if (row) a.dialog = {kind:'promotion', target:row.action_target || row.promotion_id, name:row.name, check:null, amount:'', mode:'price', discount:'', startDate:'', finishDate:''};
         const d = a.dialog, field = d.check?.field;
         const args = [this.state.detail.id, d.target];
-        if (d.kind === 'promotion') args.push(field ? {[field]:d.amount} : {});
+        if (d.kind === 'promotion') {
+            const value = d.mode === 'discount' ? this.discountedActivityPrice(d) : d.amount;
+            if (d.mode === 'discount' && value === null) {
+                d.valid = false;
+                d.reason = '请输入大于 0 且小于 100 的折扣百分比';
+                return;
+            }
+            const offer = field && value !== '' && value != null ? {[field]:value} : {};
+            if (d.check?.type === 'PRICE_DISCOUNT') {
+                if (d.startDate) offer.start_date = d.startDate;
+                if (d.finishDate) offer.finish_date = d.finishDate;
+            }
+            args.push(offer);
+        }
         d.valid = false;
         return this.activityRequest('workbench_' + d.kind + '_preflight', args, result => {
             d.check = result;
             d.reason = result.reason;
             d.valid = result.enabled;
             if (result.offer) d.amount = result.offer[result.field];
+            if (d.mode === 'discount' && Number(this.discountedActivityPrice(d)) !== Number(d.amount)) {
+                d.valid = false;
+                d.reason = '参考价或计价规则已变化，请核对折后售价并重新核验';
+            }
         });
+    }
+    discountedActivityPrice(d) {
+        const check = d.check || {};
+        const base = String(check.reference_price ?? '');
+        const pct = String(d.discount ?? '');
+        const scale = check.precision;
+        if (check.pricing_model !== 'listing_price' || !/^\d{1,16}(\.\d{1,8})?$/.test(base) ||
+            !/^\d{1,2}(\.\d{1,2})?$/.test(pct) || !Number.isInteger(scale) || scale < 0 || scale > 8) return null;
+        const [whole, fraction = ''] = base.split('.');
+        const [percent, decimal = ''] = pct.split('.');
+        const percentBasisPoints = BigInt(percent + decimal.padEnd(2, '0'));
+        if (percentBasisPoints === 0n) return null;
+        const denominator = 10000n * 10n ** BigInt(fraction.length);
+        const numerator = BigInt(whole + fraction) * (10000n - percentBasisPoints) * 10n ** BigInt(scale);
+        const minor = (numerator + denominator / 2n) / denominator;
+        if (minor <= 0n) return null;
+        const digits = String(minor).padStart(scale + 1, '0');
+        return scale ? digits.slice(0, -scale) + '.' + digits.slice(-scale) : digits;
     }
     activitySubmit() {
         const a = this.state.activity, d = a.dialog;
