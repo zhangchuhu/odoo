@@ -210,8 +210,8 @@
                   <p>平台补贴 <t t-esc="d.check.platform_share ?? '未知'"/> · 卖家承担 <t t-esc="d.check.seller_share ?? '未知'"/>
                   </p>
                   <div t-if="d.check.type === 'PRICE_DISCOUNT'">
-                    <label>开始时间（站点当地时间）<input type="datetime-local" t-model="d.startDate" t-att-disabled="a.busy" t-on-input="() =&gt; { d.valid = false; }"/></label>
-                    <label>结束时间（站点当地时间）<input type="datetime-local" t-model="d.finishDate" t-att-disabled="a.busy" t-on-input="() =&gt; { d.valid = false; }"/></label>
+                    <label>开始日期（站点当地日期）<input type="date" t-model="d.startDate" t-att-disabled="a.busy" t-on-input="() =&gt; { d.valid = false; }"/></label>
+                    <label>结束日期（含首尾最多 14 天）<input type="date" t-model="d.finishDate" t-att-disabled="a.busy" t-on-input="() =&gt; { d.valid = false; }"/></label>
                   </div>
                   <label t-if="d.check.field === 'price' and d.check.pricing_model === 'listing_price' and d.check.reference_price">报价方式
                     <select t-model="d.mode" t-att-disabled="a.busy" t-on-change="() =&gt; { d.valid = false; }"><option value="price">填写活动售价</option><option value="discount">按折扣计算售价</option></select>

@@ -590,8 +590,11 @@ test('operator discount converts verified listing price to a rounded amount befo
     ui.state.tab = 'activity';
     const d = {kind:'promotion', target:'PRICE_DISCOUNT', mode:'discount', discount:'10',
         check:{type:'PRICE_DISCOUNT', field:'price', pricing_model:'listing_price',current_price:'10.00',reference_price:'12.35',precision:2},
-        startDate:'2026-12-04T08:00',finishDate:'2026-12-05T16:00'};
+        startDate:'2026-12-04',finishDate:'2026-12-05'};
     ui.state.activity = {dialog:d};
+    const xml = await readFile(new URL("../addons/meli_optimization/static/src/workbench.xml", import.meta.url), "utf8");
+    assert.ok(xml.includes('type="date" t-model="d.startDate"'));
+    assert.ok(xml.includes('type="date" t-model="d.finishDate"'));
     assert.equal(ui.discountedActivityPrice(d),'11.12');
     ui.rpc = async (method,args) => {
         calls.push(args);
