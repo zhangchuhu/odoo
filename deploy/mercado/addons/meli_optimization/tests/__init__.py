@@ -15,3 +15,5 @@ from . import test_collection_start_gate
 from . import test_callback_probe
 from . import test_scoped_preflight
 from . import test_live_promotions
+
+from . import test_product_prices

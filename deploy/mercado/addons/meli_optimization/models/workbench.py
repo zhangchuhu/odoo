@@ -134,7 +134,10 @@ class OperationsWorkbench(models.Model):
         task_model = self.env[PREFIX + 'task']
         proposals = self.env[PREFIX + 'proposal'].search([])
         confirmed = self.env[PREFIX + 'confirmation'].search([]).mapped('proposal_id')
-        return {'rows': rows[page * 20:(page + 1) * 20], 'total': len(rows), 'page': page,
+        visible_rows = rows[page * 20:(page + 1) * 20]
+        for row in visible_rows:
+            row['prices'] = self._local_product_prices(self.browse(row['id']), row['product'])
+        return {'rows': visible_rows, 'total': len(rows), 'page': page,
             'counts': {'cases': self.search_count([('collection', '=', False)]), 'batches': len(batches),
                 'waiting': task_model.search_count([('state', '=', 'waiting')]),
                 'failed': task_model.search_count([('state', '=', 'failed')]),
@@ -171,6 +174,7 @@ class OperationsWorkbench(models.Model):
         proposals = self.env[PREFIX + 'proposal'].search([('case_id', '=', case.id)], order='id desc')
         confirmations = self.env[PREFIX + 'confirmation'].search([('proposal_id', 'in', proposals.ids)])
         return {'id': case.id, 'name': case.name, 'revision': case.revision, 'batch': case.batch_id.name,
+            'prices': self._local_product_prices(case, snap.payload if snap else {}),
             'shop_id':case.shop_id.id or False, 'variant_scoped':bool(case.variant_identity),
             'collection': case.collection, 'collection_started': bool(case.collection and snap and case.collection_started_snapshot_id == snap), 'snapshot': {'id': snap.id, 'payload': snap.payload, 'digest': snap.digest, 'source_images': self._wb_source_images(case, snap)} if snap else None,
             'retry_events': self.env[PREFIX + 'event'].search_read([('task_id', 'in', tasks.ids), ('kind', '=', 'unknown_research_retry')], ['kind', 'task_id', 'receipt'], order='id asc'),

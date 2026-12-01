@@ -1,0 +1,78 @@
+from datetime import datetime, timedelta
+from unittest.mock import patch
+
+from odoo.tests import TransactionCase, tagged
+from odoo.exceptions import AccessError
+
+
+@tagged('post_install', '-at_install')
+class ProductPrices(TransactionCase):
+    def setUp(self):
+        super().setUp()
+        groups = ['meli_bff.group_reader', 'meli_optimization.group_editor', 'meli_oerp.group_mercadolibre_manager']
+        user = self.env['res.users'].create(dict(name='Prices', login='prices', group_ids=[(6, 0, [self.env.ref(g).id for g in groups])]))
+        self.ui = self.env['meli.optimization.case'].with_user(user)
+        self.shop = self.env['meli.independent.store'].create(dict(name='Prices', seller_id='8', marketplace_seller_id='9', site='MLM'))
+        self.prices = self.env['meli.optimization.product.price']
+        self.amount = dict(amount=10, mxn=200, currency='USD', source='listing', fx_rate=20)
+        self.fail = dict(reason='授权失效')
+
+    def test_attempt_order_and_missing_fx(self):
+        start = datetime(2026, 1, 1)
+        save = lambda when, value: self.prices._observe(self.shop, 'MLM1', 'listing', start + timedelta(seconds=when), value)
+        save(3, self.fail)
+        result = save(2, self.amount)
+        self.assertEqual(result['mxn'], 200)
+        self.assertEqual(result['reason'], '授权失效')
+        result = save(4, dict(amount=11, currency='USD', mxn=None, reason='汇率暂不可用'))
+        self.assertIsNone(result['mxn'])
+        self.assertEqual(save(1, self.amount)['amount'], 11)
+        with self.assertRaises(AccessError):
+            self.prices.with_user(self.ui.env.user).create({})
+
+    def test_sync_deduplicates_and_preserves_snapshot(self):
+        ids = []
+        for name in ('A', 'B'):
+            result = self.ui.workbench_create(dict(shop=self.shop.name, item_id='MLM1', site_id='MLM', title=name))
+            ids.append(result['id'])
+        before = self.ui.workbench_detail(ids[0])
+        with patch.object(type(self.ui), '_fetch_product_prices', return_value=dict(listing=self.amount, buyer=self.fail)) as read:
+            results = self.ui.workbench_sync_product_prices(ids + ids)['results']
+        self.assertEqual(read.call_count, 1)
+        self.assertEqual(results[0]['case_ids'], ids)
+        self.assertEqual(results[0]['status'], 'partial')
+        after = self.ui.workbench_detail(ids[0])
+        self.assertEqual(after['snapshot'], before['snapshot'])
+        self.assertEqual(after['revision'], before['revision'])
+        self.assertEqual(after['prices']['listing']['amount'], 10)
+        self.assertEqual(after['prices']['buyer']['reason'], '授权失效')
+
+    def test_store_and_variant_binding(self):
+        first = self.ui.workbench_create(dict(shop=self.shop.name, item_id='MLM1', title='A'))
+        case = self.ui.browse(first['id'])
+        case._set(dict(shop_id=self.shop.id, variant_identity='verified', variant_item_id='MLM2', variant_members=['12']))
+        with patch.object(type(self.ui), '_fetch_product_prices') as read:
+            result = self.ui.workbench_sync_product_prices([case.id])
+        read.assert_not_called()
+        self.assertEqual(result['results'][0]['status'], 'failed')
+        other = self.env['meli.independent.store'].create(dict(name='Second', seller_id='80', marketplace_seller_id='90', site='MLM'))
+        self.prices._observe(other, 'MLM2', 'listing', datetime(2026, 1, 1), self.amount)
+        binding = dict(item_id='MLM2', site_id='MLM', shop_id=self.shop.id)
+        self.assertEqual(self.ui._local_product_prices(case, binding)['listing'], {})
+        self.prices._observe(self.shop, 'MLM2', 'listing', datetime(2026, 1, 1), self.amount)
+        self.assertEqual(self.ui._local_product_prices(case, binding)['listing']['scope'], 'item')
+        binding['seller_id'] = '90'
+        self.assertEqual(self.ui._local_product_prices(case, binding)['listing'], {})
+
+    def test_rate_limit_bounded_and_forbidden_terminal(self):
+        from ..models import product_prices
+        from unittest.mock import Mock
+        for statuses, wait_count in (([429, 403], 1), ([403], 0)):
+            replies = [Mock(status=s, headers=[('Retry-After', '0')]) for s in statuses]
+            with patch.object(type(self.shop), '_token', return_value='fixture'), \
+                 patch.object(product_prices.transport, 'send', side_effect=replies) as send, \
+                 patch.object(product_prices.time, 'sleep') as sleep:
+                result = self.ui._fetch_product_prices(self.shop, 'MLM1', {})
+            self.assertEqual(send.call_count, len(statuses))
+            self.assertEqual(sleep.call_count, wait_count)
+            self.assertTrue(result['listing']['reason'])
