@@ -28,7 +28,9 @@ def trace_native(path, operation, stage, request_id=None, unused=None, *, code='
                         'gallery_download_mismatch','gallery_download_file_invalid','gallery_download_reconcile','gallery_binding_invalid','gallery_phase_invalid','gallery_manifest_conflict','gallery_capture_unavailable',
                         'activation_binding_invalid', 'detail_guard_pending', 'detail_candidate_unverified', 'guard_open_rejected',
                         'visual_photo_unavailable','visual_photo_binding_invalid','visual_photo_candidate_invalid',
-                        'visual_photo_variant_invalid','visual_photo_conflict','visual_photo_download_invalid'}
+                        'visual_photo_variant_invalid','visual_photo_conflict','visual_photo_download_invalid',
+                        'gallery_download_filename_mismatch','host_verified_source','visual_photo_source_invalid',
+                        'visual_photo_source_http','visual_photo_source_timeout','visual_photo_source_transport'}
     anchor_codes={'rejected_request_invalid','rejected_marker_changed','rejected_rebind_unverified',
                   'rejected_proof_invalid','rejected_challenge_mismatch','rejected_challenge_expired',
                   'rejected_lease_invalid','rejected_anchor_unverified','rejected_proof_rejected','rejected_unknown'}

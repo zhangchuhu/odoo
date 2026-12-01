@@ -8,7 +8,10 @@ import secrets
 import sqlite3
 import stat
 import tempfile
+import time
 from urllib.parse import urlsplit
+
+import requests
 
 from .candidate_image_upload import send
 from .client import APIError
@@ -61,6 +64,39 @@ def supported_url(url,platform):
                 any(p.hostname==h or p.hostname.endswith('.'+h) for h in hosts))
     except ValueError:
         return False
+
+
+def fetch_verified_source(source, platform):
+    """Retrieve the exact recorded CDN URL, with no redirects or ambient credentials."""
+    maximum = 8 * 1024 * 1024
+    if not supported_url(source, platform):
+        fail('visual_photo_source_invalid', '图片凭证中的原图地址不在平台允许范围内')
+    deadline = time.monotonic() + 8
+    try:
+        with requests.Session() as session:
+            session.trust_env = False
+            with session.get(source, stream=True, timeout=(3, 4), allow_redirects=False) as response:
+                if response.status_code != 200:
+                    fail('visual_photo_source_http', f'已核验图片地址返回 HTTP {response.status_code}')
+                mime = response.headers.get('Content-Type', '').split(';', 1)[0].strip().lower()
+                length = response.headers.get('Content-Length')
+                if mime not in ('image/jpeg', 'image/png', 'image/webp') or (
+                        length is not None and (not length.isdecimal() or not 0 < int(length) <= maximum)):
+                    fail('visual_photo_source_invalid', '原图响应的类型或大小不符合要求')
+                raw = bytearray()
+                for chunk in response.iter_content(64 * 1024):
+                    raw.extend(chunk)
+                    if len(raw) > maximum:
+                        fail('visual_photo_source_invalid', '原图响应超过 8 MiB')
+                    if time.monotonic() > deadline:
+                        fail('visual_photo_source_timeout', '宿主读取已核验原图超时')
+                if not raw:
+                    fail('visual_photo_source_invalid', '原图响应为空')
+                return bytes(raw)
+    except requests.Timeout as error:
+        raise CollectorProgressError('visual_photo_source_timeout', '宿主读取已核验原图超时') from error
+    except requests.RequestException as error:
+        raise CollectorProgressError('visual_photo_source_transport', '宿主无法连接原图服务器') from error
 
 
 class GalleryDownloads:
