@@ -295,6 +295,10 @@ export class OptimizationWorkbench extends Component {
                 d.valid = result.enabled;
                 d.amount = result.offer?.[result.field] ?? d.amount;
                 d.reason = result.reason || '平台条件已变化，请重新确认';
+                if (d.mode === 'discount') {
+                    d.valid = false;
+                    d.reason = '平台条件已变化，请重新核验折后售价';
+                }
                 return;
             }
             this.recordActivityOperation(result, d.target);

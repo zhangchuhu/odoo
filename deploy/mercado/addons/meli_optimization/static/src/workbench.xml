@@ -152,7 +152,7 @@
                 <button t-if="state.data.can_edit" t-att-disabled="a.busy || s.reason === 'ownership_denied'" t-on-click="activityOptions">迁移广告</button>
               </header>
               <p t-foreach="data.groups || []" t-as="g" t-key="g_index">
-                <t t-esc="g.name || '名称未知'"/> · ID <t t-esc="activityGroupId(g)"/> · <t t-esc="g.status || '状态未知'"/>
+                <t t-esc="g.name || '名称未知'"/> · 广告组 ID <t t-esc="activityGroupId(g)"/> · 广告计划 ID <t t-esc="g.campaign_id || '未知'"/> · <t t-esc="g.status || '状态未知'"/>
               </p>
             </t>
             <t t-else="">
@@ -191,7 +191,7 @@
               <h3 t-esc="d.kind === 'promotion' ? '确认活动报名' : '确认迁移广告'"/>
               <label t-if="d.kind === 'ad_group'">目标广告计划 <select t-model="d.target" t-att-disabled="a.busy" t-on-change="() =&gt; { d.check = null; d.valid = false; }">
                   <option value="">请选择</option>
-                  <option t-foreach="d.options" t-as="o" t-key="o.id" t-att-value="o.id" t-esc="(o.name || o.id) + (o.status ? ' · ' + o.status : '')"/>
+                  <option t-foreach="d.options" t-as="o" t-key="o.id" t-att-value="o.id" t-esc="(o.name || '未命名') + ' · ' + o.id + (o.status ? ' · ' + o.status : '')"/>
                 </select>
               </label>
               <p t-if="d.kind === 'ad_group'">当前广告计划 <t t-esc="d.currentCampaign || d.check?.source_campaign_id || '尚未核验'"/></p>
@@ -206,6 +206,7 @@
                   <p>报价口径：<t t-esc="activityPricingModel(d.check.pricing_model)"/></p>
                   <p>当前价 <t t-esc="d.check.current_price ?? '—'"/> · 建议值 <t t-esc="d.check.suggestion ?? '—'"/> · <t t-esc="d.check.currency || '币种未知'"/>
                   </p>
+                  <p t-if="d.valid and d.check.offer and d.check.field === 'price'">本次提交金额 <strong t-esc="d.check.offer.price"/> <t t-esc="d.check.currency"/></p>
                   <p>平台补贴 <t t-esc="d.check.platform_share ?? '未知'"/> · 卖家承担 <t t-esc="d.check.seller_share ?? '未知'"/>
                   </p>
                   <div t-if="d.check.type === 'PRICE_DISCOUNT'">
