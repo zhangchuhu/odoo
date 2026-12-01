@@ -106,6 +106,7 @@ class OperationsWorkbench(models.Model):
                 old = tasks.filtered(lambda t: t.title_flow_key == str(snap.id) + ':' + kind)
                 if old:
                     old._set({'title_flow_key': False})
+                    old.flush_recordset(['title_flow_key'])
                 created = self.env[PREFIX + 'task'].sudo().create({'case_id': self.id, 'snapshot_id': snap.id, 'task_type': kind, 'payload': payload})
                 created._set({'title_flow_key': str(snap.id) + ':' + kind})
                 if kind == 'title.generate' and prior.get('research.keywords'):
