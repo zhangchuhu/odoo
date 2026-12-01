@@ -384,6 +384,37 @@ class ScreeningCase(TransactionCase):
                 self.assertNotIn('receipt', conflict)
             adapter.submit.assert_called_once()
 
+    def test_ad_migration_preserves_status_and_fences_item_across_campaigns(self):
+        from unittest.mock import Mock
+        from ..models import ad_migration
+        import json
+        case = self.ui.workbench_create(dict(shop=self.shop.name, site_id='MLM', item_id='MLM1', title='test'))['id']
+        state = dict(ad_group_id='30', advertiser_id='14', source_campaign_id='11', ad_status='paused')
+        campaigns = [dict(id=i, name=str(i), advertiser_id=14, status='active') for i in (11, 12, 13)]
+        page = dict(results=campaigns, paging=dict(offset=0, total=3))
+        calls = []
+        def put(method, path, **kwargs):
+            calls.append((method, path, json.loads(kwargs['body'])))
+            state['source_campaign_id'] = '12'
+            return Mock(status=200)
+        with patch.object(ad_migration.AdMigration, 'group', side_effect=lambda *args: dict(state)), patch.object(
+                ad_migration, '_get', return_value=page), patch.object(ad_migration.transport, 'send', side_effect=put), patch.object(
+                type(self.shop), '_token', return_value='test'), patch.object(type(self.ui), '_ad_group_schedule'):
+            pre = self.ui.workbench_ad_group_preflight
+            submit = self.ui.workbench_ad_group_submit
+            a, b = pre(case, '12'), pre(case, '13')
+            self.assertTrue(a['enabled'])
+            self.assertEqual(a['source_campaign_id'], '11')
+            op = submit(case, '12', a['preflight_version'])
+            with self.assertRaises(ValidationError):
+                submit(case, '13', b['preflight_version'])
+            self.assertTrue(self.ui._ad_group_claim(op['operation_id']))
+            self.ui._ad_group_dispatch(op['operation_id'])
+            self.assertEqual(calls, [('PUT','/marketplace/advertising/MLM/product_ads/ad_groups/30',
+                                      {'campaign_id':12,'status':'paused'})])
+            self.assertEqual(submit(case,'12',a['preflight_version'])['state'], 'confirmed')
+            self.assertTrue(pre(case, '13')['enabled'])
+
     def test_ad_group_disabled_submit_is_audited_once(self):
         preview = self.preview()
         with patch.object(type(self.ui), '_screen_collect', return_value=self.collected()):

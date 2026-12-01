@@ -8,7 +8,9 @@ from odoo import api, fields, models
 from odoo.exceptions import AccessError, ValidationError
 
 
-REASON = '尚未核实本店可加入的广告组、加入接口及权威回读方式'
+from .ad_migration import AdMigration
+
+REASON = '未取得可迁入的广告计划，请检查店铺授权、广告组范围和计划状态'
 
 
 class ActivityOperation(models.Model):
@@ -25,6 +27,7 @@ class ActivityOperation(models.Model):
     offer = fields.Json()
     submitted_offer_hash = fields.Char()
     receipt = fields.Char()
+    migration_context = fields.Json()
     dispatch_claimed = fields.Boolean(default=False)
     target_identity = fields.Char(index=True)
     released = fields.Boolean()
@@ -40,8 +43,7 @@ class ActivityOperationWorkbench(models.Model):
     _inherit = 'meli.optimization.case'
 
     def _ad_group_adapter(self):
-        # No production adapter until both submission and authoritative recovery are verified.
-        return None
+        return AdMigration()
 
     def _ad_group_scope(self, case_id):
         shop, item, binding = self._activity_binding(case_id, 'ads')
@@ -71,10 +73,13 @@ class ActivityOperationWorkbench(models.Model):
     def workbench_ad_group_options(self, case_id):
         shop, item, _ = self._ad_group_scope(case_id)
         rows = self._ad_group_candidates(self._ad_group_adapter(), shop, item)
-        options = [dict(id=str(row['id']), name=str(row.get('name') or row['id']))
+        options = [dict(id=str(row['id']), name=str(row.get('name') or row['id']), status=row.get('campaign_status'))
                    for row in rows if row.get('scope') == 'item' and row.get('status') == 'eligible'
                    and isinstance(row.get('revision'), str) and row['revision']]
-        return dict(options=options, enabled=bool(options), reason='' if options else REASON)
+        current = next((row for row in rows if row.get('status') == 'joined'), {})
+        return dict(options=options, enabled=bool(options), reason='' if options else REASON,
+                    current_campaign_id=current.get('id'), current_campaign_name=current.get('name'),
+                    ad_group_id=current.get('ad_group_id'), ad_status=current.get('ad_status'))
 
     @api.model
     def workbench_ad_group_preflight(self, case_id, group_id):
@@ -86,10 +91,11 @@ class ActivityOperationWorkbench(models.Model):
         row = rows[0] if len(rows) == 1 else {}
         scope, status, revision = (row.get(key) for key in ('scope', 'status', 'revision'))
         enabled = scope == 'item' and status == 'eligible' and isinstance(revision, str) and bool(revision)
-        _, fence = self._ad_group_fence(shop, item, str(group_id))
+        context = {k: row[k] for k in ('ad_group_id', 'advertiser_id', 'source_campaign_id', 'ad_status') if k in row}
+        _, fence = self._ad_group_fence(shop, item, 'migration' if context else str(group_id))
         version = digest([case_id, binding, str(group_id), scope, status, revision, fence])
         reason = '' if enabled else ('商品已在广告组中' if status == 'joined' else REASON)
-        return dict(enabled=enabled, scope='item' if scope == 'item' else 'unknown',
+        return dict(enabled=enabled, migration_context=context, target_campaign_id=str(group_id), **context, scope='item' if scope == 'item' else 'unknown',
                     state='ready' if enabled else 'blocked', reason=reason, preflight_version=version)
 
     def _ad_group_fence(self, shop, item, target):
@@ -102,7 +108,7 @@ class ActivityOperationWorkbench(models.Model):
 
     def _ad_group_close(self, operation, state):
         values = {'state': state}
-        if state in ('blocked', 'rejected', 'not_applied'):
+        if state in ('blocked', 'rejected', 'not_applied') or (state == 'confirmed' and operation.migration_context):
             values.update(released=True, target_identity=operation.target_identity or operation.fence)
         operation.write(values)
 
@@ -146,7 +152,8 @@ class ActivityOperationWorkbench(models.Model):
             return
         try:
             # Only a terminal, operation-specific negative is authoritative.
-            outcome = adapter.readback(shop, item, operation.target, operation.id)
+            args = (operation.migration_context,) if operation.migration_context else ()
+            outcome = adapter.readback(shop, item, operation.target, operation.id, *args)
         except Exception:
             return
         if outcome in ('confirmed', 'not_applied'):
@@ -175,7 +182,7 @@ class ActivityOperationWorkbench(models.Model):
             return
         adapter = self._promotion_adapter() if operation.offer else self._ad_group_adapter()
         try:
-            args = (operation.offer,) if operation.offer else ()
+            args = (operation.offer,) if operation.offer else ((operation.migration_context,) if operation.migration_context else ())
             outcome, receipt = adapter.submit(shop, item, operation.target, operation.id, *args)
         except Exception:
             outcome, receipt = 'unknown', None
@@ -195,11 +202,20 @@ class ActivityOperationWorkbench(models.Model):
 
     def _submit_activity(self, case_id, shop, item, binding, target, result, preflight_version, offer=None, submitted_offer_hash=None):
         audit = self.env['meli.optimization.activity.operation'].sudo()
-        identity, active_fence = self._ad_group_fence(shop, item, ("promotion:" + target) if offer else target)
+        migration = result.get('migration_context')
+        if not offer:
+            prior = audit.search([('case_id', '=', case_id), ('binding', '=', binding), ('target', '=', target),
+                                  ('preflight_version', '=', preflight_version), ('migration_context', '!=', False)], limit=1)
+            if prior:
+                return self._ad_group_result(prior)
+        key = ('promotion:' + target) if offer else ('migration' if migration else target)
+        identity, active_fence = self._ad_group_fence(shop, item, key)
         existing = audit.search([('fence', '=', active_fence)], limit=1)
         if existing:
             if offer:
                 return self._promotion_retry(existing, case_id, binding, preflight_version, submitted_offer_hash)
+            if existing.target != target or (existing.migration_context and existing.preflight_version != preflight_version):
+                raise ValidationError('该商品已有广告迁移待核对')
             if existing.binding != binding:
                 raise AccessError('广告组操作归属不匹配')
             return self._ad_group_result(existing)
@@ -223,6 +239,11 @@ class ActivityOperationWorkbench(models.Model):
             return self._promotion_retry(operation, case_id, binding, preflight_version, submitted_offer_hash)
         if operation.binding != binding:
             raise AccessError('广告组操作归属不匹配')
+        if migration and not offer:
+            if not row and (operation.target != target or operation.preflight_version != preflight_version):
+                raise ValidationError('该商品已有广告迁移待核对')
+            if row:
+                operation.write({'migration_context': migration})
         if row and offer:
             operation.write({"offer": offer, "submitted_offer_hash": submitted_offer_hash})
         if row and active:
