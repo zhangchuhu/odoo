@@ -7,7 +7,7 @@ from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR
 from zoneinfo import ZoneInfo
 
 from odoo.addons.meli_platform_adapter import transport
-from ..domain.activity_ads import promotion_page
+from ..domain.activity_ads import candidate_without_offer, promotion_page
 from ..domain.screening import SITE_ZONES
 
 ROOT = "/marketplace/seller-promotions"
@@ -116,7 +116,9 @@ class LivePromotions:
     def candidate(self, shop, item, target):
         listing = self._listing(shop, item)
         event = self._one(self._item_rows(shop, item), target, item, shop)
-        if not event or event.get("status") == "candidate" and event.get("offer_id"):
+        if not event or (
+            event["status"] == "candidate" and not candidate_without_offer(event)
+        ):
             return {}
         _, model = self._request(
             shop, ROOT + "/users/" + str(shop.marketplace_seller_id) + "/pricing-model"

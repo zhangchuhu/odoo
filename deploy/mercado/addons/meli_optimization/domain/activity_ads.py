@@ -73,6 +73,14 @@ def promotion_page(payload, *, item_v2=False):
     return rows, complete
 
 
+def candidate_without_offer(row):
+    """An item-list candidate with an offer still needs its eligibility verified."""
+    status = row.get('status')
+    if isinstance(status, dict):
+        status = status.get('id')
+    return status == 'candidate' and not row.get('offer_id')
+
+
 def classify_promotions(rows):
     groups = {'enrolled': [], 'eligible': [], 'unknown': []}
     for row in rows:
@@ -81,9 +89,9 @@ def classify_promotions(rows):
             status = status.get('id')
         group = 'unknown'
         if row.get('source') == 'item' and (row.get('promotion_id') or row.get('action_target')):
-            if status == 'candidate' and row.get('scope') == 'item' and not row.get('offer_id'):
+            if candidate_without_offer(row) and row.get('scope') == 'item':
                 group = 'eligible'
             elif status in ('started', 'pending', 'programmed') and (row.get('offer_id') or row.get('scope') == 'item'):
                 group = 'enrolled'
-        groups[group].append(row)
+        groups[group].append(dict(row, actionable=bool(group == 'eligible' and row.get('action_target'))))
     return groups

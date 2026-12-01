@@ -2,6 +2,7 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
+from ..domain.activity_ads import classify_promotions
 from ..models.live_promotions import DISCOUNT, LivePromotions
 
 
@@ -24,6 +25,32 @@ class LivePromotionContract(TestCase):
             finish_date="2026-12-09T05:59:59Z",
             offer_id="offer-1",
         )
+
+    def test_candidate_with_existing_offer_is_not_actionable(self):
+        for kind, target in [("DEAL", "P-MLM1"), (DISCOUNT, DISCOUNT)]:
+            with self.subTest(kind=kind):
+                row = dict(
+                    type=kind,
+                    promotion_id=target,
+                    source="item",
+                    scope="item",
+                    action_target=target,
+                    status="candidate",
+                    offer_id="offer-1",
+                    actionable=True,
+                )
+                groups = classify_promotions([row])
+                self.assertFalse(groups["eligible"])
+                self.assertFalse(groups["unknown"][0]["actionable"])
+                with (
+                    patch.object(self.adapter, "_listing"),
+                    patch.object(self.adapter, "_item_rows", return_value=[row]),
+                    patch.object(self.adapter, "_request") as request,
+                ):
+                    self.assertFalse(self.adapter.candidate(self.shop, "MLM1", target))
+                    request.assert_not_called()
+                row.pop("offer_id")
+                self.assertTrue(classify_promotions([row])["eligible"][0]["actionable"])
 
     def test_listing_price_submission(self):
         with patch.object(

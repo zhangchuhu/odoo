@@ -70,7 +70,10 @@ class ActivityWorkbench(models.Model):
 
     def _activity_safe_snapshot(self, section, snapshot):
         data = snapshot.get('data') or {}
-        if section == 'promotions' and data and data.get('format_version') != 2:
+        if section == 'promotions' and data and data.get('format_version') == 2:
+            rows = [row for group in ('enrolled', 'eligible', 'unknown') for row in data.get(group, [])]
+            return dict(snapshot, data=dict(data, **classify_promotions(rows)))
+        if section == 'promotions' and data:
             rows = [dict(row, scope='scope_unknown')
                     for group in ('enrolled', 'eligible', 'unknown') for row in data.get(group, [])]
             return dict(snapshot, data=classify_promotions(rows))
@@ -211,7 +214,7 @@ class ActivityWorkbench(models.Model):
                 target = target_of(row) if scoped else None
                 rows.append(dict(clean, source=source if bound or source == 'seller' else 'unverified',
                                  scope='item' if scoped else 'scope_unknown',
-                                 action_target=target, actionable=bool(scoped and row.get('status') == 'candidate')))
+                                 action_target=target))
         item_keys = {(r.get('type'), r.get('promotion_id')) for r in rows
                      if r['source'] == 'item' and r.get('promotion_id')}
         rows = [r for r in rows if r['source'] != 'seller'
