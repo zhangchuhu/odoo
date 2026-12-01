@@ -25,7 +25,7 @@ export class OptimizationWorkbench extends Component {
         const initialList = workbenchListPosition(storedLocation?.list);
         this.initialScrollTop = initialLocation.scrollTop;
         this.locationReady = false;
-        this.state = useState({ loading: false, effects: null, effectError: '', effectDraft: {date:'', type:'price', note:''}, effectScope:'listing', error: '', data: null, detail: null, tab: 'snapshot', query: '', page: 0,
+        this.state = useState({ loading: false, priceBusy: false, effects: null, effectError: '', effectDraft: {date:'', type:'price', note:''}, effectScope:'listing', error: '', data: null, detail: null, tab: 'snapshot', query: '', page: 0,
             batch: '', status: '', shop: '', site: '', section: 'cases', modal: '', form: {}, variantShops: [], variantForm: {}, variantPreview: null, variantSelection: [], variantResults: null, taskType: 'product.facts',
             taskValues: {}, selections: {}, imagePlanSelections: {}, preview: null, imagePublishPreview: null, imagePublishVariant: '', imagePublishSkuConfirmed: false, imageDecision: null, collections: [], collectionStartStatus: null, collectionFilters: {query:'',platform:''}, collectionApplied: {}, library: [], librarySelection: null, libraryContext: null, libraryIndices: [], garmentArtifact: '', garmentUploadBusy: false, libraryQuery: '', librarySite: '', libraryFilters: {query:'', platform:'', dateFrom:'', dateTo:''}, libraryApplied: {}, libraryPage: 0, libraryPageSize: 50, libraryTotal: 0, libraryResults: [] });
         Object.assign(this.state, initialList);
@@ -329,6 +329,56 @@ export class OptimizationWorkbench extends Component {
             blocked:'操作受限',not_applied:'已核实未生效'}[state] || state;
     }
     async rpc(method, args) { return this.orm.call('meli.optimization.case', method, args); }
+    priceLines(prices = {}) {
+        return [['listing', '刊登价'], ['buyer', '买家价']].map(([key, label]) => {
+            const value = prices?.[key] || {};
+            const present = amount => amount !== false && amount != null && amount !== '' && Number.isFinite(Number(amount));
+            const original = present(value.amount) && value.currency ? value.currency + ' ' + Number(value.amount).toFixed(2) : '';
+            const converted = present(value.mxn) ? 'MXN ' + Number(value.mxn).toFixed(2) : '';
+            const foreign = key === 'listing' && original && value.currency !== 'MXN';
+            let amount = foreign && converted ? '≈ ' + converted + '（' + original + '）' : converted;
+            if (!amount && foreign) amount = original + '（换算待更新）';
+            const reason = String(value.reason || '');
+            const denied = /authoriz|forbidden|token|403|授权/i.test(reason);
+            const status = denied ? '授权失效或无权读取' : reason ? '暂未取得' : '';
+            if (!amount) amount = status || (value.attempt_at ? '暂未取得' : '未同步');
+            else if (reason && converted) amount += '（上次成功价）';
+            return {key, label, amount, value, status};
+        });
+    }
+    async syncPrices() {
+        const data = this.state.data;
+        if (this.state.priceBusy || this.state.loading || !data?.can_edit) return;
+        const detail = this.state.detail;
+        const ids = [...new Set(detail ? [detail.id] : data.rows.map(row => row.id))];
+        if (!ids.length) return;
+        const scope = this.loadScope(), generation = this.loadGeneration;
+        const current = () => !this.disposed && this.loadScope() === scope && this.loadGeneration === generation;
+        this.state.priceBusy = true;
+        try {
+            const {results} = await this.rpc('workbench_sync_product_prices', [ids]);
+            if (!current()) return;
+            const counts = {success:0, partial:0, failed:0};
+            for (const result of results) {
+                counts[result.status]++;
+                for (const record of [...data.rows, detail]) {
+                    if (!record || !result.case_ids.includes(record.id)) continue;
+                    if (result.reason) {
+                        record.prices = Object.fromEntries(['listing', 'buyer'].map(key =>
+                            [key, {...record.prices?.[key], reason:result.reason}]));
+                    } else {
+                        record.prices = result.prices;
+                    }
+                }
+            }
+            this.notification.add(`完成 ${counts.success} 件，部分成功 ${counts.partial} 件，失败 ${counts.failed} 件`,
+                {type: counts.failed || counts.partial ? 'warning' : 'success'});
+        } catch (error) {
+            if (current()) this.notification.add(error.data?.message || error.message || '价格同步失败', {type:'danger'});
+        } finally {
+            if (!this.disposed) this.state.priceBusy = false;
+        }
+    }
     async perform(action, message) {
         if (this.state.loading) return;
         this.state.loading = true; this.state.error = '';

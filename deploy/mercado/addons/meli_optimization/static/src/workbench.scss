@@ -165,3 +165,8 @@
     dd { font-size: 1.4rem; margin: .25rem 0 0; }
     .mw-activity-dialog { position: fixed; z-index: 20; top: 50%; left: 50%; transform: translate(-50%,-50%); background: white; padding: 1.5rem; box-shadow: 0 8px 40px #26395155; border-radius: .75rem; max-width: 94vw; }
 }
+
+.meli-workbench .mw-price-line {
+  margin-block: 0.35rem;
+  small { display: block; }
+}

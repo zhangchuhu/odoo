@@ -520,7 +520,10 @@ class WorkbenchBrowserCase(HttpCase):
                     const wait = async fn => { for (let i=0;i<150;i++){const v=fn();if(v)return v;await new Promise(r=>setTimeout(r,100));}throw Error('UI timeout'); };
                     const button = text => [...document.querySelectorAll('.meli-workbench button')].find(b=>b.textContent.includes(text));
                     const row=await wait(()=>[...document.querySelectorAll('.mw-table tbody tr')].find(r=>r.textContent.includes('FLOW-UI')));
-                    row.querySelector('button').click(); await wait(()=>button('任务队列'));button('任务队列').click();
+                    if (!button('同步本页价格') || row.querySelectorAll('.mw-price-line').length !== 2) throw Error('列表价格缺失');
+                    row.querySelector('button').click(); await wait(()=>button('任务队列'));
+                    if (!button('同步价格') || !document.querySelector('.mw-price-line')?.textContent.includes('未同步')) throw Error('详情初始价格状态缺失');
+                    button('任务队列').click();
                     await wait(()=>button('一键标题优化'));button('一键标题优化').click();
                     await wait(()=>[...document.querySelectorAll('.mw-task')].some(t=>t.textContent.includes('整理商品事实')));
                     await wait(()=>!button('一键标题优化').disabled);button('一键标题优化').click();

@@ -617,3 +617,56 @@ test('review uses the source campaign from the current preflight when a listing 
     assert.equal(current({currentCampaign:'原先计划', check:{}}), '尚未核验');
     assert.equal(current({currentCampaign:'原先计划', check:null}), '原先计划');
 });
+
+test('prices distinguish missing, historical, authorization and incomplete conversion', () => {
+    const ui = fixture();
+    assert.deepEqual(ui.priceLines().map(line => line.amount), ['未同步', '未同步']);
+    const [listing, buyer] = ui.priceLines({
+        listing:{amount:'17.10', currency:'USD', mxn:null, reason:'missing_rate'},
+        buyer:{mxn:300, success_at:'2026-12-01', reason:'authorization_unavailable'},
+    });
+    assert.equal(listing.amount, 'USD 17.10（换算待更新）');
+    assert.equal(buyer.amount, 'MXN 300.00（上次成功价）');
+    assert.match(buyer.status, /授权/);
+});
+
+test('price sync binds the clicked page, rejects double clicks and ignores obsolete responses', async () => {
+    const ui = fixture();
+    ui.state.detail = null;
+    ui.state.data = {can_edit:true, rows:[{id:2},{id:5}]};
+    let resolve;
+    const calls = [];
+    ui.rpc = (method, args) => {
+        calls.push([method,args]);
+        return new Promise(done => { resolve = done; });
+    };
+    const pending = ui.syncPrices();
+    await ui.syncPrices();
+    assert.deepEqual(calls,[['workbench_sync_product_prices',[[2,5]]]]);
+    ui.state.page = 1;
+    ui.state.data = {can_edit:true, rows:[{id:5}]};
+    resolve({results:[{case_ids:[5], status:'success', prices:{buyer:{mxn:100}}}]});
+    await pending;
+    assert.equal(ui.state.data.rows[0].prices, undefined);
+    assert.equal(ui.state.priceBusy, false);
+});
+
+test('single price sync updates detail and its row, and respects read-only permissions', async () => {
+    const ui = fixture(), calls = [], notices = [];
+    ui.state.data = {can_edit:false, rows:[{id:7},{id:1}]};
+    const prices = {listing:{amount:19, currency:'USD', mxn:360}, buyer:{reason:'unavailable'}};
+    ui.notification.add = message => notices.push(message);
+    ui.rpc = async (method,args) => {
+        calls.push(args);
+        return {results:[{case_ids:[1], status:'partial', prices}]};
+    };
+    await ui.syncPrices();
+    assert.equal(calls.length, 0);
+    ui.state.data.can_edit = true;
+    await ui.syncPrices();
+    assert.deepEqual(calls,[[[1]]]);
+    assert.equal(ui.state.detail.prices, prices);
+    assert.equal(ui.state.data.rows[1].prices, prices);
+    assert.equal(ui.state.data.rows[0].prices, undefined);
+    assert.match(notices[0], /部分成功 1 件/);
+});
