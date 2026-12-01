@@ -76,3 +76,22 @@ class ProductPrices(TransactionCase):
             self.assertEqual(send.call_count, len(statuses))
             self.assertEqual(sleep.call_count, wait_count)
             self.assertTrue(result['listing']['reason'])
+
+    def test_prepared_page_verifies_rate_and_rechecks_groups(self):
+        from decimal import Decimal
+        from odoo.exceptions import ValidationError
+        ids = [self.ui.workbench_create(dict(shop=self.shop.name, item_id=item, title=item))['id']
+               for item in ('MLM1', 'MLM1', 'MLM2')]
+        rate = dict(currency_base='USD', currency_quote='MXN', ratio='19.7268')
+        with patch.object(type(self.ui), '_price_get', return_value=rate) as get:
+            page = self.ui.workbench_prepare_price_sync(ids)
+        self.assertEqual(get.call_count, 1)
+        self.assertEqual(page['groups'], [ids[:2], ids[2:]])
+        with patch.object(type(self.ui), '_fetch_product_prices', return_value=dict(listing=self.amount, buyer=self.fail)) as fetch:
+            for group in page['groups']:
+                self.ui.workbench_sync_product_prices(group, page['fx_token'])
+                self.assertEqual(fetch.call_args.args[-1]['USD/MXN'][0], Decimal('19.7268'))
+            with self.assertRaises(ValidationError):
+                self.ui.workbench_sync_product_prices(ids[:1], page['fx_token'])
+            with self.assertRaises(ValidationError):
+                self.ui.workbench_sync_product_prices(ids[:2], 'wrong')

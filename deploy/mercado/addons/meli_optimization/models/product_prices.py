@@ -1,15 +1,16 @@
 """Read-only platform prices, maintained independently of optimization snapshots."""
 import re
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from email.utils import parsedate_to_datetime
 
-from odoo import api, fields, models
+from odoo import api, fields, models, tools
 from odoo.exceptions import AccessError, UserError, ValidationError
 from odoo.addons.meli_bff import service
 from odoo.addons.meli_platform_adapter import transport
 
-from ..domain.storefront_prices import read_prices
+from ..domain.storefront_prices import _rate, read_prices
 
 
 def _retry_delay(headers):
@@ -109,27 +110,29 @@ class PriceWorkbench(models.Model):
             summary[row.kind] = row._summary()
         return summary
 
+    def _price_get(self, shop, path, params=None):
+        try:
+            token = shop._token()
+        except UserError:
+            raise service.BffError(401, 'Authorization required') from None
+        for attempt in range(2):
+            response = transport.send('GET', path, query=params or (), token=token, timeout=10)
+            if 200 <= response.status < 300:
+                return response.json()
+            response.close()
+            if not attempt and response.status == 429:
+                delay = _retry_delay(response.headers)
+                if delay is not None and delay <= 2:
+                    time.sleep(delay)
+                    continue
+            raise service.BffError(response.status, 'Platform price read failed')
+
     def _fetch_product_prices(self, shop, item, fx_cache):
         def get(path, params=None):
-            try:
-                token = shop._token()
-            except UserError:
-                raise service.BffError(401, 'Authorization required') from None
-            for attempt in range(2):
-                response = transport.send('GET', path, query=params or (), token=token, timeout=10)
-                if 200 <= response.status < 300:
-                    return response.json()
-                response.close()
-                if not attempt and response.status == 429:
-                    delay = _retry_delay(response.headers)
-                    if delay is not None and delay <= 2:
-                        time.sleep(delay)
-                        continue
-                raise service.BffError(response.status, 'Platform price read failed')
+            return self._price_get(shop, path, params)
         return read_prices(get, item, shop.marketplace_seller_id, fx_cache)
 
-    @api.model
-    def workbench_sync_product_prices(self, case_ids):
+    def _price_groups(self, case_ids):
         self._authorize('editor')
         if not isinstance(case_ids, list) or len(case_ids) > 40 or any(type(i) is not int or i <= 0 for i in case_ids):
             raise ValidationError('请选择当前页商品')
@@ -148,7 +151,39 @@ class PriceWorkbench(models.Model):
                                     prices=dict(listing={}, buyer={})))
                 continue
             groups.setdefault((shop, item), []).append(case_id)
+        return groups, results
+
+    @api.model
+    def workbench_prepare_price_sync(self, case_ids):
+        groups, results = self._price_groups(case_ids)
+        token = False
+        if groups:
+            shop, _ = next(iter(groups))
+            rate, observed_at = _rate(lambda path, params: self._price_get(shop, path, params), {})
+            # Clients relay this same observation across short, independent transactions.
+            # Include even failed FX reads so one page cannot mix different observations.
+            payload = dict(user=self.env.uid, groups=list(groups.values()),
+                           rate=str(rate) if rate is not None else None, at=observed_at)
+            token = tools.hash_sign(self.sudo().env, 'meli.optimization.price.fx', payload,
+                                    expiration=timedelta(minutes=30))
+        return dict(groups=list(groups.values()), results=results, fx_token=token)
+
+    @api.model
+    def workbench_sync_product_prices(self, case_ids, fx_token=None):
+        groups, results = self._price_groups(case_ids)
+        if len(groups) > 1:
+            raise ValidationError('请先按商品准备本页同步')
         fx_cache = {}
+        if fx_token is not None:
+            payload = None
+            if isinstance(fx_token, str) and len(fx_token) <= 4096:
+                try:
+                    payload = tools.verify_hash_signed(self.sudo().env, 'meli.optimization.price.fx', fx_token)
+                except ValueError:
+                    pass
+            if not payload or payload['user'] != self.env.uid or case_ids not in payload['groups']:
+                raise ValidationError('本页价格同步已失效，请重新同步')
+            fx_cache['USD/MXN'] = (Decimal(payload['rate']) if payload['rate'] else None, payload['at'])
         model = self.env['meli.optimization.product.price']
         for (shop, item), case_group in sorted(groups.items(), key=lambda entry: (entry[0][0].id, entry[0][1])):
             observed = datetime.now(timezone.utc).replace(tzinfo=None)
