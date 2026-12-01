@@ -61,7 +61,8 @@ def keywords(action, ask, guard, read):
     if common:
         exact = {'womens_skirt_set':'conjunto mujer falda', 'womens_pants_set':'conjunto mujer pantalón',
                  'womens_shorts_set':'conjunto mujer short'}.get(profile['category'])
-        prefixes = [common] + ([exact] if exact else [p for p in prefixes if len(p.split()) > 1 and p.casefold() != common][:1])
+        # A single category prefix can surface phrases whose word order differs.
+        prefixes = [common, exact or 'vestido']
     if profile['category'] == 'unknown' or not terms:
         return result
     guard()
