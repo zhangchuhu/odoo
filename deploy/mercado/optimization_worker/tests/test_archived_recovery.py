@@ -35,7 +35,7 @@ class ScopedGalleryTest(unittest.TestCase):
                 initialize(db)
                 arm(db,'request',scope,'detail',{'product_id':'123','platform':'shein-us'},binding,fence=lambda:True)
                 observe(db,'request',scope,binding,{'url':'https://us.shein.com/test-p-123.html','product_id':'123','blocked':False},authorize=lambda:True)
-            self.assertTrue(gallery_captcha_ready(ledger,'request',claim,'shein-us:123'))
+            self.assertFalse(gallery_captcha_ready(ledger,'request',claim,'shein-us:123'))
             self.assertFalse(gallery_captcha_ready(ledger,'request',claim,'shein-us:456'))
             self.assertFalse(gallery_captcha_ready(ledger,'request',dict(claim,lease_epoch=5),'shein-us:123'))
     def test_staged_gallery_recovery_revalidates_sealed_queries_and_saved_reason(self):
@@ -63,7 +63,10 @@ class ScopedGalleryTest(unittest.TestCase):
     def test_verified_captcha_continues_original_gallery(self):
         self._check_waiting_original('captcha_required')
 
-    def _check_waiting_original(self, reason):
+    def test_shein_wait_replays_one_intent_and_suppresses_same_step_after_restart(self):
+        self._check_waiting_original('captcha_required', shein=True)
+
+    def _check_waiting_original(self, reason, shein=False):
         from optimization_worker.archived_recovery import resume_waiting_gallery
         from optimization_worker.domain import canonical_hash
         from optimization_worker.host_session import SessionStore
@@ -71,7 +74,7 @@ class ScopedGalleryTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root=Path(directory)
             j=Journal(root/'worker','worker-identity')
-            self.addCleanup(j.close)
+            self.addCleanup(lambda: j.close())
             store=SessionStore(root/'host','worker-identity')
             claim=dict(id=240,company_id=1,snapshot_id=256,task_type='research.bestseller',
                        input_hash='hash',payload={},lease_epoch=5,lease_token='original')
@@ -82,6 +85,8 @@ class ScopedGalleryTest(unittest.TestCase):
                       collection_config={'result_limit':5,'min_sold':100,'min_reviews':0,'min_rating':0})
             plan['digest']=canonical_hash(plan)
             can={'item_id':'MLM1','platform':'mercado-libre-mx','url':'https://articulo.mercadolibre.com.mx/MLM-1'}
+            if shein:
+                can={'item_id':'123','platform':'shein-us','url':'https://us.shein.com/x-p-123.html'}
             result={'status':'complete','evidence':[{'observed_at':'2026-01-01T00:00:00Z','source':'odoo-artifact:1611:sha256:'+DIGEST}],
                     'candidates':[can]}
             host=dict(request_id=request,context=ctx,payload={},task_type=claim['task_type'],collector_plan=plan,
@@ -95,10 +100,22 @@ class ScopedGalleryTest(unittest.TestCase):
                 import sqlite3
                 from optimization_worker.home_verification_watch import initialize,arm,observe
                 scope=(1,240,256,5);browser={'tab_id':7,'window_id':8,'session_id':'a'*32}
-                with sqlite3.connect(root/'collector-bindings.sqlite') as db:
-                    initialize(db)
-                    arm(db,request,scope,'detail',{'product_id':'MLM1'},browser,fence=lambda:True)
-                    observe(db,request,scope,browser,{'url':'https://articulo.mercadolibre.com.mx/MLM-1','product_id':'MLM1','blocked':False},authorize=lambda:True)
+                from optimization_worker.home_resume_policy import shein_gallery_checkpoint
+                from optimization_worker.research_return_bridge import next_gallery_step
+                def authorize_gallery():
+                    with sqlite3.connect(root/'collector-bindings.sqlite') as db:
+                        initialize(db)
+                        expected={'product_id':can['item_id']}
+                        page={'url':can['url'],'product_id':can['item_id'],'blocked':False}
+                        if shein:
+                            step=next_gallery_step(dict(host,state='candidate_images_pending'))
+                            checkpoint=shein_gallery_checkpoint(host,step)
+                            expected.update(platform='shein-us',checkpoint=checkpoint)
+                            page['gallery']={'version':1,'checkpoint':checkpoint,'area':'viewer','width':800,'height':900}
+                        arm(db,request,scope,'gallery' if shein else 'detail',expected,browser,fence=lambda:True)
+                        observe(db,request,scope,browser,page,authorize=lambda:True)
+                if not shein:
+                    authorize_gallery()
                 from optimization_worker.research_return_bridge import next_gallery_step
                 previous=canonical_hash(['1611',DIGEST,{},next_gallery_step(dict(host,state='candidate_images_pending'))])
                 import json
@@ -111,6 +128,21 @@ class ScopedGalleryTest(unittest.TestCase):
             dispatcher=Mock()
             with patch('optimization_worker.archived_recovery.convert_evidence',return_value=result):
                 self.assertFalse(resume_waiting_gallery(j,store,client,dispatcher,241))
+                if shein:
+                    from optimization_worker.client import APIError
+                    for _ in range(3):
+                        self.assertFalse(resume_waiting_gallery(j,store,client,dispatcher,240))
+                    client.continue_registered_research.assert_not_called()
+                    authorize_gallery()
+                    success=client.continue_registered_research.return_value
+                    client.continue_registered_research.side_effect=[APIError(503),success]
+                    self.assertFalse(resume_waiting_gallery(j,store,client,dispatcher,240))
+                    client.continue_registered_research.assert_called_once()
+                    j.close()
+                    j=Journal(root/'worker','worker-identity')
+                    saved=json.loads(j.db.execute('SELECT record FROM runs').fetchone()[0])
+                    saved['gallery_retry_after']=0
+                    j.save(saved)
                 self.assertTrue(resume_waiting_gallery(j,store,client,dispatcher,240))
                 row=j.active()[0]
                 self.assertEqual((row['request_id'],row['phase'],row['claim']['lease_epoch'],row['claim']['lease_token']),
@@ -123,8 +155,16 @@ class ScopedGalleryTest(unittest.TestCase):
                 row.update(phase='calling',done=True,outcome='waiting')
                 j.save(row)
                 with store._db() as db: store._put(db,host)
+                if shein:
+                    authorize_gallery()
                 self.assertFalse(resume_waiting_gallery(j,store,client,dispatcher))
-                client.continue_registered_research.assert_called_once()
+                if shein:
+                    self.assertEqual(client.continue_registered_research.call_count,2)
+                    self.assertEqual(client.continue_registered_research.call_args_list[0],client.continue_registered_research.call_args_list[1])
+                    with sqlite3.connect(root/'collector-bindings.sqlite') as db:
+                        self.assertEqual(db.execute("SELECT count(*) FROM verification_watch_diagnostics WHERE code='gallery_resume_duplicate'").fetchone()[0],1)
+                else:
+                    client.continue_registered_research.assert_called_once()
                 client.recover_lease.assert_not_called()
 
     def test_confirmed_image_proof_excludes_unknown_or_mismatched_upload(self):

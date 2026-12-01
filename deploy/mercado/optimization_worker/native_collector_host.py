@@ -28,7 +28,9 @@ def trace_native(path, operation, stage, request_id=None, unused=None, *, code='
                         'gallery_download_mismatch','gallery_download_file_invalid','gallery_download_reconcile','gallery_binding_invalid','gallery_phase_invalid','gallery_manifest_conflict','gallery_capture_unavailable',
                         'activation_binding_invalid', 'detail_guard_pending', 'detail_candidate_unverified', 'guard_open_rejected',
                         'visual_photo_unavailable','visual_photo_binding_invalid','visual_photo_candidate_invalid',
-                        'visual_photo_variant_invalid','visual_photo_conflict','visual_photo_download_invalid'}
+                        'visual_photo_variant_invalid','visual_photo_conflict','visual_photo_download_invalid',
+                        'gallery_download_filename_mismatch','host_verified_source','visual_photo_source_invalid',
+                        'visual_photo_source_http','visual_photo_source_timeout','visual_photo_source_transport'}
     anchor_codes={'rejected_request_invalid','rejected_marker_changed','rejected_rebind_unverified',
                   'rejected_proof_invalid','rejected_challenge_mismatch','rejected_challenge_expired',
                   'rejected_lease_invalid','rejected_anchor_unverified','rejected_proof_rejected','rejected_unknown'}
@@ -131,7 +133,11 @@ def forward(sock_path, value, *, origin=None):
     s=os.lstat(sock_path)
     if not stat.S_ISSOCK(s.st_mode) or s.st_uid!=os.getuid() or stat.S_IMODE(s.st_mode)&0o077: raise ValueError('Unsafe broker socket')
     with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as client:
-        client.settimeout(90 if value.get('operation') in ('gallery_download_saved','gallery_download_next') else 10);client.connect(str(sock_path))
+        operation = value.get('operation')
+        visual_source_fallback = operation == 'visual_photo_saved' and value.get('download_error') == 'gallery_download_filename_mismatch'
+        timeout = 90 if operation in ('gallery_download_saved','gallery_download_next') else 18 if visual_source_fallback else 10
+        client.settimeout(timeout)
+        client.connect(str(sock_path))
         with client.makefile('rwb') as stream:
             write_message(stream,value)
             result=read_message(stream)
@@ -206,6 +212,8 @@ def collector_completion(private, message):
 def verification_watch(private,message,*,origin,allowed_origin,allowed_platform=None):
     """Accept a trusted extension's readable-page signal for an existing wait."""
     from .home_verification_watch import armed_info,observe,initialize,arm,record_watch_diagnostic
+    from .home_resume_policy import shein_gallery_checkpoint
+    from .research_return_bridge import next_gallery_step
     base={'operation','request_id','tab_id','window_id','session_id'}
     op=message.get('operation') if isinstance(message,dict) else None
     fields=base if op in ('home_verification_info','home_verification_rearm_gallery') else base|{'page','event_id'} if op=='home_verification_observed' else base|{'event_id','code'} if op=='home_verification_diagnostic' else set()
@@ -222,7 +230,6 @@ def verification_watch(private,message,*,origin,allowed_origin,allowed_platform=
         with closing(sqlite3.connect(paths[0],timeout=.5)) as db,db:
             db.execute('BEGIN IMMEDIATE');initialize(db)
             if op=='home_verification_rearm_gallery':
-                from .research_return_bridge import next_gallery_step
                 def waiting_scope():
                     with closing(sqlite3.connect(paths[1].as_uri()+'?mode=ro',uri=True,timeout=.5)) as host,closing(sqlite3.connect(paths[2].as_uri()+'?mode=ro',uri=True,timeout=.5)) as journal:
                         row=host.execute('SELECT record FROM requests WHERE id=?',(request,)).fetchone()
@@ -235,7 +242,10 @@ def verification_watch(private,message,*,origin,allowed_origin,allowed_platform=
                     if not isinstance(identity,str) or ':' not in identity:return None
                     platform,product=identity.split(':',1)
                     if platform not in ('shein-us','mercado-libre-mx') or not product or (allowed_platform and platform!=allowed_platform):return None
-                    return scope,{'platform':platform,'product_id':product}
+                    expected={'platform':platform,'product_id':product}
+                    if platform=='shein-us':
+                        expected['checkpoint']=shein_gallery_checkpoint(record,step)
+                    return scope,expected
                 snapshot=waiting_scope()
                 if not snapshot:return {'ok':False}
                 task,expected=snapshot
@@ -255,7 +265,14 @@ def verification_watch(private,message,*,origin,allowed_origin,allowed_platform=
                           and claim.get('task_type')=='research.bestseller')
                 if op in ('home_verification_info','home_verification_diagnostic'):
                     return matching and (record.get('state') in ('prepared','candidate_images_pending') or (record.get('state')=='waiting' and record.get('reason')=='captcha_required'))
-                return matching and record.get('state')=='waiting' and record.get('reason')=='captcha_required' and run.get('done') is True and run.get('outcome')=='waiting'
+                if not (matching and record.get('state')=='waiting' and record.get('reason')=='captcha_required'
+                        and run.get('done') is True and run.get('outcome')=='waiting'):
+                    return False
+                if watch['expected'].get('platform')=='shein-us' and record.get('resume_state')=='candidate_images_pending':
+                    step=next_gallery_step(dict(record,state='candidate_images_pending')) or {}
+                    return (watch['stage']=='gallery' and step.get('identity')=='shein-us:'+watch['expected']['product_id']
+                            and watch['expected'].get('checkpoint')==shein_gallery_checkpoint(record,step))
+                return True
             if not authorized():return {'ok':False}
             if op=='home_verification_info':return {'ok':True,'stage':watch['stage'],'expected':watch['expected'],'event_id':watch['event_id']}
             if op=='home_verification_diagnostic':

@@ -17,7 +17,7 @@ from .collector_import import convert_evidence
 from .research_upload import intent_id
 
 
-def gallery_captcha_proof(ledger, request, claim, identity):
+def gallery_captcha_proof(ledger, request, claim, identity, *, checkpoint=None):
     """Accept only fresh, verified observations of this lease's current product."""
     import sqlite3
     from contextlib import closing
@@ -33,11 +33,20 @@ def gallery_captcha_proof(ledger, request, claim, identity):
     if not row or row[0] not in ('detail','gallery'):return False
     expected=json.loads(row[1])
     if expected.get('product_id')!=product or expected.get('platform','mercado-libre-mx')!=platform:return False
+    if platform=='shein-us' and (row[0]!='gallery' or not checkpoint or expected.get('checkpoint')!=checkpoint):
+        return False
     return {'verified_at':row[2],'event_id':row[3]}
 
 
-def gallery_captcha_ready(ledger, request, claim, identity):
-    return bool(gallery_captcha_proof(ledger,request,claim,identity))
+def gallery_captcha_ready(ledger, request, claim, identity, *, checkpoint=None):
+    return bool(gallery_captcha_proof(ledger,request,claim,identity,checkpoint=checkpoint))
+
+
+def shein_recovery_checkpoint(record, step):
+    if step and step.get('identity','').startswith('shein-us:'):
+        from .home_resume_policy import shein_gallery_checkpoint
+        return shein_gallery_checkpoint(record,step)
+    return None
 
 
 def captcha_resume_marker(ledger,claim,proof):
@@ -113,7 +122,8 @@ def _recover_archived(journal, store, client, request_id, on_verified=None):
     step=next_gallery_step(dict(current,state='candidate_images_pending')) if current.get('resume_state')=='candidate_images_pending' else None
     ledger=Path(journal.db.execute('PRAGMA database_list').fetchone()[2]).parent/'collector-bindings.sqlite'
     captcha_verified=(current.get('state')=='waiting' and current.get('reason')=='captcha_required' and
-                      bool(step) and gallery_captcha_ready(ledger,request_id,claim,step.get('identity')))
+                      bool(step) and gallery_captcha_ready(ledger,request_id,claim,step.get('identity'),
+                          checkpoint=shein_recovery_checkpoint(current,step)))
     isolated = (scoped and ((current.get('state'), current.get('reason')) in (('unknown','unknown'),('waiting','page_unreadable')) or captcha_verified)
                 and current.get('retired') and current.get('resume_state') == 'candidate_images_pending')
     if ((current.get('state') != 'candidate_images_pending' and not isolated) or current.get('request_id') != request_id
@@ -246,10 +256,16 @@ def resume_waiting_gallery(journal, store, client, dispatcher, task_id=None):
             continue
         host = store.inspect(request)
         captcha_proof=None
+        shein_checkpoint=None
         if host.get('reason')=='captcha_required':
             step=next_gallery_step(dict(host,state='candidate_images_pending'))
             ledger=Path(journal.db.execute('PRAGMA database_list').fetchone()[2]).parent/'collector-bindings.sqlite'
-            captcha_proof=gallery_captcha_proof(ledger,request,archived['claim'],step.get('identity')) if step else None
+            try:
+                shein_checkpoint=shein_recovery_checkpoint(host,step)
+            except ValueError:
+                continue
+            captcha_proof=gallery_captcha_proof(ledger,request,archived['claim'],step.get('identity'),
+                                               checkpoint=shein_checkpoint) if step else None
             if not captcha_proof:continue
         if not host.get('retired') and not archived.get('recovery_intent_id'):
             continue
@@ -258,12 +274,34 @@ def resume_waiting_gallery(journal, store, client, dispatcher, task_id=None):
             images = _confirmed_images(pending)
             step = next_gallery_step(dict(host,state='candidate_images_pending'))
             checkpoint_fields=[pending['artifact_id'],pending['digest'],images,step]
-            if captcha_proof:checkpoint_fields.extend(['captcha_verified',captcha_resume_marker(ledger,archived['claim'],captcha_proof)])
+            if shein_checkpoint:
+                checkpoint_fields=['shein_gallery',shein_checkpoint]
+            elif captcha_proof:
+                checkpoint_fields.extend(['captcha_verified',captcha_resume_marker(ledger,archived['claim'],captcha_proof)])
             checkpoint = canonical_hash(checkpoint_fields)
         except (KeyError,TypeError,ValueError):
             continue
-        if archived.get('gallery_resume_checkpoint') == checkpoint and not archived.get('gallery_resume_in_flight'):
+        if not shein_checkpoint and archived.get('gallery_resume_checkpoint') == checkpoint and not archived.get('gallery_resume_in_flight'):
             continue
+        if shein_checkpoint:
+            claim=archived['claim']
+            prior=journal.db.execute("""SELECT 1 FROM runs
+                WHERE json_extract(record,'$.claim.company_id')=?
+                  AND json_extract(record,'$.claim.id')=?
+                  AND json_extract(record,'$.claim.snapshot_id')=?
+                  AND ? IN (SELECT value FROM json_each(record,'$.shein_gallery_recoveries'))
+                  AND (json_extract(record,'$.request_id')!=?
+                       OR json_extract(record,'$.gallery_resume_in_flight') IS NOT 1
+                       OR json_extract(record,'$.gallery_resume_checkpoint')!=?) LIMIT 1""",
+                (claim['company_id'],claim['id'],claim['snapshot_id'],shein_checkpoint,request,checkpoint)).fetchone()
+            if prior:
+                from .home_verification_watch import suppress_gallery_recovery
+                with sqlite3.connect(str(ledger),timeout=10) as db,db:
+                    suppress_gallery_recovery(db,captcha_proof['event_id'])
+                continue
+            recovered=archived.setdefault('shein_gallery_recoveries',[])
+            if shein_checkpoint not in recovered:
+                recovered.append(shein_checkpoint)
         archived.update(gallery_resume_checkpoint=checkpoint,gallery_resume_in_flight=True)
         journal.save(archived)
         try:

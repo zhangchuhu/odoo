@@ -103,11 +103,13 @@ class VisualCandidate:
         return ordinal, self.plan['platform'] + ':' + recurrent[ordinal]
 
     def native(self, broker, event, store, download_root):
-        from .gallery_download import read_slot, supported_url
+        from .gallery_download import fetch_verified_source, read_slot, supported_url
 
         start = event['operation'] == 'visual_photo_start'
+        fallback = not start and event.get('download_error') == 'gallery_download_filename_mismatch'
         base = {'operation','request_id','window_id','tab_id','session_id','native_origin'}
         fields = base | ({'detail','source','variant','photo'} if start else
+                         {'receipt','download_error'} if fallback else
                          {'receipt','download_id','final_url','size'})
         def live():
             return (broker.watch_only and not broker.gallery_binding and not broker.conflict and
@@ -152,23 +154,28 @@ class VisualCandidate:
             receipt = event['receipt']
             row = db.execute('SELECT metadata,download,sha FROM visual_photos WHERE id=? AND scope=? AND ordinal=?',
                              (receipt,self.scope,ordinal)).fetchone()
-            if (not row or type(event['download_id']) is not int or event['download_id'] < 0 or
-                    type(event['size']) is not int or not supported_url(event['final_url'],self.plan['platform'])):
+            if not row or (not fallback and (type(event['download_id']) is not int or event['download_id'] < 0 or
+                    type(event['size']) is not int or not supported_url(event['final_url'],self.plan['platform']))):
                 fail('visual_photo_download_invalid','原下载回执不可核验')
             if row[2]:
                 return dict(ok=True,receipt=receipt,sha256=row[2])
-            raw = read_slot(download_root,row[1].split('/'),event['size'])
-            with Image.open(io.BytesIO(raw)) as image:
-                if image.format not in ('JPEG','PNG','WEBP') or min(image.size) < 100 or image.width*image.height > 30_000_000:
-                    fail('visual_photo_download_invalid','原图格式或尺寸无效')
-                image.load()
+            final_url = json.loads(row[0])['source'] if fallback else event['final_url']
+            raw = (fetch_verified_source(final_url,self.plan['platform']) if fallback
+                   else read_slot(download_root,row[1].split('/'),event['size']))
+            try:
+                with Image.open(io.BytesIO(raw)) as image:
+                    if image.format not in ('JPEG','PNG','WEBP') or min(image.size) < 100 or image.width*image.height > 30_000_000:
+                        fail('visual_photo_download_invalid','原图格式或尺寸无效')
+                    image.load()
+            except (OSError, Image.DecompressionBombError) as error:
+                raise CollectorProgressError('visual_photo_download_invalid','原图文件无法解码') from error
             file = store._file(raw)
             sha = hashlib.sha256(raw).hexdigest()
             if not live():
                 fail('visual_photo_binding_invalid','浏览器绑定已失效')
             db.execute('UPDATE visual_photos SET sha=?,file=?,download_id=?,final_url=? WHERE id=?',
-                       (sha,Path(file).name,event['download_id'],event['final_url'],receipt))
-            return dict(ok=True,receipt=receipt,sha256=sha)
+                       (sha,Path(file).name,event.get('download_id'),final_url,receipt))
+            return dict(ok=True,receipt=receipt,sha256=sha,**({'source_method':'host_verified_source'} if fallback else {}))
 
     def valid_detail(self, detail, identity):
         try:

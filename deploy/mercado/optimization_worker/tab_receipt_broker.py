@@ -961,6 +961,10 @@ class Broker:
                     elif op in ('visual_photo_start','visual_photo_saved'):
                         if not getattr(self,'visual_photo',None):
                             raise CollectorProgressError('visual_photo_unavailable','本次任务未启用候选首图')
+                        if message.get('download_error') == 'gallery_download_filename_mismatch':
+                            trace_native(self.path.parent/'collector-window-trace.jsonl', op, 'broker_result',
+                                         self.challenge['request_id'], code='gallery_download_filename_mismatch',
+                                         message='Chrome 未使用签发文件名，尝试读取已核验原图地址')
                         result=self.visual_photo(self,message)
                     elif op in ('gallery_download_next','gallery_download_saved'):
                         if not self.gallery_binding or not self.gallery_downloads:
@@ -1017,7 +1021,7 @@ class Broker:
                 if op in ('gallery_capture','gallery_binding_challenge','gallery_binding_confirm','gallery_download_next',
                           'gallery_download_saved','visual_photo_start','visual_photo_saved'):
                     trace_native(self.path.parent/'collector-window-trace.jsonl', op, 'broker_result',
-                                 self.challenge['request_id'], code='ok' if result.get('ok') else result.get('error', 'rejected'),
+                                 self.challenge['request_id'], code=result.get('source_method', 'ok') if result.get('ok') else result.get('error', 'rejected'),
                                  message=result.get('message', ''))
                 try: write_message(stream,result)
                 except OSError: pass

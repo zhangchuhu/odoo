@@ -38,16 +38,26 @@ class VerificationWatchTests(unittest.TestCase):
 
     def test_gallery_events_preserve_consumed_history_and_bind_current_product(self):
         from optimization_worker.home_verification_watch import arm,observe,consume,armed_info
-        first={'product_id':'123','platform':'shein-us'}
-        second={'product_id':'456','platform':'shein-us'}
+        first={'product_id':'123','platform':'shein-us','checkpoint':'b'*64}
+        second={'product_id':'456','platform':'shein-us','checkpoint':'c'*64}
         arm(self.db,'request',self.task,'gallery',first,self.binding,fence=lambda:True)
-        observe(self.db,'request',self.task,self.binding,{'url':'https://us.shein.com/x-p-123.html','product_id':'123','blocked':False},authorize=lambda:True)
+        observe(self.db,'request',self.task,self.binding,{'url':'https://us.shein.com/x-p-123.html','product_id':'123','blocked':False,'gallery':{'version':1,'checkpoint':'b'*64,'area':'viewer','width':800,'height':800}},authorize=lambda:True)
         consume(self.db,'request',self.task)
         arm(self.db,'request',self.task,'gallery',second,self.binding,fence=lambda:True)
         self.assertEqual(armed_info(self.db,'request',self.binding)['expected'],second)
         with self.assertRaises(ValueError):
-            observe(self.db,'request',self.task,self.binding,{'url':'https://us.shein.com/x-p-123.html','product_id':'123','blocked':False},authorize=lambda:True)
+            observe(self.db,'request',self.task,self.binding,{'url':'https://us.shein.com/x-p-123.html','product_id':'123','blocked':False,'gallery':{'version':1,'checkpoint':'b'*64,'area':'viewer','width':800,'height':800}},authorize=lambda:True)
         self.assertEqual(self.db.execute('select status from home_verification_watch order by created').fetchall(),[('consumed',),('armed',)])
+
+    def test_old_shein_gallery_receipt_cannot_confirm_clearance(self):
+        from optimization_worker.home_verification_watch import arm, observe, ready
+        arm(self.db, 'request', self.task, 'gallery', {'product_id':'123','platform':'shein-us'},
+            self.binding, fence=lambda:True)
+        with self.assertRaises(ValueError):
+            observe(self.db, 'request', self.task, self.binding,
+                {'url':'https://us.shein.com/x-p-123.html','product_id':'123','blocked':False},
+                authorize=lambda:True)
+        self.assertIsNone(ready(self.db, 'request', self.task))
 
     def test_legacy_migration_preserves_record_and_is_idempotent(self):
         from optimization_worker.home_verification_watch import initialize

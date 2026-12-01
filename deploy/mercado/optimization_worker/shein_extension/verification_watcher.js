@@ -1,5 +1,6 @@
 'use strict';
 const SHEIN_VERIFY_PREFIX='shein-verification:';
+const checksInProgress = new Set();
 async function note(api,host,watch,code){
  try{const {request_id,tab_id,window_id,session_id,event_id}=watch;await api.runtime.sendNativeMessage(host,{operation:'home_verification_diagnostic',request_id,tab_id,window_id,session_id,event_id,code});}catch(_){}
 }
@@ -12,14 +13,47 @@ async function startWatch(api,host,binding,rearm=false){
 }
 async function checkWatch(api,host,request){
  const key=SHEIN_VERIFY_PREFIX+request;
+ if(checksInProgress.has(key))return false;
+ checksInProgress.add(key);
  try{
   const watch=(await api.storage.session.get(key))[key];
   if(!watch||watch.request_id!==request||Date.now()>=watch.expires){if(watch)await note(api,host,watch,'watch_expired');await api.alarms.clear(key);await api.storage.session.remove(key);return false;}
   let tab;try{tab=await api.tabs.get(watch.tab_id);}catch(_){await note(api,host,watch,'tab_unavailable');return false;}
   if(tab?.id!==watch.tab_id||tab.windowId!==watch.window_id){await note(api,host,watch,'window_changed');return false;}
-  let status;try{status=await api.tabs.sendMessage(watch.tab_id,{type:'SHEIN_COLLECTOR_STATUS'});}catch(_){await note(api,host,watch,'receiver_unavailable');return false;}
+  const statusProbe={type:'SHEIN_COLLECTOR_STATUS',gallery:watch.stage==='gallery'};
+  let status;try{status=await api.tabs.sendMessage(watch.tab_id,statusProbe);}catch(_){await note(api,host,watch,'receiver_unavailable');return false;}
   if(!status){await note(api,host,watch,'receiver_unavailable');return false;}
-  if(status.error){await note(api,host,watch,'page_blocked');return false;}
+  if(status.error){await note(api,host,watch,watch.stage==='gallery'?'gallery_still_blocked':'page_blocked');return false;}
+  if(watch.stage==='gallery'){
+   const {product_id,checkpoint}=watch.expected;
+   if(!/^[a-f0-9]{64}$/.test(checkpoint || '')){await note(api,host,watch,'gallery_checkpoint_missing');return false;}
+   const identity='shein-us:'+product_id;
+   let gallery, currentStatus, currentTab;
+   try {
+    gallery=await api.tabs.sendMessage(watch.tab_id,{type:'COLLECTOR_VISIBLE_GALLERY',identity});
+    currentStatus=await api.tabs.sendMessage(watch.tab_id,statusProbe);
+    currentTab=await api.tabs.get(watch.tab_id);
+   } catch (_) {await note(api,host,watch,'receiver_unavailable');return false;}
+   if(currentStatus?.error){await note(api,host,watch,'gallery_still_blocked');return false;}
+   if(!currentStatus || currentTab?.id!==watch.tab_id || currentTab.windowId!==watch.window_id ||
+      !status.page_url || tab.url!==status.page_url || currentTab.url!==status.page_url ||
+      [tab,currentTab].some(t=>t.pendingUrl && t.pendingUrl!==t.url) ||
+      currentStatus.page_url!==status.page_url){await note(api,host,watch,'page_changed');return false;}
+   const image=Array.isArray(gallery?.rows) && gallery.rows.find(row=>Number.isSafeInteger(row.width) &&
+      Number.isSafeInteger(row.height) && row.width>0 && row.height>0);
+   if(gallery?.error || gallery?.identity!==identity || gallery.page_url!==status.page_url ||
+      gallery.sourceArea!=='viewer' || !image){await note(api,host,watch,'gallery_not_readable');return false;}
+   const {request_id,tab_id,window_id,session_id}=watch;
+   const result=await api.runtime.sendNativeMessage(host,{operation:'home_verification_observed',request_id,tab_id,window_id,
+    session_id,event_id:watch.event_id,page:{url:gallery.page_url,product_id,blocked:false,
+      gallery:{version:1,checkpoint,area:'viewer',width:image.width,height:image.height}}});
+   if(result?.ok!==true)return false;
+   const latest=(await api.storage.session.get(key))[key];
+   if(latest?.event_id===watch.event_id){
+    await api.alarms.clear(key);await api.storage.session.remove(key);
+   }
+   return true;
+  }
   if(watch.stage==='search'){
    let result;try{result=await api.tabs.sendMessage(watch.tab_id,{type:'SHEIN_COLLECTOR_EXTRACT_HOME_SEARCH',query:watch.expected.query,prior:[],limit:30});}catch(_){await note(api,host,watch,'receiver_unavailable');return false;}
    if(result?.error||!Array.isArray(result?.observations)||typeof result.search_query!=='string'){await note(api,host,watch,'page_unreadable');return false;}
@@ -38,6 +72,7 @@ async function checkWatch(api,host,request){
   const result=await api.runtime.sendNativeMessage(host,{operation:'home_verification_observed',request_id,tab_id,window_id,session_id,event_id:watch.event_id,page:{url:observed.page_url,product_id:observed.product_id,blocked:false}});
   if(result?.ok!==true)return false;await api.alarms.clear(key);await api.storage.session.remove(key);return true;
  }catch(_){return false;}
+ finally {checksInProgress.delete(key);}
 }
 globalThis.SheinVerificationWatcher={startWatch,checkWatch,note,SHEIN_VERIFY_PREFIX};
 if(typeof module!=='undefined')module.exports={startWatch,checkWatch,note,SHEIN_VERIFY_PREFIX};

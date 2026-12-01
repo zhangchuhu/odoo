@@ -3,7 +3,7 @@
   const maxBytes = 8 * 1024 * 1024;
   const wait = () => new Promise(resolve => setTimeout(resolve, 500));
 
-  function fail(code, message) { throw Error(code + '：' + message); }
+  function fail(code, message) { throw Object.assign(Error(code + '：' + message), {code}); }
 
   function allowedSource(source, platform) {
     let url;
@@ -171,12 +171,16 @@
     if (step.confirmed) return step;
     const key = 'visual-photo:'+step.receipt;
     const download = () => downloadToSlot(api,key,step,'mercado-libre-mx',wait);
-    const item = await (globalThis.navigator?.locks
-      ? navigator.locks.request(key,download)
-      : download());
+    let evidence;
+    try {
+      const item = await (globalThis.navigator?.locks ? navigator.locks.request(key,download) : download());
+      evidence = {download_id:item.id,final_url:item.finalUrl,size:item.fileSize};
+    } catch (error) {
+      if (error.code !== 'gallery_download_filename_mismatch') throw error;
+      evidence = {download_error:error.code};
+    }
     await recheck();
-    const receipt = await checkpoint('visual_photo_saved',{receipt:step.receipt,download_id:item.id,
-      final_url:item.finalUrl,size:item.fileSize});
+    const receipt = await checkpoint('visual_photo_saved',{receipt:step.receipt,...evidence});
     if (!receipt?.ok || receipt.receipt !== step.receipt || !/^[a-f0-9]{64}$/.test(receipt.sha256)) {
       fail('visual_photo_receipt_invalid','候选原图凭证未确认');
     }
