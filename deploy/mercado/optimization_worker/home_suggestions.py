@@ -2,6 +2,7 @@
 import re
 import unicodedata
 
+from .domain import PLURAL_WORDS
 from .query_terms import contains_color_or_size
 from .visual_profile import _CATEGORY_ANCHORS
 
@@ -26,22 +27,37 @@ def _normalized(value):
     return ' '.join(re.findall(r'[^\W_]+',value,flags=re.UNICODE))
 
 
-def rank_suggestions(category, observed, image_features):
+def rank_suggestions(category, observed, image_features, *, rejections=None, match_spanish_plurals=False):
     if not isinstance(observed,list) or not isinstance(image_features,list):
         raise ValueError('Invalid suggestion observations')
     if category in _CATEGORIES:core, component=_CATEGORIES[category]
     elif category in _CATEGORY_ANCHORS:core, component=_CATEGORY_ANCHORS[category][0],set()
     else:return []
-    features=set(' '.join(_normalized(x) for x in image_features).split())
+    canonical = (lambda words: {PLURAL_WORDS.get(w, w) for w in words}) if match_spanish_plurals else set
+    core, component = canonical(core), canonical(component)
+    conflicts = canonical(_PRODUCT_TERMS) - component - core - canonical(_PRODUCT_ALIASES.get(category, set()))
+    features=canonical(' '.join(_normalized(x) for x in image_features).split())
     seen=set(); ranked=[]
     for row in observed:
         if not isinstance(row,dict) or type(row.get('position')) is not int or row['position']<1:
             raise ValueError('Invalid suggestion position')
-        text=row.get('text'); norm=_normalized(text); words=set(norm.split())
-        if norm in seen:continue
+        text=row.get('text'); norm=_normalized(text); words=canonical(norm.split())
+        duplicate = norm in seen
         seen.add(norm)
-        if not words & core or contains_color_or_size(text,'es-MX'):continue
-        if words & (_PRODUCT_TERMS-component-core-_PRODUCT_ALIASES.get(category,set())):continue
+        if duplicate:
+            reason = '与本轮已读取的联想重复'
+        elif not words & core:
+            reason = '未包含已核实的商品品类'
+        elif contains_color_or_size(text, 'es-MX'):
+            reason = '包含当前筛选规则排除的颜色或尺码'
+        elif words & conflicts:
+            reason = '联想包含其他商品品类或不匹配的套装组成'
+        else:
+            reason = None
+        if reason:
+            if rejections is not None:
+                rejections[row['id']] = reason
+            continue
         specificity=1 if component and words & component else 0
         score=len(words & features)
         ranked.append(((-specificity,-score,row['position']),{'text':text.strip(),'source':'platform_suggestion','position':row['position']}))

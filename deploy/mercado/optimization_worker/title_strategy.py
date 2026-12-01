@@ -42,7 +42,7 @@ def keywords(action, ask, guard, read):
     facts = [dict(row, id=f'fact:{i}') for i,row in enumerate(action['context']['visual_facts'],1)]
     now = datetime.now(timezone.utc).isoformat()
     result = dict(schema_version='1', title_strategy=STRATEGY, visual_facts=facts, observations=[], reads=[],
-                  accepted_ids=[], keywords=[], evidence=[], fallback_reason='', status='empty',
+                  accepted_ids=[], rejected_suggestions=[], keywords=[], evidence=[], fallback_reason='', status='empty',
                   reason='缺少原图核实的商品类别或套装组成，请核对原图。')
     if not any(f['name'].casefold() in VISUAL_CATEGORY_FIELDS for f in facts):
         return result
@@ -55,21 +55,37 @@ def keywords(action, ask, guard, read):
                       prefixes=array(STRING),terms=array(STRING)))
     terms = list(dict.fromkeys(t.strip() for t in profile['terms'] if 3<=len(t.strip())<=120))
     prefixes = list(dict.fromkeys(p.strip() for p in profile['prefixes'] if 3<=len(p.strip())<=120))[:2]
+    common = {'dress':'vestido mujer', 'formal_gown':'vestido mujer',
+              'womens_skirt_set':'conjunto mujer', 'womens_pants_set':'conjunto mujer',
+              'womens_shorts_set':'conjunto mujer'}.get(profile['category'])
+    if common:
+        exact = {'womens_skirt_set':'conjunto mujer falda', 'womens_pants_set':'conjunto mujer pantalón',
+                 'womens_shorts_set':'conjunto mujer short'}.get(profile['category'])
+        prefixes = [common] + ([exact] if exact else [p for p in prefixes if len(p.split()) > 1 and p.casefold() != common][:1])
     if profile['category'] == 'unknown' or not terms:
         return result
     guard()
     seen = read(action,prefixes,fence=guard) if prefixes else {'observations':[], 'fallback_reason':'no_prefix'}
     observations = seen['observations']
-    ranked = rank_suggestions(profile['category'], observations, terms)
+    rejected = {}
+    ranked = rank_suggestions(profile['category'], observations, terms, rejections=rejected, match_spanish_plurals=True)
     by_text = {r['text']:r for r in reversed(observations)}
     viable = [by_text[r['text']]['id'] for r in ranked]
     if viable:
         guard()
         vetted = ask('Choose only suggestions whose entire commercial meaning is verified by facts. Reject '
-                     'unsupported components, brand, fabric, events, gender or color. Return the approved IDs. '
+                     'unsupported components, brand, fabric, events, gender or color. Return approved IDs and a short Chinese reason for each rejected ID that names the unsupported detail. '
                      +json.dumps({'facts':facts,'options':[r for r in observations if r['id'] in viable]},ensure_ascii=False),
-                     obj(ids=array(STRING)))
+                     obj(ids=array(STRING), rejected=array(obj(id=STRING, reason=STRING))))
+        explanations = {row['id']:row['reason'].strip()[:240] for row in vetted['rejected']}
+        if (set(vetted['ids']) | set(explanations) != set(viable)
+                or set(vetted['ids']) & set(explanations) or not all(explanations.values())):
+            raise ValueError('联想筛选结果没有逐条说明采用或排除原因')
+        rejected.update(explanations)
         viable = [i for i in viable if i in vetted['ids']]
+    result['rejected_suggestions'] = [
+        {'id':r['id'], 'reason':rejected.get(r['id'], '当前商品类别没有适用的联想规则')}
+        for r in observations if r['id'] not in viable]
     result.update(status='partial', reason='', observations=observations, reads=seen.get('reads', []), accepted_ids=viable,
                   fallback_reason='' if viable else (seen['fallback_reason'] or 'no_relevant_suggestions'))
     result['evidence'] = [{'id':'facts-input','source':'原图核实的商品事实','observed_at':now}]

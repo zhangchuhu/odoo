@@ -35,6 +35,10 @@ class TitleSuggestions(unittest.TestCase):
         body = dict(status='empty', observations=[obs], accepted_ids=[obs['id']],
                     keywords=[{'text':obs['text'],'evidence_ids':[obs['id']]}])
         module.validate_keywords(body, {}, observation_identity=scope)
+        with self.assertRaises(ValueError):
+            module.validate_keywords(dict(body,rejected_suggestions=[dict(id=obs['id'],reason='冲突')]), {})
+        module.validate_keywords(dict(body,accepted_ids=[],keywords=[],
+                                      rejected_suggestions=[dict(id=obs['id'],reason='缺少套装证据')]), {})
         for index in range(len(scope)):
             changed = list(scope)
             changed[index] = 'other'

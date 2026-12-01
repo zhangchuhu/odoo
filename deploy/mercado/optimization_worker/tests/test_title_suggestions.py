@@ -36,3 +36,11 @@ class BrowserSuggestionsTests(unittest.TestCase):
             self.assertEqual(result['observations'], [])
             self.assertEqual(result['fallback_reason'], reason)
             self.assertEqual(result['reads'][0]['state'], reason)
+
+    @patch('optimization_worker.title_suggestions.subprocess.run')
+    def test_rendered_empty_and_inner_playwright_timeout_remain_distinct(self, run):
+        for state in ('no_suggestions', 'browser_timeout', 'page_unavailable'):
+            run.return_value.stdout = json.dumps({'state': state, 'suggestions': []})
+            result = read_suggestions(self.action, ['vestido'], fence=lambda: True)
+            self.assertEqual(result['reads'][0]['state'], state)
+            self.assertEqual(result['fallback_reason'], state)

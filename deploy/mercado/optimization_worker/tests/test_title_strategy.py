@@ -21,10 +21,11 @@ class TitleStrategyTest(unittest.TestCase):
                 'observed_at':'2026-12-01T00:00:00Z','evidence_sha256':'a'*64}]
         read = Mock(return_value={'observations':obs, 'fallback_reason':''})
         for ids in (['s1'], []):
-            ask=Mock(side_effect=[{'category':'dress','prefixes':['vestido'],'terms':['vestido largo']},{'ids':ids}])
+            ask=Mock(side_effect=[{'category':'dress','prefixes':['vestido'],'terms':['vestido largo']},{'ids':ids,'rejected':[] if ids else [{'id':'s1','reason':'适用人群缺少事实依据'}]}])
             out=keywords(action,ask,lambda:True,read)
             self.assertEqual(out['observations'],obs)
             self.assertEqual(out['accepted_ids'],ids)
+            self.assertEqual(out['rejected_suggestions'],[] if ids else [{'id':'s1','reason':'适用人群缺少事实依据'}])
             self.assertEqual(out['fallback_reason'],'' if ids else 'no_relevant_suggestions')
             self.assertEqual(out['keywords'][0]['text'],'vestido mujer' if ids else 'vestido largo')
 

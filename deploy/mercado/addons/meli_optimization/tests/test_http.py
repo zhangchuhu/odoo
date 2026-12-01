@@ -196,9 +196,9 @@ class OptimizationHTTPCase(HttpCase):
         self.assertEqual(values['item_id'], 'MLM-WORKER')
 
     def test_title_flow_real_worker_and_text_host(self):
-        import sys, tempfile
+        import base64, hashlib, re, sys, tempfile
         from pathlib import Path
-        from unittest.mock import patch
+        from unittest.mock import Mock, patch
         worker_root = str(Path(__file__).resolve().parents[3])
         if worker_root not in sys.path:
             sys.path.insert(0, worker_root)
@@ -207,33 +207,61 @@ class OptimizationHTTPCase(HttpCase):
         from optimization_worker.host_session import SessionStore, SessionProvider
         from optimization_worker.text_host import run_one
         ui = self.env['meli.optimization.case']
-        detail = ui.workbench_create({'shop': 'Test', 'item_id': 'MLM-FLOW', 'title': 'Vestido', 'site_id': 'MLM'})
+        shop = self.env['meli.independent.store'].create({'name':'HTTP shop', 'site':'MLM',
+            'seller_id':'8', 'marketplace_seller_id':'9'})
+        detail = ui.workbench_create({'shop':shop.name,'item_id':'MLM123','title':'Vestido largo','site_id':'MLM'})
         case = ui.browse(detail['id'])
+        case._set({'shop_id':shop.id})
+        encoded = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGgAAACEAIHJde6SAAAAAElFTkSuQmCC'
+        image = self.env['meli.optimization.artifact'].create({'case_id':case.id, 'data':encoded,
+            'mime_type':'image/png', 'digest':hashlib.sha256(base64.b64decode(encoded)).hexdigest()})
+        self.env['meli.optimization.snapshot'].create({'case_id':case.id,'payload':dict(
+            ui._wb_snapshot(case).payload,source_image_artifact_ids=[str(image.id)])})
         ui.workbench_title_flow(case.id)
-        user = self.env['res.users'].create({'name': 'Flow host worker', 'login': 'flow-host-http', 'group_ids': [(6, 0, [self.env.ref('meli_optimization.group_worker').id])]})
-        key = self.env['res.users.apikeys'].with_user(user).sudo()._generate('rpc', 'test only', fields.Datetime.now() + timedelta(hours=1))
-        evidence = [{'id': 'e', 'source': 'test:observation', 'observed_at': '2026-11-15T00:00:00Z'}]
-        class Done: returncode = 0
+        user = self.env['res.users'].create({'name':'Flow host worker','login':'flow-host-http',
+            'group_ids':[(6,0,[self.env.ref('meli_optimization.group_worker').id])]})
+        key = self.env['res.users.apikeys'].with_user(user).sudo()._generate('rpc','test only',fields.Datetime.now()+timedelta(hours=1))
+        def platform(method,path,**kwargs):
+            self.assertEqual(method,'GET')
+            data = {'/marketplace/items/MLM123':{'id':'MLM123','site_id':'MLM','seller_id':9,'category_id':'MLM456'},
+                    '/categories/MLM456':{'id':'MLM456','settings':{'max_title_length':60}}}[path]
+            response=Mock(status=200)
+            response.json.return_value=data
+            return response
         def runner(args, **kw):
-            if '"task_type": "research.keywords"' in kw['input']:
-                body = {'schema_version':'1', 'status':'complete', 'keywords':[{'text':'vestido', 'evidence_ids':['e']}], 'evidence':evidence}
+            props=json.loads(Path(args[args.index('--output-schema')+1]).read_text())['properties']
+            if 'observations' in props:
+                body={'observations':[{'name':'服装类别','value':'vestido largo','evidence_ids':[f'image:{image.id}']}],'uncertainties':[]}
+            elif 'category' in props:
+                body={'category':'dress','prefixes':['vestido'],'terms':['vestido largo']}
+            elif 'ids' in props:
+                body={'ids':re.findall(r'suggestion:[0-9a-f]{24}',kw['input'])[:1],'rejected':[]}
+            elif 'rejected' in props:
+                body={'rejected':[]}
             else:
-                body = {'schema_version':'1', 'candidates':[{'text':'Vestido elegante modelo %s' % i, 'evidence_ids':['e']} for i in range(10)], 'evidence':evidence}
+                ref=re.search(r'suggestion:[0-9a-f]{24}',kw['input']).group()
+                body={'candidates':[{'text':f'Vestido largo modelo {i}', 'fact_refs':['fact:1'],
+                                     'suggestion_refs':[ref]} for i in range(10)]}
             Path(args[args.index('-o')+1]).write_text(json.dumps(body))
-            return Done()
-        with tempfile.TemporaryDirectory(prefix='flow-host-http-') as tmp, self.allow_requests(all_requests=True), patch.dict('os.environ', {'OPTIMIZATION_CODEX_HOME': tmp}):
+            return Mock(returncode=0)
+        browser=Mock(stdout=json.dumps({'state':'observed','suggestions':[{'text':'vestido largo','position':1}]}))
+        with tempfile.TemporaryDirectory(prefix='flow-host-http-') as tmp, self.allow_requests(all_requests=True), \
+                patch.dict('os.environ', {'OPTIMIZATION_CODEX_HOME':tmp}), \
+                patch.object(type(shop),'_token',return_value='test'), \
+                patch('odoo.addons.meli_optimization.models.workbench.transport.send',side_effect=platform):
             client = Client(self.base_url(), key)
             journal = Path(tmp) / 'worker.sqlite'
             store = SessionStore(Path(tmp) / 'host.sqlite', client.identity)
             provider = SessionProvider(store)
-            worker = Worker(client, journal, providers={'research.keywords': provider, 'title.generate': provider})
-            self.assertEqual(worker.once(), 'succeeded')
-            self.assertEqual(worker.once(), 'host_pending')
-            self.assertEqual(run_one(store, client, journal, runner), 'submitted')
-            self.assertEqual(worker.once(), 'succeeded')
-            self.assertEqual(worker.once(), 'host_pending')
-            self.assertEqual(run_one(store, client, journal, runner), 'submitted')
-            self.assertEqual(worker.once(), 'succeeded')
+            for kind in ('product.facts','research.keywords','title.generate'):
+                self.env.invalidate_all()
+                task=self.env['meli.optimization.task'].search([('case_id','=',case.id),('task_type','=',kind)],limit=1)
+                self.assertTrue(task, kind)
+                worker=Worker(client,journal,providers={kind:provider},capabilities=(kind,),task_id=task.id)
+                self.assertEqual(worker.once(), 'host_pending',kind)
+                with patch('optimization_worker.title_suggestions.subprocess.run',return_value=browser):
+                    self.assertEqual(run_one(store,client,journal,runner), 'submitted',kind)
+                self.assertEqual(worker.once(),'succeeded',kind)
         self.env.invalidate_all()
         tasks = self.env['meli.optimization.task'].search([('case_id','=',case.id)])
         self.assertEqual({t.task_type for t in tasks}, {'product.facts', 'research.keywords', 'title.generate'})
@@ -243,6 +271,9 @@ class OptimizationHTTPCase(HttpCase):
         kw_artifact = self.env['meli.optimization.artifact'].browse(int(title.payload['keywords_artifact_id']))
         self.assertEqual(kw_artifact.result_task_id.task_type, 'research.keywords')
         self.assertEqual(kw_artifact.result_snapshot_id, title.snapshot_id)
+        self.assertEqual(title.payload['max_title_length'],60)
+        self.assertEqual(kw_artifact.payload['observations'][0]['text'],'vestido largo')
+        self.assertTrue(all(row['suggestion_refs']==kw_artifact.payload['accepted_ids'] for row in title.result['candidates']))
 
     def test_research_queue_precheck_authorization_and_company_scope(self):
         company=self.env['res.company'].create({'name':'Queue check company'})

@@ -8,6 +8,7 @@ import subprocess
 import sys
 import time
 
+from .domain import PLURAL_WORDS
 from .home_suggestions import _normalized
 
 ROOT = Path(__file__).resolve().parent
@@ -33,7 +34,7 @@ def read_suggestions(action, prefixes, *, fence):
     observations = []
     reason = 'no_suggestions'
     for index, prefix in enumerate(prefixes):
-        normalized = _normalized(prefix)
+        normalized = [PLURAL_WORDS.get(w, w) for w in _normalized(prefix).split()]
         report = {'prefix': prefix, 'observed_at': datetime.now(timezone.utc).isoformat(), 'state': 'browser_timeout'}
         reads.append(report)
         remaining = deadline - time.monotonic()
@@ -43,8 +44,8 @@ def read_suggestions(action, prefixes, *, fence):
         fence()
         try:
             response = subprocess.run(
-                [sys.executable, str(ROOT / 'title_browser_read.py'), prefix, str(max(.1, remaining / (len(prefixes) - index) - 1))],
-                check=True, text=True, capture_output=True, timeout=remaining)
+                [sys.executable, '-m', 'optimization_worker.title_browser_read', prefix, str(max(.1, remaining / (len(prefixes) - index) - 1))],
+                cwd=ROOT.parent, check=True, text=True, capture_output=True, timeout=remaining)
             body = json.loads(response.stdout)
         except subprocess.TimeoutExpired:
             reason = 'browser_timeout'
@@ -56,8 +57,8 @@ def read_suggestions(action, prefixes, *, fence):
         fence()
         report['state'] = body.get('state', 'unavailable')
         if body.get('state') != 'observed':
-            if body.get('state') == 'page_unavailable':
-                reason = 'page_unavailable'
+            if body.get('state') in ('browser_timeout', 'page_unavailable'):
+                reason = body['state']
             continue
         stamp = datetime.now(timezone.utc).isoformat()
         for row in body['suggestions'][:20]:
@@ -65,7 +66,7 @@ def read_suggestions(action, prefixes, *, fence):
                 term = _normalized(row.get('text'))
             except ValueError:
                 continue
-            if type(row.get('position')) is not int or row['position'] < 1 or not term.startswith(normalized):
+            if type(row.get('position')) is not int or row['position'] < 1 or [PLURAL_WORDS.get(w, w) for w in term.split()[:len(normalized)]] != normalized:
                 continue
             evidence = dict(prefix=prefix, text=row['text'], position=row['position'], observed_at=stamp)
             digest = hashlib.sha256(json.dumps([identity, evidence], sort_keys=True).encode()).hexdigest()

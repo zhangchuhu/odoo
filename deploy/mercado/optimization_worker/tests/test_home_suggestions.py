@@ -13,6 +13,16 @@ class HomeSuggestionTests(unittest.TestCase):
         self.assertEqual([r['text'] for r in rows],['Conjunto mujer falda blusa','Conjunto mujer formal'])
         self.assertTrue(all(r['source']=='platform_suggestion' for r in rows))
 
+    def test_titles_match_plural_category_and_reject_conflicting_components(self):
+        for category, good, bad in [
+                ('dress','Vestidos mujer','Vestidos con pantalones'),
+                ('womens_skirt_set','Conjuntos mujer faldas','Conjuntos mujer vestidos'),
+                ('blouse','Blusas mujer','Blusas con faldas'),
+                ('shoes','Zapato mujer','Zapatos con vestidos')]:
+            observed = [dict(text=text,position=n) for n,text in enumerate([bad,good],1)]
+            self.assertEqual([r['text'] for r in rank_suggestions(
+                category, observed, [], match_spanish_plurals=True)], [good])
+
     def test_real_mexico_suggestions_reject_english_pants_for_skirt_set(self):
         observations=[{'text':'Conjunto mujer elegante','position':1},{'text':'Conjunto mujer casual','position':2},
                       {'text':'Conjunto mujer pants','position':3},{'text':'Conjunto mujer verano','position':4}]

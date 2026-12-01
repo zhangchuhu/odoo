@@ -56,6 +56,12 @@ def validate_keywords(body, artifact, *, observation_identity=None):
                 (observation_identity is not None and observation_digest(observation_identity, obs) != digest)):
             raise ValueError('平台联想观察与本次任务请求不匹配')
     accepted = set(refs(body.get('accepted_ids', []), observations))
+    if 'rejected_suggestions' in body:
+        rejected = index_rows(body['rejected_suggestions'])
+        if (set(rejected) != set(observations) - accepted
+                or any(not isinstance(r.get('reason'), str) or not 0 < len(r['reason'].strip()) <= 240
+                       for r in rejected.values())):
+            raise ValueError('未采用的联想缺少有效的逐条排除原因')
     cited = set()
     for word in body.get('keywords', []):
         for ref in word.get('evidence_ids', []):
@@ -67,11 +73,20 @@ def validate_keywords(body, artifact, *, observation_identity=None):
         raise ValueError('联想引用与已采用的关键词清单不一致')
 
 
+# Explicit category and component inflections used for es-MX title research.
+PLURAL_WORDS = dict(pair.split(':') for pair in (
+    'vestidos:vestido conjuntos:conjunto trajes:traje faldas:falda pantalones:pantalon '
+    'shorts:short blusas:blusa camisas:camisa abrigos:abrigo zapatos:zapato mujeres:mujer '
+    'monos:mono overoles:overol tops:top chalecos:chaleco blazers:blazer chaquetas:chaqueta '
+    'sueteres:sueter cardiganes:cardigan sacos:saco piezas:pieza').split())
+
+
 def meaningful_words(text):
     folded = unicodedata.normalize('NFKD', text.casefold())
     plain = ''.join(c for c in folded if not unicodedata.combining(c))
     stops = {'con', 'para', 'sin', 'del', 'las', 'los', 'una', 'uno', 'por'}
     def stem(word):
+        word = PLURAL_WORDS.get(word, word)
         if word.endswith('ces'):
             return word[:-3] + 'z'
         if word.endswith(('nes', 'res', 'les')):
