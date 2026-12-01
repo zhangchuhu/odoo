@@ -911,7 +911,7 @@ export class OptimizationWorkbench extends Component {
     titleFallback(reason) {
         return ({browser_unavailable:'未能连接浏览器',page_unavailable:'搜索页暂时不可用',
             suggestions_unavailable:'未取得可用的搜索框联想',no_suggestions:'搜索框未返回联想',
-            all_conflict:'联想词与商品事实不符',timeout:'读取平台联想超时'})[reason] || reason;
+            no_prefix:'缺少可用的搜索前缀',no_relevant_suggestions:'联想词与商品事实不符',browser_timeout:'读取平台联想超时'})[reason] || reason;
     }
     get visibleTasks() {
         const kinds={titles:['title.generate'],research:['research.bestseller','research.keywords'],gallery:['gallery.collect'],images:['image.generate','image.qc']};

@@ -14,3 +14,5 @@ class TitleClaimantTest(unittest.TestCase):
             self.assertEqual(set(worker.providers), {'title.generate'})
             self.assertEqual(Path(worker.journal_path).name, 'title-worker.sqlite')
             self.assertEqual(Path(store.path).name, 'title-host.sqlite')
+            from optimization_worker.host_session import worker_records
+            self.assertEqual(worker_records(worker.journal_path), [])

@@ -92,6 +92,7 @@ def run_one(store, client, journal, runner=subprocess.run, *, kinds=KINDS):
     failure_category = 'local_io_error'
     try:
         if action['payload'].get('title_strategy') == 'mlm-suggestions-v1':
+            failure_category = 'invalid_contract'
             from . import title_strategy
             environment = {k:os.environ[k] for k in ('PATH','TMPDIR','LANG','LC_ALL') if k in os.environ}
             environment.update(CODEX_HOME=codex_home, **proxy)
@@ -102,7 +103,15 @@ def run_one(store, client, journal, runner=subprocess.run, *, kinds=KINDS):
                 return True
             if action['task_type'] == 'research.keywords':
                 from .title_suggestions import read_suggestions
-                result = title_strategy.keywords(action, ask, guard, read_suggestions)
+                def read(action, prefixes, *, fence):
+                    prior = store.inspect(request).get('title_observation')
+                    if prior:
+                        return prior['report']
+                    report = read_suggestions(action, prefixes, fence=fence)
+                    fence()
+                    store.save_title_observation(request, prefixes, report)
+                    return report
+                result = title_strategy.keywords(action, ask, guard, read)
             else:
                 result = title_strategy.titles(action, ask, guard)
             guard()
@@ -193,10 +202,13 @@ def run_one(store, client, journal, runner=subprocess.run, *, kinds=KINDS):
     except FileNotFoundError:
         store.error(request, 'unavailable')
         return 'unavailable'
-    except (OSError, ValueError):
+    except (OSError, ValueError) as exc:
         if saved:
             return 'result_ready'
-        store.error(request, 'failed', failure_category)
+        if action['payload'].get('title_strategy') == 'mlm-suggestions-v1' and isinstance(exc, ValueError):
+            store.error(request, 'failed', failure_category, detail=str(exc))
+        else:
+            store.error(request, 'failed', failure_category)
         return 'failed'
 
 
@@ -214,11 +226,14 @@ def safe_run_one(store, client, journal, *, kinds=KINDS):
 
 def build_title_claimant(client, journal):
     from .host_session import SessionProvider
+    from .journal import Journal
     from .runtime import Worker
 
     directory = Path(journal).expanduser().parent
     store = SessionStore(directory / 'title-host.sqlite', client.identity)
-    worker = Worker(client, directory / 'title-worker.sqlite',
+    journal_path = directory / 'title-worker.sqlite'
+    Journal(journal_path, client.identity).close()
+    worker = Worker(client, journal_path,
                     providers={'title.generate': SessionProvider(store)}, capabilities=('title.generate',))
     return worker, store
 

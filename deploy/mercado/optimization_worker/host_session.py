@@ -119,8 +119,9 @@ class SessionUnknown(Exception):
 
 class SessionFailure(Exception):
     """A confirmed terminal host outcome; never retry the native invocation."""
-    def __init__(self, code):
+    def __init__(self, code, detail=None):
         self.code = code
+        self.detail = detail
         super().__init__(code)
 
 
@@ -796,7 +797,19 @@ class SessionStore:
                     'attempt_id': attempt['attempt_id'], 'invocation_id': invocation_id,
                     'invocation': copy.deepcopy(attempt['invocation'])}
 
-    def error(self, request_id, outcome, category=None, invocation_id=None):
+    def save_title_observation(self, request_id, prefixes, report):
+        with self._db() as db:
+            record = self._get(db, request_id)
+            if (record.get('retired') or record.get('state') != 'dispatched'
+                    or record.get('task_type') != 'research.keywords'
+                    or record['payload'].get('title_strategy') != 'mlm-suggestions-v1'):
+                raise ValueError('Current title research request required')
+            saved = record.setdefault('title_observation', {'prefixes':prefixes, 'report':report})
+            if saved != {'prefixes':prefixes, 'report':report}:
+                raise ValueError('Suggestion observation already recorded')
+            self._put(db,record)
+
+    def error(self, request_id, outcome, category=None, invocation_id=None, *, detail=None):
         if outcome not in ('unknown', 'unavailable', 'moderation_blocked', 'failed'):
             raise ValueError('Unsupported host outcome')
         if category is not None and category not in ('codex_exit_nonzero', 'missing_output', 'output_too_large', 'invalid_json', 'invalid_contract', 'local_io_error'):
@@ -818,6 +831,8 @@ class SessionStore:
             r.update(state='terminal' if outcome in ('failed', 'moderation_blocked') else 'unknown' if outcome == 'unknown' else 'waiting', reason=outcome)
             if category:
                 r['failure_category'] = category
+            if detail and r['payload'].get('title_strategy') == 'mlm-suggestions-v1':
+                r['failure_detail'] = str(detail)[:360]
             self._put(db, r)
 
     def resume(self, request_id):
@@ -1339,7 +1354,7 @@ class SessionProvider:
         if record['state'] == 'waiting' and record.get('reason') in SessionBlocked.MESSAGES:
             raise SessionBlocked(record['reason'])
         if record['state'] == 'terminal':
-            raise SessionFailure(record['reason'])
+            raise SessionFailure(record['reason'], record.get('failure_detail'))
         if record['state'] == 'unknown' and task_type in ('research.bestseller', 'research.keywords', 'product.facts'):
             raise SessionUnknown(record.get('dispatch_diagnostic'))
         result = self.store.result(request_id)

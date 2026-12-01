@@ -15,6 +15,26 @@ class TitleStrategyTest(unittest.TestCase):
         self.assertEqual(result['fallback_reason'],'browser_unavailable')
         self.assertEqual(result['keywords'][0]['text'],'vestido largo')
 
+    def test_observed_words_precede_facts_and_conflicts_fall_back(self):
+        action = {'context':{'visual_facts':[{'name':'类别','value':'连衣裙'}]}}
+        obs = [{'id':'s1','text':'vestido mujer','position':1,'prefix':'vestido',
+                'observed_at':'2026-12-01T00:00:00Z','evidence_sha256':'a'*64}]
+        read = Mock(return_value={'observations':obs, 'fallback_reason':''})
+        for ids in (['s1'], []):
+            ask=Mock(side_effect=[{'category':'dress','prefixes':['vestido'],'terms':['vestido largo']},{'ids':ids}])
+            out=keywords(action,ask,lambda:True,read)
+            self.assertEqual(out['observations'],obs)
+            self.assertEqual(out['accepted_ids'],ids)
+            self.assertEqual(out['fallback_reason'],'' if ids else 'no_relevant_suggestions')
+            self.assertEqual(out['keywords'][0]['text'],'vestido mujer' if ids else 'vestido largo')
+
+    def test_unknown_composition_does_not_open_browser(self):
+        action={'context':{'visual_facts':[{'name':'类别','value':'半身裙或套装'}]}}
+        read=Mock()
+        result=keywords(action,Mock(return_value={'category':'unknown','terms':[],'prefixes':[]}),lambda:True,read)
+        self.assertEqual(result['status'],'empty')
+        read.assert_not_called()
+
     def test_only_replace_invalid_candidates(self):
         facts=[dict(id='f',name='服装类别',value='裙子')]
         result=dict(accepted_ids=[],observations=[],visual_facts=facts,keywords=[])

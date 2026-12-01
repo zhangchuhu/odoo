@@ -292,7 +292,7 @@ class Worker:
                         results.put(('ok', provider.run(claim['task_type'], copy.deepcopy(claim['payload']),
                                      copy.deepcopy(record['context']), record['request_id'])))
                     except SessionFailure as exc:
-                        results.put(('terminal', exc.code))
+                        results.put(('terminal', (exc.code, exc.detail)))
                     except SessionSkipped as exc:
                         results.put(('skipped', {'code':exc.code, 'message':exc.message, 'evidence':exc.evidence}))
                     except SessionBlocked as exc:
@@ -312,7 +312,7 @@ class Worker:
                     outcome, output = 'unknown', None
                 pulse.check()
                 if outcome == 'terminal':
-                    record['provider_failed'] = output
+                    record['provider_failed'], record['provider_error_message'] = output
                     record['phase'] = 'provider_terminal'
                     save()
                 elif outcome == 'skipped':
@@ -368,7 +368,7 @@ class Worker:
             if record.get('provider_missing'):
                 return status('wait', 'capability_missing', 'Provider reports unavailable capability')
             if record.get('provider_failed'):
-                return status('fail', record['provider_failed'], 'Host confirmed terminal outcome; preserved original request, no retry')
+                return status('fail', record['provider_failed'], record.get('provider_error_message') or 'Host confirmed terminal outcome; preserved original request, no retry')
             if record.get('invalid'):
                 return status('fail', 'invalid_result', 'Provider output failed domain or artifact validation')
             submit('complete', record['output'])
