@@ -204,7 +204,8 @@
     const tab = await chrome.tabs.get(target);
     const message = {...values, operation, request_id:requestId, tab_id:target, window_id:tab.windowId, session_id:await sessionId()};
     let reply = await bounded(chrome.runtime.sendNativeMessage(HOST, message), 'checkpoint_timeout',
-      ['gallery_download_saved','gallery_download_next'].includes(operation) ? 95000 : 12000);
+      ['gallery_download_saved','gallery_download_next'].includes(operation) ? 95000 :
+        operation === 'visual_photo_saved' && values.download_error === 'gallery_download_filename_mismatch' ? 20000 : 12000);
     if (reply?.error === 'checkpoint_guard_pending' && (operation === 'collector_progress' || operation === 'checkpoint_detail' || operation === 'next_candidate')) {
       const ready = await bounded(chrome.runtime.sendMessage({type:'ensure_collector_guard',
         request_id:requestId,tab_id:target,window_id:tab.windowId}), 'guard_ack_timeout');

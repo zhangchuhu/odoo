@@ -133,7 +133,11 @@ def forward(sock_path, value, *, origin=None):
     s=os.lstat(sock_path)
     if not stat.S_ISSOCK(s.st_mode) or s.st_uid!=os.getuid() or stat.S_IMODE(s.st_mode)&0o077: raise ValueError('Unsafe broker socket')
     with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as client:
-        client.settimeout(90 if value.get('operation') in ('gallery_download_saved','gallery_download_next') else 10);client.connect(str(sock_path))
+        operation = value.get('operation')
+        visual_source_fallback = operation == 'visual_photo_saved' and value.get('download_error') == 'gallery_download_filename_mismatch'
+        timeout = 90 if operation in ('gallery_download_saved','gallery_download_next') else 18 if visual_source_fallback else 10
+        client.settimeout(timeout)
+        client.connect(str(sock_path))
         with client.makefile('rwb') as stream:
             write_message(stream,value)
             result=read_message(stream)
