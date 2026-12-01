@@ -83,3 +83,51 @@ class StorefrontPrices(unittest.TestCase):
             client.request.assert_called_once_with('GET', '/MLM-123-test-_JM', headers={
                 'Accept-Language': 'es-MX', 'Accept': 'text/html'})
             client.close.assert_called_once()
+
+    def page(self, seller='81', price='1,234', extra='', offer_fields=None):
+        import json
+        url = 'https://articulo.mercadolibre.com.mx/MLM-123-test-_JM'
+        offer = {'@type': 'Offer', 'url': url, 'availability': 'https://schema.org/InStock',
+                 'priceCurrency': 'MXN', 'price': '1234.50', 'seller': {
+                     '@type': 'Organization', 'identifier': seller}}
+        offer.update(offer_fields or {})
+        schema = json.dumps({'@type': 'Product', 'productID': 'MLM123', 'url': url, 'offers': offer})
+        return f"""<html><head><link rel="canonical" href="{url}">
+        <script type="application/ld+json">{schema}</script></head><body><main>
+        <div class="ui-pdp-price"><div class="ui-pdp-price__second-line">{extra}
+        <span class="andes-money-amount"><span class="andes-money-amount__currency-symbol">$</span>
+        <span class="andes-money-amount__fraction">{price}</span><span class="andes-money-amount__cents">50</span>
+        </span></div></div></main></body></html>""".encode()
+
+    def test_visible_offer_must_match_schema(self):
+        self.assertEqual(prices._page_amount(self.page(), 'MLM123', '81'), 1234.5)
+        for body in (self.page(seller='82'), self.page(price='234'), self.page(extra='6 meses'),
+                     self.page(offer_fields={'@type': 'AggregateOffer'}),
+                     self.page(offer_fields={'validForMemberTier': 'plus'}),
+                     self.page(offer_fields={'priceCurrency': 'USD'}),
+                     self.page(offer_fields={'priceSpecification': {}})):
+            self.assertIsNone(prices._page_amount(body, 'MLM123', '81'))
+        self.assertIsNone(prices._page_amount(self.page(), 'MLM456', '81'))
+
+    def test_page_success_independent_of_listing(self):
+        from unittest.mock import patch
+        self.item.update(permalink='https://articulo.mercadolibre.com.mx/MLM-123-test-_JM',
+                         currency_id='invalid')
+        with patch.object(prices.http.client, 'HTTPSConnection') as connect:
+            response = connect.return_value.getresponse.return_value
+            response.status = 200
+            response.getheader.side_effect = lambda name, default: 'text/html' if name == 'Content-Type' else default
+            response.read.return_value = self.page()
+            result = self.read()
+            self.assertEqual(result['buyer']['mxn'], 1234.5)
+            self.assertTrue(result['listing']['reason'])
+
+    def test_sale_price_needs_matching_page_and_item(self):
+        row = dict(amount='1234.50', currency_id='MXN', price_type='standard')
+        def get(path, params=None):
+            self.assertEqual(path, '/items/MLM123/sale_price')
+            self.assertEqual(params, {'context': 'channel_marketplace'})
+            return row
+        self.assertTrue(prices._confirmed_sale_price(get, 'MLM123', '81', 1234.5))
+        row.update(item_id='MLM456')
+        self.assertFalse(prices._confirmed_sale_price(get, 'MLM123', '81', 1234.5))

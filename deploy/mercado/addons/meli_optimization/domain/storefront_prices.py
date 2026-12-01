@@ -1,5 +1,6 @@
 """Read-only, item-scoped Mercado Libre México price observations."""
 import http.client
+import json
 import re
 from urllib.parse import urlsplit
 from datetime import datetime, timezone
@@ -57,15 +58,111 @@ def _request_reason(exc):
             429: '平台限流，请稍后同步'}.get(getattr(exc, 'status', None), '平台查询暂时失败')
 
 
-def _buyer(data, item_id):
+def _item_url(value, item_id):
+    url = urlsplit(value if isinstance(value, str) else '')
+    return (url.scheme == 'https' and url.netloc == 'articulo.mercadolibre.com.mx'
+            and not url.query and not url.fragment
+            and bool(re.fullmatch(r'/MLM-' + item_id[3:] + r'-[A-Za-z0-9_%.-]+', url.path)))
+
+
+def _class(name):
+    return "contains(concat(' ', normalize-space(@class), ' '), ' " + name + " ')"
+
+
+def _page_amount(body, item_id, seller_id):
+    from lxml import etree, html
+
+    if not body or len(body) > 3_000_000:
+        return None
+    try:
+        tree = html.fromstring(body, parser=html.HTMLParser(encoding='utf-8', no_network=True))
+        canonical = tree.xpath('//link[@rel="canonical"]/@href')
+        if len(canonical) != 1 or not _item_url(canonical[0], item_id):
+            return None
+        products = []
+        for script in tree.xpath('//script[@type="application/ld+json"]/text()'):
+            payload = json.loads(script)
+            nodes = payload if isinstance(payload, list) else [payload]
+            for node in nodes:
+                if not isinstance(node, dict):
+                    return None
+                for row in [node, *node.get('@graph', [])]:
+                    if row.get('@type') == 'Product':
+                        products.append(row)
+        if len(products) != 1:
+            return None
+        product = products[0]
+        if product.get('productID') != item_id or not _item_url(product.get('url'), item_id):
+            return None
+        offer = product.get('offers')
+        if isinstance(offer, list) and len(offer) == 1:
+            offer = offer[0]
+        if (not isinstance(offer, dict) or offer.get('@type') != 'Offer'
+                or offer.get('availability') != 'https://schema.org/InStock'
+                or offer.get('priceCurrency') != 'MXN'
+                or not _item_url(offer.get('url'), item_id)
+                or any(k in offer for k in ('priceSpecification', 'eligibleQuantity', 'eligibleCustomerType',
+                                            'validForMemberTier', 'lowPrice', 'highPrice'))):
+            return None
+        seller = offer.get('seller')
+        if not isinstance(seller, dict) or str(seller.get('identifier')) != str(seller_id):
+            return None
+        # Only the current amount in the main product price component. Installment
+        # amounts, crossed-out prices and related products have different containers.
+        boxes = tree.xpath('//main//*[' + _class('ui-pdp-price') + ']')
+        if len(boxes) != 1:
+            return None
+        lines = boxes[0].xpath('.//*[' + _class('ui-pdp-price__second-line') + ']')
+        if len(lines) != 1:
+            return None
+        line = lines[0]
+        if any(term in boxes[0].text_content().casefold() for term in
+               ('cupón', 'cupon', 'meli+', 'suscrip', 'membres', 'desde')):
+            return None
+        if any(term in line.text_content().casefold() for term in ('cuotas', 'meses')):
+            return None
+        amounts = line.xpath('.//*[' + _class('andes-money-amount') + ']')
+        if len(amounts) != 1 or amounts[0].xpath('ancestor-or-self::del | ancestor-or-self::s | '
+                                                  'ancestor-or-self::*[@hidden or @aria-hidden="true"]'):
+            return None
+        amount = amounts[0]
+        fraction = amount.xpath('.//*[' + _class('andes-money-amount__fraction') + ']/text()')
+        cents = amount.xpath('.//*[' + _class('andes-money-amount__cents') + ']/text()')
+        if (len(fraction) != 1 or not re.fullmatch(r'(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)', fraction[0])
+                or len(cents) > 1 or cents and not re.fullmatch(r'[0-9]{2}', cents[0])):
+            return None
+        visible = _number(fraction[0].replace(',', '') + ('.' + cents[0] if cents else ''))
+        if visible == _number(offer.get('price')):
+            return _money(visible)
+    except (AttributeError, TypeError, ValueError, InvalidOperation, etree.Error):
+        pass
+    return None
+
+
+def _confirmed_sale_price(get, item_id, seller_id, amount):
+    # Promote API evidence only when its local-marketplace quote agrees with
+    # the independently identified, publicly visible offer in this read.
+    try:
+        row = get('/items/' + item_id + '/sale_price', {'context': 'channel_marketplace'})
+        return (isinstance(row, dict) and row.get('currency_id') == 'MXN'
+                and row.get('price_type') in ('standard', 'promotion')
+                and row.get('item_id', item_id) == item_id
+                and str(row.get('seller_id', seller_id)) == str(seller_id)
+                and _number(row.get('amount')) == Decimal(str(amount)))
+    except Exception:
+        return False
+
+
+def _buyer(data, item_id, seller_id, get):
+    if data.get('variations'):
+        return {'reason': '多个变体的买家报价尚未核实'}
     if data.get('status') != 'active':
         return {'reason': '商品当前未在售'}
     # Use a fixed HTTPS origin, with no cookies, token, ambient proxy or redirect following.
     host = 'articulo.mercadolibre.com.mx'
     try:
         url = urlsplit(data.get('permalink') or '')
-        if (url.scheme != 'https' or url.netloc != host or url.query or url.fragment
-                or not re.fullmatch(r'/MLM-' + item_id[3:] + r'-[A-Za-z0-9_%.-]+', url.path)):
+        if not _item_url(data.get('permalink'), item_id):
             return {'reason': '缺少可核实的墨西哥站商品链接'}
         connection = http.client.HTTPSConnection(host, timeout=3)
         try:
@@ -74,14 +171,26 @@ def _buyer(data, item_id):
             if response.status in (401, 403):
                 reason = '墨西哥商品页拒绝匿名访问'
             elif 300 <= response.status < 400:
-                reason = '墨西哥商品页发生跳转，主报价未核实'
+                location = response.getheader('Location')
+                target = urlsplit(location) if isinstance(location, str) else None
+                if target and target.hostname == 'www.mercadolibre.com.mx' and target.path == '/gz/account-verification':
+                    reason = '墨西哥商品页要求账号验证'
+                else:
+                    reason = '墨西哥商品页发生跳转，主报价未核实'
             elif response.status == 429:
                 reason = '墨西哥商品页暂时限流'
             elif response.status != 200:
                 reason = '墨西哥商品页暂时不可用'
             else:
-                # A verified mapping of main offer, seller and variant is required
-                # before this source can produce a successful buyer observation.
+                if (response.getheader('Content-Type', '').lower().split(';')[0] == 'text/html'
+                        and response.getheader('Content-Encoding', 'identity') == 'identity'):
+                    amount = _page_amount(response.read(3_000_001), item_id, seller_id)
+                    if amount is not None:
+                        source = '墨西哥商品页主报价'
+                        if _confirmed_sale_price(get, item_id, seller_id, amount):
+                            source = '墨西哥站售价接口与商品页主报价一致'
+                        return dict(amount=amount, currency='MXN', mxn=amount, source=source,
+                                    fx_rate=None, fx_at=None, reason=None)
                 reason = '商品页主报价、卖家与变体尚未核实'
         finally:
             connection.close()
@@ -102,5 +211,5 @@ def read_prices(get, item_id, seller_id, fx_cache):
             if (isinstance(data, dict) and data.get('id') == item_id and data.get('site_id') == 'MLM'
                     and str(data.get('seller_id')) == str(seller_id)):
                 return {'listing': _listing(data, get, fx_cache),
-                        'buyer': _buyer(data, item_id)}
+                        'buyer': _buyer(data, item_id, seller_id, get)}
     return {'listing': {'reason': reason}, 'buyer': {'reason': reason}}
