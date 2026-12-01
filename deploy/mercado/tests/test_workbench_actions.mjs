@@ -634,19 +634,31 @@ test('price sync binds the clicked page, rejects double clicks and ignores obsol
     const ui = fixture();
     ui.state.detail = null;
     ui.state.data = {can_edit:true, rows:[{id:2},{id:5}]};
-    let resolve;
-    const calls = [];
-    ui.rpc = (method, args) => {
+    let release;
+    const calls = [], notices = [];
+    ui.notification.add = text => notices.push(text);
+    ui.rpc = async (method, args) => {
         calls.push([method,args]);
-        return new Promise(done => { resolve = done; });
+        if (method === 'workbench_prepare_price_sync') return {groups:[[2],[5]], results:[], fx_token:'signed'};
+        if (args[0][0] === 2) {
+            await new Promise(done => {release = done;});
+            throw new Error('timeout');
+        }
+        return {results:[{case_ids:[5], status:'success', prices:{buyer:{mxn:100}}}]};
     };
     const pending = ui.syncPrices();
     await ui.syncPrices();
-    assert.deepEqual(calls,[['workbench_sync_product_prices',[[2,5]]]]);
+    assert.equal(ui.state.priceProgress, '同步价格 0/2 件');
     ui.state.page = 1;
     ui.state.data = {can_edit:true, rows:[{id:5}]};
-    resolve({results:[{case_ids:[5], status:'success', prices:{buyer:{mxn:100}}}]});
+    release();
     await pending;
+    assert.deepEqual(calls, [
+        ['workbench_prepare_price_sync',[[2,5]]],
+        ['workbench_sync_product_prices',[[2],'signed']],
+        ['workbench_sync_product_prices',[[5],'signed']],
+    ]);
+    assert.match(notices[0], /完成 1 件，部分成功 0 件，失败 1 件/);
     assert.equal(ui.state.data.rows[0].prices, undefined);
     assert.equal(ui.state.priceBusy, false);
 });

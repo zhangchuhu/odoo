@@ -25,7 +25,7 @@ export class OptimizationWorkbench extends Component {
         const initialList = workbenchListPosition(storedLocation?.list);
         this.initialScrollTop = initialLocation.scrollTop;
         this.locationReady = false;
-        this.state = useState({ loading: false, priceBusy: false, effects: null, effectError: '', effectDraft: {date:'', type:'price', note:''}, effectScope:'listing', error: '', data: null, detail: null, tab: 'snapshot', query: '', page: 0,
+        this.state = useState({ loading: false, priceBusy: false, priceProgress: '', effects: null, effectError: '', effectDraft: {date:'', type:'price', note:''}, effectScope:'listing', error: '', data: null, detail: null, tab: 'snapshot', query: '', page: 0,
             batch: '', status: '', shop: '', site: '', section: 'cases', modal: '', form: {}, variantShops: [], variantForm: {}, variantPreview: null, variantSelection: [], variantResults: null, taskType: 'product.facts',
             taskValues: {}, selections: {}, imagePlanSelections: {}, preview: null, imagePublishPreview: null, imagePublishVariant: '', imagePublishSkuConfirmed: false, imageDecision: null, collections: [], collectionStartStatus: null, collectionFilters: {query:'',platform:''}, collectionApplied: {}, library: [], librarySelection: null, libraryContext: null, libraryIndices: [], garmentArtifact: '', garmentUploadBusy: false, libraryQuery: '', librarySite: '', libraryFilters: {query:'', platform:'', dateFrom:'', dateTo:''}, libraryApplied: {}, libraryPage: 0, libraryPageSize: 50, libraryTotal: 0, libraryResults: [] });
         Object.assign(this.state, initialList);
@@ -354,29 +354,50 @@ export class OptimizationWorkbench extends Component {
         if (!ids.length) return;
         const scope = this.loadScope(), generation = this.loadGeneration;
         const current = () => !this.disposed && this.loadScope() === scope && this.loadGeneration === generation;
-        this.state.priceBusy = true;
-        try {
-            const {results} = await this.rpc('workbench_sync_product_prices', [ids]);
+        const counts = {success:0, partial:0, failed:0};
+        const accept = result => {
+            counts[result.status]++;
             if (!current()) return;
-            const counts = {success:0, partial:0, failed:0};
-            for (const result of results) {
-                counts[result.status]++;
-                for (const record of [...data.rows, detail]) {
-                    if (!record || !result.case_ids.includes(record.id)) continue;
-                    if (result.reason) {
-                        record.prices = Object.fromEntries(['listing', 'buyer'].map(key =>
-                            [key, {...record.prices?.[key], reason:result.reason}]));
-                    } else {
-                        record.prices = result.prices;
-                    }
+            for (const record of [...data.rows, detail]) {
+                if (!record || !result.case_ids.includes(record.id)) continue;
+                if (result.reason) {
+                    record.prices = Object.fromEntries(['listing', 'buyer'].map(key =>
+                        [key, {...record.prices?.[key], reason:result.reason}]));
+                } else {
+                    record.prices = result.prices;
                 }
             }
+        };
+        this.state.priceBusy = true;
+        this.state.priceProgress = '正在准备价格同步…';
+        try {
+            const batch = detail ? {groups:[ids], results:[]} :
+                await this.rpc('workbench_prepare_price_sync', [ids]);
+            for (const result of batch.results) accept(result);
+            const total = batch.groups.length + batch.results.length;
+            let done = batch.results.length;
+            for (const group of batch.groups) {
+                if (this.disposed) return;
+                this.state.priceProgress = `同步价格 ${done}/${total} 件`;
+                try {
+                    const args = detail ? [group] : [group, batch.fx_token];
+                    const {results} = await this.rpc('workbench_sync_product_prices', args);
+                    for (const result of results) accept(result);
+                } catch (error) {
+                    accept({status:'failed', case_ids:group, reason:error.data?.message || error.message || '价格同步失败'});
+                }
+                done++;
+            }
+            if (this.disposed) return;
             this.notification.add(`完成 ${counts.success} 件，部分成功 ${counts.partial} 件，失败 ${counts.failed} 件`,
                 {type: counts.failed || counts.partial ? 'warning' : 'success'});
         } catch (error) {
             if (current()) this.notification.add(error.data?.message || error.message || '价格同步失败', {type:'danger'});
         } finally {
-            if (!this.disposed) this.state.priceBusy = false;
+            if (!this.disposed) {
+                this.state.priceBusy = false;
+                this.state.priceProgress = '';
+            }
         }
     }
     async perform(action, message) {
