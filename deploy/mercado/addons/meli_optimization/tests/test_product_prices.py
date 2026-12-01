@@ -95,3 +95,14 @@ class ProductPrices(TransactionCase):
                 self.ui.workbench_sync_product_prices(ids[:1], page['fx_token'])
             with self.assertRaises(ValidationError):
                 self.ui.workbench_sync_product_prices(ids[:2], 'wrong')
+
+    def test_credentials_failure_persists_without_changing_case(self):
+        from odoo.exceptions import UserError
+        record = self.ui.workbench_create(dict(shop=self.shop.name, item_id='MLM1', title='A'))
+        with patch.object(type(self.shop), '_token', side_effect=UserError('expired fixture')):
+            self.ui.workbench_sync_product_prices([record['id']])
+        detail = self.ui.workbench_detail(record['id'])
+        for observation in detail['prices'].values():
+            self.assertEqual(observation['reason'], '店铺授权失效')
+            self.assertTrue(observation['attempt_at'])
+        self.assertEqual(record['revision'], detail['revision'])

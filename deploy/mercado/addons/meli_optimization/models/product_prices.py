@@ -89,6 +89,7 @@ class PriceWorkbench(models.Model):
             raise ValidationError('无法唯一确定店铺')
         shop.check_access('read')
         if (shop.company_id != case.company_id or shop.site != 'MLM'
+                or (payload.get('shop') and payload['shop'] != shop.name)
                 or payload.get('shop_id', shop.id) != shop.id
                 or payload.get('company_id', case.company_id.id) != case.company_id.id
                 or (payload.get('seller_id') and str(payload['seller_id']) != shop.marketplace_seller_id)):
@@ -146,11 +147,15 @@ class PriceWorkbench(models.Model):
             case.check_access('write')
             try:
                 shop, item = self._price_binding(case, self._wb_snapshot(case).payload, sync=True)
-            except (AccessError, ValidationError, service.BffError):
-                results.append(dict(case_ids=[case_id], status='failed', reason='无法验证店铺授权或商品身份',
-                                    prices=dict(listing={}, buyer={})))
+            except (AccessError, service.BffError):
+                reason = '当前用户无权读取该店铺'
+            except ValidationError as exc:
+                reason = str(exc)
+            else:
+                groups.setdefault((shop, item), []).append(case_id)
                 continue
-            groups.setdefault((shop, item), []).append(case_id)
+            results.append(dict(case_ids=[case_id], status='failed', reason=reason,
+                                prices=dict(listing={}, buyer={})))
         return groups, results
 
     @api.model
