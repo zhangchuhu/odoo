@@ -91,6 +91,25 @@ def run_one(store, client, journal, runner=subprocess.run, *, kinds=KINDS):
     saved = False
     failure_category = 'local_io_error'
     try:
+        if action['payload'].get('title_strategy') == 'mlm-suggestions-v1':
+            from . import title_strategy
+            environment = {k:os.environ[k] for k in ('PATH','TMPDIR','LANG','LC_ALL') if k in os.environ}
+            environment.update(CODEX_HOME=codex_home, **proxy)
+            def ask(prompt, schema):
+                return title_strategy.model_json(runner, environment, prompt, schema)
+            def guard():
+                fence(client, journal, request)
+                return True
+            if action['task_type'] == 'research.keywords':
+                from .title_suggestions import read_suggestions
+                result = title_strategy.keywords(action, ask, guard, read_suggestions)
+            else:
+                result = title_strategy.titles(action, ask, guard)
+            guard()
+            store.save_text_result(request, result)
+            saved = True
+            store.submit(request, result, CAPABILITIES)
+            return 'submitted'
         if action['task_type'] == 'research.keywords':
             context = action['context']
             facts = context.get('visual_facts')
@@ -193,6 +212,17 @@ def safe_run_one(store, client, journal, *, kinds=KINDS):
         return 'api_unavailable'
 
 
+def build_title_claimant(client, journal):
+    from .host_session import SessionProvider
+    from .runtime import Worker
+
+    directory = Path(journal).expanduser().parent
+    store = SessionStore(directory / 'title-host.sqlite', client.identity)
+    worker = Worker(client, directory / 'title-worker.sqlite',
+                    providers={'title.generate': SessionProvider(store)}, capabilities=('title.generate',))
+    return worker, store
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('mode', choices=['once', 'loop'])
@@ -214,8 +244,20 @@ def main():
                     pass
                 time.sleep(30)
         threading.Thread(target=report_health, daemon=True).start()
+        if args.mode == 'loop':
+            from .keyword_worker_service import claim_loop
+            worker, title_store = build_title_claimant(client, journal)
+            title_store.mark_interrupted_text({'title.generate'})
+            claimant = threading.Thread(target=claim_loop, args=(worker, threading.Event()), daemon=True)
+            claimant.start()
         while True:
             current['last_result'] = safe_run_one(store, client, journal, kinds={'title.generate'})
+            if args.mode == 'loop':
+                if not claimant.is_alive():
+                    raise RuntimeError('Title queue claimant stopped')
+                result = safe_run_one(title_store, client, worker.journal_path, kinds={'title.generate'})
+                if result != 'idle':
+                    current['last_result'] = result
             print(current['last_result'], flush=True)
             if args.mode == 'once':
                 break
