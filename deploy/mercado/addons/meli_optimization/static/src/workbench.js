@@ -894,6 +894,25 @@ export class OptimizationWorkbench extends Component {
             if (this.contextMatches(context)) { this.state.preview={...proposal,case_id:context.case_id,revision:context.revision}; this.state.modal='preview'; }
         });
     }
+    get titleFlowNotice() {
+        const detail = this.state.detail;
+        const latest = detail?.tasks?.find(t => t.snapshot_id === detail.snapshot?.id && t.task_type === 'research.keywords');
+        if (latest?.result?.status === 'empty') return latest.result.reason || '缺少可核实的商品品类，请核对原图。';
+        if (latest?.status_detail?.code === 'derived_action_failed') return latest.status_detail.message;
+        return '';
+    }
+    titleEvidence(result, row) {
+        const known = Array.isArray(row.fact_refs) && Array.isArray(row.suggestion_refs);
+        const suggestions = (result.observations || []).filter(obs => row.suggestion_refs?.includes(obs.id)).map(obs => obs.text);
+        const facts = (result.visual_facts || []).filter(fact => row.fact_refs?.includes(fact.id)).map(fact => fact.name + '：' + fact.value);
+        const source = !known ? '来源未记录' : suggestions.length ? '使用平台联想' : '仅依据商品事实';
+        return {source, suggestions, facts, length:[...row.text.normalize('NFC')].length, limit:result.max_title_length};
+    }
+    titleFallback(reason) {
+        return ({browser_unavailable:'未能连接浏览器',page_unavailable:'搜索页暂时不可用',
+            suggestions_unavailable:'未取得可用的搜索框联想',no_suggestions:'搜索框未返回联想',
+            all_conflict:'联想词与商品事实不符',timeout:'读取平台联想超时'})[reason] || reason;
+    }
     get visibleTasks() {
         const kinds={titles:['title.generate'],research:['research.bestseller','research.keywords'],gallery:['gallery.collect'],images:['image.generate','image.qc']};
         return this.groupedTasks.filter(t => (kinds[this.state.tab] || []).includes(t.task_type));

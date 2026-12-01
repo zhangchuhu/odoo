@@ -704,3 +704,23 @@ test('MXN input uses the server quote and submits only the verified USD amount',
     assert.deepEqual(calls[2][1],[1,'P1',{price:'23.32'},'verified']);
     assert.equal(d.valid,false);
 });
+
+test('title tab distinguishes sourced candidates, facts-only rows and historical titles', () => {
+    const ui=fixture();
+    const result={max_title_length:60, observations:[{id:'s1',text:'falda mujer'}], visual_facts:[{id:'f1',name:'服装类别',value:'半身裙'}]};
+    const row={text:'Falda mujer',fact_refs:['f1'],suggestion_refs:['s1']};
+    const info=ui.titleEvidence(result,row);
+    assert.equal(info.source,'使用平台联想');
+    assert.deepEqual(info.suggestions,['falda mujer']);
+    assert.deepEqual(info.facts,['服装类别：半身裙']);
+    assert.equal(ui.titleEvidence(result,{...row,suggestion_refs:[]}).source,'仅依据商品事实');
+    assert.equal(ui.titleEvidence({}, {text:'旧标题'}).source,'来源未记录');
+});
+test('title tab reports only the latest current snapshot keyword obstruction', () => {
+    const ui=fixture();
+    ui.state.detail.tasks=[{id:12,snapshot_id:2,task_type:'research.keywords',result:{status:'empty',reason:'old'}},
+        {id:8,snapshot_id:1,task_type:'research.keywords',result:{status:'empty',reason:'缺少品类'}}];
+    assert.equal(ui.titleFlowNotice,'缺少品类');
+    ui.state.detail.tasks.unshift({id:13,snapshot_id:1,task_type:'research.keywords',state:'running'});
+    assert.equal(ui.titleFlowNotice,'');
+});
