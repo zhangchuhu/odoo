@@ -70,7 +70,7 @@ class ActivityWorkbench(models.Model):
 
     def _activity_safe_snapshot(self, section, snapshot):
         data = snapshot.get('data') or {}
-        if section == 'promotions' and data:
+        if section == 'promotions' and data and data.get('format_version') != 2:
             rows = [dict(row, scope='scope_unknown')
                     for group in ('enrolled', 'eligible', 'unknown') for row in data.get(group, [])]
             return dict(snapshot, data=classify_promotions(rows))
@@ -206,14 +206,20 @@ class ActivityWorkbench(models.Model):
                         clean['discount_percentage'] = round(100 * (1 - price / original), 2)
                 if clean.get('price') == 0 and clean.get('status') in ('candidate', {'id': 'candidate'}):
                     clean.pop('price')
-                # Item binding proves listing identity only. No verified contract
-                # identifies the applicable variants or a unique enrollment target.
+                from .live_promotions import applicable, target_of
+                scoped = bound and applicable(row) and bool(target_of(row))
+                target = target_of(row) if scoped else None
                 rows.append(dict(clean, source=source if bound or source == 'seller' else 'unverified',
-                                 scope='scope_unknown'))
+                                 scope='item' if scoped else 'scope_unknown',
+                                 action_target=target, actionable=bool(scoped and row.get('status') == 'candidate')))
+        item_keys = {(r.get('type'), r.get('promotion_id')) for r in rows
+                     if r['source'] == 'item' and r.get('promotion_id')}
+        rows = [r for r in rows if r['source'] != 'seller'
+                or (r.get('type'), r.get('promotion_id') or r.get('id')) not in item_keys]
         if not received:
             return dict(status='error', reason=reasons[0])
         return dict(status='partial' if reasons else ('ok' if rows else 'empty'),
-                    scope='item', data=classify_promotions(rows), reason=next(iter(reasons), False))
+                    scope='item', data=dict(classify_promotions(rows), format_version=2), reason=next(iter(reasons), False))
 
     def _activity_promotion_page(self, shop, item_id, source):
         if source == 'item':

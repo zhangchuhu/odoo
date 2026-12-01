@@ -108,7 +108,7 @@ class ActivityOperationWorkbench(models.Model):
 
     def _ad_group_close(self, operation, state):
         values = {'state': state}
-        if state in ('blocked', 'rejected', 'not_applied') or (state == 'confirmed' and operation.migration_context):
+        if state in ('blocked', 'rejected', 'not_applied') or (state == 'confirmed' and (operation.migration_context or (operation.offer and operation.target == 'PRICE_DISCOUNT'))):
             values.update(released=True, target_identity=operation.target_identity or operation.fence)
         operation.write(values)
 
@@ -266,7 +266,8 @@ class ActivityOperationWorkbench(models.Model):
         return self._ad_group_result(operation)
 
     def _promotion_adapter(self):
-        return None
+        from .live_promotions import LivePromotions
+        return LivePromotions(self.env)
 
     def _promotion_scope(self, case_id):
         scope = self._activity_binding(case_id, 'promotions')
@@ -294,6 +295,7 @@ class ActivityOperationWorkbench(models.Model):
         keys = ('type', 'name', 'status', 'scope', 'revision', 'field', 'minimum', 'maximum',
                 'suggestion', 'precision', 'currency', 'current_price', 'stock', 'deadline',
                 'pricing_model', 'platform_share', 'seller_share', 'starts_at')
+        keys += ('reference_price', 'requires_dates')
         result.update({key: row.get(key) for key in keys})
         if row.get('scope') == 'item':
             result['scope_label'] = '影响该商品全部变体'
@@ -307,7 +309,7 @@ class ActivityOperationWorkbench(models.Model):
             result['reason'] = '已参加活动' if row.get('status') == 'joined' else '资格、库存、范围或报价方式未经核实'
             return result
         try:
-            if fields.Datetime.to_datetime(row['deadline']) <= fields.Datetime.now():
+            if not row.get('requires_dates') and fields.Datetime.to_datetime(row['deadline']) <= fields.Datetime.now():
                 return dict(result, reason='活动报名已截止')
             precision = row['precision']
             if type(precision) is not int or not 0 <= precision <= 8:
@@ -316,19 +318,34 @@ class ActivityOperationWorkbench(models.Model):
                 if not re.fullmatch(r'[0-9]{1,16}(\.[0-9]{1,8})?', str(raw)):
                     raise ValueError()
                 return Decimal(str(raw))
-            low, high, default = (amount(row[k]) for k in ('minimum', 'maximum', 'suggestion'))
-            if not (0 < low <= default <= high) or amount(row['current_price']) <= 0:
+            low, high = (amount(row[k]) for k in ('minimum', 'maximum'))
+            default = amount(row['suggestion']) if row.get('suggestion') is not None else None
+            if not (0 < low <= high and (default is None or low <= default <= high)) or amount(row['current_price']) <= 0:
                 return result
             if field == 'discount' and high > 100:
                 return result
-            if not isinstance(offer, dict) or set(offer) - {field}:
+            if not isinstance(offer, dict) or set(offer) - ({field,'start_date','finish_date'} if row.get('requires_dates') else {field}):
                 return dict(result, reason='不支持的报价字段')
+            if default is None and field not in offer:
+                return dict(result, reason='请填写活动售价及活动时间')
             value = amount(offer.get(field, default))
             if not low <= value <= high or value.as_tuple().exponent < -precision:
                 return dict(result, reason='报价超出允许区间或精度')
         except (InvalidOperation, ValueError, TypeError, KeyError):
             return result
         normalized = {field: format(value, 'f')}
+        if row.get('requires_dates'):
+            from datetime import date, datetime
+            from zoneinfo import ZoneInfo
+            from ..domain.screening import SITE_ZONES
+            try:
+                start, finish = (date.fromisoformat(offer[k]) for k in ('start_date', 'finish_date'))
+                today = datetime.now(ZoneInfo(SITE_ZONES[shop.site])).date()
+                if start < today or not 0 <= (finish - start).days < 14:
+                    raise ValueError()
+                normalized.update(start_date=start.isoformat(), finish_date=finish.isoformat())
+            except (KeyError, TypeError, ValueError):
+                return dict(result, reason='请填写站点当地日期，活动须在今天或以后开始，含首尾最多14天')
         version = digest([result['preflight_version'], [result[key] for key in keys], normalized])
         return dict(result, enabled=True, state='ready', reason='', offer=normalized, preflight_version=version)
 

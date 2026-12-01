@@ -80,10 +80,10 @@ def classify_promotions(rows):
         if isinstance(status, dict):
             status = status.get('id')
         group = 'unknown'
-        if row.get('source') == 'item' and row.get('promotion_id'):
+        if row.get('source') == 'item' and (row.get('promotion_id') or row.get('action_target')):
             if status == 'candidate' and row.get('scope') == 'item' and not row.get('offer_id'):
                 group = 'eligible'
-            elif status == 'started' and row.get('offer_id'):
+            elif status in ('started', 'pending', 'programmed') and (row.get('offer_id') or row.get('scope') == 'item'):
                 group = 'enrolled'
         groups[group].append(row)
     return groups

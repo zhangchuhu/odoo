@@ -298,13 +298,13 @@ class ScreeningCase(TransactionCase):
                 patch.object(service, 'read_seller_promotions', return_value=response(seller)):
             result = self.ui._activity_promotions(self.shop, 'MLM1')
         self.assertEqual(result['status'], 'ok')
-        self.assertFalse(result['data']['eligible'])
-        item, catalog = result['data']['unknown']
+        self.assertFalse(result['data']['unknown'])
+        item, = result['data']['eligible']
         self.assertEqual((item['promotion_id'], item['scope'], item['item_id']),
-                         ('p', 'scope_unknown', 'MLM1'))
+                         ('p', 'item', 'MLM1'))
         self.assertEqual(item['original_price'], 10)
         self.assertNotIn('price', item)
-        self.assertNotIn('price', catalog)
+        self.assertEqual(item['action_target'], 'PRICE_DISCOUNT')
 
     def test_promotion_offer_scope_and_observed_prices(self):
         common = dict(item_id='MLM1', promotion_id='p', type='SELLER_CAMPAIGN', status='candidate')
