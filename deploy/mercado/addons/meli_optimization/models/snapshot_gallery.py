@@ -1,15 +1,18 @@
 """Archive the platform gallery bound to the current immutable snapshot."""
 import base64
 import hashlib
+import logging
 import requests
 from odoo import api, models
 from odoo.exceptions import ValidationError
 from ..domain.snapshot_image_fetch import fetch, picture_urls, platform_pictures
 from ..domain.image_publish import resolve_target
-from ..domain.variant_groups import traditional_groups, bind_site_variations
+from ..domain.variant_groups import site_gallery_group
 from .library import verified_image
 from odoo.addons.meli_platform_adapter import transport
 import re
+
+_logger = logging.getLogger(__name__)
 
 class SnapshotGallery(models.Model):
     _inherit = 'meli.optimization.case'
@@ -68,30 +71,41 @@ class SnapshotGallery(models.Model):
                 parent=get('/marketplace/items/'+parent_id)
                 resolved=resolve_target(item,parent,item_id,shop.site,shop.seller_id,shop.marketplace_seller_id,shop.logistic_type)
                 if resolved['model']!='traditional':raise ValueError('商品模型已变化')
-                groups=traditional_groups(parent)
-                if item.get('variations') or parent.get('variations'):
-                    groups=bind_site_variations(groups,item.get('variations'))
-                match=[g for g in groups if g['key']==scope.get('key') and g['variant_ids']==scope['variant_ids']]
-                if len(match)!=1 or not match[0]['selectable'] or match[0].get('attribute_signature')!=scope.get('attribute_signature') or match[0].get('site_variant_ids',[])!=scope.get('site_variant_ids',[]):
-                    raise ValueError('变体或图片已变化，请重新核对')
-                if not payload.get('source_image_artifact_ids') and match[0]['picture_ids']!=scope.get('picture_ids'):
-                    raise ValueError('变体图片已变化，请重新读取商品')
-                scope=dict(scope,picture_ids=match[0]['picture_ids'])
-                payload['variant_scope']=scope
-                payload['pictures']=[{'id':pid,'secure_url':url} for pid,url in zip(match[0]['picture_ids'],match[0]['picture_urls'])]
+                group = site_gallery_group(scope, parent, item)
+                site_ids = group['variant_ids']
+                if site_ids and not scope.get('site_variant_ids'):
+                    payload['variant_scope'] = dict(scope, site_variant_ids=site_ids)
+                payload['pictures'] = [
+                    {'id': pid, 'secure_url': url}
+                    for pid, url in zip(group['picture_ids'], group['picture_urls'])
+                ]
+                if site_ids:
+                    payload['site_gallery'] = {
+                        'source': 'site_variations', 'item_id': item_id,
+                        'site_variant_ids': site_ids, 'picture_ids': group['picture_ids'],
+                    }
+                else:
+                    payload['variant_scope'] = dict(scope, picture_ids=group['picture_ids'])
+                    if not payload.get('source_image_artifact_ids') and group['picture_ids'] != scope.get('picture_ids'):
+                        raise ValueError('变体图片已变化，请重新读取商品')
             else:
                 payload['pictures'] = platform_pictures(item, item_id, shop.site, shop.marketplace_seller_id)
         except ValueError as exc:
+            _logger.info('原图核验失败 case=%s item=%s reason=%s', case.id, item_id, exc)
             raise ValidationError('平台商品身份或图库不匹配：%s' % exc) from exc
+        position = None
         try:
             urls = picture_urls(payload.get('pictures'))
             pictures = []
-            for url in urls:
+            for position, url in enumerate(urls, start=1):
                 raw, mime = fetch(url, requests.get)
                 verified_image(raw, mime)
                 pictures.append((raw, mime))
         except (ValueError, requests.RequestException) as exc:
-            raise ValidationError('平台商品图库缺失或下载失败，请同步平台完整图库后重试') from exc
+            _logger.info('原图下载校验失败 case=%s item=%s position=%s error=%s',
+                         case.id, item_id, position, type(exc).__name__)
+            message = f'第 {position} 张原图下载或校验失败' if position else '平台原图列表无效'
+            raise ValidationError(message + '，请核对站点图库后重试') from exc
         # Remote reads happen before the lock. Fence against a concurrent change.
         case._lock()
         case.invalidate_recordset(['revision'])
@@ -99,7 +113,7 @@ class SnapshotGallery(models.Model):
             raise ValidationError('商品快照已改变，请刷新后重试')
         artifacts = self.env['meli.optimization.artifact']
         old_ids=(snapshot.payload or {}).get('source_image_artifact_ids') or []
-        if case.variant_identity and old_ids and scope.get('picture_ids')==(snapshot.payload.get('variant_scope') or {}).get('picture_ids'):
+        if case.variant_identity and old_ids and payload.get('site_gallery') == snapshot.payload.get('site_gallery') and payload['variant_scope'] == snapshot.payload.get('variant_scope'):
             old=artifacts.browse([int(x) for x in old_ids]).exists()
             if len(old)==len(pictures) and old.mapped('digest')==[hashlib.sha256(raw).hexdigest() for raw,mime in pictures]:
                 return self.workbench_detail(case.id)

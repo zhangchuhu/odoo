@@ -92,7 +92,7 @@ class ScreeningCase(TransactionCase):
         with patch.object(type(self.ui),'_screen_shop',return_value=self.shop),patch.object(type(self.ui),'_variant_read_product',side_effect=product):
             preview=self.ui.workbench_variant_preview(self.shop.id,'MLM1')
             row=self.ui.workbench_variant_create(self.shop.id,'MLM1',preview['digest'],[preview['item']['groups'][0]['key']])[0]
-        item={'id':'MLM1','site_id':'MLM','seller_id':'9','cbt_item_id':'CBT1','tags':[],'variations':site_vars}
+        item={'id':'MLM1','site_id':'MLM','seller_id':'9','cbt_item_id':'CBT1','tags':[],'variations':site_vars,'pictures':list(pics)}
         values={'/users/me':{'id':'8'},'/marketplace/users/8':{'user_id':'8','marketplaces':[{'user_id':'9','site_id':'MLM','logistic_type':self.shop.logistic_type}]},'/marketplace/items/MLM1':item,'/marketplace/items/CBT1':parent}
         class Response:
             status=200
@@ -105,12 +105,11 @@ class ScreeningCase(TransactionCase):
             result=self.ui.workbench_archive_snapshot_gallery(row['case_id'],row['revision'])
             unchanged=self.ui.workbench_archive_snapshot_gallery(row['case_id'],result['revision'])
             self.assertEqual(unchanged['snapshot']['id'],result['snapshot']['id'])
-            parent['pictures'].append({'id':'p3','secure_url':'https://http2.mlstatic.com/c.jpg'})
-            parent['variations'][0]['picture_ids']=['p3']
+            item['pictures'].append({'id':'p3','secure_url':'https://http2.mlstatic.com/c.jpg'})
             site_vars[0]['picture_ids']=['p3']
             changed=self.ui.workbench_archive_snapshot_gallery(row['case_id'],result['revision'])
             self.assertNotEqual(changed['snapshot']['id'],result['snapshot']['id'])
-            self.assertEqual(changed['snapshot']['payload']['variant_scope']['picture_ids'],['p3'])
+            self.assertEqual(changed['snapshot']['payload']['variant_scope']['picture_ids'],['p1'])
             parent['variations'][0]['attribute_combinations'][0]['value_name']='Other color'
             with self.assertRaises(ValidationError):self.ui.workbench_archive_snapshot_gallery(row['case_id'],changed['revision'])
         self.assertEqual([c.args[0] for c in download.call_args_list],['https://http2.mlstatic.com/a.jpg','https://http2.mlstatic.com/a.jpg','https://http2.mlstatic.com/c.jpg'])

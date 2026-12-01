@@ -42,7 +42,7 @@ def traditional_groups(parent):
         if type(qty) is not int or qty<0:g['stock']=None
         elif g['stock'] is not None:g['stock']+=qty
         refs=v.get('picture_ids')
-        if not isinstance(refs,list) or not refs or len(refs)>50 or len(set(refs))!=len(refs) or any(not isinstance(x,str) or x not in pictures or not pictures[x] for x in refs):
+        if not isinstance(refs,list) or not refs or len(refs)>50 or any(not isinstance(x,str) or x not in pictures or not pictures[x] for x in refs) or len(set(refs))!=len(refs):
             g['selectable']=False;g['reason']='变体图片缺失或无法验证';continue
         if g['picture_ids'] is None:g['picture_ids']=refs;g['picture_urls']=[pictures[x] for x in refs]
         elif g['picture_ids']!=refs:g['selectable']=False;g['reason']='同组规格的图片或顺序不一致'
@@ -73,6 +73,43 @@ def bind_site_variations(groups, site_variations):
         result.append(dict(group,site_variant_ids=sorted(ids),stock=sum(quantities) if all(type(q) is int and q>=0 for q in quantities) else None))
     if len(used)!=len(site_variations):raise ValueError('站点存在未匹配的变体')
     return result
+
+def site_gallery_group(scope, parent, item):
+    """Resolve a saved traditional variant group for read-only site image archiving."""
+    parents = traditional_groups(parent)
+    selected = next((group for group in parents if group['key'] == scope.get('key')
+                     and group['variant_ids'] == scope.get('variant_ids')), None)
+    if selected is None or selected.get('attribute_signature') != scope.get('attribute_signature'):
+        raise ValueError('母商品规格组成或属性已变化，请重新核对')
+
+    if not parent.get('variations') and not item.get('variations'):
+        if scope.get('site_variant_ids') or not selected['selectable']:
+            raise ValueError('默认商品范围或图库无法确认')
+        return selected
+
+    site_ids = scope.get('site_variant_ids')
+    individual = not any(attr.get('id') == 'COLOR' and str(attr.get('value_name') or '').strip()
+                         for variant in parent['variations'] if str(variant['id']) in selected['variant_ids']
+                         for attr in variant['attribute_combinations'])
+    if not site_ids or individual:
+        bound = bind_site_variations(parents, item.get('variations'))
+        matched_ids = next(group['site_variant_ids'] for group in bound if group['key'] == selected['key'])
+        if site_ids and matched_ids != site_ids:
+            raise ValueError('站点规格组成已变化，请重新核对')
+        site_ids = matched_ids
+    site_groups = traditional_groups(item)
+    site_group = next((group for group in site_groups if group['variant_ids'] == site_ids), None)
+    if site_group is None:
+        same_identity = next((group for group in site_groups
+                              if group.get('attribute_signature') == selected.get('attribute_signature')), {})
+        raise ValueError(f'站点规格组成已变化：原有 {len(site_ids)} 个，'
+                         f'当前同属性组 {len(same_identity.get("variant_ids", []))} 个，请重新核对')
+    if not individual and site_group['attribute_signature'] != selected['attribute_signature']:
+        raise ValueError('站点与母商品颜色或规格属性不一致')
+    if not site_group['selectable']:
+        raise ValueError(site_group['reason'])
+    return site_group
+
 
 def publishable_variants(scope,current,target):
     groups=[g for g in current.get('groups',[]) if g.get('key')==scope.get('key') and g.get('variant_ids')==scope.get('variant_ids')]

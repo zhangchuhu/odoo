@@ -58,6 +58,50 @@ class VariantPictureGroups(unittest.TestCase):
         self.assertEqual(result[0]['stock'],5)
         with self.assertRaises(ValueError):m.bind_site_variations([groups[0],groups[0]],site)
         with self.assertRaises(ValueError):m.bind_site_variations(groups,site[:-1])
+    def test_site_gallery_uses_saved_beige_members_and_site_order(self):
+        m = importlib.import_module('optimization_unit.domain.variant_groups')
+
+        def listing(first_id, sizes, count):
+            ids = [f'p{i}' for i in range(count)]
+            return {
+                'pictures': [{'id': pid, 'secure_url': f'https://http2.mlstatic.com/{pid}.jpg'} for pid in ids],
+                'variations': [
+                    {'id': first_id + i, 'picture_ids': ids[::-1],
+                     'attribute_combinations': [{'id': 'COLOR', 'value_id': '52001', 'value_name': 'Beige'},
+                                                {'id': 'SIZE', 'value_name': size}]}
+                    for i, size in enumerate(sizes)
+                ],
+            }
+
+        parent = listing(10, ['S', 'M', 'L', 'XL'], 6)
+        site = listing(20, ['S', 'M', 'G', 'XL'], 10)
+        scope = dict(m.traditional_groups(parent)[0], site_variant_ids=['20', '21', '22', '23'])
+        other = copy.deepcopy(site['variations'][0])
+        other['id'] = 24
+        other['attribute_combinations'][0].update(value_id='other', value_name='Black')
+        site['variations'].append(other)
+        group = m.site_gallery_group(scope, parent, site)
+        self.assertEqual(group['picture_ids'], [f'p{i}' for i in reversed(range(10))])
+        self.assertEqual(group['variant_ids'], scope['site_variant_ids'])
+        for change in ('member_added', 'member_missing', 'order', 'picture_missing', 'legacy_ambiguous'):
+            altered = copy.deepcopy(site)
+            saved = dict(scope)
+            if change == 'member_added':
+                altered['variations'][-1]['attribute_combinations'][0] = site['variations'][0]['attribute_combinations'][0]
+            elif change == 'member_missing':
+                altered['variations'].pop(0)
+            elif change == 'order':
+                altered['variations'][0]['picture_ids'].reverse()
+            elif change == 'picture_missing':
+                altered['pictures'].pop()
+            else:
+                saved.pop('site_variant_ids')
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                m.site_gallery_group(saved, parent, altered)
+        legacy_site = listing(20, ['S', 'M', 'G', 'XL'], 6)
+        self.assertEqual(m.site_gallery_group(dict(scope, site_variant_ids=[]), parent, legacy_site)['variant_ids'],
+                         scope['site_variant_ids'])
+
     def test_groups_color_sizes_without_mixing_images(self):
         m=importlib.import_module('optimization_unit.domain.variant_groups')
         def v(i,color,code,size,imgs):
