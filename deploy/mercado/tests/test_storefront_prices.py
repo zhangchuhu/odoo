@@ -122,12 +122,29 @@ class StorefrontPrices(unittest.TestCase):
             self.assertEqual(result['buyer']['mxn'], 1234.5)
             self.assertTrue(result['listing']['reason'])
 
-    def test_sale_price_needs_matching_page_and_item(self):
-        row = dict(amount='1234.50', currency_id='MXN', price_type='standard')
+    def test_scoped_api_winner_with_variations(self):
+        self.item.update(currency_id='MXN', variations=[dict(id=1, price=42), dict(id=2, price=42)])
+        winner = dict(amount=42, price_id='3', currency_id='MXN', metadata={})
+        conditions = dict(context_restrictions=['channel_marketplace'])
+        price = dict(id='3', type='standard', amount=42, currency_id='MXN', conditions=conditions)
         def get(path, params=None):
-            self.assertEqual(path, '/items/MLM123/sale_price')
-            self.assertEqual(params, {'context': 'channel_marketplace'})
-            return row
-        self.assertTrue(prices._confirmed_sale_price(get, 'MLM123', '81', 1234.5))
-        row.update(item_id='MLM456')
-        self.assertFalse(prices._confirmed_sale_price(get, 'MLM123', '81', 1234.5))
+            if path.endswith('/sale_price'):
+                self.assertEqual(params, {'context': 'channel_marketplace', 'quantity': '1'})
+                return winner
+            if path.endswith('/prices'):
+                return dict(id='MLM123', prices=[price])
+            return self.get(path, params)
+        def read():
+            return prices.read_prices(get, 'MLM123', '81', {})['buyer']
+        self.assertEqual(read()['mxn'], 42)
+        winner['metadata'] = {'promotion_type': 'DEAL'}
+        price['type'] = 'promotion'
+        self.assertEqual(read()['mxn'], 42)
+        self.item['variations'][1]['price'] = 43
+        self.assertNotIn('mxn', read())
+        self.item['variations'][1]['price'] = 42
+        conditions['context_restrictions'].append('buyer_loyalty_6')
+        self.assertNotIn('mxn', read())
+        conditions['context_restrictions'].pop()
+        winner['metadata']['is_price_per_quantity'] = True
+        self.assertNotIn('mxn', read())

@@ -139,25 +139,80 @@ def _page_amount(body, item_id, seller_id):
     return None
 
 
-def _confirmed_sale_price(get, item_id, seller_id, amount):
-    # Promote API evidence only when its local-marketplace quote agrees with
-    # the independently identified, publicly visible offer in this read.
-    try:
-        row = get('/items/' + item_id + '/sale_price', {'context': 'channel_marketplace'})
-        return (isinstance(row, dict) and row.get('currency_id') == 'MXN'
-                and row.get('price_type') in ('standard', 'promotion')
-                and row.get('item_id', item_id) == item_id
-                and str(row.get('seller_id', seller_id)) == str(seller_id)
-                and _number(row.get('amount')) == Decimal(str(amount)))
-    except Exception:
+def _whole_listing(data, amount):
+    variations = data.get('variations', [])
+    if not isinstance(variations, list):
         return False
+    seen = set()
+    for variation in variations:
+        if not isinstance(variation, dict):
+            return False
+        key = variation.get('id')
+        if not str(key).isdigit() or key in seen:
+            return False
+        seen.add(key)
+        if variation.get('currency_id', data.get('currency_id')) != 'MXN':
+            return False
+        try:
+            if _number(variation.get('price')) != Decimal(str(amount)):
+                return False
+        except (ValueError, InvalidOperation):
+            return False
+    return True
+
+
+def _sale_price(get, item_id, seller_id):
+    # The platform's winning single-unit price is contextual. Match its price_id
+    # against the same item's price conditions before treating it as a public offer.
+    base = '/items/' + item_id
+    try:
+        winner = get(base + '/sale_price', {'context': 'channel_marketplace', 'quantity': '1'})
+        if (winner.get('currency_id') != 'MXN' or not winner.get('price_id')
+                or winner.get('item_id', item_id) != item_id
+                or str(winner.get('seller_id', seller_id)) != str(seller_id)):
+            return None
+        meta = winner.get('metadata')
+        if not isinstance(meta, dict) or set(meta) - {'promotion_type', 'promotion_id', 'campaign_id'}:
+            return None
+        table = get(base + '/prices')
+        if table.get('id') != item_id or str(table.get('seller_id', seller_id)) != str(seller_id):
+            return None
+        matches = [r for r in table['prices'] if r.get('id') == winner['price_id']]
+        if len(matches) != 1:
+            return None
+        row = matches[0]
+        if row.get('type') == 'promotion':
+            if str(meta.get('promotion_type')).upper() not in {'DEAL', 'PRICE_DISCOUNT', 'SELLER_CAMPAIGN'}:
+                return None
+        elif row.get('type') != 'standard' or meta:
+            return None
+        conditions = row['conditions']
+        if (conditions.get('context_restrictions') != ['channel_marketplace']
+                or set(conditions) - {'context_restrictions', 'start_time', 'end_time', 'eligible', 'min_purchase_unit'}
+                or conditions.get('eligible', True) is not True or conditions.get('min_purchase_unit') not in (None, 1)
+                or row.get('currency_id') != 'MXN' or row.get('variation_id') or winner.get('variation_id')):
+            return None
+        now = datetime.now(timezone.utc)
+        for key in ('start_time', 'end_time'):
+            if conditions.get(key):
+                bound = datetime.fromisoformat(conditions[key].replace('Z', '+00:00'))
+                if (key == 'start_time' and now < bound) or (key == 'end_time' and now >= bound):
+                    return None
+        amount = _number(winner['amount'])
+        if amount == _number(row['amount']) and amount == amount.quantize(Decimal('0.01')):
+            return float(amount)
+    except Exception:
+        return None
+    return None
 
 
 def _buyer(data, item_id, seller_id, get):
-    if data.get('variations'):
-        return {'reason': '多个变体的买家报价尚未核实'}
     if data.get('status') != 'active':
         return {'reason': '商品当前未在售'}
+    amount = _sale_price(get, item_id, seller_id)
+    if amount is not None and _whole_listing(data, amount):
+        return dict(amount=amount, currency='MXN', mxn=amount, source='墨西哥站单件商品售价接口',
+                    fx_rate=None, fx_at=None, reason=None)
     # Use a fixed HTTPS origin, with no cookies, token, ambient proxy or redirect following.
     host = 'articulo.mercadolibre.com.mx'
     try:
@@ -185,11 +240,8 @@ def _buyer(data, item_id, seller_id, get):
                 if (response.getheader('Content-Type', '').lower().split(';')[0] == 'text/html'
                         and response.getheader('Content-Encoding', 'identity') == 'identity'):
                     amount = _page_amount(response.read(3_000_001), item_id, seller_id)
-                    if amount is not None:
-                        source = '墨西哥商品页主报价'
-                        if _confirmed_sale_price(get, item_id, seller_id, amount):
-                            source = '墨西哥站售价接口与商品页主报价一致'
-                        return dict(amount=amount, currency='MXN', mxn=amount, source=source,
+                    if amount is not None and _whole_listing(data, amount):
+                        return dict(amount=amount, currency='MXN', mxn=amount, source='墨西哥商品页主报价',
                                     fx_rate=None, fx_at=None, reason=None)
                 reason = '商品页主报价、卖家与变体尚未核实'
         finally:
