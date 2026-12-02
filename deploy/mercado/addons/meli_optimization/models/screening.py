@@ -62,7 +62,7 @@ class ScreeningWorkbench(models.Model):
         shop = self._screen_shop(shop_id)
         try:
             criteria = parse_criteria(criteria)
-            if criteria['site_id'] != shop.site or timestamp(criteria['end']) > datetime.now(timezone.utc):
+            if criteria['site_id'] != shop.site or ('end' in criteria and timestamp(criteria['end']) > datetime.now(timezone.utc)):
                 raise ValueError('Shop site mismatch or future sales window')
         except (ValueError, TypeError, KeyError) as exc:
             raise ValidationError(str(exc)) from exc
@@ -76,8 +76,18 @@ class ScreeningWorkbench(models.Model):
         if existing and existing.digest != digest:
             raise ValidationError('同一请求身份不可改变筛选条件，请使用新的 request_key')
         row = existing or model._append(dict(company_id=shop.company_id.id, shop_id=shop.id, seller_id=shop.marketplace_seller_id, request_key=request_key, criteria=criteria, digest=digest))
-        return dict(id=row.id, digest=row.digest, shop_id=shop.id, company_id=shop.company_id.id, seller_id=row.seller_id, criteria=row.criteria,
-            semantics='product sales_units <= sales_max AND sum(each picture-variant group SKU available_quantity) >= stock_min; paid orders created in [start,end); cancellations excluded, returns/refunds not deducted; unknown excluded' + ('; every listed SKU in the group has verified SIZE and stock > 0; no variations requires explicit one-size; unlisted intended sizes are not inferred' if criteria.get('require_all_skus_in_stock') else ''),
+        if 'sales_max' in criteria:
+            semantics = ('product sales_units <= sales_max AND sum(each picture-variant group SKU available_quantity) >= stock_min; '
+                         'paid orders created in [start,end); cancellations excluded, returns/refunds not deducted')
+        else:
+            semantics = ('sum(all listing SKU available_quantity) >= stock_min; orders are not read; '
+                         'import verified picture variants with available stock')
+        semantics += '; unknown excluded'
+        if criteria.get('require_all_skus_in_stock'):
+            semantics += ('; every listed SKU in the group has verified SIZE and stock > 0; '
+                          'no variations requires explicit one-size; unlisted intended sizes are not inferred')
+        return dict(id=row.id, digest=row.digest, shop_id=shop.id, company_id=shop.company_id.id, seller_id=row.seller_id,
+            criteria=row.criteria, semantics=semantics,
             execute_tool='optimization_screen_execute', batch_id=row.batch_id.id or None)
 
     def _screen_collect(self, shop, criteria, checkpoint=None):
@@ -194,6 +204,8 @@ class ScreeningWorkbench(models.Model):
             result = screen_products(products, orders, criteria_for_products, row.seller_id, source.get('orders_complete'))
             if source.get('variant_groups_checked'):
                 expanded=[]
+                filter_sales = 'sales_max' in row.criteria
+                variant_stock_min = row.criteria['stock_min'] if filter_sales else 1
                 for product in result['matches']:
                     groups=product.get('_verified_variant_groups')
                     if not isinstance(groups,list) or not groups:
@@ -202,10 +214,13 @@ class ScreeningWorkbench(models.Model):
                     for group in groups:
                         if group.get('stock') is None:
                             result['unknown'].append({'item_id':product['id'],'reason':'variant_stock_unknown','detail':group['label']});continue
-                        if group['stock'] < row.criteria['stock_min']:continue
+                        if group['stock'] < variant_stock_min:continue
                         child={k:v for k,v in product.items() if not k.startswith('_')}
                         child['available_quantity']=group['stock']
-                        child['sales_scope']='product'
+                        if filter_sales:
+                            child['sales_scope']='product'
+                        else:
+                            child['listing_available_quantity'] = product['available_quantity']
                         child['variations']=[v for v in product['variations'] if str(v.get('id')) in group.get('site_variant_ids',[])]
                         if row.criteria.get('require_all_skus_in_stock'):
                             members=child['variations'] or [product]

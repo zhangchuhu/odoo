@@ -87,6 +87,13 @@ test('screening tools expose structured preview then execute without confirmatio
  assert.equal(f.calls.at(-1).path,'/api/meli/optimization/screening/preview');
  assert.equal(JSON.parse(f.calls.at(-1).body).criteria.require_all_skus_in_stock,true);
  assert.equal(f.calls.at(-1).auth,'Bearer key-a');
+ const inventory={site_id:'MLM',timezone:'America/Mexico_City',stock_min:51};
+ await c.callTool({name:'optimization_screen_preview',arguments:{shop_id:42,request_key:'stock-only',criteria:inventory}});
+ assert.deepEqual(JSON.parse(f.calls.at(-1).body).criteria,inventory);
+ const before=f.calls.length;
+ const invalid=await c.callTool({name:'optimization_screen_preview',arguments:{shop_id:42,request_key:'partial-sales',criteria:{...inventory,sales_max:0}}});
+ assert.equal(invalid.isError,true);
+ assert.equal(f.calls.length,before);
  const progress=await c.callTool({name:'optimization_screen_execute',arguments:{preview_id:1,digest:'abc'}});
  assert.equal(unpack(progress).data.job_state,'running');
  assert.equal(unpack(progress).data.resume_action,'execute_same_preview');

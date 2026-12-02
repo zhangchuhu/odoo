@@ -21,6 +21,29 @@ class ScreeningTests(unittest.TestCase):
         for key, val in [('sales_max', True), ('stock_min', -1), ('start', '2026-11-01'), ('end', self.criteria['start']), ('timezone', 'UTC'), ('sales_policy', 'net')]:
             with self.assertRaises(ValueError): self.m.parse_criteria(dict(self.criteria, **{key: val}))
 
+    def test_inventory_only_never_reads_orders_and_keeps_stock_boundary(self):
+        criteria = {'site_id': 'MLM', 'timezone': 'America/Mexico_City', 'stock_min': 51}
+        item = dict(self.product, variations=[dict(id='a', available_quantity=26),
+                                              dict(id='b', available_quantity=25)])
+        paths = []
+
+        def get(path, query=()):
+            paths.append(path)
+            if path == '/marketplace/users/9/items/search':
+                return dict(seller_id='9', paging=dict(total=1, limit=50, offset=0), results=['MLM1'])
+            self.assertEqual(path, '/marketplace/items/MLM1')
+            return item
+
+        products, orders, source = self.m.collect_shop(get, '9', criteria)
+        self.assertEqual(len(paths), 4)
+        self.assertEqual(orders, [])
+        self.assertFalse(source['orders_complete'])
+        result = self.m.screen_products(products, orders, criteria, '9', source['orders_complete'])
+        self.assertEqual(result['matches'][0]['available_quantity'], 51)
+        self.assertNotIn('sales_units', result['matches'][0])
+        products[0]['variations'][0]['available_quantity'] = 25
+        self.assertEqual(self.m.screen_products(products, [], criteria, '9', False)['matches'], [])
+
     def sized(self, sku_id, size, quantity, color='black'):
         return dict(id=sku_id, available_quantity=quantity, attribute_combinations=[dict(id='SIZE', value_name=size), dict(id='COLOR', value_name=color)])
 
