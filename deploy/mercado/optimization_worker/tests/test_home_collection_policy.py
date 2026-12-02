@@ -46,6 +46,33 @@ class HomeCollectionPolicyTests(unittest.TestCase):
         self.assertTrue(protocol_matches(6,plan))
         self.assertFalse(protocol_matches(5,plan))
         with self.assertRaises(ValueError):task_config({'payload':{'collection_config':dict(config,max_pages_per_query=3)}},plan)
+    def test_freeze_at_thirty_and_admit_only_fifteen_visual_candidates(self):
+        import json
+        import sqlite3
+        from optimization_worker.card_sales_v3_checkpoints import initialize
+        from optimization_worker.card_sales_v3_pipeline import initialize_pipeline, freeze_queue, record_detail
+        db = sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        initialize(db)
+        initialize_pipeline(db)
+        scope = ('request', 'digest', 1)
+        for index in range(3):
+            query = f'query {index}'
+            db.execute('INSERT INTO card_v3_queries VALUES (?,?,?,?,?)', (*scope, index, query))
+            cards = [dict(product_id=str(n), rank=n+1, sales_status='known', sales_text='+500 vendidos', query=query)
+                     for n in range(index*10, index*10+10)]
+            db.execute('INSERT INTO card_v3_batches VALUES (?,?,?,?,?,?,?)', (*scope,index,1,0,json.dumps(cards)))
+            db.execute('INSERT INTO card_v3_pages VALUES (?,?,?,?,?,?)', (*scope,index,1,'home_complete'))
+        self.assertEqual(next_home_action([True]*3,29,False)['action'], 'expand')
+        with self.assertRaisesRegex(ValueError, 'expansion required'):
+            freeze_queue(db,scope,plan_exhausted=False,homepage_only=True,sales_known_target=100,fence=lambda:True)
+        queue = freeze_queue(db,scope,plan_exhausted=False,homepage_only=True,sales_known_target=30,fence=lambda:True)
+        self.assertEqual(len(queue), 30)
+        for i in range(15):
+            record_detail(db,scope,i,queue[i],'+500 vendidos',100,fence=lambda:True,homepage_only=True,visual_limit=15)
+        with self.assertRaisesRegex(ValueError, 'Visual candidate limit'):
+            record_detail(db,scope,15,queue[15],'+500 vendidos',100,fence=lambda:True,homepage_only=True,visual_limit=15)
+
     def test_each_query_only_once_before_expansion(self):
         self.assertEqual(next_home_action([True,False,False],4,False),{'action':'collect','query_index':1,'page':1})
         self.assertEqual(next_home_action([True,True,True],4,False),{'action':'expand','remaining':6})

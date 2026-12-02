@@ -388,7 +388,7 @@ class GalleryTaskAutomation(models.Model):
                 or len(card['completed_pages'])!=len(card['selected_per_query']) or not 3<=len(card['completed_pages'])<=9
                 or any(type(n) is not int or not 0<=n<=(1 if home else 3) for n in card['completed_pages'])
                 or any(n is not None and (type(n) is not int or not 0<=n<=30) for n in card['selected_per_query'])
-                or card['visual_done']>card['visual_required'] or card['visual_required']>30
+                or card['visual_done']>card['visual_required'] or card['visual_required']>config.get('visual_limit',30)
                 or card['visual_threshold_passed']>card['threshold_met'] or card['visual_supplemental_passed']>card['supplemental']):
             raise ValidationError('无效的分页采集进度')
         if home and (not isinstance(progress['search_terms'],list) or len(progress['search_terms'])!=len(card['completed_pages'])
@@ -407,7 +407,8 @@ class GalleryTaskAutomation(models.Model):
         labels={'search':'搜索候选','visual':'核验商品设计','repeated':'核验重复候选','single':'核验其他候选','expanded':'扩展搜索与核验','finished':'采集结束'}
         message='%s · 已搜索 %s 组 · 已核验 %s 个 · 符合条件 %s / %s' % (labels[progress['stage']],progress['queries'],progress['reviewed'],progress['qualified'],progress['target'])
         if card_v3:
-            message+=' · 卡片销量明确 %s / 100 · 补充候选 %s · 视觉已判断 %s / %s' % (card['known_products'],card['supplemental'],card['visual_done'],card['visual_required'])
+            progress = dict(progress, sales_known_target=config.get('sales_known_target',100))
+            message+=' · 卡片销量明确 %s / %s · 补充候选 %s · 视觉已判断 %s / %s' % (card['known_products'],progress['sales_known_target'],card['supplemental'],card['visual_done'],card['visual_required'])
         if gallery is not None:
             message='图库采集 · 已完成 %s / %s 件 · 已跳过 %s 件' % (gallery['completed'],gallery['total'],gallery['skipped'])
         values={'status_detail':dict(progress,code='research_collection_progress',request_id=request_id,lease_epoch=epoch,message=message)}
@@ -988,10 +989,10 @@ class CollectionWorkbench(models.Model):
                 raise ValidationError('请提供商品 ID、原图及有效的平台和筛选条件')
             if config['platform']=='mercado-libre-mx':
                 config.update(strategy='card-home-v4',initial_query_count=3,max_expansion_queries=6,
-                              max_pages_per_query=1,sales_known_target=100,top_per_query=30,visual_limit=30)
+                              max_pages_per_query=1,sales_known_target=30,top_per_query=30,visual_limit=15)
             elif values.get('strategy')=='shein-home-v1':
                 config.update(strategy='shein-home-v1',initial_query_count=3,max_expansion_queries=6,
-                              max_pages_per_query=1,sales_known_target=100,top_per_query=30,visual_limit=30)
+                              max_pages_per_query=1,sales_known_target=30,top_per_query=30,visual_limit=15)
             elif values.get('strategy'):
                 raise ValidationError('不支持的采集策略')
         source_url = str(values.get('source_url') or '').strip()

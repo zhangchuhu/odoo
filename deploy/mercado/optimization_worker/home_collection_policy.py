@@ -93,7 +93,7 @@ def shein_known_count(db,scope):
     return count
 
 
-def next_home_action(completed, known_products, terms_exhausted):
+def next_home_action(completed, known_products, terms_exhausted, *, sales_known_target=30):
     if (not isinstance(completed,list) or not 3<=len(completed)<=9
             or any(type(x) is not bool for x in completed)
             or type(known_products) is not int or known_products<0
@@ -101,7 +101,7 @@ def next_home_action(completed, known_products, terms_exhausted):
         raise ValueError('Invalid homepage collection state')
     for index,done in enumerate(completed):
         if not done:return {'action':'collect','query_index':index,'page':1}
-    if known_products>=100:return {'action':'freeze','reason':'sales_target_reached'}
+    if known_products>=sales_known_target:return {'action':'freeze','reason':'sales_target_reached'}
     if len(completed)>=9:return {'action':'freeze','reason':'query_limit'}
     if terms_exhausted:return {'action':'freeze','reason':'terms_exhausted'}
     return {'action':'expand','remaining':9-len(completed)}

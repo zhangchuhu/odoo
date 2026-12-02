@@ -161,7 +161,7 @@ class TabReceiptStore:
             initialize(db)
             return read_queries(db,(request_id,plan_digest,lease_epoch))
 
-    def card_home_state(self,request_id,plan_digest,lease_epoch,initial_queries,fence,*,platform='mercado-libre-mx',threshold=None):
+    def card_home_state(self,request_id,plan_digest,lease_epoch,initial_queries,fence,*,platform='mercado-libre-mx',threshold=None,sales_known_target=100):
         """Read homepage checkpoints without requiring historical tab receipts."""
         from .card_sales_v3_checkpoints import initialize,seal_query,known_count
         from .card_sales_v3_pipeline import initialize_pipeline,progress,freeze_queue
@@ -175,9 +175,9 @@ class TabReceiptStore:
             queries=[row[0] for row in db.execute('SELECT query FROM card_v3_queries WHERE request_id=? AND plan_digest=? AND lease_epoch=? ORDER BY query_index',scope)]
             if queries[:3]!=initial_queries:raise ValueError('Original homepage plan changed')
             page=next_home_query(db,scope);known=shein_known_count(db,scope) if platform=='shein-us' else known_count(db,scope,include_plus_hundred=True)
-            if page is None and (known>=100 or len(queries)>=9):
-                freeze_queue(db,scope,plan_exhausted=len(queries)>=9,fence=fence,homepage_only=True,platform=platform,threshold=threshold)
-                record_end_reason(db,scope,'sales_target_reached' if known>=100 else 'query_limit',fence=fence)
+            if page is None and (known>=sales_known_target or len(queries)>=9):
+                freeze_queue(db,scope,plan_exhausted=len(queries)>=9,fence=fence,homepage_only=True,platform=platform,threshold=threshold,sales_known_target=sales_known_target)
+                record_end_reason(db,scope,'sales_target_reached' if known>=sales_known_target else 'query_limit',fence=fence)
             state=dict(queries=queries,next_page=page,known_products=known,
                        progress=progress(db,scope,homepage_only=True,platform=platform,threshold=threshold),end_reason=end_reason(db,scope))
             if fence() is not True:raise ValueError('Current lease required')

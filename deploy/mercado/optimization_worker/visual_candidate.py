@@ -88,7 +88,7 @@ class VisualCandidate:
             rows=[json.loads(row[0]) for row in db.execute('SELECT body FROM card_v3_details WHERE request_id=? AND plan_digest=? AND lease_epoch=? ORDER BY ordinal',self.key)]
             eligible=[row for row in rows if row.get('status') in ('threshold_met','supplemental')]
             ordinal=db.execute('SELECT count(*) FROM card_v3_visual_evidence WHERE request_id=? AND plan_digest=? AND lease_epoch=?',self.key).fetchone()[0]
-            if ordinal>=len(eligible) or ordinal>=30:raise ValueError('No pending candidate')
+            if ordinal>=len(eligible) or ordinal>=self.config.get('visual_limit',30):raise ValueError('No pending candidate')
             return ordinal,self.plan['platform']+':'+eligible[ordinal]['identity']
         if self.plan.get('strategy') == 'visual-v2':
             from .visual_v2_checkpoints import read_queries

@@ -28,7 +28,7 @@ def _fence(fence):
 def _body(value):return json.dumps(value,sort_keys=True,ensure_ascii=False,separators=(',',':'),allow_nan=False)
 
 
-def freeze_queue(db,scope,*,plan_exhausted,fence,homepage_only=False,platform='mercado-libre-mx',threshold=None):
+def freeze_queue(db,scope,*,plan_exhausted,fence,homepage_only=False,platform='mercado-libre-mx',threshold=None,sales_known_target=100):
     _fence(fence)
     if type(plan_exhausted) is not bool or type(homepage_only) is not bool:raise ValueError('Plan status required')
     if platform not in ('mercado-libre-mx','shein-us') or (platform=='shein-us' and (not homepage_only or type(threshold) is not int or threshold<0)):
@@ -47,7 +47,7 @@ def freeze_queue(db,scope,*,plan_exhausted,fence,homepage_only=False,platform='m
         reader=home_query_candidates;known=known_count(db,scope,include_plus_hundred=True)
     else:
         reader=query_candidates;known=known_count(db,scope)
-    if known<100 and len(queries)<9 and not plan_exhausted:raise ValueError('Search expansion required')
+    if known<sales_known_target and len(queries)<9 and not plan_exhausted:raise ValueError('Search expansion required')
     merged=merge_candidates([(q,reader(db,scope,i)) for i,q in queries],prefer_sales=platform=='shein-us')
     db.execute('SAVEPOINT card_v3_freeze')
     try:
@@ -62,7 +62,7 @@ def freeze_queue(db,scope,*,plan_exhausted,fence,homepage_only=False,platform='m
     return [row['product_id'] for row in merged]
 
 
-def record_detail(db,scope,index,identity,sales_text,threshold,*,fence,homepage_only=False):
+def record_detail(db,scope,index,identity,sales_text,threshold,*,fence,homepage_only=False,visual_limit=30):
     _fence(fence)
     meta=db.execute('SELECT threshold FROM card_v3_meta WHERE request_id=? AND plan_digest=? AND lease_epoch=?',scope).fetchone()
     if not meta or type(index) is not int or index<0 or type(threshold) is not int or threshold<0:raise ValueError('Frozen task threshold required')
@@ -77,7 +77,7 @@ def record_detail(db,scope,index,identity,sales_text,threshold,*,fence,homepage_
         return status
     if index!=len(rows):raise ValueError('Details out of order')
     eligible=sum(json.loads(row[1])['status']!='exclude' for row in rows)
-    if eligible>=30:raise ValueError('Visual candidate limit reached')
+    if eligible>=visual_limit:raise ValueError('Visual candidate limit reached')
     db.execute('SAVEPOINT card_v3_detail_write')
     try:
         _fence(fence);db.execute('UPDATE card_v3_meta SET threshold=? WHERE request_id=? AND plan_digest=? AND lease_epoch=?',(threshold,*scope))
@@ -105,7 +105,7 @@ def shein_card_observation(card,threshold,min_reviews,min_rating):
     return observation
 
 
-def record_shein_detail(db,scope,index,detail,threshold,min_reviews,*,fence,min_rating=None,metric_source=None):
+def record_shein_detail(db,scope,index,detail,threshold,min_reviews,*,fence,min_rating=None,metric_source=None,visual_limit=30):
     """Record a SHEIN review decision against the immutable selected card."""
     from .shein_home_sales import classify_candidate, parse_sales
     _fence(fence)
@@ -132,7 +132,7 @@ def record_shein_detail(db,scope,index,detail,threshold,min_reviews,*,fence,min_
         if rows[index][0]!=index or saved!=json.loads(body):raise ValueError('Confirmed detail cannot change')
         return status
     if index!=len(rows):raise ValueError('Details out of order')
-    if sum(json.loads(row[1])['status']!='exclude' for row in rows)>=30:raise ValueError('Visual candidate limit reached')
+    if sum(json.loads(row[1])['status']!='exclude' for row in rows)>=visual_limit:raise ValueError('Visual candidate limit reached')
     db.execute('SAVEPOINT shein_home_detail_write')
     try:
         _fence(fence)
@@ -185,15 +185,15 @@ def record_visual_observation(db,scope,ordinal,identity,source,candidate,source_
     return result
 
 
-def selection(db,scope,result_limit,*,save_all=False,primary_ordinal=None):
+def selection(db,scope,result_limit,*,save_all=False,primary_ordinal=None,visual_limit=30):
     from .card_sales_v3 import assess_visual
     if type(result_limit) is not int or result_limit<1 or type(save_all) is not bool:raise ValueError('Invalid result target')
     meta=db.execute('SELECT 1 FROM card_v3_meta WHERE request_id=? AND plan_digest=? AND lease_epoch=?',scope).fetchone()
     if not meta:raise ValueError('Candidates not frozen')
     queue=db.execute('SELECT count(*) FROM card_v3_queue WHERE request_id=? AND plan_digest=? AND lease_epoch=?',scope).fetchone()[0]
     details=[json.loads(r[0]) for r in db.execute('SELECT body FROM card_v3_details WHERE request_id=? AND plan_digest=? AND lease_epoch=? ORDER BY ordinal',scope)]
-    eligible=[d for d in details if d['status']!='exclude'][:30]
-    if primary_ordinal is None and len(details)<queue and len(eligible)<30:raise ValueError('Detail review incomplete')
+    eligible=[d for d in details if d['status']!='exclude'][:visual_limit]
+    if primary_ordinal is None and len(details)<queue and len(eligible)<visual_limit:raise ValueError('Detail review incomplete')
     visual=db.execute('SELECT product_id,body FROM card_v3_visual WHERE request_id=? AND plan_digest=? AND lease_epoch=? ORDER BY ordinal',scope).fetchall()
     if primary_ordinal is not None and not 0<=primary_ordinal<min(len(visual),len(eligible)):raise ValueError('Visual decision missing')
     if primary_ordinal is None and len(visual)!=len(eligible):raise ValueError('Visual review incomplete')

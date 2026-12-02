@@ -46,6 +46,8 @@ class CollectionStart(models.Model):
             valid_card=(set(config)==card_fields and config.get('platform')=='mercado-libre-mx' and config.get('strategy')=='card-visual-v3'
                         and all(type(config.get(k)) is int and config[k]==v for k,v in limits.items()))
             home_limits=dict(limits,max_pages_per_query=1)
+            if config.get('sales_known_target') == 30:
+                home_limits.update(sales_known_target=30,visual_limit=15)
             valid_home=(set(config)==card_fields and config.get('platform')=='mercado-libre-mx' and config.get('strategy')=='card-home-v4'
                         and all(type(config.get(k)) is int and config[k]==v for k,v in home_limits.items()))
             valid_shein=(set(config)==card_fields and config.get('platform')=='shein-us' and config.get('strategy')=='shein-home-v1'

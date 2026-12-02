@@ -418,7 +418,7 @@ class LibraryCase(TransactionCase):
         config=detail['snapshot']['payload']['collection_config']
         self.assertEqual(config['strategy'],'card-home-v4')
         self.assertEqual(config['min_sold'],800)
-        self.assertEqual((config['initial_query_count'],config['max_expansion_queries'],config['max_pages_per_query'],config['sales_known_target'],config['top_per_query'],config['visual_limit']),(3,6,1,100,30,30))
+        self.assertEqual((config['initial_query_count'],config['max_expansion_queries'],config['max_pages_per_query'],config['sales_known_target'],config['top_per_query'],config['visual_limit']),(3,6,1,30,30,15))
         self.start_collection(detail)
 
     def test_collection_source_search_copy_and_idempotency(self):

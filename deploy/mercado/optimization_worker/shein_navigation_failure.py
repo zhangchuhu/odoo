@@ -31,7 +31,7 @@ def record(db,key,event,queue,details,eligible,visual_done,config,visual_scope):
         pid=eligible[visual_done]['identity']
         index=next(i for i,row in enumerate(details) if row['identity']==pid)
         stage='visual'
-    elif len(details)<len(queue) and len(eligible)<30:
+    elif len(details)<len(queue) and len(eligible)<config.get('visual_limit',30):
         index=len(details)
         pid=queue[index][0]
         stage='detail'

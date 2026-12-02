@@ -264,9 +264,10 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
     last_progress = None
     def renew(): fence(client,journal,request_id)
     def home_options(binding):
+        options = {'sales_known_target':binding.get('collection_config',{}).get('sales_known_target',100)}
         if (binding.get('plan') or {}).get('strategy')=='shein-home-v1':
-            return {'platform':'shein-us','threshold':binding['collection_config']['min_sold']}
-        return {}
+            options.update(platform='shein-us',threshold=binding['collection_config']['min_sold'])
+        return options
     def prepare_suggestions(c,data):
         from .home_suggestion_bootstrap import bind_bootstrap
         record=store.inspect(request_id)
@@ -451,7 +452,7 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
         record=store.inspect(request_id);binding=record.get('collector_plan') or {};plan=binding.get('plan') or {}
         if plan.get('strategy') not in ('card-home-v4','shein-home-v1'):raise ValueError('Homepage strategy required')
         state=TabReceiptStore(str(ledger_path)).card_home_state(request_id,binding['digest'],c['lease_epoch'],plan['queries'],lambda:(renew() or True),**home_options(binding))
-        if state['next_page'] is not None or state['known_products']>=100 or len(state['queries'])>=9:
+        if state['next_page'] is not None or state['known_products']>=binding.get('collection_config',{}).get('sales_known_target',100) or len(state['queries'])>=9:
             raise ValueError('Expansion not needed or not ready')
         return {'queries':broker.home_expansion_candidates(state['queries'])[:min(3,9-len(state['queries']))]}
     def reserve_captcha_attempt(c,data):

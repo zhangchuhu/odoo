@@ -404,7 +404,7 @@ def main():
                 from .visual_candidate import VisualCandidate
                 if plan.get('strategy') in ('card-home-v4','shein-home-v1'):
                     options={'platform':'shein-us','threshold':bound['collection_config']['min_sold']} if plan.get('strategy')=='shein-home-v1' else {}
-                    state=receipts.card_home_state(*key,queries,lambda:(fence(client,journal,request) or True),**options)
+                    state=receipts.card_home_state(*key,queries,lambda:(fence(client,journal,request) or True),sales_known_target=bound.get('collection_config',{}).get('sales_known_target',100),**options)
                     groups=sum(state['progress']['completed_pages'])
                 else:
                     state=receipts.card_v3_state(*key,queries,lambda:(fence(client,journal,request) or True))

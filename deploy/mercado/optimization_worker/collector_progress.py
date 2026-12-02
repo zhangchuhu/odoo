@@ -233,14 +233,14 @@ def handle_progress(broker, event):
             if op=='next_candidate':
                 if primary_policy and visual_done==len(eligible):
                     from .card_sales_v3_pipeline import shein_card_observation
-                    while len(details)<len(queue) and len(eligible)<30:
+                    while len(details)<len(queue) and len(eligible)<config.get('visual_limit',30):
                         index=len(details)
                         pid,item=queue[index]
                         observation=shein_card_observation(item,config['min_sold'],config['min_reviews'],min_rating)
                         if observation is None:
                             break
                         status=record_shein_detail(db,key,index,observation,config['min_sold'],config['min_reviews'],
-                            fence=broker.fence,min_rating=min_rating,metric_source='search_card')
+                            visual_limit=config.get('visual_limit',30),fence=broker.fence,min_rating=min_rating,metric_source='search_card')
                         db.execute('INSERT INTO card_v3_detail_observations VALUES (?,?,?,?,?)',(*key,index,json.dumps(observation)))
                         record_shein_confirmation(db,key,'detail',pid)
                         row=dict(identity=pid,status=status,metric_source='search_card')
@@ -250,7 +250,7 @@ def handle_progress(broker, event):
                             break
                 if visual_done<len(eligible):
                     pid=eligible[visual_done]['identity'];item=next((row for identity,row in queue if identity==pid),None);stage='visual'
-                elif len(eligible)<30 and len(details)<len(queue):
+                elif len(eligible)<config.get('visual_limit',30) and len(details)<len(queue):
                     pid,item=queue[len(details)];stage='detail'
                 else:pid,item,stage=None,None,'finished'
                 candidate={'identity':platform+':'+pid,'url':item['url']} if pid and item else None
@@ -286,8 +286,8 @@ def handle_progress(broker, event):
                 body=json.dumps(detail,sort_keys=True,ensure_ascii=False,separators=(',',':'),allow_nan=False)
                 old=db.execute('SELECT body FROM card_v3_detail_observations'+where+' AND ordinal=?',(*key,index)).fetchone()
                 if old and old[0]!=body:raise ValueError('Confirmed detail evidence changed')
-                status=(record_shein_detail(db,key,index,detail,config['min_sold'],config['min_reviews'],fence=broker.fence,min_rating=min_rating,metric_source=metric_source)
-                        if shein_home else record_detail(db,key,index,pid,detail['sold_display'],config['min_sold'],fence=broker.fence,homepage_only=plan.get('strategy')=='card-home-v4'))
+                status=(record_shein_detail(db,key,index,detail,config['min_sold'],config['min_reviews'],visual_limit=config.get('visual_limit',30),fence=broker.fence,min_rating=min_rating,metric_source=metric_source)
+                        if shein_home else record_detail(db,key,index,pid,detail['sold_display'],config['min_sold'],visual_limit=config.get('visual_limit',30),fence=broker.fence,homepage_only=plan.get('strategy')=='card-home-v4'))
                 if not old:
                     db.execute('INSERT INTO card_v3_detail_observations VALUES (?,?,?,?,?)',(*key,index,body))
                     if primary_policy:
@@ -316,7 +316,7 @@ def handle_progress(broker, event):
                 queries=[row[0] for row in db.execute('SELECT query FROM card_v3_queries'+where+' ORDER BY query_index',key)]
                 additions=event['queries'];lookup=getattr(broker,'home_expansion_candidates',None)
                 known=shein_known_count(db,key) if shein_home else known_count(db,key,include_plus_hundred=True)
-                if (next_home_query(db,key) is not None or known>=100 or len(queries)>=9
+                if (next_home_query(db,key) is not None or known>=config.get('sales_known_target',100) or len(queries)>=9
                         or not isinstance(additions,list) or len(additions)>3 or len(queries)+len(additions)>9
                         or not callable(lookup)):
                     raise CollectorProgressError('expansion_plan_invalid','当前不能扩展搜索词')
@@ -327,7 +327,7 @@ def handle_progress(broker, event):
                     if additions:
                         for offset,q in enumerate(additions):seal_query(db,key,len(queries)+offset,q,fence=broker.fence)
                     else:
-                        freeze_queue(db,key,plan_exhausted=True,fence=broker.fence,homepage_only=True,platform=platform,threshold=config['min_sold'] if shein_home else None)
+                        freeze_queue(db,key,plan_exhausted=True,fence=broker.fence,homepage_only=True,sales_known_target=config.get('sales_known_target',100),platform=platform,threshold=config['min_sold'] if shein_home else None)
                         record_end_reason(db,key,'terms_exhausted',fence=broker.fence)
                     if not broker.anchor_guard_alive() or broker.fence() is not True:raise ValueError('Browser or lease lost')
                 except ValueError as error:raise CollectorProgressError('expansion_plan_invalid',str(error)) from error
@@ -612,7 +612,7 @@ def checked_detail_identity(broker, url, *, activation_started=None):
                 queue=[row[0] for row in db.execute('SELECT product_id FROM card_v3_queue WHERE request_id=? AND plan_digest=? AND lease_epoch=? ORDER BY ordinal',key)]
                 details=[json.loads(row[0]) for row in db.execute('SELECT body FROM card_v3_details WHERE request_id=? AND plan_digest=? AND lease_epoch=? ORDER BY ordinal',key)]
                 eligible=sum(row.get('status') in ('threshold_met','supplemental') for row in details)
-                end=len(details)+(0 if eligible>=30 else 1)
+                end=len(details)+(0 if eligible>=config.get('visual_limit',30) else 1)
                 return f"{plan['platform']}:{pid}" if pid in queue[:end] else None
             _, recurrent, reviewed, finished = _candidate_order(db, key, plan, config)
             if plan.get('strategy')=='staged-v1':
@@ -665,6 +665,7 @@ def record_shein_confirmation(db, key, stage, identity):
 
 def shein_operator_progress(db, key, visual_scope, record, stage, current, connection):
     """Report identities from the validated active ledger, including restored rows."""
+    config = (record.get('collector_plan') or {}).get('collection_config') or {}
     items = {action: {} for action in ('detail', 'visual', 'skipped', 'imported')}
     where = ' WHERE request_id=? AND plan_digest=? AND lease_epoch=?'
     tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
@@ -720,7 +721,7 @@ def shein_operator_progress(db, key, visual_scope, record, stage, current, conne
                 and visual==list(enumerate(eligible[:len(visual)])) and evidence==visual):
             if len(visual)<len(eligible):
                 stage,current='visual','shein-us:'+eligible[len(visual)]
-            elif len(eligible)<30 and len(details)<len(queue):
+            elif len(eligible)<config.get('visual_limit',30) and len(details)<len(queue):
                 stage,current='detail','shein-us:'+queue[len(details)][1]
             else:
                 stage='finished'

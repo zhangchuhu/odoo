@@ -71,6 +71,8 @@ def task_config(snapshot, plan):
     elif set(config) == v3_fields:
         strategy=config.get('strategy')
         expected={'initial_query_count':3,'max_expansion_queries':6,'max_pages_per_query':1 if strategy in ('card-home-v4','shein-home-v1') else 3,'sales_known_target':100,'top_per_query':30,'visual_limit':30}
+        if strategy in ('card-home-v4','shein-home-v1') and config.get('sales_known_target') == 30:
+            expected.update(sales_known_target=30,visual_limit=15)
         platform_ok=(config['platform']=='mercado-libre-mx' and strategy in ('card-visual-v3','card-home-v4')) or (config['platform']=='shein-us' and strategy=='shein-home-v1')
         if (not platform_ok or plan.get('strategy')!=strategy
                 or any(type(config[k]) is not int or config[k]!=v for k,v in expected.items())):
@@ -225,7 +227,7 @@ def import_evidence(store, request_id, claim, data, observed_at, client=None, fe
         if card_v3:
             if not tab_receipts:raise ValueError('Verified page receipts required')
             if card_home:
-                state=tab_receipts.card_home_state(request_id,digest,claim['lease_epoch'],plan['queries'],lambda:(fence_request() or True),**({'platform':'shein-us','threshold':config['min_sold']} if shein_home else {}))
+                state=tab_receipts.card_home_state(request_id,digest,claim['lease_epoch'],plan['queries'],lambda:(fence_request() or True),sales_known_target=config.get('sales_known_target',100),**({'platform':'shein-us','threshold':config['min_sold']} if shein_home else {}))
                 from contextlib import closing
                 import sqlite3
                 with closing(sqlite3.connect(tab_receipts.path)) as ledger:

@@ -164,6 +164,8 @@ def research_prompt(action):
     supplied=action.get('collector_plan') or {}
     snapshot=action.get('context',{}).get('snapshot',{})
     config=snapshot.get('payload',{}).get('collection_config',{}) if isinstance(snapshot,dict) else {}
+    known_target = (config or {}).get('sales_known_target',100)
+    visual_limit = (config or {}).get('visual_limit',30)
     if supplied.get('strategy')=='shein-home-v1' or (isinstance(config,dict) and config.get('strategy')=='shein-home-v1'):
         bridge=Path(__file__).with_name('RESEARCH_BRIDGE.md')
         preparation = ('已有已锁定搜索计划，直接恢复现有计划和检查点，不要重新调用 prepare_suggestions、seal_suggestions 或重复绑定计划。'
@@ -175,15 +177,15 @@ def research_prompt(action):
         return ('执行 SHEIN US shein-home-v1 采集，仅记录当前任务的真实可见证据。先阅读 '+str(bridge)+'。'
                 + preparation +
                 '只采集首页，按后台检查点和浏览器绑定执行；每组按搜索卡片中该商品明确销量排序，最多 30 个，'
-                '按商品 ID 去重，保留来源；前三组完成且销量明确商品不足 100 时，先调用 home_expansion_options，'
+                f'按商品 ID 去重，保留来源；前三组完成且销量明确商品不足 {known_target} 时，先调用 home_expansion_options，'
                 '将返回的 queries 原样全部提交 seal_expansion（空数组也须提交以结束扩展），最多九组。'
                 '扩展尚未封存时不要打开下一候选，也不要重复采集已完成的首页。'
                 '以任务设置的销量门槛区分正式和补充结果，100+ sold 可作为补充；销量缺失不得推测。'
                 '按 next_candidate 的 stage 执行。detail 时在同件详情补读一次，visual 时使用绑定标签核验主图。'
                 '评论数必须能归属当前商品；启用 primary-v1 时按当前任务的最低评论数和最低评分判断资格，默认只看已核验的同规格首图；适用关键结构遮挡时可再看一张同规格图，仍不明则标为未知。'
                 '若电脑工具无法枚举应用窗口，先用 cua.getApp("com.google.Chrome") 直接打开 Chrome；不要仅凭枚举失败认定网页不可读。若 listTabs 失败，先读取 binding_status，使用已确认的 tab_id 直接 cua.getTab，或通过采集器切换已绑定标签后读取 Chrome。page_blocked 回执含 read_bound_tab 时，按返回标签直接读取一次，核对本次商品、变体及页面内容。直接读取仍失败时按实际故障上报。'
-                '价格和评分仅记录当前商品的可见信息，上架日期无法确认时保留未知。最多 30 个进入视觉判断并按相似度排序。'
-                '必须处理候选队列直到已处理全部候选或已有 30 个合格候选完成视觉判断，不能仅因达到结果目标而提前提交；'
+                f'价格和评分仅记录当前商品的可见信息，上架日期无法确认时保留未知。最多 {visual_limit} 个进入视觉判断并按相似度排序。'
+                f'必须处理候选队列直到已处理全部候选或已有 {visual_limit} 个合格候选完成视觉判断，不能仅因达到结果目标而提前提交；'
                 '视觉提交回执含 decision=retry 时，重新读取 visual_candidate_status 并核验同件原图与详情，重建请求，使用新 submission_id。'
                 '网络重发沿用原 submission_id；decision=skipped 时继续下一件；decision=wait 表示宿主已保存任务级等待，停止本次执行。visual_page_unverified 表示绑定页待核验，恢复当前商品页后再提交。'
                 '候选处理完毕后，在绑定的采集器点击“回传当前任务证据”，确认暂存成功后调用 submit_staged 并填写真实 UTC 时间；'
@@ -222,7 +224,7 @@ def research_prompt(action):
                 '若连接无法恢复，报告 browser_unavailable 并附 binding 阶段诊断，不要报告 page_unreadable。'
                 '若 visual_candidate_status 返回 state=no_pending_visual，表示当前没有视觉待办，'
                 '应连接任务采集器并根据 next_candidate 继续下一件详情或完成任务，不能作为页面不可读。'
-                '最多 30 个详情合格商品完成视觉判断后排序；图库回传完成后结束。'
+                f'最多 {visual_limit} 个详情合格商品完成视觉判断后排序；图库回传完成后结束。'
                 '任务标签关闭时重新打开并核对任务、站点和搜索词，技术性重连最多 3 次。'
                 '若 binding_status 返回 failure_code=browser_unavailable，调用 page_blocked 返回该代码并停止，保留检查点。'
                 '遇到验证码先保存进度；平台自动放行时核对页面后继续。'

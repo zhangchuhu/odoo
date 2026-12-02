@@ -83,7 +83,7 @@ def build_result(db,key,photo_scope,plan,config,observed_at,verify_photo,*,prima
             box=card.get('bbox')
             if (not isinstance(box,list) or len(box)!=4 or any(type(v) is not int for v in box) or box[0]<0 or box[1]<0
                     or box[2]<=0 or box[3]<=0 or box[0]+box[2]>width or box[1]+box[3]>height):raise ValueError('Search card screenshot bounds invalid')
-    selected=selection(db,key,config['result_limit'],save_all=plan.get('strategy')=='shein-home-v1',primary_ordinal=primary_ordinal)
+    selected=selection(db,key,config['result_limit'],save_all=plan.get('strategy')=='shein-home-v1',primary_ordinal=primary_ordinal,visual_limit=config.get('visual_limit',30))
     details=[json.loads(row[0]) for row in db.execute('SELECT body FROM card_v3_details WHERE request_id=? AND plan_digest=? AND lease_epoch=? ORDER BY ordinal',key)]
     eligible=[row for row in details if row['status']!='exclude']
     source=db.execute('SELECT body FROM card_v3_visual_source WHERE request_id=? AND plan_digest=? AND lease_epoch=?',key).fetchone()
@@ -156,6 +156,6 @@ def build_result(db,key,photo_scope,plan,config,observed_at,verify_photo,*,prima
             'candidates':candidates,'supplemental_candidates':supplemental,
             'visual_pending':[{'item_id':row['identity'],'comparison':row['visual_comparison']} for row in selected['review']],
             'evidence':[{'id':'collector','source':'collector:sha256:'+digest,'observed_at':observed_at}]}
-    if not reached:result['reason']='visual_candidate_limit_reached' if len(eligible)>=30 and len(details)<len(queue) else 'search_plan_exhausted'
+    if not reached:result['reason']='visual_candidate_limit_reached' if len(eligible)>=config.get('visual_limit',30) and len(details)<len(queue) else 'search_plan_exhausted'
     validate_result('research.bestseller',result)
     return result
