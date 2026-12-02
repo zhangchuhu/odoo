@@ -733,7 +733,17 @@ class Dispatcher:
                         prompt = research_prompt(staged_action)
                         stop=threading.Event()
                         def serve():
-                            while not stop.is_set(): server.serve_once()
+                            poll=getattr(bridge,'poll_progress',None)
+                            next_poll=0
+                            while not stop.is_set():
+                                server.serve_once()
+                                if callable(poll) and not stop.is_set() and time.monotonic()>=next_poll:
+                                    try:
+                                        poll()
+                                    except Exception:
+                                        # Display-only sampling can retry when checkpoints or the API become available.
+                                        pass
+                                    next_poll=time.monotonic()+15
                         thread=threading.Thread(target=serve,daemon=False);thread.start()
                         try: result=invoke()
                         finally:

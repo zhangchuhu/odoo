@@ -3,6 +3,47 @@ from optimization_worker.research_return_bridge import ReturnBridge
 
 ID='8b4f7606-7811-4070-925d-d21cc78f13f0'
 class Tests(unittest.TestCase):
+    def test_host_poll_reports_new_checkpoints_once_without_renewing(self):
+        from contextlib import closing
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import Mock,patch
+        import sqlite3
+        from optimization_worker.card_sales_v3_checkpoints import initialize,seal_query
+        from optimization_worker.card_sales_v3_pipeline import initialize_pipeline
+        from optimization_worker.home_collection_policy import initialize_end_reason
+        from optimization_worker.research_return_bridge import build_bridge
+
+        claim=dict(id=400,snapshot_id=1,company_id=1,input_hash='hash',lease_epoch=1)
+        plan=dict(strategy='shein-home-v1',queries=['dress','skirt','gown'],result_limit=5)
+        binding=dict(plan=plan,digest='digest',collection_config={'min_sold':500})
+        record={}
+        store=Mock();store.inspect.side_effect=lambda _:record
+        client=Mock();client.research_ledger_enabled=False
+        scope=(ID,'digest',1)
+        with TemporaryDirectory() as tmp, patch('optimization_worker.host_session.worker_records',return_value=[{'claim':claim,'request_id':ID}]), patch('optimization_worker.host_session.fence') as renew:
+            path=Path(tmp)/'ledger'
+            bridge=build_bridge(ID,client,store,'journal',ledger_path_override=path)
+            with closing(sqlite3.connect(path)) as db:
+                initialize(db);initialize_pipeline(db);initialize_end_reason(db)
+                for i,q in enumerate(plan['queries']):
+                    seal_query(db,scope,i,q,fence=lambda:True)
+                db.commit()
+                record.update(state='prepared',collector_plan=binding,suggestion_selection={
+                    'queries':[dict(text=q,source='category_anchor') for q in plan['queries']]})
+                bridge.poll_progress()
+                bridge.poll_progress()
+                self.assertEqual(client.research_progress.call_count,1)
+                db.execute('INSERT INTO card_v3_pages VALUES (?,?,?,?,?,?)',(*scope,0,1,'home_complete'))
+                db.commit()
+                bridge.poll_progress()
+                self.assertEqual(client.research_progress.call_count,2)
+                self.assertEqual(client.research_progress.call_args.args[-1]['operator']['items']['search'],{'1':None})
+                record['retired']=True
+                bridge.poll_progress()
+                self.assertEqual(client.research_progress.call_count,2)
+                renew.assert_not_called()
+
     def test_candidate_import_follows_confirmed_gallery_before_next_candidate(self):
         from optimization_worker.research_return_bridge import next_gallery_step
         a={'platform':'shein-us','item_id':'1','url':'https://us.shein.com/item-p-1.html'}

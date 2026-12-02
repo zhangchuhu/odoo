@@ -508,6 +508,82 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
         with closing(sqlite3.connect(str(ledger_path))) as db,db:
             db.execute('BEGIN IMMEDIATE');initialize(db);arm(db,request_id,task,stage,expected,browser,fence=lambda:(renew() or True),supersede=stage=='gallery')
         return {'stage':stage}
+    def card_progress_report(c,current_record,item,card_state,queries,collection_stage,current_identity,snapshot=None):
+        plan=item['plan']
+        card_home=plan.get('strategy') in ('card-home-v4','shein-home-v1')
+        saved_groups=sum(n is not None for n in card_state['progress']['selected_per_query'])
+        cp=card_state['progress'];stage=(collection_stage or {}).get('stage')
+        stage='finished' if stage=='finished' else 'visual' if stage in ('visual','detail') else 'search'
+        keys=('known_products','completed_pages','selected_per_query','threshold_met','supplemental','excluded','visual_required','visual_done','visual_threshold_passed','visual_supplemental_passed')
+        if plan.get('strategy')=='shein-home-v1':keys+=('reviews_met','reviews_below','reviews_unknown')
+        progress=dict(stage=stage,queries=saved_groups,reviewed=cp['detail_count'],qualified=min(cp['visual_threshold_passed'],plan['result_limit']),target=plan['result_limit'],card_v3={k:cp[k] for k in keys})
+        if card_home:
+            selected=(current_record.get('suggestion_selection') or {}).get('queries')
+            if (not isinstance(selected,list) or len(selected)!=3 or any(not isinstance(row,dict) for row in selected)
+                    or [row.get('text') for row in selected]!=plan['queries']
+                    or any(row.get('source') not in ('category_anchor','platform_suggestion','image_fallback') for row in selected)):
+                raise ValueError('Original search sources required')
+            progress['strategy']=plan['strategy']
+            progress['end_reason']=card_state['end_reason']
+            progress['search_terms']=[{'text':row['text'],'source':row['source']} for row in selected]
+            progress['search_terms'] += [{'text':term,'source':'platform_suggestion'} for term in queries[3:]]
+            gallery=gallery_progress(current_record)
+            if gallery is not None: progress['gallery']=gallery
+            if plan['strategy']=='shein-home-v1':
+                import sqlite3
+                from contextlib import closing, nullcontext
+                from .collector_progress import shein_operator_progress
+                from .visual_candidate import VisualCandidate
+                scope=(request_id,item['digest'],c['lease_epoch'])
+                try:
+                    review=VisualCandidate(str(ledger_path),scope,plan,{},c)
+                    connection=supervisor.operator_connection() if supervisor else 'browser'
+                    reader=nullcontext(snapshot) if snapshot is not None else closing(sqlite3.connect(ledger_path.resolve().as_uri()+'?mode=ro',uri=True,timeout=0.25))
+                    with reader as db:
+                        if snapshot is None:db.execute('BEGIN')
+                        progress['operator']=shein_operator_progress(db,scope,review.scope,current_record,
+                            gallery['stage'] if gallery else (collection_stage or {}).get('stage',stage),
+                            gallery['current'] if gallery else current_identity,connection)
+                        if not gallery and not collection_stage:
+                            effective_stage=progress['operator']['stage']
+                            progress['stage']='visual' if effective_stage in ('detail','visual') else effective_stage
+                except (sqlite3.Error, KeyError, ValueError, TypeError):
+                    # A legacy or unreadable display checkpoint cannot block collection.
+                    pass
+        return progress
+
+    def publish_card_progress(c,progress):
+        nonlocal last_progress
+        if progress!=last_progress:
+            try:
+                client.research_progress(c,request_id,progress);last_progress=progress
+            except Exception:
+                pass
+
+    def poll_progress():
+        # Called serially with bridge commands. Never start a broker or renew a lease here.
+        import sqlite3
+        from contextlib import closing
+        from .card_sales_v3_pipeline import progress as checkpoint_counts
+        record=store.inspect(request_id)
+        binding=record.get('collector_plan') or {}
+        plan=binding.get('plan') or {}
+        if (plan.get('strategy')!='shein-home-v1' or record.get('retired')
+                or record.get('state') not in ('prepared','candidate_images_pending')):
+            return
+        c=claim()
+        scope=(request_id,binding['digest'],c['lease_epoch'])
+        with closing(sqlite3.connect(ledger_path.resolve().as_uri()+'?mode=ro',uri=True,timeout=0.25)) as db:
+            db.execute('BEGIN')
+            queries=[q for q, in db.execute('SELECT query FROM card_v3_queries WHERE request_id=? AND plan_digest=? AND lease_epoch=? ORDER BY query_index',scope)]
+            if queries[:3]!=plan['queries']:
+                return
+            counts=checkpoint_counts(db,scope,homepage_only=True,platform='shein-us',threshold=binding['collection_config']['min_sold'])
+            reason=db.execute('SELECT reason FROM home_collection_end WHERE request_id=? AND plan_digest=? AND lease_epoch=?',scope).fetchone()
+            state={'progress':counts,'end_reason':reason[0] if reason else None}
+            report=card_progress_report(c,record,binding,state,queries,None,'',snapshot=db)
+        publish_card_progress(c,report)
+
     def binding_status(c,data):
         nonlocal last_progress
         current_record = store.inspect(request_id)
@@ -580,48 +656,7 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
                 except Exception:
                     pass # Display-only progress must not interrupt authenticated collection.
         elif card_state:
-            cp=card_state['progress'];stage=(collection_stage or {}).get('stage')
-            stage='finished' if stage=='finished' else 'visual' if stage in ('visual','detail') else 'search'
-            keys=('known_products','completed_pages','selected_per_query','threshold_met','supplemental','excluded','visual_required','visual_done','visual_threshold_passed','visual_supplemental_passed')
-            if plan.get('strategy')=='shein-home-v1':keys+=('reviews_met','reviews_below','reviews_unknown')
-            progress=dict(stage=stage,queries=saved_groups,reviewed=cp['detail_count'],qualified=min(cp['visual_threshold_passed'],plan['result_limit']),target=plan['result_limit'],card_v3={k:cp[k] for k in keys})
-            if card_home:
-                selected=(current_record.get('suggestion_selection') or {}).get('queries')
-                if (not isinstance(selected,list) or len(selected)!=3 or any(not isinstance(row,dict) for row in selected)
-                        or [row.get('text') for row in selected]!=plan['queries']
-                        or any(row.get('source') not in ('category_anchor','platform_suggestion','image_fallback') for row in selected)):
-                    raise ValueError('Original search sources required')
-                progress['strategy']=plan['strategy']
-                progress['end_reason']=card_state['end_reason']
-                progress['search_terms']=[{'text':row['text'],'source':row['source']} for row in selected]
-                progress['search_terms'] += [{'text':term,'source':'platform_suggestion'} for term in queries[3:]]
-                gallery=gallery_progress(current_record)
-                if gallery is not None: progress['gallery']=gallery
-                if plan['strategy']=='shein-home-v1':
-                    import sqlite3
-                    from contextlib import closing
-                    from .collector_progress import shein_operator_progress
-                    from .visual_candidate import VisualCandidate
-                    scope=(request_id,item['digest'],c['lease_epoch'])
-                    try:
-                        review=VisualCandidate(str(ledger_path),scope,plan,{},c)
-                        connection=supervisor.operator_connection() if supervisor else 'browser'
-                        with closing(sqlite3.connect(ledger_path)) as db:
-                            db.execute('BEGIN')
-                            progress['operator']=shein_operator_progress(db,scope,review.scope,current_record,
-                                gallery['stage'] if gallery else (collection_stage or {}).get('stage',stage),
-                                gallery['current'] if gallery else current_identity,connection)
-                            if not gallery and not collection_stage:
-                                effective_stage=progress['operator']['stage']
-                                progress['stage']='visual' if effective_stage in ('detail','visual') else effective_stage
-                    except (sqlite3.Error, KeyError, ValueError, TypeError):
-                        # A legacy or unreadable display checkpoint cannot block collection.
-                        pass
-            if progress!=last_progress:
-                try:
-                    client.research_progress(c,request_id,progress);last_progress=progress
-                except Exception:
-                    pass
+            publish_card_progress(c,card_progress_report(c,current_record,item,card_state,queries,collection_stage,current_identity))
         failure=getattr(supervisor,'failure_code',None) if supervisor else None
         return {'tab_id':binding.get('tab_id') if matches else None,'window_id':binding.get('window_id') if matches else None,
                 'binding_matches_plan':matches,'completed_queries':completed,'queries':queries if isinstance(queries,list) else [],
@@ -805,6 +840,7 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
         if not isinstance(uploads,dict) or any(not isinstance(v,dict) or v.get('state')=='unknown' for v in uploads.values()):
             raise ValueError('Image upload requires reconciliation')
     bridge=ReturnBridge(request_id,claim,renew,handlers,write_guard=require_live_guard)
+    bridge.poll_progress=poll_progress
     bridge._close=lambda: supervisor.close() if supervisor is not None else None
     if getattr(client, 'research_ledger_enabled', False) is True:
         active_claim = claim()

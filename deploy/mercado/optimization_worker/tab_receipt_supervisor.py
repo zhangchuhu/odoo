@@ -66,7 +66,9 @@ class NativeSupervisor:
             return 'browser'
         if getattr(broker,'rebind_requested',False):
             return 'recovering'
-        if broker and (getattr(broker,'query_verified',False) or self.fresh_confirmation()):
+        # Display polling reads local guard state. Authorization stays in the write RPC.
+        if broker and (getattr(broker,'query_verified',False) or
+                       (broker._tab_guard_connected() and (not broker.anchor_origin or broker._anchor_connected()))):
             return 'active'
         return getattr(self,'pending_connection','active')
 
