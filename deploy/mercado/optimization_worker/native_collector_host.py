@@ -170,7 +170,11 @@ def forward_guard(sock_path, first, source, destination, *, trace_path=None):
             trace('guard_delivered')
             if response.get('ok') is not True: return
             while (message:=read_message(source)) is not None:
-                if message != {'operation':'guard_ping'}: raise ValueError('Invalid guard message')
+                visual_proof = (first['operation']=='guard_open' and isinstance(message,dict)
+                                and set(message)=={'operation','nonce','matched'} and message['operation']=='visual_page_checked'
+                                and isinstance(message['nonce'],str) and re.fullmatch(r'[a-f0-9]{32}',message['nonce'])
+                                and type(message['matched']) is bool)
+                if not visual_proof and message != {'operation':'guard_ping'}: raise ValueError('Invalid guard message')
                 write_message(stream,message)
                 response=read_message(stream)
                 if response is None: raise ValueError('Broker disconnected')

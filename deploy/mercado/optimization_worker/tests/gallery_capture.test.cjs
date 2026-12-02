@@ -102,7 +102,14 @@ for (const [directory, platform, item, product, cdn] of [
 
   if (platform === 'shein-us') test('SHEIN submits ordered evidence without taking a screenshot',async()=>{
     const {submitGalleryV2}=require('../shein_extension/gallery_capture.js');
-    const api=setup();api.tabs.sendMessage=async()=>({...page,sourceArea:'viewer',photoOrder:[source]});
+    const api=setup();
+    api.tabs.get=async id=>({id,windowId:binding.window_id,url:product,active:false});
+    api.tabs.query=async()=>assert.fail('background evidence must only reference the owned tab');
+    api.tabs.sendMessage=async id=>{
+      assert.equal(id,binding.tab_id);
+      api.tabs.onActivated.emit({windowId:binding.window_id,tabId:999});
+      return {...page,sourceArea:'viewer',photoOrder:[source]};
+    };
     api.tabs.captureVisibleTab=async()=>{throw Error('screenshot must not be called');};
     const draft=appendImage(null,page,1,1),hash='a'.repeat(64);
     const result=await submitGalleryV2(api,binding,draft,async(op,event)=>{

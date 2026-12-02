@@ -26,6 +26,23 @@ class VerifiedRecoveryTests(unittest.TestCase):
             client=SimpleNamespace(resume_verified_captcha=lambda *args: self.fail('gallery must retain its original request'))
             self.assertEqual(resume_verified_waiting(journal,store,client,ledger),0)
 
+    def test_ready_proof_identifies_only_the_observed_event(self):
+        from optimization_worker.home_verification_watch import consume, ready
+        with sqlite3.connect(':memory:') as db:
+            initialize(db)
+            scope = (2, 42, 3, 1)
+            binding = {'tab_id': 7, 'window_id': 8, 'session_id': 'a' * 32}
+            for query in ('vestido', 'falda'):
+                arm(db, 'request', scope, 'search', {'query': query}, binding,
+                    fence=lambda: True, supersede=True)
+                observe(db, 'request', scope, binding, {
+                    'url': 'https://listado.mercadolibre.com.mx/' + query,
+                    'query': query, 'blocked': False}, authorize=lambda: True)
+                if query == 'vestido':
+                    first = ready(db, 'request', scope)['event_id']
+            consume(db, 'request', scope, event_id=first)
+            self.assertGreater(ready(db, 'request', scope)['event_id'], first)
+
     def test_only_verified_original_wait_is_requeued_once(self):
         with tempfile.TemporaryDirectory() as directory:
             ledger = Path(directory) / 'collector-bindings.sqlite'

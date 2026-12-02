@@ -108,7 +108,11 @@ def record_shein_detail(db,scope,index,detail,threshold,min_reviews,*,fence):
     rows=db.execute('SELECT ordinal,body FROM card_v3_details WHERE request_id=? AND plan_digest=? AND lease_epoch=? ORDER BY ordinal',scope).fetchall()
     if rows and any(json.loads(row[1]).get('min_reviews')!=min_reviews for row in rows):raise ValueError('Review threshold changed')
     if index<len(rows):
-        if rows[index]!=(index,body):raise ValueError('Confirmed detail cannot change')
+        saved = json.loads(rows[index][1])
+        failures = saved.pop('visual_failures',[])
+        if failures and failures[-1]['decision']=='skipped':
+            saved['status'] = saved['review_decision']
+        if rows[index][0]!=index or saved!=json.loads(body):raise ValueError('Confirmed detail cannot change')
         return status
     if index!=len(rows):raise ValueError('Details out of order')
     if sum(json.loads(row[1])['status']!='exclude' for row in rows)>=30:raise ValueError('Visual candidate limit reached')

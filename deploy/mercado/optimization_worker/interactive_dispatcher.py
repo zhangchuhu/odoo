@@ -183,6 +183,8 @@ def research_prompt(action):
                 '若电脑工具无法枚举应用窗口，先用 cua.getApp("com.google.Chrome") 直接打开 Chrome；不要仅凭枚举失败认定网页不可读。'
                 '价格和评分仅记录当前商品的可见信息，上架日期无法确认时保留未知。最多 30 个进入视觉判断并按相似度排序。'
                 '必须处理候选队列直到已处理全部候选或已有 30 个合格候选完成视觉判断，不能仅因达到结果目标而提前提交；'
+                '视觉提交回执含 decision=retry 时，重新读取 visual_candidate_status 并核验同件原图与详情，重建请求，使用新 submission_id。'
+                '网络重发沿用原 submission_id；decision=skipped 时继续下一件；decision=wait 表示宿主已保存任务级等待，停止本次执行。visual_page_unverified 表示绑定页待核验，恢复当前商品页后再提交。'
                 '候选处理完毕后，在绑定的采集器点击“回传当前任务证据”，确认暂存成功后调用 submit_staged 并填写真实 UTC 时间；'
                 '首次提交前不要调用 reconcile_evidence，只有提交后结果不确定时才对账。'
                 '完成图库回传后结束；遇到验证码先等待其自动完成，若验证码自行消失则继续；'

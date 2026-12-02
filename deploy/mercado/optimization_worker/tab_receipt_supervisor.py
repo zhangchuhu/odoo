@@ -60,6 +60,16 @@ class NativeSupervisor:
         if self.thread: self.thread.join(10)
         if self.thread and self.thread.is_alive(): raise RuntimeError('Native broker did not stop')
 
+    def operator_connection(self):
+        broker=self.active_broker
+        if self.failure_code=='browser_unavailable':
+            return 'browser'
+        if getattr(broker,'rebind_requested',False):
+            return 'recovering'
+        if broker and (getattr(broker,'query_verified',False) or self.fresh_confirmation()):
+            return 'active'
+        return getattr(self,'pending_connection','active')
+
     def fresh_confirmation(self):
         broker=self.active_broker
         return bool(broker and broker.guard_alive())
@@ -95,7 +105,9 @@ class GallerySupervisor(NativeSupervisor):
                             broker.serve_once()
                         self.active_broker=None
                         if self.stop.is_set():return
+                        self.pending_connection='recovering'
                 except OSError:
+                    self.pending_connection='browser'
                     self.active_broker=None
                 if retries>=3:raise ValueError('browser_unavailable')
                 if self.stop.wait((2,5,10)[retries]):return
@@ -142,6 +154,7 @@ class CardPageSupervisor(NativeSupervisor):
                             while not self.stop.is_set() and not broker.done and not getattr(broker,'rebind_requested',False):broker.serve_once()
                             self.active_broker=None
                             if getattr(broker,'rebind_requested',False):
+                                self.pending_connection='recovering'
                                 if self.homepage:
                                     delay=self._retry_delay(index,retries)
                                     retries+=1
@@ -150,8 +163,10 @@ class CardPageSupervisor(NativeSupervisor):
                             if callable(getattr(self.page_state,'invalidate',None)):self.page_state.invalidate()
                             if not self.stop.is_set() and (self.homepage or not rebind) and self.page_state()==step:raise ValueError('Page completion was not durable')
                             if self.homepage and self.clear_retry and not self.stop.is_set():self.clear_retry(index)
+                            self.pending_connection='active'
                             rebind=False;retries=0
                     except OSError:
+                        self.pending_connection='browser'
                         self.active_broker=None
                         if not self.homepage:raise
                         delay=self._retry_delay(index,retries);retries+=1
@@ -164,6 +179,7 @@ class CardPageSupervisor(NativeSupervisor):
                             while not self.stop.is_set() and self.page_state() is None and not getattr(broker,'rebind_requested',False):broker.serve_once()
                             self.active_broker=None
                             if getattr(broker,'rebind_requested',False):
+                                self.pending_connection='recovering'
                                 if self.homepage:
                                     if not callable(self.rebind_step):raise ValueError('browser_unavailable')
                                     delay=self._retry_delay(self.rebind_step()[0],retries)
@@ -171,6 +187,7 @@ class CardPageSupervisor(NativeSupervisor):
                                     if self.stop.wait(delay):return
                                 rebind=True
                     except OSError:
+                        self.pending_connection='browser'
                         self.active_broker=None
                         if not self.homepage or not callable(self.rebind_step):raise
                         delay=self._retry_delay(self.rebind_step()[0],retries);retries+=1

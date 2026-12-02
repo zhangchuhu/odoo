@@ -63,7 +63,14 @@ async function createTaskTab(api,host,request,session,windowId) {
     return verifyBoundTab(api,challenge.bound_tab_id,windowId,challenge.platform);
   }
   if (typeof challenge.token!=='string' || !challenge.token) throw Error('task_tab_challenge_invalid');
-  const tab = await api.tabs.create({windowId,url:home,active:true});
+  let destination = home;
+  if (challenge.platform === 'shein-us' && challenge.target_url) {
+    if (!allowedPage(challenge.target_url, challenge.platform)) throw Error('task_tab_destination_invalid');
+    const path = new URL(challenge.target_url).pathname;
+    if (!/^\/pdsearch\/[^/]+\/?$/i.test(path) && !/-p-\d+(?:\.html)?\/?$/i.test(path)) throw Error('task_tab_destination_invalid');
+    destination = challenge.target_url;
+  }
+  const tab = await api.tabs.create({windowId,url:destination,active:challenge.platform !== 'shein-us'});
   if (!Number.isSafeInteger(tab?.id) || tab.id<=0 || tab.windowId!==windowId) throw Error('task_tab_identity_invalid');
   const result = await api.runtime.sendNativeMessage(host,{
     operation:'task_tab_confirm',request_id:request,session_id:session,window_id:windowId,

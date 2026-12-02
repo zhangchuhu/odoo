@@ -18,6 +18,7 @@ _VISUAL_REJECTIONS={
     'Visual review requires verified candidate photo':'visual_photo_mismatch',
     'Candidate detail differs from confirmed observation':'visual_detail_changed',
     'Candidate page evidence differs':'visual_detail_changed',
+    'Visual page verification required':'visual_page_unverified',
     'Invalid card-v3 verdict':'visual_invalid_input',
     'No pending candidate':'visual_not_pending',
 }

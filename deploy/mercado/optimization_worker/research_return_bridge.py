@@ -31,7 +31,7 @@ _PAGE_DIAGNOSTIC = {
 }
 _EXTENSION_DIAGNOSTIC = {
     'extension_stage': {'binding_tab','binding_session','binding_status','binding_anchor','binding_select','binding_confirm','binding_guard','binding_wait','binding_activate','binding_window','binding_task_tab','query_challenge','query_tab_get','query_page_extract','query_receipt','query_submit','collector_action','unknown'},
-    'extension_code': {'session_timeout','status_timeout','select_timeout','anchor_recovery_timeout','anchor_recovery_unavailable','anchor_rebind_pending','anchor_select_pending','broker_identity_unavailable','window_timeout','tab_timeout','session_changed_reopen','task_tab_landing_timeout','guard_ack_timeout','guard_binding_changed','receipt_query_mismatch','receipt_page_url_mismatch','receipt_page_extract_error','content_receiver_missing','evidence_not_staged','visual_photo_slot_invalid','visual_photo_receipt_invalid','visual_decision_conflict','visual_photo_unverified','visual_photo_mismatch','visual_detail_changed','visual_invalid_input','visual_not_pending','visual_unknown','error','type_error','other_error','unknown'},
+    'extension_code': {'session_timeout','status_timeout','select_timeout','anchor_recovery_timeout','anchor_recovery_unavailable','anchor_rebind_pending','anchor_select_pending','broker_identity_unavailable','window_timeout','tab_timeout','session_changed_reopen','task_tab_landing_timeout','guard_ack_timeout','guard_binding_changed','receipt_query_mismatch','receipt_page_url_mismatch','receipt_page_extract_error','content_receiver_missing','evidence_not_staged','visual_page_unverified','visual_photo_slot_invalid','visual_photo_receipt_invalid','visual_decision_conflict','visual_photo_unverified','visual_photo_mismatch','visual_detail_changed','visual_invalid_input','visual_not_pending','visual_unknown','error','type_error','other_error','unknown'},
 }
 
 def window_blocker_safe(supervisor, broker=None):
@@ -550,6 +550,7 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
         if gallery_step and gallery_step['stage'] == 'image' and bridge.save_directory:
             gallery_step['save_path'] = str(gallery_save_path(bridge.save_directory, gallery_step))
         collection_stage=None
+        current_identity=''
         active=supervisor.active_broker if supervisor else None
         if (staged or visual or card_v3 or card_home) and active and active.watch_only and supervisor.fresh_confirmation():
             from .collector_progress import handle_progress, CollectorProgressError
@@ -557,6 +558,7 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
                 progress=handle_progress(active,dict(operation='next_candidate',request_id=request_id,
                     window_id=active.window,session_id=active.session,tab_id=active.tab,
                     native_origin=active.peer_origin if plan.get('strategy')=='shein-home-v1' else active.anchor_origin))
+                current_identity=(progress.get('candidate') or {}).get('identity') or ''
                 collection_stage={k:progress[k] for k in ('stage','action','reason','requires_expansion') if k in progress}
             except (CollectorProgressError, ValueError):
                 pass
@@ -595,6 +597,23 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
                 progress['search_terms'] += [{'text':term,'source':'platform_suggestion'} for term in queries[3:]]
                 gallery=gallery_progress(current_record)
                 if gallery is not None: progress['gallery']=gallery
+                if plan['strategy']=='shein-home-v1':
+                    import sqlite3
+                    from contextlib import closing
+                    from .collector_progress import shein_operator_progress
+                    from .visual_candidate import VisualCandidate
+                    scope=(request_id,item['digest'],c['lease_epoch'])
+                    try:
+                        review=VisualCandidate(str(ledger_path),scope,plan,{},c)
+                        connection=supervisor.operator_connection() if supervisor else 'browser'
+                        with closing(sqlite3.connect(ledger_path)) as db:
+                            db.execute('BEGIN')
+                            progress['operator']=shein_operator_progress(db,scope,review.scope,current_record,
+                                gallery['stage'] if gallery else (collection_stage or {}).get('stage',stage),
+                                gallery['current'] if gallery else current_identity,connection)
+                    except (sqlite3.Error, KeyError, ValueError, TypeError):
+                        # A legacy or unreadable display checkpoint cannot block collection.
+                        pass
             if progress!=last_progress:
                 try:
                     client.research_progress(c,request_id,progress);last_progress=progress
@@ -719,7 +738,7 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
 
     def visual(c, data):
         from .collector_cli import task_config
-        from .visual_candidate import VisualCandidate
+        from .visual_candidate import InvalidCandidateVerdict,VisualCandidate
         record = store.inspect(request_id)
         binding = record.get('collector_plan') or {}
         plan = binding.get('plan') or {}
@@ -729,7 +748,28 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
         key = (request_id,binding['digest'],c['lease_epoch'])
         review = VisualCandidate(ledger_path,key,plan,task_config(record['context']['snapshot'],plan),c)
         if data:
-            return review.submit(data,store,renew)
+            if plan.get('strategy') != 'shein-home-v1':
+                return review.submit(data,store,renew)
+            def verify_page(identity,variant,sources):
+                active = supervisor.active_broker if supervisor else None
+                return bool(active and active.verify_visual_page(identity,variant,sources))
+            try:
+                return review.submit(data,store,renew,verify_page=verify_page)
+            except InvalidCandidateVerdict as exc:
+                from .collector_cli import validate_source
+                validate_source(record,c,plan)
+                try:
+                    result = review.recover_invalid_shein_verdict(data,store,renew,verify_page=verify_page,reason=exc.reason)
+                except ValueError as failure:
+                    if str(failure) != 'Invalid card-v3 verdict':
+                        raise
+                    result = dict(decision='wait',code='visual_invalid_input')
+                if result['decision']=='wait':
+                    renew()
+                    page_blocked(c,{'code':'page_unreadable','diagnostic':dict(stage='visual',symptom='extension_error',
+                        tab_match='yes' if result.get('identity') else 'unknown',page_type='detail' if result.get('identity') else 'unknown',
+                        extension_stage='collector_action',extension_code=result['code'])})
+                return result
         if not bridge.save_directory:
             raise ValueError('Missing private image directory')
         return review.status(store,bridge.save_directory)

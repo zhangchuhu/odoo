@@ -48,8 +48,9 @@ class CaptchaAttemptCheckpointTests(unittest.TestCase):
         initialize_watch(self.db)
         challenge=current_challenge(self.db,self.task,'{"imports":0}',fence=lambda:True)
         scope=(*self.task,1);binding={'tab_id':1,'window_id':2,'session_id':'a'*32}
-        arm(self.db,'request',scope,'gallery',{'product_id':'123','platform':'shein-us'},binding,fence=lambda:True)
-        observe(self.db,'request',scope,binding,{'url':'https://us.shein.com/x-p-123.html','product_id':'123','blocked':False},authorize=lambda:True)
+        arm(self.db,'request',scope,'gallery',{'product_id':'123','platform':'shein-us','checkpoint':'a'*64},binding,fence=lambda:True)
+        observe(self.db,'request',scope,binding,{'url':'https://us.shein.com/x-p-123.html','product_id':'123','blocked':False,
+            'gallery':{'version':1,'checkpoint':'a'*64,'area':'viewer','width':800,'height':1000}},authorize=lambda:True)
         consume(self.db,'request',scope)
         self.assertIsNotNone(self.db.execute('SELECT verified_at FROM captcha_challenge_events WHERE challenge_id=?',(challenge,)).fetchone()[0])
         self.assertNotEqual(current_challenge(self.db,self.task,'{"imports":1}',fence=lambda:True),challenge)

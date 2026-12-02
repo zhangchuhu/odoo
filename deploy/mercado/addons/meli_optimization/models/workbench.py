@@ -1,5 +1,6 @@
 """Session-authenticated operations facade. Never returns worker leases or credentials."""
 import re
+from ..domain.operator_progress import public_progress
 from datetime import datetime, timezone
 from odoo.addons.meli_platform_adapter import transport
 from ..domain.title_suggestions import STRATEGY
@@ -209,6 +210,14 @@ class OperationsWorkbench(models.Model):
         attempt_rows = {}
         for attempt in attempts:
             attempt_rows.setdefault(attempt.task_id.id, []).append({'epoch': attempt.epoch, 'created_at': fields.Datetime.to_string(attempt.create_date)})
+        imports = {}
+        for event in self.env[PREFIX + 'event'].sudo().search([
+                ('task_id','in',tasks.ids), ('company_id','=',case.company_id.id), ('kind','=','candidate_import')]):
+            receipt = event.receipt or {}
+            identity = receipt.get('identity')
+            if isinstance(identity,str) and identity.startswith('shein-us:') and receipt.get('library_id'):
+                at = event.create_date.replace(tzinfo=timezone.utc).isoformat(timespec='microseconds') if event.create_date else None
+                imports.setdefault(event.task_id.id, {}).setdefault(identity,at)
         attempts_by_epoch = {(task_id, row['epoch']): row for task_id, rows in attempt_rows.items() for row in rows}
         failures = self.env[PREFIX + 'event'].sudo().search([
             ('task_id', 'in', tasks.ids), ('company_id', '=', case.company_id.id), ('kind', 'in', ['wait', 'fail']),
@@ -234,7 +243,9 @@ class OperationsWorkbench(models.Model):
                 'snapshot_id': t.snapshot_id.id, 'result': t.result,
                 'generation_plan_id': t.payload.get('generation_plan_id') if t.task_type == 'image.generate' else False,
                 'target_artifact_id': t.payload.get('target_artifact_id') if t.task_type == 'image.generate' else False,
-                'result_hash': canonical_hash(t.result), 'status_detail': t.status_detail, 'research_gallery_progress':t.research_gallery_progress, 'attempts': attempt_rows.get(t.id, [])} for t in tasks],
+                'result_hash': canonical_hash(t.result), 'status_detail': t.status_detail, 'shein_home':t.task_type=='research.bestseller' and ((t.snapshot_id.payload or {}).get('collection_config') or {}).get('strategy')=='shein-home-v1',
+                'research_operator_progress':public_progress(t.research_operator_progress,imports.get(t.id)),
+                'research_heartbeat_at':fields.Datetime.to_string(t.research_heartbeat_at), 'research_gallery_progress':t.research_gallery_progress, 'attempts': attempt_rows.get(t.id, [])} for t in tasks],
             'artifacts': self.env[PREFIX + 'artifact'].search_read([('case_id', '=', case.id)], ['digest', 'mime_type', 'payload', 'result_task_id', 'result_snapshot_id', 'result_hash', 'library_origin_id', 'library_artifact_id']),
             'proposals': [{'id': p.id, 'digest': p.digest, 'payload': p.payload,
                 'current': p.input_revision == case.revision,

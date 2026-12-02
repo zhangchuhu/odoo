@@ -117,10 +117,12 @@
       }
       if (state.gallery_phase === true) {
         if (activate) activate.textContent = '打开当前合格商品图库';
-        if (state.gallery_binding_required === true && galleryAuto) {
+        const changed = state.gallery_identity && state.gallery_url && !tab.pendingUrl && tab.status!=='loading' &&
+          !matchesCollectorDestination(tab.url,state.gallery_url,state.gallery_identity);
+        if ((state.gallery_binding_required === true || changed) && galleryAuto) {
           try {
             show('正在自动打开并核验当前商品图库');
-            const product=await galleryAuto.open(()=>openBoundGallery({requestId,target,windowId:tab.windowId,session,platform:'shein-us',extract:'SHEIN_COLLECTOR_EXTRACT_DETAIL',restoreGuard}));
+            const product=await galleryAuto.open(()=>openBoundGallery({requestId,target,windowId:tab.windowId,session,platform:'shein-us',extract:'SHEIN_COLLECTOR_EXTRACT_DETAIL',restoreGuard,background:true}));
             const input=document.getElementById('capture-product');if(input && input.value!==product.split(':')[1]){input.value=product.split(':')[1];input.dispatchEvent(new Event('input'));}
             document.getElementById('capture-restore')?.click();
             show('已核验图库商品 '+product);
@@ -134,7 +136,7 @@
       const challenge=response?.challenge;
       if (!challenge) return;
       const observedTab=await chrome.tabs.get(target);
-      const page=await chrome.tabs.sendMessage(target,{type:'SHEIN_COLLECTOR_EXTRACT_SEARCH',query:challenge.query,prior:[],limit:30});
+      const page=await chrome.tabs.sendMessage(target,{type:challenge.version===6?'SHEIN_COLLECTOR_EXTRACT_HOME_SEARCH':'SHEIN_COLLECTOR_EXTRACT_SEARCH',query:challenge.query,prior:[],limit:30});
       const receipt=CollectorBinding.makeReceipt(challenge,await sessionId(),observedTab,page,target,new Date().toISOString());
       const acknowledgement=await chrome.runtime.sendNativeMessage(HOST,{operation:'submit',receipt});
       CollectorGate.grant(receipt, acknowledgement?.ok === true);
@@ -184,9 +186,9 @@
         tab_id:target,window_id:tab.windowId,session_id:session,query_index:queryIndex,query,page:1}),'cards_timeout');
       const challenge=reply?.challenge;
       if(!challenge || challenge.platform!=='shein-us' || challenge.request_id!==requestId || challenge.query_index!==queryIndex || challenge.query!==query || challenge.page!==1 || challenge.tab_id!==target || challenge.window_id!==tab.windowId || challenge.session_id!==session || challenge.page_url!==tab.url)return false;
-      const observed=await chrome.tabs.sendMessage(target,{type:'SHEIN_COLLECTOR_EXTRACT_SEARCH',query,prior:[],limit:30});
+      const observed=await chrome.tabs.sendMessage(target,{type:'SHEIN_COLLECTOR_EXTRACT_HOME_SEARCH',query,prior:[],limit:30});
       const current=await chrome.tabs.get(target);
-      if(observed?.error || observed?.page_url!==tab.url || observed?.search_query!==query || current.url!==tab.url)return false;
+      if(observed?.error || observed?.page_url!==tab.url || observed?.search_query!==query || !(observed.no_results || observed.observations?.length) || current.pendingUrl || current.url!==tab.url)return false;
       const result=await bounded(chrome.runtime.sendNativeMessage(HOST,{operation:'card_v3_page_confirm',request_id:requestId,
         tab_id:target,window_id:tab.windowId,session_id:session,receipt:{...challenge,observed_at:new Date().toISOString()}}),'cards_timeout');
       return result?.ok===true;

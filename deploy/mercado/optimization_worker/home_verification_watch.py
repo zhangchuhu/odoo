@@ -83,8 +83,8 @@ def observe(db,request,task,binding,observed,*,authorize,event_id=None):
 
 
 def ready(db,request,task):
-    row=db.execute("SELECT stage,created,verified_at FROM home_verification_watch WHERE request_id=? AND company_id=? AND task_id=? AND snapshot_id=? AND lease_epoch=? AND status='ready'",_key(request,task)).fetchone()
-    return {'stage':row[0]} if row and row[2] is not None and 0<=time.time()-row[1]<86400 and 0<=time.time()-row[2]<600 else None
+    row=db.execute("SELECT stage,created,verified_at,event_id FROM home_verification_watch WHERE request_id=? AND company_id=? AND task_id=? AND snapshot_id=? AND lease_epoch=? AND status='ready'",_key(request,task)).fetchone()
+    return {'stage':row[0], 'event_id':row[3]} if row and row[2] is not None and 0<=time.time()-row[1]<86400 and 0<=time.time()-row[2]<600 else None
 
 
 def consume(db,request,task,*,event_id=None):

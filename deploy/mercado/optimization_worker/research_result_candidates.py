@@ -43,7 +43,7 @@ def record_candidate_failure(store, request_id, identity, stage, code, attempt_i
         prior=next((row for row in failures if row['attempt_id']==attempt_id),None)
         if prior:
             if prior['stage']!=stage or prior['code']!=code: raise ValueError('Failure attempt changed')
-            return 'skipped' if len(failures)>=2 else 'retry'
+            return 'retry' if failures.index(prior)==0 else 'skipped'
         step=next_gallery_step(record)
         if not step or step.get('identity')!=identity or step.get('stage') not in ('manifest','image'):
             raise ValueError('Current candidate required')

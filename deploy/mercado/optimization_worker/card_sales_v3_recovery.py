@@ -93,6 +93,24 @@ def restore_scope(db,source,target,source_plan_hash,target_plan_hash,*,authorize
         columns=[r[1] for r in db.execute('PRAGMA table_info('+table+')')]
         if columns[:3]!=['request_id','plan_digest','lease_epoch']:raise ValueError('Recovery schema missing')
         export[table]=db.execute('SELECT * FROM '+table+' WHERE request_id=? AND plan_digest=? AND lease_epoch=? ORDER BY rowid',source).fetchall()
+    confirmations_exist=db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='shein_confirmations'").fetchone()
+    if confirmations_exist:
+        where=' WHERE request_id=? AND plan_digest=? AND lease_epoch=?'
+        rows=db.execute('SELECT request_id,plan_digest,lease_epoch,stage,identity,confirmed_at FROM shein_confirmations'+where+' ORDER BY stage,identity',source).fetchall()
+        completed_searches={str(row[3]+1) for row in export['card_v3_pages'] if row[4:]==(1,'home_complete')}
+        observed_ordinals={row[3] for row in export['card_v3_detail_observations']}
+        completed_details={row[4] for row in export['card_v3_details'] if row[3] in observed_ordinals}
+        for _,_,_,stage,identity,stamp in rows:
+            valid_identity=((stage=='search' and identity in completed_searches)
+                            or (stage=='detail' and identity in completed_details))
+            if not valid_identity or not isinstance(stamp,str):
+                raise ValueError('Invalid SHEIN confirmation')
+            at=datetime.fromisoformat(stamp)
+            if at.tzinfo is None or at>datetime.now(timezone.utc):
+                raise ValueError('Invalid SHEIN confirmation time')
+        # Omit absent confirmations so legacy lineage hashes remain identical.
+        if rows:
+            export['shein_confirmations']=rows
     if not export['card_v3_queries']:raise ValueError('Recovery source is empty')
     digest=hashlib.sha256(json.dumps(export,sort_keys=True,ensure_ascii=False,separators=(',',':')).encode()).hexdigest()
     prior=db.execute('SELECT source_request,source_digest,source_epoch,content_hash FROM card_v3_lineage WHERE request_id=? AND plan_digest=? AND lease_epoch=?',target).fetchone()
@@ -102,7 +120,8 @@ def restore_scope(db,source,target,source_plan_hash,target_plan_hash,*,authorize
     if (db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='accepted_receipts'").fetchone()
             and db.execute('SELECT 1 FROM accepted_receipts WHERE request_id=? LIMIT 1',(target[0],)).fetchone()):
         raise ValueError('Target browser session already started')
-    for table in TABLES:
+    target_tables = TABLES + ('shein_confirmations',) if confirmations_exist else TABLES
+    for table in target_tables:
         if db.execute('SELECT 1 FROM '+table+' WHERE request_id=? AND plan_digest=? AND lease_epoch=? LIMIT 1',target).fetchone():
             raise ValueError('Target has existing progress')
     db.execute('SAVEPOINT card_v3_recovery')

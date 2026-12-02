@@ -11,6 +11,25 @@ function collectorDetailIdentity(platform, raw) {
   return match && platform + ':' + match[1];
 }
 
+function matchesCollectorDestination(actual, expected, identity) {
+  if (collectorDetailIdentity('shein-us', actual) !== identity) return false;
+  const params = new URL(actual).searchParams;
+  for (const [key,value] of new URL(expected).searchParams) {
+    if (/^(?:sku(?:_code|_?id)?|searchVariation|variation(?:_?id)?|color(?:_?id)?|size(?:_?id)?)$/i.test(key) &&
+        params.get(key) !== value) return false;
+  }
+  return true;
+}
+
+async function withinPageDeadline(read, deadline, reason) {
+  let timer;
+  try {
+    return await Promise.race([read(), new Promise((_, reject) => {
+      timer=setTimeout(()=>reject(Error(reason)), Math.max(1,deadline-Date.now()));
+    })]);
+  } finally { clearTimeout(timer); }
+}
+
 // Only the Native Messaging service selects the destination. Both the collector
 // and the current browser binding must agree before modifying the task tab.
 globalThis.navigateCollectorCandidate = async function ({
@@ -38,19 +57,25 @@ globalThis.navigateCollectorCandidate = async function ({
       collectorDetailIdentity(platform, candidate.url) !== expectedIdentity) throw Error('candidate_progress_mismatch');
   const tab = await currentTab();
   if (tab.url !== initial.url || (tab.pendingUrl && tab.pendingUrl !== tab.url)) throw Error('candidate_binding_changed');
-  if (collectorDetailIdentity(platform, tab.url) !== expectedIdentity) await chrome.tabs.update(target, {url:candidate.url});
+  if (!matchesCollectorDestination(tab.url,candidate.url,expectedIdentity)) {
+    const status = await chrome.tabs.sendMessage(target, {type:'SHEIN_COLLECTOR_STATUS', gallery:true});
+    if (status?.error) throw Error('detail_access_blocked');
+    const before = await currentTab();
+    if (status?.page_url !== tab.url || before.url !== tab.url || before.pendingUrl) throw Error('candidate_binding_changed');
+    await chrome.tabs.update(target, {url:candidate.url});
+  }
 
   const deadline = Date.now() + 30000;
   while (Date.now() < deadline) {
-    const current = await currentTab();
-    if (current.status !== 'loading' && !current.pendingUrl && collectorDetailIdentity(platform, current.url) === expectedIdentity) {
+    const current = await withinPageDeadline(currentTab,deadline,'candidate_navigation_timeout');
+    if (current.status !== 'loading' && !current.pendingUrl && matchesCollectorDestination(current.url,candidate.url,expectedIdentity)) {
       // A newly committed document can precede installation of its content script.
       let page;
-      try { page = await chrome.tabs.sendMessage(target, {type:extract.replace('EXTRACT_SEARCH','EXTRACT_DETAIL'), identity:expectedIdentity}); }
+      try { page = await withinPageDeadline(()=>chrome.tabs.sendMessage(target, {type:extract.replace('EXTRACT_SEARCH','EXTRACT_DETAIL'), identity:expectedIdentity}),deadline,'candidate_navigation_timeout'); }
       catch (_) {}
       if (page?.blocked) throw Error(page.blocking_error || 'detail_access_blocked');
-      if (page?.identity_matches && page.identity === expectedIdentity && page.page_url === current.url) {
-        return activateCollectorTarget({requestId, target, windowId, session, extract, expectedIdentity});
+      if (page?.identity_matches && page.identity === expectedIdentity && page.page_url === current.url && page.title?.trim() && Array.isArray(page.visual_bbox) && page.visual_bbox[2] > 0 && page.visual_bbox[3] > 0) {
+        return activateCollectorTarget({requestId, target, windowId, session, extract, expectedIdentity, background:true});
       }
     }
     if (current.status === 'complete' && current.url !== tab.url && !current.pendingUrl && collectorDetailIdentity(platform, current.url) !== expectedIdentity) {

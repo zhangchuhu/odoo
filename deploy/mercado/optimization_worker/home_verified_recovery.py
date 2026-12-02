@@ -35,7 +35,8 @@ def resume_verified_waiting(journal, store, client, ledger, task_id=None):
         with closing(sqlite3.connect(str(ledger), timeout=10)) as db:
             if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='home_verification_watch'").fetchone():
                 continue
-            if not ready(db, request, scope):
+            proof = ready(db, request, scope)
+            if not proof:
                 continue
         try:
             receipt = client.resume_verified_captcha(scope[1], scope[3], request)
@@ -44,6 +45,6 @@ def resume_verified_waiting(journal, store, client, ledger, task_id=None):
         if not isinstance(receipt, dict) or receipt.get('task_id') != scope[1] or receipt.get('state') != 'queued':
             raise ValueError('Invalid verified recovery receipt')
         with closing(sqlite3.connect(str(ledger), timeout=10)) as db, db:
-            consume(db, request, scope)
+            consume(db, request, scope, event_id=proof['event_id'])
         count += 1
     return count

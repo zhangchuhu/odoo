@@ -546,3 +546,23 @@ class CandidateCheckpointTests(unittest.TestCase):
         self.assertTrue(self.broker.confirm_activation(confirm))
         with closing(sqlite3.connect(self.ledger)) as db:
             self.assertEqual(db.execute('SELECT identity FROM staged_detail_reservations').fetchone()[0],'shein-us:1')
+
+
+class SheinOperatorProgressTests(unittest.TestCase):
+    def test_report_uses_active_scope_and_preserves_unknown_times(self):
+        from optimization_worker.card_sales_v3_pipeline import initialize_pipeline
+        from optimization_worker.collector_progress import shein_operator_progress
+
+        key = ('request','plan',2)
+        with closing(sqlite3.connect(':memory:')) as db:
+            initialize_pipeline(db)
+            for epoch, pid in [(1,'99'), (2,'101'), (2,'102')]:
+                failures = [{'decision':'retry'}] if pid=='101' else [{'decision':'skipped'}]
+                db.execute('INSERT INTO card_v3_details VALUES (?,?,?,?,?,?)',
+                           ('request','plan',epoch,int(pid),pid,json.dumps({'visual_failures':failures})))
+            current = 'shein-us:101'
+            report = shein_operator_progress(db,key,'scope',{},'visual',current,'active')
+            self.assertTrue(report['retry'])
+            self.assertEqual(report['items']['detail'],{current:None,'shein-us:102':None})
+            self.assertEqual(report['items']['skipped'],{'shein-us:102':None})
+            self.assertEqual(report,shein_operator_progress(db,key,'scope',{},'visual',current,'active'))

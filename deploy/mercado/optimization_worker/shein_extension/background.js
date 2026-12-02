@@ -1,5 +1,5 @@
 'use strict';
-importScripts('native_guard.js', 'collector_popup.js');
+importScripts('gallery_capture.js', 'native_guard.js', 'collector_popup.js');
 importScripts('auto_peer_bootstrap.js');
 importScripts('verification_watcher.js');
 chrome.runtime.onMessage.addListener(NativeGuard.onMessage);

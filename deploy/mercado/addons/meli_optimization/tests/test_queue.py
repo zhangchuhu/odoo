@@ -242,15 +242,35 @@ class OptimizationQueueCase(TransactionCase):
         user=self.env['res.users'].create({'name':'Card progress worker','login':'card-progress-worker','company_id':self.env.company.id,'company_ids':[(6,0,self.env.company.ids)],'group_ids':[(6,0,[self.env.ref('meli_optimization.group_research_worker').id])]})
         worker=task.with_user(user);claim=worker.claim(['research.bestseller']);token,epoch=claim['lease_token'],claim['lease_epoch']
         worker.checkpoint(token,epoch,'initial',{'request_id':'card-progress-request','state':'unknown'})
-        detail={'known_products':110,'completed_pages':[1,1,1] if strategy=='card-home-v4' else [3,2,1],'selected_per_query':[30,None,None],
+        detail={'known_products':110,'completed_pages':[1,1,1] if strategy in ('card-home-v4','shein-home-v1') else [3,2,1],'selected_per_query':[30,None,None],
                 'threshold_met':4,'supplemental':2,'excluded':1,'visual_required':6,'visual_done':3,
                 'visual_threshold_passed':2,'visual_supplemental_passed':1}
         p={'stage':'visual','queries':1,'reviewed':7,'qualified':2,'target':5,'card_v3':detail}
-        if strategy=='card-home-v4':
-            p['strategy']='card-home-v4';p['end_reason']=None;p['search_terms']=[{'text':'conjunto mujer falda','source':'category_anchor'},
+        if strategy=='shein-home-v1':
+            detail.update(reviews_met=4,reviews_below=2,reviews_unknown=1)
+        if strategy in ('card-home-v4','shein-home-v1'):
+            p['strategy']=strategy;p['end_reason']=None;p['search_terms']=[{'text':'conjunto mujer falda','source':'category_anchor'},
                 {'text':'conjunto mujer falda blusa','source':'platform_suggestion'},{'text':'conjunto mujer falda elegante','source':'image_fallback'}]
         worker.research_progress(token,epoch,'card-progress-request',p)
         self.assertEqual(task.status_detail['card_v3']['supplemental'],2)
+        if strategy=='shein-home-v1':
+            current='shein-us:1234'
+            timings={current:'2026-01-01T10:00:00Z','shein-us:1235':None}
+            operator=dict(stage='detail',current=current,retry=False,connection='active',
+                          items=dict(detail=timings,visual={},skipped={},imported={}))
+            worker.research_progress(token,epoch,'card-progress-request',dict(p,operator=operator))
+            first=task.research_operator_progress
+            self.assertEqual(first['counts']['detail'],2)
+            self.assertEqual(first['latest']['identity'],current)
+            worker.heartbeat(token,epoch)
+            self.assertTrue(task.research_heartbeat_at)
+            self.assertEqual(task.research_operator_progress,first)
+            operator.update(current='',connection='recovering')
+            operator['items']['detail']={current:None}
+            worker.research_progress(token,epoch,'card-progress-request',dict(p,operator=operator))
+            self.assertEqual(task.research_operator_progress['counts'],first['counts'])
+            self.assertEqual(task.research_operator_progress['latest'],first['latest'])
+
         with self.assertRaises(ValidationError):worker.research_progress(token,epoch,'card-progress-request',dict(p,card_v3=dict(detail,completed_pages=[4])))
         if strategy=='card-home-v4':
             with self.assertRaises(ValidationError):worker.research_progress(token,epoch,'card-progress-request',dict(p,card_v3=dict(detail,completed_pages=[2,1,1])))
@@ -265,6 +285,9 @@ class OptimizationQueueCase(TransactionCase):
                    {'identity':'mercado-libre-mx:MLM4','state':'processing','library_id':None,'reason':''}]
             worker.research_progress(token,epoch,'card-progress-request',dict(p,gallery=dict(gallery,items=items)))
             self.assertEqual(task.research_gallery_progress['items'],items)
+
+    def test_shein_progress_preserves_confirmed_work_across_heartbeat_and_replay(self):
+        self.test_card_v3_progress_keeps_supplemental_separate('shein-home-v1')
 
     def test_home_progress_keeps_supplemental_separate_and_rejects_second_page(self):
         self.test_card_v3_progress_keeps_supplemental_separate('card-home-v4')

@@ -51,6 +51,14 @@ def restore_visual_receipts(db,source_key,target_key,source_review,target_review
                    (target_review.scope,ordinal,'restored-'+secrets.token_hex(16),canonical_hash(saved),json.dumps(saved)))
 
 
+class InvalidCandidateVerdict(ValueError):
+    """A caller-supplied card-v3 verdict failed candidate input validation."""
+
+    def __init__(self, reason='Invalid card-v3 verdict'):
+        super().__init__('Invalid card-v3 verdict')
+        self.reason = reason
+
+
 class VisualCandidate:
     def __init__(self, ledger, key, plan, config, claim):
         self.ledger, self.key, self.plan, self.config, self.claim = ledger, key, plan, config, claim
@@ -254,9 +262,9 @@ class VisualCandidate:
                     return None
         return None
 
-    def submit(self, data, store, fence):
+    def submit(self, data, store, fence, *, verify_page=None):
         if self.plan.get('strategy') in ('card-visual-v3','card-home-v4','shein-home-v1'):
-            return self.submit_card_v3(data,store,fence)
+            return self.submit_card_v3(data,store,fence,verify_page=verify_page)
         if self.plan.get('strategy') == 'visual-v2':
             return self.submit_visual_v2(data,store,fence)
         keys = {'submission_id','receipts','status','reason','category','match_level','features'}
@@ -337,11 +345,98 @@ class VisualCandidate:
                        (self.scope,ordinal,data['submission_id'],digest,json.dumps(receipt)))
             return receipt
 
-    def submit_card_v3(self,data,store,fence):
+    def verified_submission_page(self, db, submission, receipts, verify_page):
+        """Probe outside the write transaction, then compare again under the lock."""
+        if db.execute('SELECT 1 FROM visual_verdicts WHERE scope=? AND submission=?',(self.scope,submission)).fetchone():
+            return None
+        failed = db.execute("""SELECT 1 FROM card_v3_details d, json_each(d.body,'$.visual_failures') f
+            WHERE request_id=? AND plan_digest=? AND lease_epoch=? AND json_extract(f.value,'$.attempt_id')=?""",
+            (*self.key,submission)).fetchone()
+        if failed:
+            return None
+        ordinal, identity = self.current(db)
+        sources = []
+        variant = None
+        for position, receipt in enumerate(receipts):
+            photo = db.execute('SELECT photo,metadata FROM visual_photos WHERE scope=? AND ordinal=? AND id=? AND sha IS NOT NULL',
+                               (self.scope,ordinal,receipt)).fetchone()
+            if not photo:
+                raise ValueError('Unverified candidate photo')
+            meta = json.loads(photo[1])
+            if (meta['detail']['identity'] != identity or (position == 0 and photo[0] != 1)
+                    or (position and meta['variant'] != variant)):
+                raise ValueError('Visual review requires verified candidate photo')
+            variant = meta['variant']
+            sources.append(meta['source'])
+        if not verify_page(identity,variant,sources):
+            raise ValueError('Visual page verification required')
+        return identity
+
+    def recover_invalid_shein_verdict(self, data, store, fence, *, verify_page, reason='Invalid card-v3 verdict'):
+        """Charge only a malformed verdict bound to a verified current first photo."""
+        if self.plan.get('strategy') != 'shein-home-v1':
+            raise ValueError('Invalid card-v3 verdict')
+        submission = data.get('submission_id')
+        receipts = data.get('receipts')
+        if (set(data) != {'submission_id','receipts','candidate_primary','secondary','styles','occasions','features'}
+                or not isinstance(submission,str) or not re.fullmatch(r'[A-Za-z0-9_-]{12,80}',submission)
+                or not isinstance(receipts,list) or not 1 <= len(receipts) <= 8
+                or any(not isinstance(token,str) or not re.fullmatch(r'[0-9a-f]{32}',token) for token in receipts)):
+            raise ValueError('Invalid card-v3 verdict')
+        digest = canonical_hash(data)
+        where = ' WHERE request_id=? AND plan_digest=? AND lease_epoch=?'
+        with closing(self.open()) as db, db:
+            verified_identity = self.verified_submission_page(db,submission,receipts,verify_page)
+            db.execute('BEGIN IMMEDIATE')
+            rows = [(i,json.loads(raw)) for i,raw in db.execute(
+                'SELECT ordinal,body FROM card_v3_details'+where+' ORDER BY ordinal',self.key)]
+            for _, row in rows:
+                for prior in row.get('visual_failures',[]):
+                    if prior['attempt_id'] == submission:
+                        if prior['digest'] != digest:
+                            raise ValueError('Visual decision submission conflict')
+                        return dict(identity='shein-us:'+row['identity'],decision=prior['decision'],code=prior['code'])
+            ordinal,identity = self.current(db)
+            if identity != verified_identity:
+                raise ValueError('Visual page verification required')
+            index,row = next(pair for pair in rows if 'shein-us:'+pair[1]['identity'] == identity)
+            original = db.execute('SELECT body FROM card_v3_detail_observations'+where+' AND ordinal=?',
+                                  (*self.key,index)).fetchone()
+            variant = None
+            for position,token in enumerate(receipts):
+                photo = db.execute('SELECT metadata,sha,file FROM visual_photos WHERE id=? AND scope=? AND ordinal=? AND sha IS NOT NULL',
+                                   (token,self.scope,ordinal)).fetchone()
+                if not photo:
+                    raise ValueError('Unverified candidate photo')
+                meta = json.loads(photo[0])
+                if (not original or meta['detail'] != json.loads(original[0]) or not self.valid_detail(meta['detail'],identity)
+                        or (position == 0 and meta['photo'] != 1) or (position and variant != meta['variant'])):
+                    raise ValueError('Visual review requires verified candidate photo')
+                self.photo(store.files,photo[2],photo[1])
+                variant = meta['variant']
+            failures = row.setdefault('visual_failures',[])
+            previous = next((prior for i,prior in reversed(rows) if i < index and prior['review_decision'] in
+                             ('threshold_met','supplemental')), {})
+            if not failures and previous.get('visual_failures'):
+                return dict(identity=identity,decision='wait',code='visual_invalid_input')
+            decision = 'skipped' if failures else 'retry'
+            failures.append(dict(attempt_id=submission,digest=digest,stage='visual',code='visual_invalid_input',
+                                 timestamp=datetime.now(timezone.utc).isoformat(),decision=decision,reason=reason))
+            if decision == 'skipped':
+                row['status'] = 'exclude'
+                db.execute('DELETE FROM visual_photos WHERE scope=? AND ordinal=?',(self.scope,ordinal))
+            db.execute('UPDATE card_v3_details SET body=?'+where+' AND ordinal=?',(json.dumps(row),*self.key,index))
+            if fence() is False:
+                raise ValueError('Active lease required')
+            return dict(identity=identity,decision=decision,code='visual_invalid_input')
+
+    def submit_card_v3(self,data,store,fence,*,verify_page=None):
         from .collector_cli import validate_source
         from .collector_import import disallowed_term
         from .card_sales_v3_pipeline import record_visual_observation
-        from .visual_v2_rules import REQUIRED,FLEXIBLE,validate_design_profile
+        from .visual_v2_rules import REQUIRED,FLEXIBLE,compare_primary,validate_design_profile
+        design=self.plan.get('design_profile')
+        validate_design_profile(design,self.plan['category'])
         fields={'submission_id','receipts','candidate_primary','secondary','styles','occasions','features'}
         if (not isinstance(data,dict) or set(data)!=fields or not isinstance(data['submission_id'],str)
                 or not re.fullmatch(r'[A-Za-z0-9_-]{12,80}',data['submission_id'])
@@ -350,12 +445,18 @@ class VisualCandidate:
                 or len(set(data['receipts']))!=len(data['receipts']) or not isinstance(data['candidate_primary'],dict)
                 or set(data['candidate_primary'])!=set(REQUIRED+FLEXIBLE)
                 or any(not isinstance(data[k],list) or len(data[k])>30 or any(not isinstance(v,str) or not v.strip() or len(v)>100 or disallowed_term(v) for v in data[k]) for k in ('secondary','styles','occasions','features'))
-                or len(json.dumps(data,ensure_ascii=False,allow_nan=False).encode())>12000):raise ValueError('Invalid card-v3 verdict')
-        design=self.plan.get('design_profile');validate_design_profile(design,self.plan['category'])
+                or len(json.dumps(data,ensure_ascii=False,allow_nan=False).encode())>12000):raise InvalidCandidateVerdict()
+        if self.plan.get('strategy')=='shein-home-v1':
+            # The source has passed the same field and attribute bounds above.
+            try:
+                compare_primary(design['primary'],data['candidate_primary'])
+            except ValueError as exc:
+                raise InvalidCandidateVerdict(str(exc)) from exc
         validate_source(store.inspect(self.key[0]),self.claim,self.plan)
         digest=canonical_hash(data)
         def live():return fence() is not False
         with closing(self.open()) as db,db:
+            verified_identity = self.verified_submission_page(db,data['submission_id'],data['receipts'],verify_page) if verify_page else None
             db.execute('BEGIN IMMEDIATE')
             prior=db.execute('SELECT digest,receipt FROM visual_verdicts WHERE scope=? AND submission=?',(self.scope,data['submission_id'])).fetchone()
             if prior:
@@ -370,6 +471,8 @@ class VisualCandidate:
                     self.photo(store.files,row[1],row[0])
                 return saved
             ordinal,identity=self.current(db)
+            if verify_page is not None and identity!=verified_identity:
+                raise ValueError('Visual page verification required')
             metadata=[];photo_receipts=[]
             for token in data['receipts']:
                 row=db.execute('SELECT metadata,sha,file FROM visual_photos WHERE id=? AND scope=? AND ordinal=? AND sha IS NOT NULL',(token,self.scope,ordinal)).fetchone()

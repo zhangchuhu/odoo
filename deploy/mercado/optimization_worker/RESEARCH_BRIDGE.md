@@ -112,6 +112,13 @@ the existing card-v3 design vocabulary. A rejected verdict can include a fixed
 `visual_photo_mismatch`, `visual_detail_changed` or `visual_invalid_input`.
 Report the actual fixed code in the page diagnostic; a rejected verdict or
 `visual_photo_slot_invalid` does not establish that the product page is unreadable.
+For SHEIN, read the returned `visual.decision` when present. On `retry`,
+read `visual_candidate_status` again, compare the verified photo with the
+source and rebuild the verdict using a new submission ID. Retransmit an
+unchanged request with its original ID. On `skipped`, open the next candidate.
+On `wait`, the worker has saved a task-level diagnostic. On
+`visual_page_unverified`, restore the request-owned product tab, verify the
+expected detail and retry the same submission.
 After all candidates are assessed,
 stage and submit the result, and complete the requested galleries. Preserve
 confirmed checkpoints if the page, browser, or verification is unavailable.

@@ -54,10 +54,17 @@ async function checkWatch(api,host,request){
    }
    return true;
   }
+  async function sameUnblockedPage() {
+    const latest = await api.tabs.get(watch.tab_id);
+    if (!status.page_url || tab.url!==status.page_url || latest.id!==watch.tab_id ||
+        latest.windowId!==watch.window_id || latest.url!==tab.url || latest.pendingUrl) return false;
+    const current = await api.tabs.sendMessage(watch.tab_id,statusProbe);
+    return current?.page_url===tab.url && !current.error;
+  }
   if(watch.stage==='search'){
    let result;try{result=await api.tabs.sendMessage(watch.tab_id,{type:'SHEIN_COLLECTOR_EXTRACT_HOME_SEARCH',query:watch.expected.query,prior:[],limit:30});}catch(_){await note(api,host,watch,'receiver_unavailable');return false;}
-   if(result?.error||!Array.isArray(result?.observations)||typeof result.search_query!=='string'){await note(api,host,watch,'page_unreadable');return false;}
-   if(result.search_query.trim().toLowerCase()!==watch.expected.query.trim().toLowerCase()||result.page_url!==status.page_url){await note(api,host,watch,'page_changed');return false;}
+   if(result?.error||!Array.isArray(result?.observations)||(!result.observations.length && result.no_results!==true)||typeof result.search_query!=='string'){await note(api,host,watch,'page_unreadable');return false;}
+   if(result.search_query.trim().toLowerCase()!==watch.expected.query.trim().toLowerCase()||result.page_url!==status.page_url || !await sameUnblockedPage()){await note(api,host,watch,'page_changed');return false;}
    await note(api,host,watch,'page_cleared');
    const {request_id,tab_id,window_id,session_id}=watch;
    const receipt=await api.runtime.sendNativeMessage(host,{operation:'home_verification_observed',request_id,tab_id,window_id,session_id,event_id:watch.event_id,page:{url:result.page_url,query:result.search_query,blocked:false}});
@@ -66,7 +73,7 @@ async function checkWatch(api,host,request){
   let observed;try{observed=await api.tabs.sendMessage(watch.tab_id,{type:'SHEIN_COLLECTOR_EXTRACT_DETAIL',identity:'shein-us:'+watch.expected.product_id});}catch(_){await note(api,host,watch,'receiver_unavailable');return false;}
   if(observed?.blocked){await note(api,host,watch,'page_blocked');return false;}
   if(typeof observed?.product_id==='string' && observed.product_id!==watch.expected.product_id){await note(api,host,watch,'page_changed');return false;}
-  if(observed?.identity_matches!==true||!observed.title||observed.page_url!==status.page_url){await note(api,host,watch,'page_unreadable');return false;}
+  if(observed?.identity_matches!==true||observed.product_id!==watch.expected.product_id||!observed.title||!Array.isArray(observed.visual_bbox)||!(observed.visual_bbox[2]>0 && observed.visual_bbox[3]>0)||observed.page_url!==status.page_url||!await sameUnblockedPage()){await note(api,host,watch,'page_unreadable');return false;}
   await note(api,host,watch,'page_cleared');
   const {request_id,tab_id,window_id,session_id}=watch;
   const result=await api.runtime.sendNativeMessage(host,{operation:'home_verification_observed',request_id,tab_id,window_id,session_id,event_id:watch.event_id,page:{url:observed.page_url,product_id:observed.product_id,blocked:false}});

@@ -107,7 +107,7 @@ test('home detail keeps reviews and price without inventing detail sales', () =>
 test('visual photo is bound to the visible SHEIN gallery and must remain unchanged', async () => {
   const {readCandidatePhoto}=require('../shein_extension/gallery_capture.js');
   let source='https://img.sheincdn.com/a.jpg';const url='https://us.shein.com/x-p-123.html';
-  const api={tabs:{get:async()=>({id:1,windowId:2,active:true,url}),query:async()=>[{id:1}],
+  const api={tabs:{get:async()=>({id:1,windowId:2,active:false,url}),query:async()=>assert.fail('must read the bound background tab'),
     sendMessage:async()=>({identity:'shein-us:123',page_url:url,variation:[],rows:[{url:source}]})}};
   const photo=await readCandidatePhoto(api,{tab_id:1,window_id:2},'shein-us:123');
   assert.equal(photo.source,source);await photo.recheck();

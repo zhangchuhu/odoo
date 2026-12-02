@@ -22,6 +22,24 @@ class ResultCandidateTests(unittest.TestCase):
             self.assertEqual(len(saved['gallery_failures']['shein-us:1']),2)
             self.assertEqual(saved['candidate_uploads']['shein-us:1:0']['artifact_id'],'1')
 
+    def test_gallery_honors_retry_already_used_during_visual_review(self):
+        from pathlib import Path
+        import tempfile
+        from optimization_worker.host_session import SessionStore
+        from optimization_worker.research_result_candidates import record_candidate_failure,gallery_candidates
+        with tempfile.TemporaryDirectory() as tmp:
+            store=SessionStore(Path(tmp)/'host.sqlite','test')
+            identity='shein-us:1'
+            pending={'result':{'candidates':[{'platform':'shein-us','item_id':'1','url':'https://example.test/1'}]},
+                     'gallery_failures':{identity:[dict(attempt_id='visual-1',stage='visual',code='visual_invalid_input')]}}
+            with store._db() as db:
+                store._put(db,dict(request_id='r',state='candidate_images_pending',retired=False,collector_pending=pending))
+            for _ in range(2):
+                self.assertEqual(record_candidate_failure(store,'r',identity,'gallery','gallery_not_available','gallery-1'),'skipped')
+            saved=store.inspect('r')['collector_pending']
+            self.assertEqual(len(saved['gallery_failures'][identity]),2)
+            self.assertEqual(gallery_candidates(saved),[])
+
     def test_gallery_failure_rejects_unknown_outcome_or_system_error(self):
         from pathlib import Path
         import tempfile

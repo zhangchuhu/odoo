@@ -66,6 +66,12 @@ class LibraryCase(TransactionCase):
         self.assertEqual(task.state,'running');self.assertEqual(first,task.research_candidate_import(token,epoch,request,payload))
         self.assertEqual(task.research_gallery_progress['items'][0]['library_id'],first['library_id'])
         self.assertEqual(task.research_gallery_progress['current'],'shein-us:124')
+        viewed = next(row for row in self.ui.workbench_detail(d['id'])['tasks'] if row['id']==task.id)
+        operator = viewed['research_operator_progress']
+        self.assertEqual(operator['counts']['imported'],1)
+        self.assertEqual(operator['latest']['identity'],identity)
+        self.assertTrue(operator['latest']['at'])
+        self.assertNotIn('items',operator)
         self.assertEqual(task.research_candidate_import_status(token,epoch,request,identity),first)
         self.assertIsNone(task.research_candidate_import_status(token,epoch,request,'shein-us:999'))
         self.assertEqual(self.env['meli.optimization.library'].sudo().search_count([('task_id','=',task.id)]),1)

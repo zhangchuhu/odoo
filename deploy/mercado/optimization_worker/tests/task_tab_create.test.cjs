@@ -50,3 +50,14 @@ test('pending task-tab creation polls binding status without opening or requesti
  const found=await createTaskTab(api,'h','r','a'.repeat(32),7);assert.equal(found.tab_id,14);assert.equal(found.reused,true);
  assert.deepEqual(operations,['task_tab_challenge','binding_status']);
 });
+
+test('SHEIN replacement opens the saved product in background and rejects an unrelated destination',async()=>{
+ let target_url='https://us.shein.com/Skirt-p-123.html',created=[];
+ const api={runtime:{sendNativeMessage:async(_,m)=>m.operation==='task_tab_challenge'?
+   {ok:true,token:'t',epoch:3,platform:'shein-us',target_url}:{ok:true}},tabs:{create:async spec=>{created.push(spec);return {id:8,windowId:7}}}};
+ await createTaskTab(api,'h','r','a'.repeat(32),7);
+ assert.deepEqual(created,[{url:target_url,active:false,windowId:7}]);
+ target_url='https://us.shein.com/verify';
+ await assert.rejects(createTaskTab(api,'h','r','a'.repeat(32),7),/destination_invalid/);
+ assert.equal(created.length,1);
+});

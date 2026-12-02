@@ -45,10 +45,10 @@
     return true;
   }
 
-  async function observe(api, binding, identity) {
+  async function observe(api, binding, identity, requireActive = true) {
     const tab = await api.tabs.get(binding.tab_id);
-    const [active] = await api.tabs.query({active:true, windowId:binding.window_id});
-    if (tab.id !== binding.tab_id || tab.windowId !== binding.window_id || active?.id !== tab.id || !tab.active) {
+    const active = requireActive && (await api.tabs.query({active:true, windowId:binding.window_id}))[0];
+    if (tab.id !== binding.tab_id || tab.windowId !== binding.window_id || tab.pendingUrl || (requireActive && (active?.id !== tab.id || !tab.active))) {
       throw Error('专属窗口的当前活动标签不是该候选详情');
     }
     const page = await api.tabs.sendMessage(tab.id, {type:'COLLECTOR_VISIBLE_GALLERY', identity});
@@ -80,11 +80,11 @@
   }
 
   async function readCandidatePhoto(api,binding,identity) {
-    const page=await observe(api,binding,identity),variant=variantKey(page);
+    const page=await observe(api,binding,identity,false),variant=variantKey(page);
     const source=page.rows[0]?.url;
     if(!source)throw Error('visual_photo_missing');
     return {source,variant,recheck:async()=>{
-      const current=await observe(api,binding,identity);
+      const current=await observe(api,binding,identity,false);
       if(variantKey(current)!==variant || current.rows[0]?.url!==source)throw Error('visual_photo_changed');
     }};
   }
@@ -163,13 +163,12 @@
   async function submitGalleryV2(api,binding,draft,submit,currentBinding) {
     if(!draft || !draft.total || draft.images.length!==draft.total)throw Error('请先按顺序核验当前规格的全部主图');
     let changed=false;
-    const activated=info=>{if(info.windowId===binding.window_id && info.tabId!==binding.tab_id)changed=true;};
     const updated=(id,info)=>{if(id===binding.tab_id && (info.url || info.status==='loading'))changed=true;};
-    api.tabs.onActivated.addListener(activated);api.tabs.onUpdated.addListener(updated);
+    api.tabs.onUpdated.addListener(updated);
     async function verify() {
       const now=await currentBinding();
       if(Object.keys(binding).some(key=>now[key]!==binding[key]))throw Error('采集任务或浏览器绑定已变化');
-      const page=await observe(api,binding,draft.identity);
+      const page=await observe(api,binding,draft.identity,false);
       if(!Array.isArray(page.photoOrder))throw Error('无法核验完整图片顺序，请显示全部缩略图后重试');
       checkPhotoOrder(page,draft.images,draft.total);
       if(changed || variantKey(page)!==draft.variant || !page.rows.some(row=>draft.images.includes(row.url)))throw Error('采集期间商品、规格或当前可见主图发生变化');
@@ -186,7 +185,7 @@
          receipt.evidence_version!=='gallery_evidence_v2' || !/^[a-f0-9]{64}$/.test(receipt.evidence_sha256 || ''))throw Error('宿主未确认该图库清单，请核对后恢复');
       try {await verify();}catch(_){changed=true;}
       return {confirmed:receipt.evidence_sha256,changed};
-    } finally {api.tabs.onActivated.removeListener(activated);api.tabs.onUpdated.removeListener(updated);}
+    } finally {api.tabs.onUpdated.removeListener(updated);}
   }
 
   if (typeof module !== 'undefined') module.exports = {appendImage, submitGallery, submitGalleryV2, observe, inspectGallery, readCandidatePhoto, resetUnconfirmedGallery};
@@ -248,7 +247,7 @@
       const key = 'verified-gallery:'+binding.request_id+':'+identity;
       let draft = (await chrome.storage.local.get(key))[key];
       if (mode === 'add') {
-        const page = await observe(chrome,binding,identity);
+        const page = await observe(chrome,binding,identity,false);
         draft = appendImage(draft,page,Number(el('capture-position').value),Number(el('capture-total').value),el('capture-source').value.trim());
         await chrome.storage.local.set({[key]:draft});
         el('capture-source').value='';
@@ -259,7 +258,7 @@
           if (Object.keys(binding).some(key => current[key] !== binding[key]) || candidateIdentity(platform,el('capture-product').value) !== identity) {
             throw Error('gallery_binding_changed：当前任务、窗口或候选已变化');
           }
-          const page = await observe(chrome,binding,identity);
+          const page = await observe(chrome,binding,identity,false);
           if (!draft || variantKey(page) !== draft.variant || !page.rows.some(row => draft.images.includes(row.url))) {
             throw Error('gallery_variant_changed：请返回已核验商品的同一规格图库');
           }

@@ -39,6 +39,9 @@ def finish_homepage(db,scope,index,data,*,fence,verify,platform='mercado-libre-m
         if fence() is not True:raise ValueError('Active lease required')
         db.execute('INSERT INTO card_v3_page_evidence VALUES (?,?,?,?,?,?,?,?,?)',(*scope,index,1,*expected))
         db.execute('INSERT INTO card_v3_pages VALUES (?,?,?,?,?,?)',(*scope,index,1,'home_complete'))
+        if platform=='shein-us':
+            from .collector_progress import record_shein_confirmation
+            record_shein_confirmation(db,scope,'search',str(index+1))
         db.execute('RELEASE homepage_finish')
     except Exception:
         db.execute('ROLLBACK TO homepage_finish');db.execute('RELEASE homepage_finish');raise

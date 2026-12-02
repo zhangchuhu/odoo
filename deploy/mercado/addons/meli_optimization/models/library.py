@@ -15,6 +15,7 @@ from odoo import api, fields, models
 from odoo.exceptions import AccessError, ValidationError
 from .optimization import PREFIX, ExactJson, bounded, MAX_BINARY
 from ..domain import canonical_hash, validate_gallery, validate_result, card_v3_tier_valid
+from ..domain.operator_progress import merge_progress
 from ..domain.historical_rating import historical_rating
 
 
@@ -245,6 +246,9 @@ class GalleryTaskAutomation(models.Model):
         if home:base.update(('strategy','search_terms','end_reason'))
         gallery=progress.get('gallery') if isinstance(progress,dict) else None
         if home and gallery is not None: base.add('gallery')
+        operator=progress.get('operator') if isinstance(progress,dict) else None
+        if operator is not None and isinstance(config,dict) and config.get('strategy')=='shein-home-v1':
+            base.add('operator')
         card=progress.get('card_v3') if isinstance(progress,dict) else None
         card_fields={'known_products','completed_pages','selected_per_query','threshold_met','supplemental','excluded','visual_required','visual_done','visual_threshold_passed','visual_supplemental_passed'}
         if isinstance(config,dict) and config.get('strategy')=='shein-home-v1':card_fields|={'reviews_met','reviews_below','reviews_unknown'}
@@ -304,6 +308,12 @@ class GalleryTaskAutomation(models.Model):
         if gallery is not None:
             message='图库采集 · 已完成 %s / %s 件 · 已跳过 %s 件' % (gallery['completed'],gallery['total'],gallery['skipped'])
         values={'status_detail':dict(progress,code='research_collection_progress',request_id=request_id,lease_epoch=epoch,message=message)}
+        if operator is not None:
+            try:
+                values['research_operator_progress']=merge_progress(self.research_operator_progress or {},operator)
+            except (ValueError, OverflowError) as exc:
+                raise ValidationError(str(exc)) from exc
+            values['status_detail'].pop('operator')
         if gallery is not None:values['research_gallery_progress']=gallery
         self._set(values)
         return self._envelope()

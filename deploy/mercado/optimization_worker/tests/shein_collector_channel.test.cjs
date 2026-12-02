@@ -3,7 +3,8 @@ test('SHEIN homepage receipt supports the versioned expansion while preserving p
  const c={URL};vm.createContext(c);vm.runInContext(fs.readFileSync('deploy/mercado/optimization_worker/shein_extension/binding_validation.js','utf8'),c);
  const challenge={version:6,request_id:'req',nonce:'n'.repeat(32),lease_epoch:1,plan_digest:'a'.repeat(64),platform:'shein-us',query_index:8,query:'lace dress'};
  const tab={id:15,windowId:4,url:'https://us.shein.com/pdsearch/lace-dress/'};
- const receipt=c.CollectorBinding.makeReceipt(challenge,'b'.repeat(32),tab,{page_url:tab.url,search_query:'lace dress'},15,new Date().toISOString());
+ const receipt=c.CollectorBinding.makeReceipt(challenge,'b'.repeat(32),tab,{page_url:tab.url,search_query:'lace dress',observations:[{}]},15,new Date().toISOString());
+ assert.throws(()=>c.CollectorBinding.makeReceipt(challenge,'b'.repeat(32),tab,{page_url:tab.url,search_query:'lace dress',observations:[]},15,new Date().toISOString()),/search_grid_unreadable/);
  assert.equal(receipt.version,6);assert.equal(receipt.query_index,8);
  assert.throws(()=>c.CollectorBinding.makeReceipt({...challenge,platform:'mercado-libre-mx'},'b'.repeat(32),tab,{page_url:tab.url,search_query:'lace dress'},15,new Date().toISOString()));
 });

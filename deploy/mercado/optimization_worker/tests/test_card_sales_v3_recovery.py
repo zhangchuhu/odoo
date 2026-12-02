@@ -19,6 +19,26 @@ class RecoveryTest(unittest.TestCase):
         self.assertEqual(self.db.execute('SELECT count(*) FROM card_v3_batches WHERE request_id=?',('new',)).fetchone()[0],1)
         self.assertEqual(self.db.execute('SELECT end_evidence FROM card_v3_page_evidence WHERE request_id=?',('new',)).fetchone(),('disabled_next',))
         self.assertEqual(restore_scope(self.db,self.old,self.new,'hash','hash',authorize=lambda:True,fence=lambda:True),result)
+    def test_restores_search_confirmation_before_first_progress_report(self):
+        from optimization_worker.collector_progress import record_shein_confirmation,shein_operator_progress
+        from optimization_worker.home_collection_checkpoint import finish_homepage
+
+        source=('shein-source','f'*64,1)
+        seal_query(self.db,source,0,'dress',fence=lambda:True)
+        finish_homepage(self.db,source,0,dict(url='https://us.shein.com/pdsearch/dress/',
+            receipt_nonce='a'*32,end_checks=3,no_results=True),platform='shein-us',verify=lambda _:True,fence=lambda:True)
+        def items(scope):
+            return shein_operator_progress(self.db,scope,'visual',{},'search','','active')['items']
+        original=items(source)
+        self.assertTrue(original['search']['1'])
+        self.db.commit()
+        # No heartbeat or progress RPC occurred between page commit and reclaim.
+        restore_scope(self.db,source,self.new,'hash','hash',authorize=lambda:True,fence=lambda:True)
+        self.assertEqual(items(self.new),original)
+        record_shein_confirmation(self.db,source,'search','2')
+        with self.assertRaisesRegex(ValueError,'Invalid SHEIN confirmation'):
+            restore_scope(self.db,source,('other','f'*64,3),'hash','hash',authorize=lambda:True,fence=lambda:True)
+
     def test_denied_or_incompatible_recovery_has_no_writes(self):
         with self.assertRaises(ValueError):restore_scope(self.db,self.old,self.new,'hash','other',authorize=lambda:True,fence=lambda:True)
         with self.assertRaises(ValueError):restore_scope(self.db,self.old,self.new,'hash','hash',authorize=lambda:False,fence=lambda:True)

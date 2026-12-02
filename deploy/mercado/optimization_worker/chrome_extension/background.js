@@ -168,8 +168,8 @@ function recoverTaskAnchor(message, peerId) {
     return {ok:true,request_id,...tab};
    } catch(error) {
     await trace('verify_tab_failed');
-    if(!peerId && error?.message==='task_tab_missing') {
-     const response=await chrome.runtime.sendNativeMessage(HOST,{operation:'home_tab_missing',request_id,tab_id:bound.bound_tab_id,window_id:anchor.window_id,session_id});
+    if(error?.message==='task_tab_missing') {
+     const response=await chrome.runtime.sendNativeMessage(HOST,{operation:'home_tab_missing',request_id,tab_id:bound.bound_tab_id,window_id:anchor.window_id,session_id:anchor.session_id});
      if(response?.ok===true)return {error:'anchor_broker_rotating'};
     }
     throw error;

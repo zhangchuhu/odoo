@@ -67,8 +67,9 @@ for (const [extension, platform, search, url, id, type] of [
       },
       sendMessage: async (target, m) => {
         assert.equal(target,3);
+        if(m.type==='SHEIN_COLLECTOR_STATUS')return {page_url:current};
         assert.equal(m.type,type+'_COLLECTOR_EXTRACT_DETAIL');
-        return {identity:m.identity,identity_matches:m.identity===expectedIdentity,page_url:current};
+        return {identity:m.identity,identity_matches:m.identity===expectedIdentity,page_url:current,title:"Dress",visual_bbox:[0,0,10,10]};
       }
     },
     windows:{update:async target=>assert.equal(target,4)},
@@ -84,7 +85,7 @@ for (const [extension, platform, search, url, id, type] of [
       }
     }
   };
-  const c={chrome,Date,URL,setTimeout}; vm.createContext(c);
+  const c={chrome,Date,URL,setTimeout,clearTimeout}; vm.createContext(c);
   for (const f of ['activation.js','candidate_navigation.js']) vm.runInContext(fs.readFileSync('deploy/mercado/optimization_worker/'+extension+'/'+f,'utf8'),c);
   const opts = {requestId:'r',target:3,windowId:4,session:'session',expectedIdentity,taskRecordId:'rec123',platform,extract:type+'_COLLECTOR_EXTRACT_SEARCH'};
   for(const change of [{tab_id:99},{request_id:'wrong'},{task:'rec999'}, {candidate:{identity:expectedIdentity,url:'https://example.com/fake'}},

@@ -75,6 +75,40 @@ class BrokerTest(unittest.TestCase):
                     observed=threading.Event();reader=threading.Thread(target=lambda:(broker._tab_guard_connected('c'*32),observed.set()));reader.start()
                     self.assertTrue(observed.wait(.3),'lease request held guard lock');release.set();reader.join()
             finally:release.set();remote.close();thread.join(2)
+    def test_visual_page_check_needs_a_nonce_bound_answer_on_the_guard(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from optimization_worker.native_collector_host import read_message
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp)
+            challenge=dict(version=6,request_id='visual',nonce='a'*32,lease_epoch=1,plan_digest='b'*64,
+                           platform='shein-us',query_index=0,query='dress')
+            broker=Broker(p/'s',p/'ledger',challenge,7,lambda:True,expected_window_id=4,
+                          expected_session='d'*32,watch_only=True)
+            token=(object(),broker.session)
+            broker._guard=token
+            broker._guard_last_seen=time.monotonic()
+            local,remote=socket.socketpair()
+            thread=threading.Thread(target=broker._guard_loop,args=(local,token))
+            thread.start()
+            try:
+                with remote.makefile('rwb') as stream, ThreadPoolExecutor(1) as pool:
+                    for matched in (False,True):
+                        result=pool.submit(broker.verify_visual_page,'shein-us:123','default',['photo'])
+                        for _ in range(100):
+                            write_message(stream,{'operation':'guard_ping'})
+                            probe=read_message(stream).get('visual_probe')
+                            if probe:
+                                break
+                            time.sleep(.005)
+                        self.assertEqual(probe['identity'],'shein-us:123')
+                        self.assertFalse(result.done())
+                        write_message(stream,dict(operation='visual_page_checked',nonce=probe['nonce'],matched=matched))
+                        self.assertTrue(read_message(stream)['ok'])
+                        self.assertEqual(result.result(1),matched)
+            finally:
+                remote.close()
+                thread.join(2)
+
     def test_gallery_missing_tab_accepts_only_fenced_anchor_session(self):
         anchor='chrome-extension://'+'a'*32+'/';peer='chrome-extension://'+'b'*32+'/'
         challenge=dict(version=6,request_id='r',nonce='a'*32,lease_epoch=3,plan_digest='b'*64,platform='shein-us',query_index=0,query='dress')
@@ -85,6 +119,27 @@ class BrokerTest(unittest.TestCase):
                 self.assertFalse(broker.home_tab_missing(dict(event,tab_id=999)))
                 self.assertFalse(broker.home_tab_missing(dict(event,session_id='e'*32)))
                 self.assertTrue(broker.home_tab_missing(event));self.assertTrue(broker.rebind_requested)
+    def test_shein_search_missing_tab_uses_registered_anchor_and_preserves_verification_event(self):
+        import sqlite3
+        from optimization_worker.home_verification_watch import initialize, arm
+        anchor='chrome-extension://'+'a'*32+'/';peer='chrome-extension://'+'b'*32+'/'
+        challenge=dict(version=6,request_id='r',nonce='a'*32,lease_epoch=3,plan_digest='b'*64,platform='shein-us',query_index=0,query='dress')
+        with tempfile.TemporaryDirectory() as tmp:
+            broker=Broker(Path(tmp)/'s',Path(tmp)/'ledger',challenge,123,lambda:True,expected_window_id=4,
+                          expected_session='d'*32,anchor_origin=anchor,peer_origin=peer,rebind_check=lambda:True,
+                          progress_plan=({'strategy':'shein-home-v1'},{}))
+            event=dict(operation='home_tab_missing',request_id='r',tab_id=123,window_id=4,session_id='c'*32,native_origin=anchor)
+            with patch.object(broker,'anchor_guard_alive',return_value=True),patch.object(broker.anchor_registry,'current',return_value=(4,'c'*32,'marker')):
+                with sqlite3.connect(broker.store.path) as db:
+                    initialize(db)
+                    arm(db,'r',(1,2,3,3),'search',{'query':'dress','platform':'shein-us'},
+                        {'tab_id':123,'window_id':4,'session_id':'d'*32},fence=lambda:True)
+                self.assertFalse(broker.home_tab_missing(event))
+                with sqlite3.connect(broker.store.path) as db:
+                    db.execute("UPDATE home_verification_watch SET status='consumed'")
+                self.assertTrue(broker.home_tab_missing(event))
+                self.assertFalse(broker.home_tab_missing(event))
+
     def test_home_missing_tab_requests_fenced_rebind_only_for_current_tab(self):
         import sqlite3
         anchor='chrome-extension://'+'a'*32+'/'

@@ -262,6 +262,12 @@ def import_evidence(store, request_id, claim, data, observed_at, client=None, fe
         raw=json.dumps(data,ensure_ascii=False,sort_keys=True,separators=(',',':'),allow_nan=False).encode()
         if len(raw)>5*1024*1024:raise ValueError('Evidence exceeds bound')
         record.update(state='collector_upload_unknown',collector_pending={'data':copy.deepcopy(data),'result':result,'digest':hashlib.sha256(raw).hexdigest(),'ledger_v1':getattr(client,'research_ledger_enabled',False) is True})
+        if card_v3 and plan.get('strategy')=='shein-home-v1':
+            inherited = {'shein-us:'+row['identity']:copy.deepcopy(row['visual_failures'])
+                         for row in data['v3_observations']['details']
+                         if row.get('visual_failures') and row['status']!='exclude'}
+            if inherited:
+                record['collector_pending']['gallery_failures'] = inherited
         store._put(db,record)
     from .research_upload import upload
     receipt=upload(client,claim,request_id,'evidence','',binding['case_id'],raw,'application/json')

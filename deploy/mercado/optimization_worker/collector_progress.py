@@ -246,7 +246,10 @@ def handle_progress(broker, event):
                 if old and old[0]!=body:raise ValueError('Confirmed detail evidence changed')
                 status=(record_shein_detail(db,key,index,detail,config['min_sold'],config['min_reviews'],fence=broker.fence)
                         if shein_home else record_detail(db,key,index,pid,detail['sold_display'],config['min_sold'],fence=broker.fence,homepage_only=plan.get('strategy')=='card-home-v4'))
-                if not old:db.execute('INSERT INTO card_v3_detail_observations VALUES (?,?,?,?,?)',(*key,index,body))
+                if not old:
+                    db.execute('INSERT INTO card_v3_detail_observations VALUES (?,?,?,?,?)',(*key,index,body))
+                    if shein_home:
+                        record_shein_confirmation(db,key,'detail',pid)
                 if not broker.anchor_guard_alive() or broker.fence() is not True:raise ValueError('Current browser or lease lost')
             except (ValueError,TypeError) as error:raise CollectorProgressError('detail_validation_failed',str(error)) from error
             return {'ok':True,'sales_screen':status}
@@ -605,3 +608,54 @@ def verify_checkpoint_evidence(db, challenge, evidence, *, allow_previous_stage=
                             (key[0], key[2])).fetchone()
         return bool(staged and json.loads(staged[0]) == evidence)
     return False
+
+
+def record_shein_confirmation(db, key, stage, identity):
+    db.execute("""CREATE TABLE IF NOT EXISTS shein_confirmations (
+        request_id TEXT, plan_digest TEXT, lease_epoch INTEGER, stage TEXT, identity TEXT, confirmed_at TEXT,
+        PRIMARY KEY(request_id, plan_digest, lease_epoch, stage, identity))""")
+    db.execute('INSERT OR IGNORE INTO shein_confirmations VALUES (?,?,?,?,?,?)',
+               (*key,stage,identity,datetime.now(timezone.utc).isoformat()))
+
+
+def shein_operator_progress(db, key, visual_scope, record, stage, current, connection):
+    """Report identities from the validated active ledger, including restored rows."""
+    items = {action: {} for action in ('detail', 'visual', 'skipped', 'imported')}
+    where = ' WHERE request_id=? AND plan_digest=? AND lease_epoch=?'
+    retry = False
+    tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    confirmed = {}
+    if 'shein_confirmations' in tables:
+        for stage_name, identity, at in db.execute('SELECT stage,identity,confirmed_at FROM shein_confirmations'+where,key):
+            if stage_name=='detail':
+                confirmed[identity] = at
+            elif stage_name=='search':
+                items.setdefault('search',{})[identity] = at
+    observations = dict(db.execute('SELECT ordinal,body FROM card_v3_detail_observations' + where, key))
+    for ordinal, pid, raw in db.execute('SELECT ordinal,product_id,body FROM card_v3_details' + where, key):
+        identity = 'shein-us:' + pid
+        observation = json.loads(observations.get(ordinal, '{}'))
+        items['detail'][identity] = confirmed.get(pid) or observation.get('observed_at')
+        failures = json.loads(raw).get('visual_failures') or []
+        if failures and failures[-1]['decision'] == 'skipped':
+            items['skipped'][identity] = failures[-1].get('timestamp')
+        elif identity == current and failures and stage == 'visual':
+            retry = True
+    times = {}
+    if 'visual_verdicts' in tables:
+        for raw, in db.execute('SELECT receipt FROM visual_verdicts WHERE scope=?', (visual_scope,)):
+            receipt = json.loads(raw)
+            times[receipt['identity']] = receipt.get('saved_at')
+    for pid, in db.execute('SELECT DISTINCT product_id FROM card_v3_visual' + where, key):
+        identity = 'shein-us:' + pid
+        items['visual'][identity] = times.get(identity)
+    pending = record.get('collector_pending') or {}
+    for skip in pending.get('gallery_skips', []):
+        identity = skip['identity']
+        failures = pending.get('gallery_failures', {}).get(identity) or [{}]
+        items['skipped'][identity] = failures[-1].get('timestamp')
+    for identity, receipt in pending.get('candidate_imports', {}).items():
+        if receipt.get('state') == 'confirmed':
+            items['imported'][identity] = None
+    retry = retry or bool(pending.get('gallery_failures', {}).get(current))
+    return dict(items=items, stage=stage, current=current, connection=connection, retry=retry)

@@ -167,8 +167,72 @@ class SheinHomeSalesTest(unittest.TestCase):
                 plan['design_profile']={'primary':primary,'secondary':[],'styles':[],'occasions':[]}
                 from unittest.mock import patch
                 store.inspect=lambda _:{}
+                invalid = dict(submission_id='shein-first-attempt',receipts=[ticket['receipt']],candidate_primary={},
+                               secondary=[],styles=[],occasions=[],features=[])
+                # Confirm a second submitted original and keep it displayed during the review.
+                second_source='https://img.sheincdn.com/second.png'
+                second_token='d'*32
+                with sqlite3.connect(f.name) as db:
+                    first_meta,sha,file=db.execute('SELECT metadata,sha,file FROM visual_photos WHERE id=?',(ticket['receipt'],)).fetchone()
+                    meta=dict(json.loads(first_meta),photo=2,source=second_source)
+                    db.execute('INSERT INTO visual_photos (id,scope,ordinal,photo,metadata,sha,file) VALUES (?,?,?,?,?,?,?)',
+                               (second_token,reviewer.scope,0,2,json.dumps(meta),sha,file))
+                invalid['receipts'].append(second_token)
+                from optimization_worker.visual_candidate import InvalidCandidateVerdict
+                for nested,reason in (({'status':'missing'},'Invalid visual observation status'), (42,'Invalid visual observation')):
+                    invalid['candidate_primary']=dict(primary,fit=nested)
+                    with self.assertRaises(InvalidCandidateVerdict) as rejected:
+                        reviewer.submit(invalid,store,lambda:True)
+                    self.assertEqual(rejected.exception.reason,reason)
+                with patch.dict(plan['design_profile'],primary=dict(primary,fit={'status':'missing'})):
+                    with self.assertRaises(ValueError) as bad_source:
+                        reviewer.submit(invalid,store,lambda:True)
+                    self.assertNotIsInstance(bad_source.exception,InvalidCandidateVerdict)
+                def second_is_displayed(identity,variant,sources):
+                    return identity=='shein-us:123' and variant=='default' and sources==[event['source'],second_source]
+                recover = lambda payload: reviewer.recover_invalid_shein_verdict(payload,store,lambda:True,verify_page=second_is_displayed)
+                with self.assertRaisesRegex(ValueError,'page verification'):
+                    reviewer.recover_invalid_shein_verdict(invalid,store,lambda:True,verify_page=lambda *_:False)
+                with self.assertRaisesRegex(ValueError,'lease'):
+                    reviewer.recover_invalid_shein_verdict(invalid,store,lambda:False,verify_page=lambda *_:True)
+                with self.assertRaisesRegex(ValueError,'Unverified candidate'):
+                    recover(dict(invalid,receipts=['b'*32]))
+                self.assertEqual(recover(invalid)['decision'],'retry')
+                self.assertEqual(recover(invalid)['decision'],'retry')
+                # Restart from an identical ledger and exhaust the one reserved retry.
+                with tempfile.NamedTemporaryFile() as restored:
+                    with sqlite3.connect(f.name) as source, sqlite3.connect(restored.name) as target_db:
+                        source.backup(target_db)
+                    resumed=VisualCandidate(restored.name,scope,plan,config,claim)
+                    resumed.scope=reviewer.scope
+                    second=dict(invalid,submission_id='shein-second-attempt')
+                    retry=lambda data:resumed.recover_invalid_shein_verdict(data,store,lambda:True,verify_page=lambda *_:True)
+                    self.assertEqual(retry(invalid)['decision'],'retry')
+                    self.assertEqual(retry(second)['decision'],'skipped')
+                    self.assertEqual(retry(second)['decision'],'skipped')
+                    with sqlite3.connect(restored.name) as db:
+                        record_shein_detail(db,scope,0,detail,500,50,fence=lambda:True)
+                        saved=json.loads(db.execute('SELECT body FROM card_v3_details').fetchone()[0])
+                        self.assertEqual((saved['status'],len(saved['visual_failures'])),('exclude',2))
+                        second_card=dict(card,product_id='124',url=card['url'].replace('123','124'))
+                        next_detail=dict(detail,product_id='124',identity='shein-us:124',detail_url=second_card['url'])
+                        db.execute('INSERT INTO card_v3_queue VALUES (?,?,?,?,?,?)',(*scope,1,'124',json.dumps(second_card)))
+                        record_shein_detail(db,scope,1,next_detail,500,50,fence=lambda:True)
+                        next_full=dict(full,**next_detail)
+                        db.execute('INSERT INTO card_v3_detail_observations VALUES (?,?,?,?,?)',(*scope,1,json.dumps(next_full)))
+                        next_token='c'*32
+                        meta=dict(detail=next_full,photo=1,variant='default',source=event['source'])
+                        db.execute('INSERT INTO visual_photos (id,scope,ordinal,photo,metadata,sha,file) VALUES (?,?,?,?,?,?,?)',
+                                   (next_token,resumed.scope,0,1,json.dumps(meta),hashlib.sha256(raw).hexdigest(),Path(save(raw)).name))
+                    self.assertEqual(resumed.current(),(0,'shein-us:124'))
+                    next_request=dict(invalid,submission_id='shein-next-attempt',receipts=[next_token])
+                    self.assertEqual(retry(next_request)['decision'],'wait')
+                    with patch('optimization_worker.collector_cli.validate_source'):
+                        accepted=resumed.submit(dict(next_request,submission_id='shein-next-verdict',candidate_primary=primary),
+                                                store,lambda:True,verify_page=lambda identity,*_:identity=='shein-us:124')
+                    self.assertEqual(accepted['identity'],'shein-us:124')
                 with patch('optimization_worker.collector_cli.validate_source'):
-                    result=reviewer.submit({'submission_id':'shein-visual-test-1','receipts':[ticket['receipt']],'candidate_primary':primary,'secondary':[],'styles':[],'occasions':[],'features':['lace']},store,lambda:True)
+                    result=reviewer.submit({'submission_id':'shein-visual-test-1','receipts':[ticket['receipt'],second_token],'candidate_primary':primary,'secondary':[],'styles':[],'occasions':[],'features':['lace']},store,lambda:True,verify_page=second_is_displayed)
                 self.assertEqual(result['identity'],'shein-us:123')
                 from optimization_worker.card_sales_v3_checkpoints import initialize
                 from optimization_worker.visual_v3_finalize import build_result

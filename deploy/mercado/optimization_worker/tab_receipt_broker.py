@@ -32,6 +32,7 @@ class Broker:
         with closing(sqlite3.connect(self.store.path)) as db:
             receipts=[json.loads(row[0]) for row in db.execute('SELECT body FROM accepted_receipts WHERE request_id=?',(challenge['request_id'],))]
         self.query_verified=any(all(r.get(k)==challenge.get(k) for k in ('version','platform','lease_epoch','plan_digest','query_index','query')) and r.get('tab_id')==expected_tab_id and r.get('window_id')==expected_window_id and r.get('session_id')==expected_session for r in receipts)
+        self._visual_probe = None
         self._guard_lock=threading.Lock();self._guard=None;self._guard_socket=None;self._guard_last_seen=None;self._lock_fd=None;self._socket_inode=None
         self._priority_path=Path(str(self.path)+'.g');self._priority_sock=None;self._priority_inode=None
         self._priority_stop=threading.Event();self._priority_thread=None
@@ -489,11 +490,11 @@ class Broker:
     def home_tab_missing(self,event):
         if not isinstance(event,dict):return False
         fields={'operation','request_id','tab_id','window_id','session_id','native_origin'}
-        anchor=self.anchor_registry.current() if self.gallery_binding else None
-        gallery_anchor=bool(anchor and event.get('native_origin')==self.anchor_origin and anchor[:2]==(event.get('window_id'),event.get('session_id')))
+        anchor=self.anchor_registry.current() if self.gallery_binding or self.challenge.get('version')==6 else None
+        registered_anchor=bool(anchor and event.get('native_origin')==self.anchor_origin and anchor[:2]==(event.get('window_id'),event.get('session_id')))
         regular_origin=(self.peer_origin if self.challenge.get('version')==6 else self.anchor_origin)
-        session_ok=gallery_anchor or (event.get('native_origin')==regular_origin and event.get('session_id')==self.session)
-        if (not isinstance(event,dict) or set(event)!=fields or event.get('operation')!='home_tab_missing'
+        session_ok=registered_anchor or (event.get('native_origin')==regular_origin and event.get('session_id')==self.session)
+        if (self.rebind_requested or not isinstance(event,dict) or set(event)!=fields or event.get('operation')!='home_tab_missing'
                 or self.challenge.get('version') not in (5,6) or not self.progress_plan or self.progress_plan[0].get('strategy') not in ('card-home-v4','shein-home-v1')
                 or not session_ok
                 or event.get('request_id')!=self.challenge['request_id'] or event.get('tab_id')!=self.tab
@@ -503,6 +504,11 @@ class Broker:
         try:
             with closing(sqlite3.connect(self.store.path)) as db,db:
                 db.execute('BEGIN IMMEDIATE')
+                if (self.challenge.get('version')==6 and
+                        db.execute("SELECT 1 FROM sqlite_master WHERE name='home_verification_watch'").fetchone() and
+                        db.execute("SELECT 1 FROM home_verification_watch WHERE request_id=? AND lease_epoch=? AND status IN ('armed','ready')",
+                                   (self.challenge['request_id'],self.challenge['lease_epoch'])).fetchone()):
+                    return False
                 db.execute('DELETE FROM confirmed_task_tabs WHERE request_id=? AND plan_digest=? AND lease_epoch=? AND tab_id=?',
                            (self.challenge['request_id'],self.challenge['plan_digest'],self.challenge['lease_epoch'],self.tab))
                 if self.fence() is not True:raise ValueError('Active lease required')
@@ -738,6 +744,26 @@ class Broker:
                 and (not self.anchor_origin or self._anchor_connected()) and self.fence() is True
                 and (not self.gallery_binding or self.gallery_binding.ready(self)))
 
+    def verify_visual_page(self, identity, variant, sources):
+        if (self.challenge.get('platform') != 'shein-us' or not self.watch_only
+                or not self.guard_alive(self.session)):
+            return False
+        probe = dict(nonce=secrets.token_hex(16), identity=identity, variant=variant, sources=sources, event=threading.Event(), matched=False)
+        with self._guard_lock:
+            if self._visual_probe is not None or self._guard is None:
+                return False
+            token = self._guard
+            self._visual_probe = probe
+        try:
+            if not probe['event'].wait(GUARD_TIMEOUT_SECONDS):
+                return False
+            with self._guard_lock:
+                matched = self._guard is token and probe['matched']
+            return matched and self.guard_alive(self.session)
+        finally:
+            with self._guard_lock:
+                self._visual_probe = None
+
     def _guard_loop(self, conn, token):
         try:
             conn.settimeout(None)
@@ -748,13 +774,26 @@ class Broker:
                     with self._guard_lock:
                         now=time.monotonic()
                         age=now-self._guard_last_seen if self._guard_last_seen is not None else -1
-                        valid=(msg=={'operation':'guard_ping'} and self._guard is token and 0<=age<=GUARD_TIMEOUT_SECONDS)
+                        probe = self._visual_probe
+                        proof = (probe is not None and isinstance(msg,dict)
+                                 and set(msg)=={'operation','nonce','matched'} and msg['operation']=='visual_page_checked'
+                                 and msg['nonce']==probe['nonce'] and type(msg['matched']) is bool)
+                        valid=((msg=={'operation':'guard_ping'} or proof) and self._guard is token and 0<=age<=GUARD_TIMEOUT_SECONDS)
                     fenced=valid and self.fence() is True
                     with self._guard_lock:
                         now=time.monotonic();age=now-self._guard_last_seen if self._guard_last_seen is not None else -1
                         ok=(fenced and self._guard is token and 0<=age<=GUARD_TIMEOUT_SECONDS)
-                        if ok:self._guard_last_seen=now
-                    write_message(stream,{'ok':ok})
+                        response = {'ok':ok}
+                        if ok:
+                            self._guard_last_seen=now
+                            if probe is not None and self._visual_probe is probe:
+                                if proof:
+                                    probe['matched']=msg['matched']
+                                    probe['event'].set()
+                                elif not probe.get('sent'):
+                                    response['visual_probe']={key:probe[key] for key in ('nonce','identity','variant','sources')}
+                                    probe['sent']=True
+                    write_message(stream,response)
                     if not ok: break
         except (OSError,ValueError,TypeError): pass
         finally:
@@ -874,6 +913,8 @@ class Broker:
                                 'guard_active':guard_required and (not self.anchor_origin or anchor_active) and self._tab_guard_connected(self.session)}
                         if self.gallery_binding and fenced:
                             result.update(gallery_phase=True,gallery_binding_required=bool(matches and not gallery_ready))
+                            if gallery_ready and self.challenge['platform']=='shein-us':
+                                result['gallery_identity'],result['gallery_url']=self.gallery_binding.confirmed
                         if matches and getattr(self, 'task_id', None) is not None:
                             result['task_id'] = self.task_id
                         if fenced and self.anchor_origin:
@@ -936,6 +977,21 @@ class Broker:
                             result=offer
                         else:
                             result={'ok':True,'token':offer,'epoch':self.challenge['lease_epoch'],'platform':self.challenge['platform']} if offer else {'ok':False}
+                            if offer and self.challenge['platform']=='shein-us':
+                                if self.gallery_binding:
+                                    target=self.gallery_binding.target()
+                                    if target:
+                                        result['target_url']=target[1]
+                                elif self.reconcile:
+                                    with closing(sqlite3.connect(self.store.path)) as db:
+                                        rows=db.execute('SELECT body FROM accepted_receipts WHERE request_id=? ORDER BY id DESC',
+                                                        (self.challenge['request_id'],))
+                                        keys=('platform','request_id','lease_epoch','plan_digest','query','query_index')
+                                        for (body,) in rows:
+                                            receipt=json.loads(body)
+                                            if all(receipt.get(k)==self.challenge.get(k) for k in keys):
+                                                result['target_url']=receipt['url']
+                                                break
                         code = ('task_tab_reused' if 'bound_tab_id' in result else 'ok') if result['ok'] else result.get('error','rejected')
                         trace_native(self.path.parent/'collector-window-trace.jsonl',op,'broker_result',self.challenge.get('request_id'),code=code)
                     elif isinstance(message,dict) and message.get('operation')=='task_tab_confirm':

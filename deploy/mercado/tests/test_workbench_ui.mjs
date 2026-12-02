@@ -170,3 +170,12 @@ test('product images retain snapshot order and handle absent images', () => {
     assert.deepEqual(helpers.productSourceImages({source_image_artifact_ids:[7,3]}),[{artifact_id:7},{artifact_id:3}]);
     assert.deepEqual(helpers.productSourceImages({}),[]);
 });
+
+test('SHEIN task detail separates confirmed actions from worker heartbeat', () => {
+    const xml = readFileSync(new URL('../addons/meli_optimization/static/src/workbench.xml', import.meta.url), 'utf8');
+    assert.match(xml, /ops\?\.latest\?\.at \|\| '时间未知'/);
+    assert.match(xml, /task\.research_heartbeat_at \|\| '时间未知'/);
+    for (const label of ['重试当前商品','正在找回商品页','等待浏览器连接','等待当前验证码','已完成（含跳过）']) {
+        assert.ok(xml.includes(label));
+    }
+});
