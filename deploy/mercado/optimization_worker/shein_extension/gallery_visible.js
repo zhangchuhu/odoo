@@ -57,6 +57,30 @@ function sheinProductLevel(doc) {
   return groups.length === 1 && Array.isArray(groups[0].hasVariant) && groups[0].hasVariant.length === 0;
 }
 
+function sheinSelectedVariant(doc,isVisible) {
+  const visible = selector => [...doc.querySelectorAll(selector)].filter(isVisible);
+  const placeholder = /^(?:(?:select|choose)(?: an?)?\s+)?(?:colou?r|size|option)s?\s*:?$|^(?:selected|select|choose)$/i;
+  const selected = (selector,axis) => visible(selector).flatMap(el => {
+    const values=[el.getAttribute('aria-label'),el.getAttribute('title'),el.innerText]
+      .filter(value=>typeof value==='string').map(value=>value.trim());
+    return values.map(value=>value.replace(new RegExp('^'+axis+'\\s*:\\s*','i'),'').trim())
+      .filter(value=>value && !placeholder.test(value));
+  });
+  const colorSelector='.product-intro__color [aria-checked="true"], .product-intro__color-block_active, [data-testid="color-selector"] [aria-checked="true"]';
+  const colors=selected(colorSelector,'colou?r');
+  const headings=visible('.product-intro__color-title');
+  for(const el of headings) {
+    const match=/^colou?r\s*:\s*(.+?)\s*$/i.exec(el.innerText || '');
+    if(match && !placeholder.test(match[1]))colors.push(match[1]);
+  }
+  const sizes=selected('.product-intro__size [aria-checked="true"], [data-testid="size-selector"] [aria-checked="true"]','size');
+  const unique=values=>[...new Map(values.map(v=>[v.toLowerCase(),v])).values()];
+  const color=unique(colors),size=unique(sizes);
+  const colorControls=headings.length || doc.querySelectorAll('.product-intro__color,.product-intro__color-block,[data-testid="color-selector"]').length;
+  const unresolved=!!((colorControls && color.length!==1) || color.length>1 || size.length>1);
+  return {variation:[...color.map(v=>'Color: '+v),...size.map(v=>'Size: '+v)],unresolved};
+}
+
 // Only use loaded image URLs from the visible main gallery, including its opened viewer.
 function readVisibleGallery(platform, doc, isVisible) {
   const mercado = platform === 'mercado-libre-mx';
@@ -120,13 +144,14 @@ function readVisibleGallery(platform, doc, isVisible) {
     if (!large) galleryError('gallery_thumbnail_only', '当前只能确认较小的预览图，请显示放大图库中的原图');
     galleryError('gallery_source_untrusted', '当前可见图片没有可核验的平台 HTTPS 原图地址');
   }
-  const selectors = mercado
-    ? '.ui-pdp-variations [aria-checked="true"], .ui-pdp-variations [aria-pressed="true"], .ui-pdp-variations__selected'
-    : '.product-intro__color [aria-checked="true"], .product-intro__size [aria-checked="true"], .product-intro__color-title, .product-intro__color-block_active';
-  const variation = [...doc.querySelectorAll(selectors)].filter(isVisible).map(el => [el.getAttribute('aria-label'), el.getAttribute('title'), el.innerText].filter(Boolean).join(' ').trim());
+  const selected=mercado ? null : sheinSelectedVariant(doc,isVisible);
+  const variation=selected ? selected.variation : [...doc.querySelectorAll(
+    '.ui-pdp-variations [aria-checked="true"], .ui-pdp-variations [aria-pressed="true"], .ui-pdp-variations__selected'
+  )].filter(isVisible).map(el=>[el.getAttribute('aria-label'),el.getAttribute('title'),el.innerText].filter(Boolean).join(' ').trim());
   const result={rows, variation, sourceArea:viewer ? 'viewer' : 'gallery', slidePosition, slideTotal,
     photoTotal:mercado ? galleryPhotoCount(gallery,isVisible) : null};
-  if(!mercado && !variation.length && sheinProductLevel(doc)) result.productLevel=true;
+  if(selected?.unresolved)result.variantUnverified=true;
+  if(!mercado && !selected.unresolved && !variation.length && sheinProductLevel(doc)) result.productLevel=true;
   if(!mercado) {const photoOrder=sheinPhotoOrder(doc,isVisible);if(photoOrder)result.photoOrder=photoOrder;
     else {
       const first=sheinPhotoOrder(doc,isVisible,1);
@@ -134,4 +159,4 @@ function readVisibleGallery(platform, doc, isVisible) {
     }}
   return result;
 }
-if (typeof module !== 'undefined') module.exports = {readVisibleGallery};
+if (typeof module !== 'undefined') module.exports = {readVisibleGallery,sheinSelectedVariant};

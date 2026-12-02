@@ -14,6 +14,7 @@
   }
 
   function variantKey(page) {
+    if(page.variantUnverified)throw Error('visual_photo_variant_unverified');
     const url = new URL(page.page_url);
     const sku = [...url.searchParams.entries()].filter(([key]) => /^(?:sku(?:_code|_?id)?|searchVariation|variation(?:_?id)?|color(?:_?id)?|size(?:_?id)?)$/i.test(key));
     sku.sort(([keyA],[keyB]) => keyA.localeCompare(keyB));

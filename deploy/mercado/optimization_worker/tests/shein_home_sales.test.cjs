@@ -158,3 +158,21 @@ test('same card labels keep sales, review count and rating distinct',()=>{
   assert.equal(extract(['100+ sold · Rating 4.8']).reviews_display,null);
   assert.equal(extract(['46 reviews','47 reviews']).reviews_display,null);
 });
+
+test('color selector needs a selected value even when size is known',()=>{
+  const {sheinSelectedVariant}=require('../shein_extension/gallery_visible.js');
+  const node=value=>({getAttribute:()=>null,innerText:value});
+  function read(heading,selected){
+    return sheinSelectedVariant({querySelectorAll:sel=>{
+      if(sel.includes('color-block_active'))return selected.map(node);
+      if(sel.includes('color-title') && !sel.includes(','))return [node(heading)];
+      if(sel.includes('size [aria-checked'))return [node('M')];
+      if(sel.includes('color-selector'))return [node('')];
+      return [];
+    }},()=>true);
+  }
+  assert.equal(read('Color',[]).unresolved,true);
+  assert.equal(read('Color:',['Color']).unresolved,true);
+  assert.equal(read('Color: Blue',['Red']).unresolved,true);
+  assert.deepEqual(read('Color: Blue',['Blue']),{variation:['Color: Blue','Size: M'],unresolved:false});
+});
