@@ -1163,7 +1163,8 @@ class Task(models.Model):
                    'accepted_duplicate_results': True}
         unresolved._set({'retry_superseded': True})
         self._transition('queued')
-        self._set({'status_detail': None})
+        if (self.status_detail or {}).get('code') != 'image_result_unknown':
+            self._set({'status_detail': None})
         events._append({'task_id': self.id, 'company_id': self.company_id.id,
             'submission_key': key, 'digest': bounded(payload), 'kind': 'unknown_task_retry',
             'payload': payload, 'receipt': receipt, 'worker_uid': self.env.uid})
@@ -1183,9 +1184,13 @@ class Task(models.Model):
             ('state', '=', 'waiting'), ('case_id.collection_archived', '=', False), ('id', 'not in', handled),
             ('request_ids', 'any', [('state', 'in', ['unknown', 'dispatched']), ('retry_superseded', '=', False)])], order='id')
         results, failed = [], []
+        retry_cutoff = fields.Datetime.now() - timedelta(minutes=1)
         for task in candidates:
             if len(results) >= limit: break
             if not task._collection_start_authorized():
+                continue
+            if (task.task_type == 'image.generate' and (task.status_detail or {}).get('code') == 'image_result_unknown'
+                    and task.write_date > retry_cutoff):
                 continue
             try:
                 with self.env.cr.savepoint():

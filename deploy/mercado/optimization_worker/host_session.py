@@ -82,6 +82,7 @@ class SessionBlocked(Exception):
         'login_required': '采集页面要求登录。请在专用窗口登录后恢复原任务。',
         'page_unreadable': '采集页面无法读取。请检查当前任务标签后恢复原任务。',
         'browser_unavailable': '采集浏览器连接未能恢复。请检查浏览器后恢复原任务。',
+        'image_capability_unavailable': '图片宿主能力不可用，请在能力恢复后恢复原任务。',
     }
 
     def __init__(self, code='window_registration_failed'):
@@ -835,6 +836,29 @@ class SessionStore:
                 r['failure_detail'] = str(detail)[:360]
             self._put(db, r)
 
+    def recover_waiting_image_result(self, request_id):
+        """Restore only a digest-verified result already saved for this invocation."""
+        with self._db() as db:
+            r = self._get(db, request_id)
+            if (r.get('retired') or r['task_type'] != 'image.generate' or r['state'] != 'waiting'
+                    or r.get('reason') != 'unavailable' or r.get('resume_state') != 'image_result_ready'):
+                return False
+            try:
+                path = Path(r['image_result_path'])
+                if path.parent != self.files or path.is_symlink():
+                    return False
+                _verify_invocation(r, r.get('image_result_invocation_id'))
+                raw, _, _, _ = _raster(path)
+                if hashlib.sha256(raw).hexdigest() != r['image_result_digest']:
+                    return False
+            except (KeyError, OSError, TypeError, ValueError):
+                return False
+            r['state'] = 'image_result_ready'
+            r.pop('reason', None)
+            r.pop('resume_state', None)
+            self._put(db, r)
+            return True
+
     def resume(self, request_id):
         """Restore a missing capability/QC checkpoint without clearing any receipt."""
         with self._db() as db:
@@ -1351,6 +1375,15 @@ class SessionProvider:
                 raise SessionUnknown()
             evidence.update(regions=record['adaptation_report']['regions'], texts=record['adaptation_report']['texts'])
             raise SessionSkipped('参考图无法支持目标构图：' + '；'.join(x['detail'] for x in issues)[:3000], evidence)
+        if task_type == 'image.generate':
+            if record['state'] == 'waiting' and record.get('reason') == 'unavailable':
+                if self.store.recover_waiting_image_result(request_id):
+                    raise SessionPending()
+                if record.get('resume_state') in ('planning', 'inventory', 'prepared'):
+                    raise SessionBlocked('image_capability_unavailable')
+                raise SessionUnknown()
+            if record['state'] in ('unknown', 'upload_unknown'):
+                raise SessionUnknown()
         if record['state'] == 'waiting' and record.get('reason') in SessionBlocked.MESSAGES:
             raise SessionBlocked(record['reason'])
         if record['state'] == 'terminal':

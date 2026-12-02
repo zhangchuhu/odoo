@@ -8,7 +8,7 @@ import tempfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from .host_session import fence, synchronize_live
+from .host_session import fence, replay_saved_image, synchronize_live
 from .text_host import proxy_environment
 
 ACTIONS = {'select_references', 'read_inventory', 'adjudicate_inventory', 'read_size_chart', 'generate',
@@ -52,6 +52,17 @@ def run_one(store, client, journal, runner=subprocess.run):
             task_id = matches[0].get('claim', {}).get('id')
     except (OSError, ValueError, KeyError, sqlite3.Error):
         pass
+    if action['action'] == 'replay_saved_image':
+        try:
+            replay_saved_image(store, client, journal, request)
+        except (OSError, ValueError):
+            diagnostic('image_replay', 'image_result_invalid', request, action['action'],
+                       message='已保存图片未通过验证', task_id=task_id)
+            store.error(request, 'unknown', invocation_id=before.get('image_result_invocation_id'))
+            return 'unknown'
+        diagnostic('image_replay', 'image_result_recovered', request, action['action'],
+                   message='复用已保存图片并提交质检', task_id=task_id)
+        return 'progress'
     root = Path(__file__).resolve().parents[3]
     home = os.environ.get('OPTIMIZATION_CODEX_HOME', '')
     if not Path(home).is_absolute() or not Path(home).is_dir():

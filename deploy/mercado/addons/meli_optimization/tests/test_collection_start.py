@@ -362,7 +362,8 @@ class CollectionStartCase(TransactionCase):
         for task in (keyword, image):
             claim = task.claim([task.task_type])
             task.checkpoint(claim['lease_token'], claim['lease_epoch'], 'initial', {'request_id': 'unknown-' + str(task.id), 'state': 'unknown'})
-            task.wait(claim['lease_token'], claim['lease_epoch'], 'wait', {'code': 'external_result_unknown', 'message': 'unknown'})
+            code = 'image_result_unknown' if task == image else 'external_result_unknown'
+            task.wait(claim['lease_token'], claim['lease_epoch'], 'wait', {'code': code, 'message': 'unknown'})
         first = keyword.resume()
         self.assertEqual(keyword.resume(), first)
         self.assertEqual(self.tasks.browse(first['task_id']).task_type, 'research.keywords')
@@ -376,7 +377,14 @@ class CollectionStartCase(TransactionCase):
             'company_id': other_before.id, 'company_ids': [(6, 0, other_before.ids)],
             'group_ids': [(6, 0, [self.env.ref('meli_optimization.group_worker').id])]})
         self.assertEqual(self.tasks.with_user(outside_before).with_context(allowed_company_ids=other_before.ids).retry_unknown_tasks_batch(['image.generate'])['retried'], [])
-        result = api.retry_unknown_tasks_batch(['image.generate'], 20)
+        self.assertEqual(api.retry_unknown_tasks_batch(['image.generate'], 20)['retried'], [])
+        self.assertEqual(image.state, 'waiting')
+        from datetime import timedelta
+        from unittest.mock import patch
+        from odoo import fields
+        with patch.object(fields.Datetime, 'now', return_value=fields.Datetime.now() + timedelta(minutes=2)):
+            result = api.retry_unknown_tasks_batch(['image.generate'], 20)
+        self.assertEqual(image.status_detail['code'], 'image_result_unknown')
         self.assertEqual(result['retried'][0]['source_task_id'], image.id)
         self.assertEqual(self.tasks.browse(result['retried'][0]['task_id']).payload, image.payload)
         self.assertEqual(result['retried'][0]['task_id'], image.id)

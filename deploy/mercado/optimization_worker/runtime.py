@@ -322,14 +322,20 @@ class Worker:
                     record['phase'] = 'provider_skip_checkpoint'
                     save()
                 elif outcome == 'blocked':
-                    if output.code == 'window_registration_failed':
+                    if output.code in ('window_registration_failed', 'image_capability_unavailable'):
                         checkpoint('failed')
+                    if self.diagnostic and claim['task_type'] == 'image.generate':
+                        self.diagnostic('host_wait', output.code, dict(claim, request_id=record['request_id']), None)
                     return status('wait', output.code, output.message)
                 elif outcome == 'host_pending':
                     record['phase'] = 'host_pending'
                     save()
                     return 'host_pending'
                 elif outcome == 'unknown':
+                    if claim['task_type'] == 'image.generate':
+                        if self.diagnostic:
+                            self.diagnostic('host_wait', 'image_result_unknown', dict(claim, request_id=record['request_id']), None)
+                        return status('wait', 'image_result_unknown', '图片生成结果未确认，原任务将重新排队。')
                     return status('wait', 'external_result_unknown', output or 'Provider outcome unknown; operator reconciliation required')
                 elif outcome == 'missing':
                     record['provider_missing'] = True
