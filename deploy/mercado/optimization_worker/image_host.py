@@ -56,10 +56,13 @@ def run_one(store, client, journal, runner=subprocess.run):
         try:
             replay_saved_image(store, client, journal, request)
         except (OSError, ValueError):
+            fence(client, journal, request)
             diagnostic('image_replay', 'image_result_invalid', request, action['action'],
                        message='已保存图片未通过验证', task_id=task_id)
             store.error(request, 'unknown', invocation_id=before.get('image_result_invocation_id'))
             return 'unknown'
+        finally:
+            store.mark_unfinished_image_call(request)
         diagnostic('image_replay', 'image_result_recovered', request, action['action'],
                    message='复用已保存图片并提交质检', task_id=task_id)
         return 'progress'
@@ -116,7 +119,12 @@ def run_one(store, client, journal, runner=subprocess.run):
         diagnostic('codex_finish', code, request, action['action'], exit_code=proc.returncode, duration=time.monotonic()-started, message=message, task_id=task_id)
         recover_interrupted(store)
         return 'unknown'
-    changed = store.inspect(request) != before
+    after = store.inspect(request)
+    if after['state'] in ('dispatched', 'upload_unknown') and store.mark_unfinished_image_call(request):
+        diagnostic('codex_finish', 'image_result_unknown', request, action['action'], exit_code=0,
+                   duration=time.monotonic()-started, message='宿主已退出，未保存本次调用的回执', task_id=task_id)
+        return 'unknown'
+    changed = after != before
     diagnostic('codex_finish', 'host_progress' if changed else 'host_no_progress', request, action['action'], exit_code=0, duration=time.monotonic()-started, message='宿主状态已更新' if changed else 'Codex 已退出但宿主状态没有变化', task_id=task_id)
     return 'progress' if changed else 'no_progress'
 

@@ -83,6 +83,20 @@ class HostSessionTests(unittest.TestCase):
             hs.SessionProvider(self.store).run('image.generate', self.payload, self.context, 'request-1')
         self.assertEqual(blocked.exception.code, 'image_capability_unavailable')
 
+    def test_inflight_image_upload_only_becomes_unknown_after_host_exits(self):
+        action = self.prepare()
+        self.store.dispatch('request-1', caps(), action['input_digests'])
+        with self.store._db() as db:
+            record = self.store._get(db, 'request-1')
+            record['state'] = 'upload_unknown'
+            self.store._put(db, record)
+        provider = hs.SessionProvider(self.store)
+        with self.assertRaises(hs.SessionPending):
+            provider.run('image.generate', self.payload, self.context, 'request-1')
+        self.store.mark_unfinished_image_call('request-1')
+        with self.assertRaises(hs.SessionUnknown):
+            provider.run('image.generate', self.payload, self.context, 'request-1')
+
     def test_image_wait_recovers_bound_saved_result(self):
         action = self.prepare()
         invocation = self.store.dispatch('request-1', caps(), action['input_digests'])

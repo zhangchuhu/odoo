@@ -340,10 +340,23 @@ class SessionStore:
         with self._db() as db:
             records = [json.loads(row[0]) for row in db.execute('SELECT record FROM requests')]
             for record in records:
-                if record['task_type'] in kinds and record['state'] == 'dispatched' and not record.get('retired'):
+                if (record['task_type'] in kinds and not record.get('retired')
+                        and (record['state'] == 'dispatched'
+                             or record['task_type'] == 'image.generate' and record['state'] == 'upload_unknown')):
                     record['state'] = 'unknown'
                     record['reason'] = 'host_interrupted'
                     self._put(db, record)
+
+    def mark_unfinished_image_call(self, request_id):
+        """Call after the exclusive host action exits, including an upload failure."""
+        with self._db() as db:
+            r = self._get(db, request_id)
+            if (r.get('retired') or r['task_type'] != 'image.generate'
+                    or r['state'] not in ('dispatched', 'upload_unknown')):
+                return False
+            r.update(state='unknown', reason='image_call_missing_receipt')
+            self._put(db, r)
+            return True
 
     def claim_text(self, request_id):
         """Durably reserve one text invocation before starting an external process."""
@@ -1382,7 +1395,7 @@ class SessionProvider:
                 if record.get('resume_state') in ('planning', 'inventory', 'prepared'):
                     raise SessionBlocked('image_capability_unavailable')
                 raise SessionUnknown()
-            if record['state'] in ('unknown', 'upload_unknown'):
+            if record['state'] == 'unknown':
                 raise SessionUnknown()
         if record['state'] == 'waiting' and record.get('reason') in SessionBlocked.MESSAGES:
             raise SessionBlocked(record['reason'])
