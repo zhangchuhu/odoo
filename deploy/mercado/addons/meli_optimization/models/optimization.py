@@ -502,6 +502,9 @@ class Task(models.Model):
             ('request_ids', 'not any', [('state', 'in', ['unknown', 'dispatched']), ('retry_superseded', '=', False)]),
             ('scoped_research', '=', bool(scoped)),
         ], order='id')
+        if not self and capabilities == ['image.generate']:
+            candidates = candidates.sorted(
+                key=lambda task: ((task.status_detail or {}).get('code') == 'image_result_unknown', task.id))
         for task in candidates:
             task._authorize('worker')
             case = task.case_id

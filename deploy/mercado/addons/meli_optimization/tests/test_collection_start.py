@@ -385,6 +385,9 @@ class CollectionStartCase(TransactionCase):
         with patch.object(fields.Datetime, 'now', return_value=fields.Datetime.now() + timedelta(minutes=2)):
             result = api.retry_unknown_tasks_batch(['image.generate'], 20)
         self.assertEqual(image.status_detail['code'], 'image_result_unknown')
+        fresh_image = self.tasks.create({'case_id': detail['id'], 'snapshot_id': detail['snapshot']['id'],
+            'task_type': 'image.generate', 'payload': image.payload})
+        self.assertEqual(api.claim(['image.generate'])['id'], fresh_image.id)
         self.assertEqual(result['retried'][0]['source_task_id'], image.id)
         self.assertEqual(self.tasks.browse(result['retried'][0]['task_id']).payload, image.payload)
         self.assertEqual(result['retried'][0]['task_id'], image.id)
