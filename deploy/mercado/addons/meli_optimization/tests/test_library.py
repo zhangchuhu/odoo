@@ -35,7 +35,10 @@ class LibraryCase(TransactionCase):
     def test_running_research_candidate_import_without_screenshot(self):
         self._check_running_research_candidate_import(True)
 
-    def _check_running_research_candidate_import(self,no_screenshot):
+    def test_primary_only_replay_and_single_photo_upgrade(self):
+        self._check_running_research_candidate_import(True,primary=True)
+
+    def _check_running_research_candidate_import(self,no_screenshot,primary=False):
         image='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGgAAACEAIHJde6SAAAAAElFTkSuQmCC'
         values={'source_sku':'SKU','image_data':image,'image_mime':'image/png','platform':'shein-us','min_sold':500,'min_reviews':20,'min_rating':4.1,'result_limit':5,'strategy':'shein-home-v1'}
         d=self.ui.workbench_collection_create(values);self.start_collection(d)
@@ -51,9 +54,11 @@ class LibraryCase(TransactionCase):
         def upload(intent,raw,mime):
             return task.research_artifact(token,epoch,request,intent,{'data':base64.b64encode(raw).decode(),'digest':hashlib.sha256(raw).hexdigest(),'mime_type':mime})
         identity='shein-us:123';data={'platform':'shein-us','details':[{'identity':identity,'product_id':'123','status':'qualified','title':'Dress','detail_url':'https://us.shein.com/a-p-123.html'}],'v3_observations':{'details':[{'identity':'123','sales_lower_bound':500,'sales_text':'500+ sold','reviews_display':'20','review_decision':'threshold_met','status':'threshold_met'}],'visual':[{'identity':'123','result':{'level':'highly_similar'}}]}}
+        if primary:data['v3_observations']['details'][0]['rating_display']='4.5'
         raw=json.dumps(data,sort_keys=True,separators=(',',':'),ensure_ascii=False).encode(); ev=upload('evidence:'+hashlib.sha256(b'').hexdigest(),raw,'application/json')
         img=upload('image:'+hashlib.sha256((identity+':0').encode()).hexdigest(),base64.b64decode(image),'image/png')
         candidate={'platform':'shein-us','item_id':'123','title':'Dress','url':'https://us.shein.com/a-p-123.html','raw_url':'https://us.shein.com/a-p-123.html','query':'dress','selection_reason':'highly_similar','observed_at':'2026-11-15T00:00:00Z','sold_lower_bound':500,'sold_upper_bound':None,'review_count':20,'reviews_display':'20','position':1,'sold_display':'500+ sold','sales_tier':'threshold_met','image_url':'https://cdn.sheincdn.com/1.png','gallery_image_urls':['https://cdn.sheincdn.com/1.png'],'visual_category':'dress','is_ad':False,'rating':None,'evidence_ids':['e']}
+        if primary:candidate['rating']=4.5
         candidate['images']=[{'artifact_id':str(img['artifact_id']),'image_id':'123:0','order':0,'role':'reference','source':candidate['image_url'],'mime_type':'image/png','sha256':img['digest'],'width':1,'height':1,'evidence_ids':['e']}]
         result={'schema_version':'1','evidence':[{'id':'e','source':'odoo-artifact:%s:sha256:%s' % (ev['artifact_id'],ev['digest']),'observed_at':'2026-11-15T00:00:00Z'}],'status':'complete','candidates':[candidate],'supplemental_candidates':[]}
         payload={'identity':identity,'result':result,'evidence_artifact_id':str(ev['artifact_id']),'evidence_digest':ev['digest'],'images':[{'key':identity+':0','artifact_id':str(img['artifact_id']),'digest':img['digest']}],'screenshot_sha256':hashlib.sha256(base64.b64decode(image)).hexdigest(),'screenshot':image}
@@ -61,6 +66,50 @@ class LibraryCase(TransactionCase):
             payload.pop('screenshot');payload.pop('screenshot_sha256')
             payload['gallery_evidence']={'version':'gallery_evidence_v2','platform':'shein-us','identity':identity,'variant':'grey',
                 'photos':[{'order':0,'thumbnail':candidate['image_url'],'source':candidate['image_url']}]}
+        if primary:
+            task.sudo()._set({'shein_collection_policy':'primary-v1'})
+            variant='[[],["grey"]]'
+            raw_variant=json.dumps([candidate['url'],[],['grey']])
+            scope=dict(gallery_state='primary_only',task_id=task.id,snapshot_id=task.snapshot_id.id,
+                identity=identity,variant_scope='variant',variant_key=variant,source=candidate['image_url'],
+                sha256=img['digest'],observed_at=candidate['observed_at'])
+            data['primary_photo']=dict(photo=1,detail=data['details'][0],variant=raw_variant,source=scope['source'],sha256=scope['sha256'])
+            data['primary_evidence']=scope
+            data['v3_observations']['photos']=[dict(identity=identity,status='qualified',classification='highly_similar',images=[data['primary_photo']])]
+            raw=json.dumps(data).encode()
+            primary_key=identity+':'+hashlib.sha256(variant.encode()).hexdigest()+':0'
+            image_receipt=upload('primary-image:'+hashlib.sha256(primary_key.encode()).hexdigest(),base64.b64decode(image),'image/png')
+            ev=upload('primary-evidence:'+hashlib.sha256(('\0'.join([identity,variant,'primary_only'])).encode()).hexdigest(),raw,'application/json')
+            primary_payload=json.loads(json.dumps(payload))
+            primary_payload.pop('gallery_evidence')
+            primary_payload.update(primary_evidence=scope,evidence_artifact_id=str(ev['artifact_id']),evidence_digest=ev['digest'])
+            primary_payload['result']['evidence'][0]['source']='odoo-artifact:%s:sha256:%s'%(ev['artifact_id'],ev['digest'])
+            primary_payload['images'][0].update(key=primary_key,artifact_id=str(image_receipt['artifact_id']))
+            primary_payload['result']['candidates'][0]['images'][0]['artifact_id']=str(image_receipt['artifact_id'])
+            first=task.research_candidate_import(token,epoch,request,primary_payload)
+            self.assertEqual(first['gallery_state'],'primary_only')
+            self.assertEqual(task.research_candidate_import(token,epoch,request,primary_payload),first)
+            self.assertEqual(task.research_candidate_import_status(token,epoch,request,identity,variant),first)
+            self.assertIsNone(task.research_candidate_import_status(token,epoch,request,identity,'[[],["blue"]]'))
+            for change in ({'variant_key':'[[],["blue"]]'}, {'snapshot_id':scope['snapshot_id']+1}, {'sha256':'0'*64}):
+                with self.assertRaises(ValidationError):
+                    task.research_candidate_import(token,epoch,request,dict(primary_payload,primary_evidence=dict(scope,**change)))
+            payload['primary_evidence']=dict(scope,gallery_state='complete')
+            with self.assertRaises(ValidationError):
+                task.research_candidate_import(token,epoch,request,payload)
+            payload['gallery_evidence']['variant']=raw_variant
+            upgraded=task.research_candidate_import(token,epoch,request,payload)
+            self.assertEqual((upgraded['gallery_state'],upgraded['library_id']),('complete',first['library_id']))
+            self.assertEqual(task.research_candidate_import(token,epoch,request,primary_payload),upgraded)
+            self.assertEqual(task.research_candidate_import_status(token,epoch,request,identity,variant),upgraded)
+            new_token=str(uuid.uuid4())
+            task.sudo()._set({'lease_epoch':epoch+1,'lease_token':new_token})
+            with self.assertRaises(ValidationError):
+                task.research_candidate_import(token,epoch,request,primary_payload)
+            task.checkpoint(new_token,epoch+1,'registered-2',{'request_id':'new-request','state':'unknown'})
+            self.assertEqual(task.research_candidate_import_status(new_token,epoch+1,'new-request',identity,variant),upgraded)
+            self.assertEqual(self.env['meli.optimization.library'].search_count([('task_id','=',task.id)]),1)
+            return
         task._set({'research_gallery_progress':{'total':2,'completed':0,'skipped':0,'current':identity,'stage':'import','retry':0,'items':[{'identity':identity,'state':'processing','library_id':None,'reason':''},{'identity':'shein-us:124','state':'pending','library_id':None,'reason':''}]}})
         first=task.research_candidate_import(token,epoch,request,payload)
         self.assertEqual(task.state,'running');self.assertEqual(first,task.research_candidate_import(token,epoch,request,payload))

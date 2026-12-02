@@ -269,7 +269,7 @@ class OptimizationAPI(http.Controller):
     def candidate_import_status(self, task_id):
         def run():
             data=body()
-            return reply(record('task',task_id).research_candidate_import_status(data['lease_token'],data['lease_epoch'],data['request_id'],data['identity']))
+            return reply(record('task',task_id).research_candidate_import_status(data['lease_token'],data['lease_epoch'],data['request_id'],data['identity'],data.get('variant_key')))
         return operation(run)
 
     @http.route('/internal/meli-optimization/tasks/<int:task_id>/host-review-evidence', type='http', auth='meli_optimization', methods=['POST'], csrf=False)
