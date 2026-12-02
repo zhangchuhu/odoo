@@ -179,3 +179,10 @@ test('SHEIN task detail separates confirmed actions from worker heartbeat', () =
         assert.ok(xml.includes(label));
     }
 });
+
+test('gallery completeness is explicit regardless of image count', () => {
+    assert.equal(helpers.libraryGalleryLabel('primary_only'), '仅主图');
+    assert.equal(helpers.libraryGalleryLabel('complete'), '完整图库');
+    assert.equal(helpers.libraryGalleryLabel('legacy'), '');
+    assert.equal(helpers.libraryGalleryLabel(null), '');
+});

@@ -3,7 +3,7 @@ import { Component, onWillStart, useState, useEffect, onWillUnmount } from '@odo
 import { registry } from '@web/core/registry';
 import { useService } from '@web/core/utils/hooks';
 import { session } from '@web/session';
-import { candidateRows, displayValue, moveSelection, productFactsView, libraryMetadataOrigin, productSourceImages, groupResearchRetries, visibleCollectionTasks, groupImageTasks, imagePlanGroups, imageReviewWaiting, workbenchLocation, workbenchListPosition, collectionSubmission } from './workbench_helpers';
+import { candidateRows, displayValue, moveSelection, productFactsView, libraryGalleryLabel, libraryMetadataOrigin, productSourceImages, groupResearchRetries, visibleCollectionTasks, groupImageTasks, imagePlanGroups, imageReviewWaiting, workbenchLocation, workbenchListPosition, collectionSubmission } from './workbench_helpers';
 
 const SIZE_CHART_FIELDS = ['vest_chest', 'vest_length', 'trouser_waist', 'trouser_length', 'hip'];
 
@@ -674,6 +674,7 @@ export class OptimizationWorkbench extends Component {
     async importGallery(task) {
         return this.perform(async()=>{await this.rpc('workbench_library_import',[this.state.detail.id,task.id,task.result_hash]);}, '已验证图片已保存到公司图库');
     }
+    libraryGalleryLabel(state) { return libraryGalleryLabel(state); }
     libraryMetadataOrigin(origin) { return libraryMetadataOrigin(origin); }
     libraryImage(image) { return `/web/image/meli.optimization.artifact/${image.artifact_id}/data`; }
     async selectLibrary() {

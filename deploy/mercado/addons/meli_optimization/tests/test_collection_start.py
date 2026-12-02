@@ -305,6 +305,23 @@ class CollectionStartCase(TransactionCase):
         self.assertTrue(claim)
         task.complete(claim['lease_token'], claim['lease_epoch'], 'complete-' + str(task.id), result)
 
+    def test_shein_policy_is_pinned_to_task(self):
+        settings = self.env['ir.config_parameter'].sudo()
+        settings.set_param('meli_optimization.shein_primary_import', '1')
+        detail = self.ui.workbench_collection_create(dict(
+            source_sku='SKU', image_data=IMAGE, image_mime='image/png',
+            platform='shein-us', strategy='shein-home-v1', min_sold=500,
+            min_reviews=20, min_rating=4.1, result_limit=5))
+        self.start(detail)
+        self.succeed(self.task(detail, 'product.facts'))
+        self.start(detail)
+        self.succeed(self.task(detail, 'research.keywords'))
+        self.start(detail)
+        task = self.task(detail, 'research.bestseller')
+        settings.set_param('meli_optimization.shein_primary_import', '0')
+        self.assertEqual(task._envelope()['shein_collection_policy'], 'primary-v1')
+        self.assertNotIn('shein_collection_policy', self.task(detail, 'product.facts')._envelope())
+
     def test_unknown_facts_retry_preserves_history_and_is_idempotent(self):
         detail = self.collection()
         task = self.task(detail, 'product.facts')

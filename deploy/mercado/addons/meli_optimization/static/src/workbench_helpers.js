@@ -150,6 +150,10 @@ export function filterLibraryRows(rows, filters = {}) {
     });
 }
 
+export function libraryGalleryLabel(state) {
+    return ({primary_only:'仅主图', complete:'完整图库'})[state] || '';
+}
+
 export function libraryMetadataOrigin(origin) {
     return ({import_frozen:'采集时归档', legacy_backfill:'历史记录补显'})[origin] || '未知';
 }

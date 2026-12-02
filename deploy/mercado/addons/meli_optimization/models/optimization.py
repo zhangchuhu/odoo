@@ -180,6 +180,7 @@ class Task(models.Model):
     worker_uid = fields.Many2one('res.users', readonly=True)
     result = ExactJson(readonly=True)
     status_detail = ExactJson(readonly=True)
+    shein_collection_policy = fields.Selection([('primary-v1', 'SHEIN primary image first')], readonly=True, copy=False)
     research_operator_progress = ExactJson(readonly=True)
     research_heartbeat_at = fields.Datetime(readonly=True)
     research_gallery_progress = ExactJson(readonly=True)
@@ -190,7 +191,7 @@ class Task(models.Model):
 
     @api.model_create_multi
     def create(self, vals_list):
-        forbidden = {'state', 'lease_token', 'lease_epoch', 'lease_expires_at', 'worker_uid', 'result', 'status_detail', 'research_operator_progress', 'research_heartbeat_at', 'research_gallery_progress', 'request_ids', 'scoped_research', 'scoped_coverage', 'research_archived'}
+        forbidden = {'shein_collection_policy', 'state', 'lease_token', 'lease_epoch', 'lease_expires_at', 'worker_uid', 'result', 'status_detail', 'research_operator_progress', 'research_heartbeat_at', 'research_gallery_progress', 'request_ids', 'scoped_research', 'scoped_coverage', 'research_archived'}
         if any('default_' + name in self.env.context for name in forbidden):
             raise AccessError('Task state is server managed')
         for v in vals_list:
@@ -237,6 +238,14 @@ class Task(models.Model):
                     raise ValidationError('依赖产物类型、快照或来源不匹配')
                 if expected == 'research.keywords' and artifact.payload.get('status') == 'empty':
                     raise ValidationError('关键词结果为空，不能用于下游任务')
+        enable_primary = self.env['ir.config_parameter'].sudo().get_param('meli_optimization.shein_primary_import') == '1'
+        if enable_primary:
+            for values in vals_list:
+                if values['task_type'] == 'research.bestseller':
+                    snapshot = self.env[PREFIX + 'snapshot'].browse(values.get('snapshot_id'))
+                    config = (snapshot.payload or {}).get('collection_config') or {}
+                    if config.get('platform') == 'shein-us' and config.get('strategy') == 'shein-home-v1':
+                        values['shein_collection_policy'] = 'primary-v1'
         records = super().create(vals_list)
         for record in records:
             if record.snapshot_id.case_id != record.case_id or any(d.case_id != record.case_id for d in record.dependency_ids):
@@ -329,6 +338,10 @@ class Task(models.Model):
                 'input_hash': canonical_hash(self.payload), 'request_id': request_id, 'lease_epoch': epoch,
                 'source_request_id': source_request, 'source_epoch': source_epoch}
 
+    @staticmethod
+    def _primary_artifact_intent(intent):
+        return isinstance(intent,str) and bool(re.fullmatch(r'primary-(?:image|evidence):[0-9a-f]{64}',intent))
+
     def _verify_gallery_receipts(self, request_id, evidence_id, evidence_digest, images):
         if (not isinstance(evidence_id, str) or not re.fullmatch(r'[1-9][0-9]*', evidence_id)
                 or not isinstance(evidence_digest, str) or not re.fullmatch(r'[a-f0-9]{64}', evidence_digest)
@@ -340,6 +353,8 @@ class Task(models.Model):
         expected[evidence_key] = {'artifact_id': evidence_id, 'digest': evidence_digest}
         events = self.env[PREFIX + 'event'].search([('task_id', '=', self.id), ('kind', '=', 'research_artifact')])
         actual = events.filtered(lambda e: e.payload.get('request_id') == request_id)
+        if self.shein_collection_policy=='primary-v1':
+            actual=actual.filtered(lambda e: not self._primary_artifact_intent(e.payload.get('intent_id')))
         if len(actual) != len(expected):
             raise ValidationError('Original gallery receipt set differs')
         for event in actual:
@@ -529,7 +544,11 @@ class Task(models.Model):
         return False
 
     def _envelope(self):
-        return {'input_hash': canonical_hash(self.payload), 'schema_version': '1', 'id': self.id, 'task_type': self.task_type, 'payload': self.payload, 'snapshot_id': self.snapshot_id.id, 'company_id': self.company_id.id, 'lease_token': self.lease_token, 'lease_epoch': self.lease_epoch, 'lease_expires_at': fields.Datetime.to_string(self.lease_expires_at), 'heartbeat_seconds': 30}
+        claim = {'input_hash': canonical_hash(self.payload), 'schema_version': '1', 'id': self.id, 'task_type': self.task_type, 'payload': self.payload, 'snapshot_id': self.snapshot_id.id, 'company_id': self.company_id.id, 'lease_token': self.lease_token, 'lease_epoch': self.lease_epoch, 'lease_expires_at': fields.Datetime.to_string(self.lease_expires_at), 'heartbeat_seconds': 30}
+
+        if self.shein_collection_policy:
+            claim['shein_collection_policy'] = self.shein_collection_policy
+        return claim
 
     def _fence(self, token, epoch):
         self._authorize('worker')
@@ -679,6 +698,8 @@ class Task(models.Model):
         actual = [e for e in evidence if isinstance(e.payload, dict) and e.payload.get('request_id') == request_id]
         if any(e.worker_uid.id != self.env.uid or not e.receipt.get('artifact_id') or not e.receipt.get('digest') for e in actual):
             raise ValidationError('Invalid intent receipt')
+        if self.shein_collection_policy=='primary-v1':
+            actual=[e for e in actual if not self._primary_artifact_intent(e.payload.get('intent_id'))]
         if {e.payload.get('intent_id') for e in actual} != set(intents) or len(actual) != len(intents):
             raise ValidationError('Manifest and receipts differ')
         payload = {'request_id': request_id, 'intents': sorted(intents)}
