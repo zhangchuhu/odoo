@@ -56,11 +56,12 @@ class BootstrapTests(unittest.TestCase):
             save_observation(db,scope,dict(base,text='vestido mujer casual',position=3),fence=lambda:True,verify_evidence=lambda _:True)
             selected=seal_suggestion_plan(store,request,claim,db,profile,fence=lambda:True)
             self.assertEqual(selected[1]['source'],'platform_suggestion')
+            self.assertIn(selected[1]['observed_text'], selected[1]['text'])
             self.assertEqual(selected[2]['source'],'platform_suggestion')
             self.assertEqual(seal_suggestion_plan(store,request,claim,db,profile,fence=lambda:True),selected)
             from optimization_worker.home_suggestion_bootstrap import available_expansion
             expansion=available_expansion(store,request,claim,db,[v['text'] for v in selected],fence=lambda:True)
-            self.assertEqual([r['text'] for r in expansion],['vestido mujer casual'])
+            self.assertEqual([r['text'] for r in expansion],['vestido mujer casual fiesta'])
             from optimization_worker.collector_cli import bind_plan
             primary={'category':profile['category_code'],'components':'one_piece','length':'long','shoulders':'regular','structure':'one_piece','silhouette':'a_line','fit':'loose','sleeve_length':'short'}
             final={'platform':'mercado-libre-mx','queries':[v['text'] for v in selected],'category':profile['category_code'],'result_limit':10,

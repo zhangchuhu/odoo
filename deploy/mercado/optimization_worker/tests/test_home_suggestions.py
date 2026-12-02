@@ -73,3 +73,23 @@ class HomeSuggestionTests(unittest.TestCase):
             rank_suggestions('womens_skirt_set',[{'text':'conjunto mujer falda https://example.test','position':1}],[])
         with self.assertRaises(ValueError):
             initial_queries('conjunto mujer falda',[],['conjunto mujer falda\nmalicious'])
+
+
+class ConstraintTests(unittest.TestCase):
+    def test_shein_adds_only_missing_profile_terms(self):
+        from optimization_worker.home_suggestions import constrained_suggestions
+        profile = dict(query_language='en-US', category_code='womens_skirt_set', category='skirt set',
+                       subtype='matching set', query_seeds=['skirt set'], style=['romantic', 'elegant'])
+        raw = ["skirt set vacation", "women's skirt set elegant", "girls skirt set"]
+        ranked = [dict(text=text, position=i, source='platform_suggestion') for i, text in enumerate(raw, 1)]
+        actual = constrained_suggestions(ranked, profile)
+        self.assertEqual([r['text'] for r in actual], ['skirt set vacation women romantic', raw[1]])
+        self.assertEqual([(r['observed_text'], r['position']) for r in actual], [(raw[0], 1), (raw[1], 2)])
+
+    def test_spanish_inflection_and_unknown_audience(self):
+        from optimization_worker.home_suggestions import constrained_suggestions
+        profile = dict(query_language='es-MX', category_code='blouse', category='blusa',
+                       subtype='blusa', query_seeds=['blusa'], style=['romántico'])
+        rows = [dict(text='blusas románticas'), dict(text='blusa de encaje')]
+        self.assertEqual([r['text'] for r in constrained_suggestions(rows, profile)],
+                         ['blusas románticas', 'blusa de encaje romántico'])

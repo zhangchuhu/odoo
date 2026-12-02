@@ -36,7 +36,11 @@ the initial three query texts and their source labels. Submit `plan` using those
 texts in order, `strategy: "card-home-v4"`, and the `design_profile` schema
 below. For this strategy the second and third actual query texts can differ from
 the source profile's image-derived `query_seeds`. The first query is the same
-category anchor. Platform suggestions are not a claim of search popularity.
+category anchor. For new homepage plans, record the visible suggestion verbatim.
+Include the audience in the localized category or subtype when supported by the
+source product, and put the primary verified style first. The worker appends
+missing audience and style terms to observed suggestions for initial and
+expansion searches. Use the returned query text exactly as supplied.
 
 Use `binding_status.card_v3.next_page` and `queries` for the next task-owned
 search. Search and scroll only the first result page. When all selected home

@@ -85,6 +85,56 @@ def rank_shein_suggestions(category, observed, image_features):
     return [row for _,row in sorted(ranked,key=lambda x:x[0])]
 
 
+# Audience is taken only from the source profile, never from an unrelated suggestion.
+_AUDIENCES = (
+    ('mujer', 'women', {'mujer', 'mujeres', 'dama', 'damas', 'woman', 'women', 'womens', 'ladies'}),
+    ('hombre', 'men', {'hombre', 'hombres', 'caballero', 'caballeros', 'man', 'men', 'mens'}),
+    ('niña', 'girls', {'niña', 'niñas', 'girl', 'girls'}),
+    ('niño', 'boys', {'niño', 'niños', 'boy', 'boys'}),
+)
+
+
+def constrained_suggestions(ranked, profile):
+    spanish = profile['query_language'] == 'es-MX'
+    source = ' '.join([profile['category'], profile['subtype'], *profile['query_seeds']])
+    source_words = set(re.findall(r"[^\W_]+", source.casefold()))
+    audiences = [group for group in _AUDIENCES if source_words & group[2]]
+    if profile['category_code'].startswith('womens_'):
+        audiences = [_AUDIENCES[0]]
+    audience = audiences[0] if len(audiences) == 1 else None
+    styles = profile['style']
+    result = []
+    seen = set()
+    for row in ranked:
+        original = row['text']
+        words = set(re.findall(r"[^\W_]+", original.casefold()))
+        if audience and any(words & aliases for _, _, aliases in _AUDIENCES if aliases != audience[2]):
+            continue
+        parts = [original]
+        if audience and not words & audience[2]:
+            parts.append(audience[0 if spanish else 1])
+        normalized = ' ' + _normalized(original) + ' '
+        def contains_style(style):
+            label = _normalized(style)
+            if not spanish:
+                return f' {label} ' in normalized
+            forms = {label, label + 's', label + 'es'}
+            if label.endswith('o'):
+                forms.update({label[:-1] + 'a', label[:-1] + 'as'})
+            return any(f' {form} ' in normalized for form in forms)
+
+        if not any(contains_style(style) for style in styles):
+            parts.append(styles[0])
+        query = ' '.join(parts)
+        if len(query) > 120:
+            continue
+        key = _normalized(query)
+        if key not in seen:
+            result.append(dict(row, text=query, observed_text=original))
+            seen.add(key)
+    return result
+
+
 def initial_queries(anchor, ranked, fallback):
     if not isinstance(ranked,list) or not isinstance(fallback,list):raise ValueError('Invalid query sources')
     seen={_normalized(anchor)}; result=[{'text':anchor.strip(),'source':'category_anchor'}]
@@ -98,7 +148,10 @@ def initial_queries(anchor, ranked, fallback):
             norm=_normalized(text)
             if norm in seen or contains_color_or_size(text,'es-MX'):continue
             seen.add(norm);item={'text':text.strip(),'source':source}
-            if source=='platform_suggestion':item['position']=value['position']
+            if source=='platform_suggestion':
+                item['position']=value['position']
+                if 'observed_text' in value:
+                    item['observed_text']=value['observed_text']
             result.append(item)
             if len(result)==3:return result
     raise ValueError('Insufficient verified or source-derived search terms')

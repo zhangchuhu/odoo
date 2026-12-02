@@ -3,7 +3,7 @@ import re
 
 from .domain import canonical_hash
 from .visual_profile import CATEGORY_CODES
-from .home_suggestions import _normalized
+from .home_suggestions import _normalized, constrained_suggestions
 
 
 def make_bootstrap(claim,request_id,source_sha,category,anchor,*,platform='mercado-libre-mx'):
@@ -95,8 +95,14 @@ def seal_suggestion_plan(store,request_id,claim,db,profile,*,fence):
             from .home_suggestions import rank_shein_suggestions
             ranked=rank_shein_suggestions(draft['category'],observed,features)
         else:ranked=rank_suggestions(draft['category'],observed,features)
+        previous = record.get('suggestion_selection')
+        constrained = previous is None or previous.get('constraint_version') == 1
+        if constrained:
+            ranked = constrained_suggestions(ranked, checked)
         selected=initial_queries(draft['anchor'],ranked,checked['query_seeds'][1:])
         sealed={'profile':checked,'queries':selected}
+        if constrained:
+            sealed['constraint_version'] = 1
         if record.get('suggestion_selection') is not None and record['suggestion_selection']!=sealed:
             raise ValueError('Suggestion selection is immutable')
         if fence() is not True:raise ValueError('Active lease required')
@@ -125,6 +131,8 @@ def available_expansion(store,request_id,claim,db,used,*,fence):
         from .home_suggestions import rank_shein_suggestions
         ranked=rank_shein_suggestions(draft['category'],rows,features)
     else:ranked=rank_suggestions(draft['category'],rows,features)
+    if selection.get('constraint_version') == 1:
+        ranked = constrained_suggestions(ranked, profile)
     result=[row for row in ranked if _normalized(row['text']) not in seen]
     if fence() is not True:raise ValueError('Active lease required')
     return result
