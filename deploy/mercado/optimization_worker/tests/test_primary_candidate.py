@@ -13,6 +13,11 @@ class PrimaryVariantTests(unittest.TestCase):
         self.assertEqual(normalize_shein_variant(one, '123'), normalize_shein_variant(two, '123'))
         self.assertNotEqual(normalize_shein_variant(one, '123'), normalize_shein_variant(one.replace('Blue', 'Red'), '123'))
 
+    def test_empty_option_heading_requires_detail_confirmation(self):
+        for label in ('Color:', 'Size'):
+            with self.subTest(label=label), self.assertRaisesRegex(ValueError, '^Unconfirmed SHEIN variant$'):
+                normalize_shein_variant(json.dumps([self.url, [], [label]]), '123')
+
     def test_ambiguous_or_different_product_is_rejected(self):
         for variant in ([self.url, [], []], [self.url.replace('123','124'), [], ['Blue']]):
             with self.assertRaises(ValueError):

@@ -64,7 +64,7 @@ def normalize_shein_variant(raw, product_id):
         raise ValueError('Invalid selected variant label')
     labels = sorted({label.strip() for label in labels if label.strip()})
     if any(re.fullmatch(r'(?:colo[u]?r|size|talla|couleur|coloris)\s*:?', label, re.I) for label in labels):
-        raise ValueError('Unconfirmed SHEIN variant label')
+        raise ValueError('Unconfirmed SHEIN variant')
     sku = sorted([k.lower(), v.strip()] for k,v in sku)
     if not sku and not labels:
         raise ValueError('Unconfirmed SHEIN variant')
