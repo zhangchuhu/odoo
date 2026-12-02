@@ -105,3 +105,52 @@ class PrimaryDeliveryTests(unittest.TestCase):
             confirmed=drain(review,store,archive,lambda:True)[identity]
             self.assertEqual(confirmed['receipt']['library_id'],9)
             self.assertEqual((archive.writes,len(archive.artifacts)),(1,2))
+
+
+class PrimaryCompletionTests(unittest.TestCase):
+    def test_gallery_failure_keeps_saved_primary_and_supplemental_tier(self):
+        from optimization_worker.research_result_candidates import result_without_gallery_skips
+        row=dict(platform='shein-us',item_id='123')
+        pending=dict(result=dict(candidates=[],supplemental_candidates=[row]),
+                     gallery_skips=[dict(identity='shein-us:123',reason='retry_exhausted')])
+        img=dict(artifact_id='17',sha256='a'*64,source='https://img.sheincdn.com/a.jpg')
+        receipt=dict(library_id=10,gallery_state='primary_only',primary_image=img,primary_source=img['source'],primary_sha256=img['sha256'])
+        result=result_without_gallery_skips(pending,{'shein-us:123':dict(state='confirmed',receipt=receipt)})
+        self.assertEqual(result['supplemental_candidates'][0]['images'],[img])
+        self.assertEqual(result['archive_counts'],dict(saved=1,complete=0,primary_only=1,skipped=0))
+
+    def test_recheck_ambiguous_photo_accepts_only_identical_image_at_verified_first_position(self):
+        from contextlib import nullcontext
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from optimization_worker.primary_candidate import repair_from_gallery
+        import hashlib
+        import copy
+        url='https://us.shein.com/dress-p-123.html'
+        original='https://img.sheincdn.com/a.jpg'
+        sha=hashlib.sha256(b'photo').hexdigest()
+        identity='shein-us:123'
+        claim=dict(id=1,snapshot_id=2)
+        fingerprint=json.dumps([url,[],['Blue']])
+        gallery=dict(version='gallery_evidence_v2',platform='shein-us',identity=identity,variant=fingerprint,
+                     photos=[dict(order=0,source=original,thumbnail=original)])
+        proof=dict(task_id=1,snapshot_id=2,identity=identity,source=original,sha256=sha,variant_scope=None,variant_key=None)
+        evidence=dict(primary_evidence=proof,primary_photo=dict(variant=json.dumps([url,[],[]])),
+                      v3_observations=dict(photos=[dict(images=[dict(source=original,sha256=sha)])]))
+        row=dict(platform='shein-us',item_id='123',url=url,images=[dict(source=original,sha256=sha,order=0)])
+        base=dict(primary_imports={identity:dict(state='needs_detail',result=dict(candidates=[row],supplemental_candidates=[]),evidence_packet=evidence)},
+                  collector_pending=dict(gallery_manifests={identity:dict(images=[original],gallery_evidence=gallery)},
+                                         candidate_uploads={identity+':0':dict(source=original,digest=sha,order=0,state='confirmed',image_path='/fixture')}))
+        for changed in (True,False):
+            record=copy.deepcopy(base)
+            candidate=copy.deepcopy(row)
+            if changed:
+                candidate['images'][0]['sha256']='b'*64
+                record['collector_pending']['candidate_uploads'][identity+':0']['digest']='b'*64
+            store=SimpleNamespace(inspect=lambda _:record,_db=nullcontext,_get=lambda *_:record,_put=lambda *_:None)
+            with patch('optimization_worker.candidate_image_upload._active',return_value=({},candidate)), patch(
+                    'optimization_worker.host_session._raster',return_value=(b'photo',)), patch(
+                    'optimization_worker.primary_candidate._archive',return_value=dict(state='confirmed')) as archive:
+                self.assertEqual(repair_from_gallery(store,'request',claim,identity,None,lambda:True),not changed)
+            self.assertEqual(archive.call_count,int(not changed))
+            self.assertEqual(record['primary_imports'][identity]['state'],'skipped' if changed else 'confirmed')

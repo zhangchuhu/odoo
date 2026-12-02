@@ -78,7 +78,10 @@ def next_gallery_step(record):
     uploads = pending.get('candidate_uploads', {})
     manifests = pending.get('gallery_manifests', {})
     from .research_result_candidates import gallery_candidates
-    for candidate in gallery_candidates(pending):
+    candidates=gallery_candidates(pending)
+    primary=record.get('primary_imports',{})
+    candidates.sort(key=lambda c:primary.get(c['platform']+':'+c['item_id'],{}).get('state')!='needs_detail')
+    for candidate in candidates:
         identity = candidate['platform'] + ':' + candidate['item_id']
         target = {'identity': identity, 'detail_url': candidate['url']}
         manifest = manifests.get(identity)
@@ -750,6 +753,12 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
         if (data['code'] in ('page_unreadable','browser_unavailable') and supervisor and
                 diagnostic.get('symptom') == 'computer_browser_enumeration_unavailable'):
             target = supervisor.confirmed_task_target(request_id,c['lease_epoch'])
+            if target:
+                return dict(action='read_bound_tab',**target)
+        if (data['code']=='page_unreadable' and supervisor and diagnostic.get('page_type')=='search'
+                and diagnostic.get('stage') in ('detail','visual','binding')
+                and diagnostic.get('symptom') in ('tab_mismatch','navigation_failed','results_not_visible')):
+            target=supervisor.reread_landed_product(request_id,c['lease_epoch'])
             if target:
                 return dict(action='read_bound_tab',**target)
         if data['code']=='captcha_required':

@@ -55,10 +55,26 @@ def record_candidate_failure(store, request_id, identity, stage, code, attempt_i
         return 'skipped' if len(failures)==2 else 'retry'
 
 
-def result_without_gallery_skips(pending):
+def result_without_gallery_skips(pending,primary_imports=None):
     import copy
     keep={row['platform']+':'+row['item_id'] for row in gallery_candidates(pending)}
     result=copy.deepcopy(pending['result'])
+    if primary_imports:
+        for row in all_candidates(result):
+            identity=row['platform']+':'+row['item_id']
+            primary=primary_imports.get(identity,{})
+            if primary.get('state')!='confirmed':
+                continue
+            receipt=primary['receipt']
+            completed=pending.get('candidate_imports',{}).get(identity,{})
+            state='complete' if completed.get('state')=='confirmed' else receipt['gallery_state']
+            row.update(gallery_state=state,library_id=receipt['library_id'])
+            if identity not in keep:
+                image=receipt['primary_image']
+                if image['sha256']!=receipt['primary_sha256'] or image['source']!=receipt['primary_source']:
+                    raise ValueError('Archived primary receipt changed')
+                row.update(images=[copy.deepcopy(image)],gallery_image_urls=[image['source']])
+                keep.add(identity)
     for key in ('candidates','supplemental_candidates'):
         if key in result:result[key]=[row for row in result[key] if row['platform']+':'+row['item_id'] in keep]
     skips=pending.get('gallery_skips',[])
@@ -67,6 +83,13 @@ def result_without_gallery_skips(pending):
         result['gallery_skips']=[dict(row,failures=copy.deepcopy(failures.get(row['identity'],[]))) for row in skips]
         result['status']='partial' if result['candidates'] else 'empty'
         result['reason']='部分商品的图库未完成，已跳过' if result['candidates'] else '正式候选图库均未完成或已跳过'
+    if primary_imports:
+        rows=all_candidates(result)
+        result['archive_counts']=dict(saved=len(rows),complete=sum(r.get('gallery_state')=='complete' for r in rows),
+                                      primary_only=sum(r.get('gallery_state')=='primary_only' for r in rows),
+                                      skipped=len(all_candidates(pending['result']))-len(rows))
+        if result['archive_counts']['primary_only']:
+            result['reason']='已保存商品主图，部分商品的完整图库尚未核验'
     return result
 
 

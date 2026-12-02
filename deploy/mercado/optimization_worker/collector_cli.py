@@ -317,7 +317,7 @@ def reconcile_evidence(store,request_id,claim,artifact_id,client):
                     primary=record.get('primary_imports',{}).get(identity,{})
                     if primary.get('state')=='skipped':
                         pending.setdefault('gallery_skips',[]).append(dict(identity=identity,reason='primary_unverified'))
-                    elif primary.get('state')!='confirmed':
+                    elif primary.get('state') not in ('confirmed','needs_detail'):
                         raise ValueError('Primary import requires reconciliation')
         from .research_result_candidates import all_candidates
         if pending.get('ledger_v1') is True or ('collection_config' in record['context']['snapshot'].get('payload', {}) and all_candidates(result)):

@@ -77,6 +77,10 @@ def prepare_candidate_import(store, request_id, claim, identity, fence_request):
 
 def import_candidate(store, request_id, claim, identity, client, fence_request):
     """Persist the import intent, reconcile uncertain outcomes, and confirm its receipt."""
+    if claim.get('shein_collection_policy')=='primary-v1':
+        from .primary_candidate import repair_from_gallery
+        if not repair_from_gallery(store,request_id,claim,identity,client,fence_request):
+            return None
     payload=prepare_candidate_import(store,request_id,claim,identity,fence_request)
     digest=canonical_hash({k:v for k,v in payload.items() if k!='screenshot'})
     fence_request()
@@ -190,7 +194,7 @@ def bind_gallery_v2(store,request_id,claim,event,fence_request):
             manifest=_native_manifest(candidate,platform,event['detail_url'],event['manifest'])
             proof=validate_gallery_evidence(event['gallery_evidence'],platform,event['identity'],manifest['images'])
             from .primary_candidate import enabled
-            if enabled(claim,binding.get('plan',{})):
+            if enabled(claim,binding.get('plan',{})) and record['primary_imports'][event['identity']]['state']=='confirmed':
                 from .domain import normalize_shein_variant
                 primary=record['primary_imports'][event['identity']]['evidence']
                 if (normalize_shein_variant(proof['variant'],candidate['item_id'])!=(primary['variant_scope'],primary['variant_key'])
@@ -368,6 +372,14 @@ def reconcile(store, request_id, claim, identity, artifact_id, client, fence_req
             candidate['image']=copy.deepcopy(image)
         pending['state']='confirmed'; pending['artifact_id']=str(artifact_id)
         store._put(db,r)
+    if r.get('primary_imports',{}).get(identity,{}).get('state')=='needs_detail':
+        from .primary_candidate import repair_from_gallery,UncertainReceipt
+        from .client import APIError
+        try:
+            repair_from_gallery(store,request_id,claim,identity,client,fence_request,partial=True)
+        except (APIError,OSError,UncertainReceipt):
+            pass
+        r=store.inspect(request_id)
     if r['collector_pending'].get('candidate_import_v1') is True:
         from .research_return_bridge import next_gallery_step
         step=next_gallery_step(r)
@@ -424,8 +436,12 @@ def finish(store, request_id, claim, fence_request, *, require_manifest=False, c
             from .research_upload import seal_manifest
             fence_request()
             seal_manifest(client,claim,request_id,r['collector_pending'],uploads)
-        resolved=result_without_gallery_skips(r['collector_pending'])
         skips=copy.deepcopy(r['collector_pending'].get('gallery_skips',[]))
+        for skip in skips:
+            primary=r.get('primary_imports',{}).get(skip['identity'],{})
+            if primary.get('state')=='needs_detail':
+                r['primary_imports'][skip['identity']]=dict(state='skipped',reason='Variant recheck '+skip['reason'])
+        resolved=result_without_gallery_skips(r['collector_pending'],r.get('primary_imports'))
         r.update(state='resolved',result=resolved,candidate_image_receipts=copy.deepcopy(uploads),gallery_skips=skips)
         del r['collector_pending']
         store._put(db,r)
