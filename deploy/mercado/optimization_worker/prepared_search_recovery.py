@@ -269,6 +269,7 @@ def restore_card_v3_checkpoint(ledger,store,runs,client,request_id,claim,renew):
                 source_review=VisualCandidate(ledger.path,source_key,plan,None,old_claim)
                 target_review=VisualCandidate(ledger.path,target_key,plan,None,claim)
                 restore_visual_receipts(db,source_key,target_key,source_review,target_review,lambda filename,sha:source_review.photo(store.files,filename,sha))
+                renew()
         return True
     return False
 

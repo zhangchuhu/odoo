@@ -611,6 +611,9 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
                             progress['operator']=shein_operator_progress(db,scope,review.scope,current_record,
                                 gallery['stage'] if gallery else (collection_stage or {}).get('stage',stage),
                                 gallery['current'] if gallery else current_identity,connection)
+                            if not gallery and not collection_stage:
+                                effective_stage=progress['operator']['stage']
+                                progress['stage']='visual' if effective_stage in ('detail','visual') else effective_stage
                     except (sqlite3.Error, KeyError, ValueError, TypeError):
                         # A legacy or unreadable display checkpoint cannot block collection.
                         pass

@@ -566,3 +566,34 @@ class SheinOperatorProgressTests(unittest.TestCase):
             self.assertEqual(report['items']['detail'],{current:None,'shein-us:102':None})
             self.assertEqual(report['items']['skipped'],{'shein-us:102':None})
             self.assertEqual(report,shein_operator_progress(db,key,'scope',{},'visual',current,'active'))
+
+    def test_legacy_pages_and_frozen_candidate_survive_loss_of_live_status(self):
+        from optimization_worker.card_sales_v3_checkpoints import initialize
+        from optimization_worker.card_sales_v3_pipeline import initialize_pipeline
+        from optimization_worker.collector_progress import shein_operator_progress
+
+        key = ('request','plan',8)
+        with closing(sqlite3.connect(':memory:')) as db:
+            initialize(db)
+            initialize_pipeline(db)
+            db.execute('INSERT INTO card_v3_meta VALUES (?,?,?,?)',(*key,500))
+            db.execute('INSERT INTO card_v3_pages VALUES (?,?,?,?,?,?)',(*key,0,1,'home_complete'))
+            for i,pid in enumerate(['101','102','103']):
+                db.execute('INSERT INTO card_v3_queue VALUES (?,?,?,?,?,?)',(*key,i,pid,'{}'))
+            def position(stage='search',current=''):
+                report=shein_operator_progress(db,key,'scope',{},stage,current,'recovering')
+                self.assertEqual(report['items']['search'],{'1':None})
+                return report['stage'], report['current']
+            self.assertEqual(position(),('detail','shein-us:101'))
+            for i,pid in enumerate(['101','102']):
+                db.execute('INSERT INTO card_v3_details VALUES (?,?,?,?,?,?)',
+                           (*key,i,pid,json.dumps(dict(identity=pid,status='threshold_met'))))
+                db.execute('INSERT INTO card_v3_detail_observations VALUES (?,?,?,?,?)',
+                           (*key,i,json.dumps(dict(identity='shein-us:'+pid))))
+            self.assertEqual(position(),('visual','shein-us:101'))
+            db.execute('INSERT INTO card_v3_visual VALUES (?,?,?,?,?,?)',(*key,0,'101','{}'))
+            self.assertEqual(position(),('search',''))
+            db.execute('INSERT INTO card_v3_visual_evidence VALUES (?,?,?,?,?)',
+                       (*key,0,json.dumps(dict(identity='101'))))
+            self.assertEqual(position(),('visual','shein-us:102'))
+            self.assertEqual(position('manifest','shein-us:103'),('manifest','shein-us:103'))

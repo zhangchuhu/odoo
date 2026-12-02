@@ -19,6 +19,22 @@ class RecoveryTest(unittest.TestCase):
         self.assertEqual(self.db.execute('SELECT count(*) FROM card_v3_batches WHERE request_id=?',('new',)).fetchone()[0],1)
         self.assertEqual(self.db.execute('SELECT end_evidence FROM card_v3_page_evidence WHERE request_id=?',('new',)).fetchone(),('disabled_next',))
         self.assertEqual(restore_scope(self.db,self.old,self.new,'hash','hash',authorize=lambda:True,fence=lambda:True),result)
+    def test_lost_lease_before_committing_bulk_restore_leaves_no_partial_progress(self):
+        calls = []
+        def fence():
+            calls.append(1)
+            return len(calls) == 1
+        with self.assertRaisesRegex(ValueError, 'Active lease required'):
+            restore_scope(self.db,self.old,self.new,'hash','hash',authorize=lambda:True,fence=fence)
+        for table in ('card_v3_queries','card_v3_batches','card_v3_lineage'):
+            self.assertEqual(self.db.execute(f'SELECT COUNT(*) FROM {table} WHERE request_id=?',
+                             (self.new[0],)).fetchone()[0], 0)
+        calls.clear()
+        def active():
+            calls.append(1)
+            return True
+        restore_scope(self.db,self.old,self.new,'hash','hash',authorize=lambda:True,fence=active)
+        self.assertEqual(len(calls), 2)
     def test_restores_search_confirmation_before_first_progress_report(self):
         from optimization_worker.collector_progress import record_shein_confirmation,shein_operator_progress
         from optimization_worker.home_collection_checkpoint import finish_homepage

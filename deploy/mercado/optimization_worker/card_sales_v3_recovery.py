@@ -2,6 +2,7 @@
 import hashlib
 import json
 import sqlite3
+import time
 from datetime import datetime,timezone
 
 TABLES=('card_v3_queries','card_v3_batches','card_v3_batch_evidence','card_v3_pages','card_v3_navigation','card_v3_page_evidence','card_v3_queue','card_v3_details','card_v3_detail_observations',
@@ -126,10 +127,17 @@ def restore_scope(db,source,target,source_plan_hash,target_plan_hash,*,authorize
             raise ValueError('Target has existing progress')
     db.execute('SAVEPOINT card_v3_recovery')
     try:
-        for table,rows in export.items():
-            for row in rows:
-                if fence() is not True:raise ValueError('Active lease required')
-                db.execute('INSERT INTO '+table+' VALUES ('+','.join('?' for _ in row)+')',(*target,*row[3:]))
+        renew_after = time.monotonic() + 10
+        for table, rows in export.items():
+            for start in range(0, len(rows), 100):
+                if time.monotonic() >= renew_after:
+                    if fence() is not True:
+                        raise ValueError('Active lease required')
+                    renew_after = time.monotonic() + 10
+                batch = rows[start:start + 100]
+                placeholders = ','.join('?' for _ in batch[0])
+                db.executemany(f'INSERT INTO {table} VALUES ({placeholders})',
+                               ((*target, *row[3:]) for row in batch))
         if fence() is not True:raise ValueError('Active lease required')
         db.execute('INSERT INTO card_v3_lineage VALUES (?,?,?,?,?,?,?)',(*target,*source,digest))
     except Exception:

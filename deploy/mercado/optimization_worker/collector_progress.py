@@ -622,25 +622,38 @@ def shein_operator_progress(db, key, visual_scope, record, stage, current, conne
     """Report identities from the validated active ledger, including restored rows."""
     items = {action: {} for action in ('detail', 'visual', 'skipped', 'imported')}
     where = ' WHERE request_id=? AND plan_digest=? AND lease_epoch=?'
-    retry = False
     tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if 'card_v3_pages' in tables:
+        groups = db.execute("SELECT query_index FROM card_v3_pages" + where +
+                            " AND page=1 AND status='home_complete'", key)
+        items['search'] = {str(index+1): None for index, in groups}
     confirmed = {}
     if 'shein_confirmations' in tables:
         for stage_name, identity, at in db.execute('SELECT stage,identity,confirmed_at FROM shein_confirmations'+where,key):
             if stage_name=='detail':
                 confirmed[identity] = at
-            elif stage_name=='search':
-                items.setdefault('search',{})[identity] = at
+            elif stage_name=='search' and identity in items.get('search',{}):
+                items['search'][identity] = at
     observations = dict(db.execute('SELECT ordinal,body FROM card_v3_detail_observations' + where, key))
-    for ordinal, pid, raw in db.execute('SELECT ordinal,product_id,body FROM card_v3_details' + where, key):
+    details = list(db.execute('SELECT ordinal,product_id,body FROM card_v3_details' + where + ' ORDER BY ordinal', key))
+    retried = set()
+    valid_details = True
+    eligible = []
+    for ordinal, pid, raw in details:
         identity = 'shein-us:' + pid
         observation = json.loads(observations.get(ordinal, '{}'))
         items['detail'][identity] = confirmed.get(pid) or observation.get('observed_at')
-        failures = json.loads(raw).get('visual_failures') or []
+        body = json.loads(raw)
+        if (body.get('identity')!=pid or body.get('status') not in ('exclude','threshold_met','supplemental')
+                or observation.get('identity')!=identity):
+            valid_details = False
+        if body.get('status') in ('threshold_met','supplemental'):
+            eligible.append(pid)
+        failures = body.get('visual_failures') or []
         if failures and failures[-1]['decision'] == 'skipped':
             items['skipped'][identity] = failures[-1].get('timestamp')
-        elif identity == current and failures and stage == 'visual':
-            retry = True
+        elif failures:
+            retried.add(identity)
     times = {}
     if 'visual_verdicts' in tables:
         for raw, in db.execute('SELECT receipt FROM visual_verdicts WHERE scope=?', (visual_scope,)):
@@ -649,6 +662,24 @@ def shein_operator_progress(db, key, visual_scope, record, stage, current, conne
     for pid, in db.execute('SELECT DISTINCT product_id FROM card_v3_visual' + where, key):
         identity = 'shein-us:' + pid
         items['visual'][identity] = times.get(identity)
+    if (stage=='search' and not current and record.get('state')!='candidate_images_pending'
+            and db.execute('SELECT 1 FROM card_v3_meta'+where,key).fetchone()):
+        # A disconnected browser cannot answer next_candidate. Use only contiguous,
+        # mutually matching frozen prefixes to describe the next durable business step.
+        queue = list(db.execute('SELECT ordinal,product_id FROM card_v3_queue'+where+' ORDER BY ordinal',key))
+        visual = list(db.execute('SELECT ordinal,product_id FROM card_v3_visual'+where+' ORDER BY ordinal',key))
+        evidence = [(i,json.loads(raw).get('identity')) for i,raw in db.execute(
+            'SELECT ordinal,body FROM card_v3_visual_evidence'+where+' ORDER BY ordinal',key)]
+        if (valid_details and len({pid for _,pid in queue})==len(queue) and all(i==ordinal for i,(ordinal,_) in enumerate(queue))
+                and [(i,pid) for i,pid,_ in details]==queue[:len(details)]
+                and visual==list(enumerate(eligible[:len(visual)])) and evidence==visual):
+            if len(visual)<len(eligible):
+                stage,current='visual','shein-us:'+eligible[len(visual)]
+            elif len(eligible)<30 and len(details)<len(queue):
+                stage,current='detail','shein-us:'+queue[len(details)][1]
+            else:
+                stage='finished'
+    retry = stage=='visual' and current in retried
     pending = record.get('collector_pending') or {}
     for skip in pending.get('gallery_skips', []):
         identity = skip['identity']
