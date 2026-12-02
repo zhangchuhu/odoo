@@ -188,6 +188,7 @@ class OperationsWorkbench(models.Model):
         visible_rows = rows[page * 20:(page + 1) * 20]
         for row in visible_rows:
             row['prices'] = self._local_product_prices(self.browse(row['id']), row['product'])
+            row['metrics'] = self._list_metrics(self.browse(row['id']), row['product'])
         return {'rows': visible_rows, 'total': len(rows), 'page': page,
             'counts': {'cases': self.search_count([('collection', '=', False)]), 'batches': len(batches),
                 'waiting': task_model.search_count([('state', '=', 'waiting')]),

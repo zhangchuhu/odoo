@@ -69,6 +69,8 @@ def _dated_orders(shop, start, end):
              ('date_created.from', utc(start)), ('date_created.to', utc(end)), ('limit', '50')]
     def ids():
         rows = _pages(lambda offset: _get(shop, '/marketplace/orders/search', query + [('offset', str(offset))]))
+        if any(not isinstance(row.get('orders'), list) or not row['orders'] for row in rows):
+            raise SourceIssue('order_group_incomplete', retry=True)
         numbers = [str(entry['id']) for row in rows for entry in row['orders']]
         if len(set(numbers)) != len(numbers) or any(not re.fullmatch(r'[1-9][0-9]{0,19}', n) for n in numbers):
             raise SourceIssue('invalid_order_identities', retry=True)

@@ -106,3 +106,28 @@ class ProductPrices(TransactionCase):
             self.assertEqual(observation['reason'], '店铺授权失效')
             self.assertTrue(observation['attempt_at'])
         self.assertEqual(record['revision'], detail['revision'])
+
+    def test_list_metrics_require_complete_week_and_keep_zero(self):
+        case = self.ui.browse(self.ui.workbench_create(dict(shop=self.shop.name, item_id='MLM1', site_id='MLM', title='A'))['id'])
+        jobs = self.ui.workbench_prepare_metric_sync(case.ids)['jobs']
+        self.assertEqual(len(jobs), 8)
+        def read():
+            return self.ui._list_metrics(case, self.ui._wb_snapshot(case).payload)
+        path = 'odoo.addons.meli_optimization.models.list_metrics'
+        with patch(path + '._item', return_value={'variations': [], 'available_quantity': 0}):
+            self.ui.workbench_sync_list_metric(case.ids, 'stock')
+        self.assertEqual(read()['stock'], 0)
+        order = {'id': 1, 'status': 'paid', 'order_items': [{'item': {'id': 'MLM1'}, 'quantity': 2}]}
+        with patch(path + '._dated_orders', return_value=[order]):
+            for job in jobs[1:-1]:
+                self.ui.workbench_sync_list_metric(case.ids, 'orders', job['day'])
+            self.assertIsNone(read()['units'])
+            self.ui.workbench_sync_list_metric(case.ids, 'orders', jobs[-1]['day'])
+        self.assertEqual(read()['units'], 14)
+
+    def test_list_stock_uses_current_variant_only(self):
+        from ..models.list_metrics import stock_quantity
+        item = {'variations': [{'id': 1, 'available_quantity': 3}, {'id': 2, 'available_quantity': 7}]}
+        self.assertEqual(stock_quantity(item, {'site_variant_ids': ['2']}), 7)
+        with self.assertRaises(ValueError):
+            stock_quantity(item, {'site_variant_ids': ['3']})

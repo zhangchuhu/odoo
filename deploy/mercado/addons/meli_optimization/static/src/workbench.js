@@ -25,7 +25,7 @@ export class OptimizationWorkbench extends Component {
         const initialList = workbenchListPosition(storedLocation?.list);
         this.initialScrollTop = initialLocation.scrollTop;
         this.locationReady = false;
-        this.state = useState({ loading: false, priceBusy: false, priceProgress: '', effects: null, effectError: '', effectDraft: {date:'', type:'price', note:''}, effectScope:'listing', error: '', data: null, detail: null, tab: 'snapshot', query: '', page: 0,
+        this.state = useState({ loading: false, priceBusy: false, priceProgress: '', metricBusy: false, metricProgress: '', effects: null, effectError: '', effectDraft: {date:'', type:'price', note:''}, effectScope:'listing', error: '', data: null, detail: null, tab: 'snapshot', query: '', page: 0,
             batch: '', status: '', shop: '', site: '', section: 'cases', modal: '', form: {}, variantShops: [], variantForm: {}, variantPreview: null, variantSelection: [], variantResults: null, taskType: 'product.facts',
             taskValues: {}, selections: {}, imagePlanSelections: {}, preview: null, imagePublishPreview: null, imagePublishVariant: '', imagePublishSkuConfirmed: false, imageDecision: null, collections: [], collectionStartStatus: null, collectionFilters: {query:'',platform:''}, collectionApplied: {}, library: [], librarySelection: null, libraryContext: null, libraryIndices: [], garmentArtifact: '', garmentUploadBusy: false, libraryQuery: '', librarySite: '', libraryFilters: {query:'', platform:'', dateFrom:'', dateTo:''}, libraryApplied: {}, libraryPage: 0, libraryPageSize: 50, libraryTotal: 0, libraryResults: [] });
         Object.assign(this.state, initialList);
@@ -354,6 +354,37 @@ export class OptimizationWorkbench extends Component {
             else if (reason && converted) amount += '（上次成功价）';
             return {key, label, amount, value, status};
         });
+    }
+    async syncListMetrics() {
+        if (this.state.metricBusy || this.state.loading || !this.state.data?.can_edit) return;
+        const ids = this.state.data.rows.map(row => row.id);
+        if (!ids.length) return;
+        const scope = this.loadScope();
+        this.state.metricBusy = true;
+        this.state.metricProgress = '准备同步…';
+        try {
+            const {jobs, failed} = await this.rpc('workbench_prepare_metric_sync', [ids]);
+            const failures = [];
+            if (failed) failures.push(`${failed} 条商品无法确认店铺`);
+            for (const [index, job] of jobs.entries()) {
+                if (this.disposed) return;
+                this.state.metricProgress = `同步销量和库存 ${index + 1}/${jobs.length}`;
+                try {
+                    await this.rpc('workbench_sync_list_metric', [job.ids, job.source, job.day || null]);
+                } catch (error) {
+                    const reason = error.data?.message || error.message || '平台读取失败';
+                    failures.push(`${job.day || '库存'} · ${reason}`);
+                }
+            }
+            if (this.disposed) return;
+            this.notification.add(failures.length ? `同步有 ${failures.length} 项失败，${failures[0]}` : '本页销量和库存已同步',
+                {type: failures.length ? 'warning' : 'success'});
+            if (this.loadScope() === scope) await this.load();
+        } catch (error) {
+            if (!this.disposed) this.notification.add(error.data?.message || error.message || '同步失败', {type:'danger'});
+        } finally {
+            if (!this.disposed) this.state.metricBusy = false;
+        }
     }
     async syncPrices() {
         const data = this.state.data;

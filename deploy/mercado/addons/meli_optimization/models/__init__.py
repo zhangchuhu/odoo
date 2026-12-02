@@ -21,3 +21,4 @@ from . import activity_ads
 from . import activity_operations
 
 from . import product_prices
+from . import list_metrics
