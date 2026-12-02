@@ -244,7 +244,7 @@ class GalleryTaskAutomation(models.Model):
                     raw_variant=photo['variant']
                 else:
                     raw_variant=payload['gallery_evidence']['variant']
-                if normalize_shein_variant(raw_variant,candidate['item_id'])!=(scope['variant_scope'],scope['variant_key']):
+                if normalize_shein_variant(raw_variant,candidate['item_id'],archived_key=None if primary else scope['variant_key'])!=(scope['variant_scope'],scope['variant_key']):
                     raise ValueError()
             details=[x for x in observed['details'] if x.get('identity')==identity and x.get('product_id')==candidate['item_id'] and x.get('status')=='qualified']
             metrics=[x for x in original['details'] if str(x.get('identity'))==candidate['item_id']]

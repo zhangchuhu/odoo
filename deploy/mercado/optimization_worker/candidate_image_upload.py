@@ -66,7 +66,7 @@ def prepare_candidate_import(store, request_id, claim, identity, fence_request):
         if enabled(claim,binding.get('plan',{})):
             from .domain import normalize_shein_variant
             primary=record['primary_imports'][identity]['evidence']
-            if (not proof or normalize_shein_variant(proof['variant'],candidate['item_id'])!=(primary['variant_scope'],primary['variant_key'])
+            if (not proof or normalize_shein_variant(proof['variant'],candidate['item_id'],archived_key=primary['variant_key'])!=(primary['variant_scope'],primary['variant_key'])
                     or images[0]['source']!=primary['source'] or images[0]['sha256']!=primary['sha256']):
                 raise ValueError('Ordered gallery differs from the archived primary')
             payload['primary_evidence']=dict(primary,gallery_state='complete',observed_at=candidate['observed_at'])
@@ -197,7 +197,7 @@ def bind_gallery_v2(store,request_id,claim,event,fence_request):
             if enabled(claim,binding.get('plan',{})) and record['primary_imports'][event['identity']]['state']=='confirmed':
                 from .domain import normalize_shein_variant
                 primary=record['primary_imports'][event['identity']]['evidence']
-                if (normalize_shein_variant(proof['variant'],candidate['item_id'])!=(primary['variant_scope'],primary['variant_key'])
+                if (normalize_shein_variant(proof['variant'],candidate['item_id'],archived_key=primary['variant_key'])!=(primary['variant_scope'],primary['variant_key'])
                         or manifest['images'][0]!=primary['source']):
                     raise ValueError('Ordered gallery differs from the archived primary')
             if event.get('variant') is not None and event['variant']!=proof['variant']:raise ValueError('Variant differs')

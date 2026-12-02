@@ -13,6 +13,17 @@ class PrimaryVariantTests(unittest.TestCase):
         self.assertEqual(normalize_shein_variant(one, '123'), normalize_shein_variant(two, '123'))
         self.assertNotEqual(normalize_shein_variant(one, '123'), normalize_shein_variant(one.replace('Blue', 'Red'), '123'))
 
+    def test_upgrade_matches_single_legacy_color_only_for_same_sku(self):
+        previous = normalize_shein_variant(json.dumps([self.url, [], ['Oatmeal']]), '123')
+        def observed(labels, sku=None):
+            raw = json.dumps([self.url, sku or [], labels])
+            return normalize_shein_variant(raw, '123', archived_key=previous[1])
+        self.assertEqual(observed(['Color: Oatmeal']), previous)
+        self.assertNotEqual(observed(['Color: Black']), previous)
+        self.assertNotEqual(observed(['Size: Oatmeal']), previous)
+        self.assertNotEqual(observed(['Color: Oatmeal', 'Size: M']), previous)
+        self.assertNotEqual(observed(['Color: Oatmeal'], [['sku', 'B']]), previous)
+
     def test_empty_option_heading_requires_detail_confirmation(self):
         for label in ('Color:', 'Size'):
             with self.subTest(label=label), self.assertRaisesRegex(ValueError, '^Unconfirmed SHEIN variant$'):

@@ -42,7 +42,7 @@ def validate_gallery_evidence(evidence, platform, identity, images):
     return copy.deepcopy(evidence)
 
 
-def normalize_shein_variant(raw, product_id):
+def normalize_shein_variant(raw, product_id, *, archived_key=None):
     """Bind a captured gallery selection to the expected SHEIN product."""
     import json
     parts = json.loads(raw)
@@ -68,4 +68,10 @@ def normalize_shein_variant(raw, product_id):
     sku = sorted([k.lower(), v.strip()] for k,v in sku)
     if not sku and not labels:
         raise ValueError('Unconfirmed SHEIN variant')
+    if archived_key and len(labels) == 1:
+        color = re.fullmatch(r'Color: (.+)', labels[0])
+        if color:
+            legacy = json.dumps([sku, [color[1]]], ensure_ascii=False, separators=(',', ':'))
+            if legacy == archived_key:
+                return 'variant', legacy
     return 'variant', json.dumps([sku,labels], ensure_ascii=False, separators=(',',':'))
