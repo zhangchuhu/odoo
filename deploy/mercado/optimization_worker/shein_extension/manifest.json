@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "SHEIN 运营中心绑定版采集器",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "permissions": [
     "activeTab",
     "alarms",
