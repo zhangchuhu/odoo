@@ -56,8 +56,9 @@ globalThis.navigateCollectorCandidate = async function ({
   if (!expectedIdentity || candidate.identity !== expectedIdentity ||
       collectorDetailIdentity(platform, candidate.url) !== expectedIdentity) throw Error('candidate_progress_mismatch');
   const tab = await currentTab();
-  if (tab.url !== initial.url || (tab.pendingUrl && tab.pendingUrl !== tab.url)) throw Error('candidate_binding_changed');
-  if (!matchesCollectorDestination(tab.url,candidate.url,expectedIdentity)) {
+  if ((tab.url !== initial.url && !matchesCollectorDestination(tab.url,candidate.url,expectedIdentity)) ||
+      (tab.pendingUrl && tab.pendingUrl !== tab.url && !matchesCollectorDestination(tab.pendingUrl,candidate.url,expectedIdentity))) throw Error('candidate_binding_changed');
+  if (!tab.pendingUrl && !matchesCollectorDestination(tab.url,candidate.url,expectedIdentity)) {
     const status = await chrome.tabs.sendMessage(target, {type:'SHEIN_COLLECTOR_STATUS', gallery:true});
     if (status?.error) throw Error('detail_access_blocked');
     const before = await currentTab();

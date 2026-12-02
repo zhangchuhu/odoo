@@ -180,7 +180,7 @@ def research_prompt(action):
                 '扩展尚未封存时不要打开下一候选，也不要重复采集已完成的首页。'
                 '以任务设置的销量门槛区分正式和补充结果，100+ sold 可作为补充；销量缺失不得推测。'
                 '详情页确认商品身份及评论数，评论数必须达到任务门槛；缺失或不足时排除。'
-                '若电脑工具无法枚举应用窗口，先用 cua.getApp("com.google.Chrome") 直接打开 Chrome；不要仅凭枚举失败认定网页不可读。'
+                '若电脑工具无法枚举应用窗口，先用 cua.getApp("com.google.Chrome") 直接打开 Chrome；不要仅凭枚举失败认定网页不可读。若 listTabs 失败，先读取 binding_status，使用已确认的 tab_id 直接 cua.getTab，或通过采集器切换已绑定标签后读取 Chrome。page_blocked 回执含 read_bound_tab 时，按返回标签直接读取一次，核对本次商品、变体及页面内容。直接读取仍失败时按实际故障上报。'
                 '价格和评分仅记录当前商品的可见信息，上架日期无法确认时保留未知。最多 30 个进入视觉判断并按相似度排序。'
                 '必须处理候选队列直到已处理全部候选或已有 30 个合格候选完成视觉判断，不能仅因达到结果目标而提前提交；'
                 '视觉提交回执含 decision=retry 时，重新读取 visual_candidate_status 并核验同件原图与详情，重建请求，使用新 submission_id。'

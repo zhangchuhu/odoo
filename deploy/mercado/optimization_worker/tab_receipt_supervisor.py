@@ -76,6 +76,21 @@ class NativeSupervisor:
         broker=self.active_broker
         return bool(broker and broker.guard_alive())
 
+    def confirmed_task_target(self, request_id, lease_epoch):
+        broker = self.active_broker
+        if (not broker or broker.conflict or broker.rebind_requested or
+                broker.challenge.get('platform') != 'shein-us' or
+                broker.challenge.get('request_id') != request_id or
+                broker.challenge.get('lease_epoch') != lease_epoch or not broker.fence() or
+                not broker.guard_alive(broker.session) or not broker.anchor_guard_alive()):
+            return None
+        binding = broker.store.current_binding(request_id) or {}
+        expected = dict(tab_id=broker.tab, window_id=broker.window, session_id=broker.session,
+                        plan_digest=broker.challenge['plan_digest'])
+        if any(binding.get(key) != value for key, value in expected.items()):
+            return None
+        return dict(tab_id=broker.tab, window_id=broker.window)
+
     def anchor_active(self):
         broker=self.active_broker
         return bool(broker and broker.anchor_origin and broker.anchor_guard_alive())

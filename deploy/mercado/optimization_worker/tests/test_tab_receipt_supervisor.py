@@ -278,3 +278,22 @@ class SupervisorTest(unittest.TestCase):
             time.sleep(.01)
         supervisor.close()
         self.assertEqual(seen,[0,1,2,0]); self.assertFalse(supervisor.thread.is_alive())
+
+class ConfirmedTaskTargetTest(unittest.TestCase):
+    def test_direct_read_requires_both_live_guards_and_exact_binding(self):
+        from types import SimpleNamespace
+        from optimization_worker.tab_receipt_supervisor import NativeSupervisor
+        binding=dict(tab_id=17,window_id=8,session_id='s',plan_digest='d')
+        broker=SimpleNamespace(challenge=dict(request_id='r',lease_epoch=2,platform='shein-us',plan_digest='d'),
+                               tab=17,window=8,session='s',fence=lambda:True,conflict=False,rebind_requested=False,
+                               guard_alive=lambda session:session=='s',anchor_guard_alive=lambda:True,
+                               store=SimpleNamespace(current_binding=lambda request:binding))
+        supervisor=NativeSupervisor(None)
+        supervisor.active_broker=broker
+        self.assertEqual(supervisor.confirmed_task_target('r',2),dict(tab_id=17,window_id=8))
+        self.assertIsNone(supervisor.confirmed_task_target('r',1))
+        binding['tab_id']=23
+        self.assertIsNone(supervisor.confirmed_task_target('r',2))
+        binding['tab_id']=17
+        broker.anchor_guard_alive=lambda:False
+        self.assertIsNone(supervisor.confirmed_task_target('r',2))

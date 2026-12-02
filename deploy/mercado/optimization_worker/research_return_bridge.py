@@ -213,6 +213,8 @@ class ReturnBridge:
             if operation in ('submit','submit_staged','manifest','image','image_saved','finish') and self.write_guard is not None:
                 self.write_guard()
             result=self.handlers[operation](claim,payload)
+        if operation == 'page_blocked' and isinstance(result,dict) and result.get('action') == 'read_bound_tab':
+            return {'accepted':False,'recovery':result}
         if operation in ('visual_candidate_status','submit_visual_verdict'):
             if not isinstance(result,dict): raise ValueError('Invalid visual response')
             return {'accepted':True,'visual':result}
@@ -727,6 +729,12 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
                         source=step['source'], order=step['order'])
 
     def page_blocked(c, data):
+        diagnostic = data.get('diagnostic') or {}
+        if (data['code'] in ('page_unreadable','browser_unavailable') and supervisor and
+                diagnostic.get('symptom') == 'computer_browser_enumeration_unavailable'):
+            target = supervisor.confirmed_task_target(request_id,c['lease_epoch'])
+            if target:
+                return dict(action='read_bound_tab',**target)
         if data['code']=='captcha_required':
             import sqlite3
             from contextlib import closing

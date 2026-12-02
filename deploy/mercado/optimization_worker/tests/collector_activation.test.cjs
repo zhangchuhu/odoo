@@ -101,3 +101,25 @@ for (const [extension, platform, search, url, id, type] of [
   assert.equal(confirmations[0].url,url);
   assert.ok(issued>0);
 });
+
+test('SHEIN accepts a fresh bound product landing while the search checkpoint is in flight',async()=>{
+  const search='https://us.shein.com/pdsearch/dress/', url='https://us.shein.com/dress-p-565481128.html?color_id=9';
+  const identity='shein-us:565481128';
+  let current=search;
+  const chrome={tabs:{get:async()=>({id:3,windowId:4,url:current,status:'complete'}),
+    sendMessage:async()=>({identity,identity_matches:true,page_url:current,title:'Dress',visual_bbox:[0,0,10,10]})}};
+  const c={chrome,URL,Date,setTimeout,clearTimeout};vm.createContext(c);
+  for(const file of ['activation.js','candidate_navigation.js'])vm.runInContext(fs.readFileSync('deploy/mercado/optimization_worker/shein_extension/'+file,'utf8'),c);
+  c.activateCollectorTarget=async()=>true;
+  const opts={requestId:'r',target:3,windowId:4,session:'s',expectedIdentity:identity,taskRecordId:1,platform:'shein-us',extract:'EXTRACT_SEARCH'};
+  async function run(landing){
+    current=search;
+    return c.navigateCollectorCandidate({...opts,checkpoint:async()=>{
+      current=landing;
+      return {ok:true,request_id:'r',task:1,window_id:4,tab_id:3,session_id:'s',candidate:{identity,url}};
+    }});
+  }
+  await assert.rejects(run(url.replace('color_id=9','color_id=8')));
+  await assert.rejects(run(url.replace('565481128','222')));
+  assert.equal(await run(url),true);
+});
