@@ -597,6 +597,20 @@ class SheinOperatorProgressTests(unittest.TestCase):
             self.assertEqual(report['items']['skipped'],{'shein-us:102':None})
             self.assertEqual(report,shein_operator_progress(db,key,'scope',{},'visual',current,'active'))
 
+    def test_primary_receipts_and_skips_are_visible_before_gallery_stage(self):
+        from optimization_worker.card_sales_v3_pipeline import initialize_pipeline
+        from optimization_worker.collector_progress import shein_operator_progress
+        record = {'primary_imports': {
+            'shein-us:1': {'state':'confirmed', 'receipt':{'library_id':7}},
+            'shein-us:2': {'state':'skipped'}, 'shein-us:3': {'state':'needs_detail'},
+            'shein-us:4': {'state':'unknown'}}}
+        with closing(sqlite3.connect(':memory:')) as db:
+            initialize_pipeline(db)
+            items = shein_operator_progress(db, ('req','digest',1), 'scope', record,
+                                            'visual', '', 'active')['items']
+        self.assertEqual(items['imported'], {'shein-us:1':None})
+        self.assertEqual(items['skipped'], {'shein-us:2':None})
+
     def test_legacy_pages_and_frozen_candidate_survive_loss_of_live_status(self):
         from optimization_worker.card_sales_v3_checkpoints import initialize
         from optimization_worker.card_sales_v3_pipeline import initialize_pipeline

@@ -724,6 +724,11 @@ def shein_operator_progress(db, key, visual_scope, record, stage, current, conne
                 stage,current='detail','shein-us:'+queue[len(details)][1]
             else:
                 stage='finished'
+    for identity, delivery in (record.get('primary_imports') or {}).items():
+        if delivery.get('state') == 'skipped':
+            items['skipped'].setdefault(identity, None)
+        elif delivery.get('state') == 'confirmed' and (delivery.get('receipt') or {}).get('library_id'):
+            items['imported'].setdefault(identity, None)
     retry = stage=='visual' and current in retried
     pending = record.get('collector_pending') or {}
     for skip in pending.get('gallery_skips', []):
