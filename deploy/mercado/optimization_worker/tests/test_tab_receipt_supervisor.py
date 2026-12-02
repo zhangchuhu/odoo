@@ -297,3 +297,21 @@ class ConfirmedTaskTargetTest(unittest.TestCase):
         binding['tab_id']=17
         broker.anchor_guard_alive=lambda:False
         self.assertIsNone(supervisor.confirmed_task_target('r',2))
+
+    def test_stale_search_report_rereads_only_the_current_landing_once(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        import time
+        from optimization_worker.tab_receipt_supervisor import NativeSupervisor
+        supervisor=NativeSupervisor(None)
+        target=dict(tab_id=3,window_id=4)
+        landing=dict(**target,session_id='s',identity='shein-us:565481128',deadline=time.monotonic()+30,action='nonce')
+        broker=SimpleNamespace(last_detail_landing=landing,session='s',peer_origin='peer')
+        supervisor.active_broker=broker
+        with patch.object(supervisor,'confirmed_task_target',return_value=target), \
+             patch('optimization_worker.collector_progress.handle_progress') as current:
+            current.return_value={'candidate':{'identity':'shein-us:other'}}
+            self.assertIsNone(supervisor.reread_landed_product('r',1))
+            current.return_value={'candidate':{'identity':landing['identity']}}
+            self.assertEqual(supervisor.reread_landed_product('r',1),dict(identity=landing['identity'],**target))
+            self.assertIsNone(supervisor.reread_landed_product('r',1))

@@ -42,6 +42,7 @@ class Broker:
         self.gallery_downloads = gallery_downloads
         self.gallery_capture = gallery_capture
         self._activation=None
+        self.last_detail_landing=None
         self._anchor_lock=threading.Lock();self._anchor_guard=None;self._anchor_seen=None
         from .window_restart_registry import WindowRestartRegistry
         self.anchor_origin=anchor_origin
@@ -327,11 +328,15 @@ class Broker:
                         db.execute('BEGIN IMMEDIATE')
                         if self.fence() is not True: return False
                         reserve_staged_detail(db,tuple(self.challenge[k] for k in ('request_id','plan_digest','lease_epoch')),event['query'],self._activation_started_at)
+                if self.challenge['platform']=='shein-us':
+                    self.last_detail_landing=dict(identity=event['query'],tab_id=self.tab,window_id=self.window,
+                        session_id=self.session,action=event['nonce'],deadline=self._activation[1]+30)
                 self._activation = None
                 return True
             host='us.shein.com' if self.challenge['platform']=='shein-us' else 'listado.mercadolibre.com.mx'
             if not 0<=age<=10 or url.scheme!='https' or url.hostname!=host or url.port or url.username or url.password: return False
         except (ValueError,TypeError,AttributeError): return False
+        self.last_detail_landing=None
         self._activation=None
         return True
 

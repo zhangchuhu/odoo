@@ -544,3 +544,36 @@ class BrowserGuardTests(unittest.TestCase):
             bridge=build_bridge(ID,object(),store,'journal')
             bridge.call(ID,'reconcile_image',{'identity':'one','artifact_id':'12','order':0});failed.close.assert_not_called()
             bridge.call(ID,'reconcile_image',{'identity':'two','artifact_id':'13','order':0});failed.close.assert_called_once();replacement.start.assert_called_once();upload.assert_not_called()
+
+class BoundReadBudgetTests(unittest.TestCase):
+    def test_repeated_enumeration_failure_waits_after_restart(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from optimization_worker.host_session import SessionStore
+        from optimization_worker.research_return_bridge import build_bridge
+        claim={'task_type':'research.bestseller','lease_epoch':1}
+        diag=dict(stage='binding',symptom='computer_browser_enumeration_unavailable',page_type='extension',tab_match='unknown')
+        plan=dict(strategy='shein-home-v1',queries=['a','b','c'])
+        with TemporaryDirectory() as tmp:
+            store=SessionStore(Path(tmp)/'store','fixture')
+            with store._db() as db:
+                store._put(db,dict(request_id=ID,state='prepared',collector_plan=dict(plan=plan,digest='d',collection_config=dict(min_sold=100))))
+            with patch('optimization_worker.host_session.worker_records',return_value=[dict(request_id=ID,claim=claim)]), \
+                 patch('optimization_worker.host_session.fence'),patch('optimization_worker.tab_receipt_store.TabReceiptStore.card_home_state'), \
+                 patch('optimization_worker.tab_receipt_supervisor.CardPageSupervisor') as supervisor:
+                active=supervisor.return_value
+                active.confirmed_task_target.return_value=dict(tab_id=4,window_id=2)
+                active.direct_read_action.return_value=[ID,'d',1,2,3,37,29]
+                def report():
+                    bridge=build_bridge(ID,object(),store,'journal',ledger_path_override=Path(tmp)/'db')
+                    try:
+                        return bridge.call(ID,'page_blocked',dict(code='page_unreadable',diagnostic=diag))
+                    finally:
+                        bridge.close()
+                self.assertEqual(report()['recovery']['action'],'read_bound_tab')
+                self.assertEqual(store.inspect(ID)['state'],'prepared')
+                active.direct_read_action.return_value=[ID,'d',1,2,3,38,29]
+                self.assertEqual(report()['recovery']['action'],'read_bound_tab')
+                self.assertEqual(report(),{'accepted':True})
+                self.assertEqual(store.inspect(ID)['state'],'waiting')

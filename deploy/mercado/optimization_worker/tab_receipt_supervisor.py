@@ -91,6 +91,45 @@ class NativeSupervisor:
             return None
         return dict(tab_id=broker.tab, window_id=broker.window)
 
+    def direct_read_action(self):
+        """Identify the durable business step independently of the host symptom."""
+        from contextlib import closing
+        import sqlite3
+        broker=self.active_broker
+        if not broker:
+            return None
+        challenge=broker.challenge
+        scope=tuple(challenge[k] for k in ('request_id','plan_digest','lease_epoch'))
+        counts=[]
+        with closing(sqlite3.connect(broker.store.path)) as db:
+            db.execute('BEGIN')
+            for table in ('card_v3_pages','card_v3_details','card_v3_visual'):
+                exists=db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",(table,)).fetchone()
+                count=db.execute('SELECT count(*) FROM '+table+' WHERE request_id=? AND plan_digest=? AND lease_epoch=?',scope).fetchone()[0] if exists else 0
+                counts.append(count)
+        if broker is not self.active_broker:
+            return None
+        return [*scope,challenge['query_index'],*counts]
+
+    def reread_landed_product(self, request_id, lease_epoch):
+        target=self.confirmed_task_target(request_id,lease_epoch)
+        broker=self.active_broker
+        landing=getattr(broker,'last_detail_landing',None)
+        if (not target or not landing or time.monotonic()>landing['deadline'] or
+                landing['session_id']!=broker.session or any(landing[k]!=v for k,v in target.items())):
+            return None
+        from .collector_progress import handle_progress
+        try:
+            progress=handle_progress(broker,dict(operation='next_candidate',request_id=request_id,
+                session_id=broker.session,native_origin=broker.peer_origin,**target))
+        except ValueError:
+            return None
+        identity=(progress.get('candidate') or {}).get('identity')
+        if identity!=landing['identity'] or self.active_broker is not broker or broker.last_detail_landing is not landing:
+            return None
+        broker.last_detail_landing=None
+        return dict(identity=identity,**target)
+
     def anchor_active(self):
         broker=self.active_broker
         return bool(broker and broker.anchor_origin and broker.anchor_guard_alive())

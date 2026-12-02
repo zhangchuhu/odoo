@@ -750,17 +750,15 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
 
     def page_blocked(c, data):
         diagnostic = data.get('diagnostic') or {}
+        target=None
         if (data['code'] in ('page_unreadable','browser_unavailable') and supervisor and
                 diagnostic.get('symptom') == 'computer_browser_enumeration_unavailable'):
             target = supervisor.confirmed_task_target(request_id,c['lease_epoch'])
-            if target:
-                return dict(action='read_bound_tab',**target)
         if (data['code']=='page_unreadable' and supervisor and diagnostic.get('page_type')=='search'
                 and diagnostic.get('stage') in ('detail','visual','binding')
                 and diagnostic.get('symptom') in ('tab_mismatch','navigation_failed','results_not_visible')):
             target=supervisor.reread_landed_product(request_id,c['lease_epoch'])
-            if target:
-                return dict(action='read_bound_tab',**target)
+        action=supervisor.direct_read_action() if target else None
         if data['code']=='captcha_required':
             import sqlite3
             from contextlib import closing
@@ -777,6 +775,13 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
             state = record.get('state')
             if record.get('retired') or state not in ('prepared', 'candidate_images_pending'):
                 raise ValueError('An active collection stage is required')
+            if action:
+                gallery=next_gallery_step(record) if state=='candidate_images_pending' else None
+                step=[action,state,[gallery.get(key) for key in ('identity','stage','order')] if gallery else None]
+                if record.get('bound_tab_reread_step')!=step:
+                    record['bound_tab_reread_step']=step
+                    store._put(db,record)
+                    return dict(action='read_bound_tab',**target)
             pending = record.get('collector_pending') or {}
             if any(upload.get('state') != 'confirmed' for upload in pending.get('candidate_uploads', {}).values()):
                 raise ValueError('Pending image receipt requires reconciliation')
