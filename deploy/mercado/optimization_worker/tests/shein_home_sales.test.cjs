@@ -148,3 +148,13 @@ test('SHEIN carousel ignores neighboring slides and video posters', () => {
   const doc={querySelectorAll:s=>s.includes('.main-picture')?[gallery]:[]};
   assert.deepEqual(readVisibleGallery('shein-us',doc,()=>true).rows.map(r=>r.url),['https://img.ltwebstatic.com/current.jpg']);
 });
+
+test('same card labels keep sales, review count and rating distinct',()=>{
+  const {cardMetrics}=require('../shein_extension/home_sales.js');
+  const extract=labels=>cardMetrics({querySelectorAll:()=>labels.map(innerText=>({innerText}))},()=>true);
+  const metrics=extract(['100+ sold · Rating 4.8 · 46 reviews']);
+  assert.equal(metrics.reviews_display,'46');
+  assert.equal(metrics.rating_display,'4.8');
+  assert.equal(extract(['100+ sold · Rating 4.8']).reviews_display,null);
+  assert.equal(extract(['46 reviews','47 reviews']).reviews_display,null);
+});

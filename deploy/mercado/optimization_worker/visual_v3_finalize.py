@@ -24,6 +24,11 @@ def validate_shein_result_evidence(card,detail,observed,config):
         from .card_sales_v3_pipeline import shein_card_observation
         if observed != shein_card_observation(card,config['min_sold'],config['min_reviews'],config['min_rating']):
             raise ValueError('SHEIN card metric provenance mismatch')
+    if isinstance(detail.get('metric_source'),dict):
+        from .shein_home_sales import proven_card_fields
+        fields=proven_card_fields(card,config['min_reviews'],config['min_rating'])
+        if any(observed.get(k)!=v for k,v in fields.items()):
+            raise ValueError('SHEIN card metric provenance mismatch')
     min_rating = detail.get('min_rating')
     if min_rating is not None and (min_rating!=config.get('min_rating') or detail.get('rating_display')!=observed.get('rating_display')):
         raise ValueError('SHEIN rating evidence mismatch')
@@ -141,7 +146,7 @@ def build_result(db,key,photo_scope,plan,config,observed_at,verify_photo,*,prima
             result.update(price_display=currency+' ' + price['amount'] if price else None,
                 price=price.get('amount'), currency=price.get('currency'), price_source=price.get('source'),
                 price_observed_at=(observed.get('observed_at') or observed_at) if price else None,
-                rating_source=(detail.get('metric_source') or 'product_detail') if rating is not None else None, listed_at=None)
+                rating_source=(detail['metric_source'].get('rating_display') if isinstance(detail.get('metric_source'),dict) else detail.get('metric_source') or 'product_detail') if rating is not None else None, listed_at=None)
         return result
     candidates=[candidate(row) for row in selected['threshold_met']]
     supplemental=[candidate(row) for row in selected['supplemental']]

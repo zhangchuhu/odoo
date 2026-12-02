@@ -1,5 +1,6 @@
 """Create a broker for one current task and its immutable collector plan."""
 import secrets
+from datetime import datetime,timezone
 import sqlite3
 from contextlib import closing
 from pathlib import Path
@@ -163,6 +164,22 @@ def build_native_broker(path, ledger, request_id, query_index, store, client, jo
                   expected_session=existing['session_id'] if existing else None,
                   reconcile=reconcile if rebind else None, rebind_check=reconcile if existing or gallery else None,watch_only=bool(watch_only or gallery),anchor_origin=anchor_origin,peer_origin=peer_origin,
                   gallery_binding=gallery,gallery_downloads=downloads,gallery_capture=capture_gallery, progress_plan=(plan, task_config(record.get('context', {}).get('snapshot', {}), plan)) if 'result_limit' in plan else None)
+    def wait_for_navigation(event):
+        if not renew():
+            raise ValueError('Active navigation lease required')
+        with store._db() as db:
+            current_record=store._get(db,request_id)
+            if current_record.get('state')=='waiting':
+                return
+            if current_record.get('retired') or current_record.get('state')!='prepared':
+                raise ValueError('Active search stage required')
+            current_record.update(state='waiting',reason='page_unreadable',resume_state='prepared',
+                page_block_diagnostic=dict(source='bound_task_tab',prior_state='prepared',plan_bound=True,
+                    timestamp=datetime.now(timezone.utc).isoformat(),
+                    reported=dict(stage=event['stage'],symptom='tab_mismatch',page_type='unknown',tab_match='yes')))
+            store._put(db,current_record)
+    broker.wait_for_navigation=wait_for_navigation
+    broker.shein_collection_policy = claim.get('shein_collection_policy')
     broker.task_id = claim['id']
     if plan.get('strategy') in ('card-visual-v3','card-home-v4','shein-home-v1'):
         broker.card_v3_store_screenshot=lambda raw:Path(store._file(raw)).name

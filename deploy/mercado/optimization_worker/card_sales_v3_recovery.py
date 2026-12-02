@@ -112,6 +112,12 @@ def restore_scope(db,source,target,source_plan_hash,target_plan_hash,*,authorize
         # Omit absent confirmations so legacy lineage hashes remain identical.
         if rows:
             export['shein_confirmations']=rows
+    from .shein_navigation_failure import initialize
+    initialize(db)
+    nav_table='shein_navigation_failures'
+    nav=db.execute('SELECT * FROM '+nav_table+' WHERE request_id=? AND plan_digest=? AND lease_epoch=? ORDER BY rowid',source).fetchall()
+    if nav:
+        export[nav_table]=nav
     if not export['card_v3_queries']:raise ValueError('Recovery source is empty')
     digest=hashlib.sha256(json.dumps(export,sort_keys=True,ensure_ascii=False,separators=(',',':')).encode()).hexdigest()
     prior=db.execute('SELECT source_request,source_digest,source_epoch,content_hash FROM card_v3_lineage WHERE request_id=? AND plan_digest=? AND lease_epoch=?',target).fetchone()
@@ -122,7 +128,7 @@ def restore_scope(db,source,target,source_plan_hash,target_plan_hash,*,authorize
             and db.execute('SELECT 1 FROM accepted_receipts WHERE request_id=? LIMIT 1',(target[0],)).fetchone()):
         raise ValueError('Target browser session already started')
     target_tables = TABLES + ('shein_confirmations',) if confirmations_exist else TABLES
-    for table in target_tables:
+    for table in (*target_tables,nav_table):
         if db.execute('SELECT 1 FROM '+table+' WHERE request_id=? AND plan_digest=? AND lease_epoch=? LIMIT 1',target).fetchone():
             raise ValueError('Target has existing progress')
     db.execute('SAVEPOINT card_v3_recovery')

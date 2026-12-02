@@ -136,7 +136,7 @@ class VisualCandidate:
                 if (not valid_detail_fields(detail,shein_home=self.plan.get('strategy')=='shein-home-v1') or not self.valid_detail(detail,identity)
                         or not supported_url(source,self.plan['platform'])):
                     fail('visual_photo_candidate_invalid','商品身份、销量或图片来源未通过核验')
-                if type(photo) is not int or not 1 <= photo <= 100 or not isinstance(variant,str) or not 1 <= len(variant) <= 3500:
+                if type(photo) is not int or not 1 <= photo <= (2 if self.primary_policy() else 100) or not isinstance(variant,str) or not 1 <= len(variant) <= 3500:
                     fail('visual_photo_candidate_invalid','规格或图片位置无效')
                 prefix = db.execute('SELECT metadata FROM visual_photos WHERE scope=? AND ordinal=? AND photo=1',
                                     (self.scope,ordinal)).fetchone()
@@ -184,6 +184,9 @@ class VisualCandidate:
             db.execute('UPDATE visual_photos SET sha=?,file=?,download_id=?,final_url=? WHERE id=?',
                        (sha,Path(file).name,event.get('download_id'),final_url,receipt))
             return dict(ok=True,receipt=receipt,sha256=sha,**({'source_method':'host_verified_source'} if fallback else {}))
+
+    def primary_policy(self):
+        return self.plan.get('strategy')=='shein-home-v1' and self.claim.get('shein_collection_policy')=='primary-v1'
 
     def valid_detail(self, detail, identity):
         try:
@@ -440,7 +443,7 @@ class VisualCandidate:
         fields={'submission_id','receipts','candidate_primary','secondary','styles','occasions','features'}
         if (not isinstance(data,dict) or set(data)!=fields or not isinstance(data['submission_id'],str)
                 or not re.fullmatch(r'[A-Za-z0-9_-]{12,80}',data['submission_id'])
-                or not isinstance(data['receipts'],list) or not 1<=len(data['receipts'])<=8
+                or not isinstance(data['receipts'],list) or not 1<=len(data['receipts'])<=(2 if self.primary_policy() else 8)
                 or any(not isinstance(token,str) or not re.fullmatch(r'[0-9a-f]{32}',token) for token in data['receipts'])
                 or len(set(data['receipts']))!=len(data['receipts']) or not isinstance(data['candidate_primary'],dict)
                 or set(data['candidate_primary'])!=set(REQUIRED+FLEXIBLE)
@@ -493,7 +496,7 @@ class VisualCandidate:
             source_style=list(dict.fromkeys((design['styles'] or [])+(design['occasions'] or [])))
             candidate_style=list(dict.fromkeys(data['styles']+data['occasions']))
             outcome=record_visual_observation(db,self.key,ordinal,eligible[ordinal]['identity'],design['primary'],data['candidate_primary'],
-                design['secondary'],data['secondary'],source_style,candidate_style,fence=live)
+                design['secondary'],data['secondary'],source_style,candidate_style,fence=live,strict=self.primary_policy())
             if not live():raise ValueError('Current lease required')
             existing=db.execute('SELECT receipt FROM visual_verdicts WHERE scope=? AND ordinal=?',(self.scope,ordinal)).fetchone()
             if existing:

@@ -204,7 +204,7 @@
         if(active.length!==1 || active[0].id!==target || current.url!==tab.url)return false;
         const observed=await chrome.tabs.sendMessage(target,{type:'SHEIN_COLLECTOR_EXTRACT_HOME_SEARCH',query,prior,limit:10000});
         if(observed?.error || observed?.page_url!==tab.url || observed?.search_query!==query || !Array.isArray(observed.observations))return false;
-        const keys=['product_id','title','is_ad','sales_text','bbox'];
+        const keys=['product_id','title','is_ad','sales_text','bbox','url','thumbnail_url','card_metrics'];
         return cards.every(card=>observed.observations.some(row=>keys.every(key=>JSON.stringify(row[key])===JSON.stringify(card[key]))));
       };
       if(!await verify())return false;
@@ -229,13 +229,35 @@
       return reply?.ok===true;
     } catch (_) {return false;}
   };
-  globalThis.openCollectorCandidate = async (expectedIdentity, taskRecordId) => {
+  globalThis.openCollectorCandidate = async (expectedIdentity, taskRecordId, progress) => {
     if (!selected || !enabled || !requestId) throw Error('checkpoint_disconnected');
     const tab = await chrome.tabs.get(target);
-    return navigateCollectorCandidate({
+    const started=Date.now();
+    const attempt=crypto.randomUUID();
+    try { return await navigateCollectorCandidate({
       requestId, target, windowId:tab.windowId, session:await sessionId(), expectedIdentity, taskRecordId,
       platform:'shein-us', checkpoint:globalThis.collectorCheckpoint, extract:'SHEIN_COLLECTOR_EXTRACT_SEARCH',
     });
+    } catch(error) {
+      if(!progress?.primary_policy || !['candidate_navigation_redirected','candidate_navigation_timeout'].includes(error.message))throw error;
+      const landed=await chrome.tabs.get(target);
+      if(landed.id!==target || landed.windowId!==tab.windowId || landed.pendingUrl || landed.status!=='complete')throw error;
+      const status=await chrome.tabs.sendMessage(target,{type:'SHEIN_COLLECTOR_STATUS',gallery:true});
+      const fresh=await chrome.tabs.get(target);
+      if(!status || status.error || status.page_url!==landed.url || fresh.url!==landed.url ||
+         fresh.id!==target || fresh.windowId!==tab.windowId || fresh.pendingUrl)throw error;
+      const actual=collectorDetailIdentity('shein-us',landed.url);
+      if(!actual && !status.search_ready)throw error;
+      if(matchesCollectorDestination(landed.url,progress.candidate.url,expectedIdentity)){
+        const page=await chrome.tabs.sendMessage(target,{type:'SHEIN_COLLECTOR_EXTRACT_HOME_DETAIL',identity:expectedIdentity});
+        if(page?.blocked || page?.error || page?.page_url!==landed.url)throw error;
+        if(page.identity_matches && page.identity===expectedIdentity && page.title?.trim() && page.visual_bbox?.[2]>0 && page.visual_bbox?.[3]>0)
+          return activateCollectorTarget({requestId,target,windowId:tab.windowId,session:await sessionId(),
+            extract:'SHEIN_COLLECTOR_EXTRACT_SEARCH',expectedIdentity,background:true});
+      }
+      return globalThis.collectorCheckpoint('candidate_navigation_failure',{identity:expectedIdentity,stage:progress.stage,
+        code:actual===expectedIdentity?'content_unavailable':'tab_mismatch',duration_ms:Math.min(120000,Date.now()-started),attempt_id:attempt});
+    }
   };
   globalThis.stageCollectorEvidence=async evidence=>{
     if (!selected || !enabled || !requestId || !evidence || typeof evidence!=='object') return false;

@@ -1031,12 +1031,14 @@ class Broker:
                             raise CollectorProgressError('gallery_phase_invalid','当前任务未进入图库恢复阶段')
                         result=self.gallery_binding.handle(self,message)
                     elif self.gallery_binding and op in ('stage_evidence','submit','poll','watch','observe_tab','recover_receipt',
-                                                        'query_cards_complete','visual_v2_batch','visual_v2_finish','card_v3_page_challenge','card_v3_page_confirm','card_v3_batch','card_v3_page_finish','card_v3_progress','collector_progress','checkpoint_detail','next_candidate','seal_expansion'):
+                                                        'query_cards_complete','visual_v2_batch','visual_v2_finish','card_v3_page_challenge','card_v3_page_confirm','card_v3_batch','card_v3_page_finish','card_v3_progress','collector_progress','checkpoint_detail','candidate_navigation_failure','next_candidate','seal_expansion'):
                         result={'ok':False,'error':'gallery_phase_invalid'}
                     elif op == 'home_tab_missing':
                         result={'ok':self.home_tab_missing(message)}
-                    elif op in ('collector_progress', 'checkpoint_detail', 'next_candidate', 'gallery_capture', 'seal_expansion'):
+                    elif op in ('collector_progress', 'checkpoint_detail', 'candidate_navigation_failure', 'next_candidate', 'gallery_capture', 'seal_expansion'):
                         result = handle_progress(self, message)
+                        if op=='candidate_navigation_failure' and result.get('decision')=='wait':
+                            self.wait_for_navigation(message)
                     elif op == 'card_v3_page_challenge':
                         result={'challenge':self.issue_card_v3_page(message)}
                     elif op == 'card_v3_page_confirm':

@@ -65,6 +65,36 @@ class CandidateCheckpointTests(unittest.TestCase):
         detail=dict(self.data['details'][0],identity='shein-us:123',product_id='123',detail_url='https://us.shein.com/example-p-123.html',sold_display=None,reviews_display='21')
         result=handle_progress(self.broker,dict(self.event,native_origin='peer',operation='checkpoint_detail',detail_index=0,detail=detail,sales_only=True))
         self.assertEqual(result['sales_screen'],'threshold_met')
+    def test_card_first_then_shared_navigation_budget(self):
+        from optimization_worker.card_sales_v3_pipeline import initialize_pipeline
+        from uuid import uuid4
+        self.plan['strategy']='shein-home-v1'
+        self.broker.shein_collection_policy='primary-v1'
+        self.broker.visual_v3_scope='test-scope'
+        with closing(sqlite3.connect(self.ledger)) as db,db:
+            initialize_pipeline(db)
+            db.execute('INSERT INTO card_v3_meta VALUES (?,?,?,NULL)',self.key)
+            for ordinal,metrics in enumerate([{'reviews_display':'2'},{'rating_display':'4.8','reviews_display':'100'},{},{}]):
+                pid=str(100+ordinal)
+                card=dict(product_id=pid,title='Dress',sales_text='600 sold',url=f'https://us.shein.com/dress-p-{pid}.html',card_metrics=metrics)
+                db.execute('INSERT INTO card_v3_queue VALUES (?,?,?,?,?,?)',(*self.key,ordinal,pid,json.dumps(card)))
+            db.execute('CREATE TABLE visual_photos(scope TEXT,ordinal INTEGER)')
+        next_event=dict(self.event,operation='next_candidate')
+        result=handle_progress(self.broker,next_event)
+        self.assertEqual((result['stage'],result['candidate']['identity'],result['metric_source']),('visual','shein-us:101','search_card'))
+        failure=dict(self.event,operation='candidate_navigation_failure',identity='shein-us:101',stage='visual',code='tab_mismatch',
+                     duration_ms=30000,attempt_id=str(uuid4()))
+        self.assertEqual(handle_progress(self.broker,failure)['decision'],'retry')
+        self.assertEqual(handle_progress(self.broker,failure)['decision'],'retry')
+        self.assertEqual(handle_progress(self.broker,dict(failure,attempt_id=str(uuid4())))['decision'],'skipped')
+        result=handle_progress(self.broker,next_event)
+        self.assertEqual((result['stage'],result['candidate']['identity']),('detail','shein-us:102'))
+        second=dict(failure,stage='detail',identity='shein-us:102',attempt_id=str(uuid4()))
+        self.assertEqual(handle_progress(self.broker,second)['decision'],'wait')
+        self.assertEqual(handle_progress(self.broker,next_event)['candidate']['identity'],'shein-us:102')
+        self.broker.guard_alive=lambda session:False
+        with self.assertRaises(CollectorProgressError):handle_progress(self.broker,second)
+
     def test_home_expands_only_evidenced_suggestions_and_freezes_when_exhausted(self):
         from optimization_worker.card_sales_v3_checkpoints import initialize,seal_query
         from optimization_worker.card_sales_v3_pipeline import initialize_pipeline

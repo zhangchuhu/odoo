@@ -91,6 +91,8 @@ def record_detail(db,scope,index,identity,sales_text,threshold,*,fence,homepage_
 
 def shein_card_observation(card,threshold,min_reviews,min_rating):
     from .shein_home_sales import classify_candidate
+    if not isinstance(card.get('title'),str) or not card['title'].strip():
+        return None
     metrics=card.get('card_metrics') or {}
     pid=card['product_id']
     observation=dict(identity='shein-us:'+pid,status='rejected',reason='metric_missing_or_ambiguous',

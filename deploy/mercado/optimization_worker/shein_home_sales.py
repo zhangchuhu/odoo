@@ -63,7 +63,7 @@ def rank_cards(cards, *, threshold, limit=30):
     return sorted(selected, key=lambda row: (-row['sales_lower_bound'], row['first_rank'], row['product_id']))[:limit]
 
 
-def classify_candidate(card, detail, *, min_sold, min_reviews):
+def classify_candidate(card, detail, *, min_sold, min_reviews, min_rating=None):
     """Use the identified card's sales and the same product's visible reviews."""
     from .collector_import import _identity, _number
     if type(min_reviews) is not int or min_reviews < 0:
@@ -80,6 +80,27 @@ def classify_candidate(card, detail, *, min_sold, min_reviews):
     tier = classify_sales(card.get('sales_text'), min_sold)
     if tier == 'exclude':
         return 'sales_missing_or_below_floor'
+    rating_missing=False
+    if min_rating is not None:
+        from urllib.parse import urlsplit,parse_qs
+        expected=parse_qs(urlsplit(card['url']).query,keep_blank_values=True)
+        actual=parse_qs(urlsplit(detail['detail_url']).query,keep_blank_values=True)
+        for name,values in expected.items():
+            if re.fullmatch(r'sku(?:_code|_?id)?|searchVariation|variation(?:_?id)?|color(?:_?id)?|size(?:_?id)?',name,re.I):
+                if len(values)!=1 or actual.get(name)!=values:
+                    return 'identity_mismatch'
+        if type(min_rating) not in (float,int) or not 0 <= min_rating <= 5:
+            raise ValueError('Invalid rating threshold')
+        if tier == 'threshold_met' and parse_sales(card.get('sales_text')) < min_sold:
+            tier = 'supplemental'
+        if min_rating:
+            rating = detail.get('rating_display')
+            if not isinstance(rating,str) or not re.fullmatch(r'[0-5](?:[.]\d{1,2})?',rating) or float(rating)>5:
+                rating_missing=True
+            elif float(rating)<min_rating:
+                return 'rating_threshold_failure'
+        if not min_reviews:
+            return 'rating_missing' if rating_missing else tier
     text = detail.get('reviews_display')
     if not isinstance(text, str) or not re.fullmatch(r'\s*(?:\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)\s*k?\s*\+?\s*', text, re.I):
         return 'review_missing'
@@ -87,5 +108,21 @@ def classify_candidate(card, detail, *, min_sold, min_reviews):
     if not reviews:
         return 'review_missing'
     if reviews[0] < min_reviews:
+        if min_rating is not None and reviews[1]:
+            return 'review_missing'
         return 'review_threshold_failure'
-    return tier
+    return 'rating_missing' if rating_missing else tier
+
+
+def proven_card_fields(card,min_reviews,min_rating):
+    from .collector_import import _number
+    metrics=card.get('card_metrics') or {}
+    fields={}
+    text=metrics.get('reviews_display')
+    reviews=_number(text)
+    if reviews and (reviews[0]>=min_reviews or not reviews[1]):
+        fields['reviews_display']=text
+    rating=metrics.get('rating_display')
+    if isinstance(rating,str) and re.fullmatch(r'[0-5](?:[.]\d{1,2})?',rating) and float(rating)<=5:
+        fields['rating_display']=rating
+    return fields

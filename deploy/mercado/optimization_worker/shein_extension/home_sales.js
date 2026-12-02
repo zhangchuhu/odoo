@@ -11,6 +11,17 @@
     return distinct.length === 1 ? distinct[0] : null;
   }
 
+  function cardMetrics(card,isVisible) {
+    const nodes = [...card.querySelectorAll('[class*="review" i], [class*="rating" i]')].filter(isVisible);
+    const labels = [...new Set(nodes.map(node => (node.innerText || '').trim()).filter(text => text && text.length<=120))];
+    const one = regex => {
+      const matches = labels.flatMap(text => [...text.matchAll(regex)].map(match => match[1]));
+      return matches.length && new Set(matches).size===1 ? matches[0] : null;
+    };
+    return {reviews_display:one(/(?:^|[^\w.,])((?:\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)k?\+?)\s+reviews?\b/gi),
+      rating_display:one(/\b(?:average rating|rating)\s*:?\s*([0-5](?:\.\d{1,2})?)(?![\d.])/gi),labels};
+  }
+
   function productReviews(doc, isVisible) {
     const values = Array.from(doc.querySelectorAll('.product-intro__head-reviews-text'))
       .filter(isVisible).map(node => (node.innerText ?? node.textContent ?? '').trim());
@@ -46,7 +57,7 @@
     return !!match && norm(match[1])===norm(query);
   }
 
-  const api = {cardSales, productReviews, productRating, productPrice, noSearchResults};
+  const api = {cardSales, cardMetrics, productReviews, productRating, productPrice, noSearchResults};
   if (typeof module !== 'undefined') module.exports = api;
   root.SheinHomeSales = api;
 })(globalThis);

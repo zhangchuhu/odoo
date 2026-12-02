@@ -187,7 +187,7 @@
           product_id: explicit,
           thumbnail_url: image.currentSrc || image.src || null,
           bbox,
-          ...(homeSales ? {sales_text: SheinHomeSales.cardSales(card, isVisible)} : {}),
+          ...(homeSales ? {sales_text: SheinHomeSales.cardSales(card, isVisible), card_metrics: SheinHomeSales.cardMetrics(card,isVisible)} : {}),
         });
       } catch (error) {
         return {error: `Collection stopped: ${error.message}.`};

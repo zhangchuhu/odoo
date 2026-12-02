@@ -81,6 +81,15 @@ class CardSalesTests(unittest.TestCase):
         self.assertEqual(assess_visual(source,dict(candidate,category='dress'),[],[],[],[])['level'],'reject')
         self.assertEqual(assess_visual(source,dict(candidate,components=None),[],[],[],[])['level'],'review')
 
+    def test_primary_policy_requires_visible_matching_structure(self):
+        source=dict(category='skirt_set',components=['top','skirt'],length='long',shoulders='regular',structure='two_piece',silhouette='a_line',fit='loose',sleeve_length='short')
+        def level(candidate):
+            return assess_visual(source,candidate,['floral'],['stripes'],[],[],strict=True)['level']
+        self.assertEqual(level(source),'competitor')
+        self.assertEqual(level(dict(source,structure=None)),'review')
+        self.assertEqual(level(dict(source,length='short')),'reject')
+        self.assertEqual(level(dict(source,category='dress')),'reject')
+
     def test_no_features_cannot_be_invented_as_confirmed_similarity(self):
         source=dict(category='dress',components={'status':'not_applicable','value':None},length='long',shoulders=None,structure='one_piece',silhouette=None,fit=None,sleeve_length=None)
         candidate=dict(source,length=None)

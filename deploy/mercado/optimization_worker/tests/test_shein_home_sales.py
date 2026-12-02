@@ -47,6 +47,20 @@ class SheinHomeSalesTest(unittest.TestCase):
         self.assertEqual(classify_sales('100+ sold',101),'threshold_met')
         self.assertEqual(classify_sales('100+ sold',102),'supplemental')
 
+    def test_primary_policy_requires_enabled_metrics_only(self):
+        card = dict(product_id='123',url='https://us.shein.com/dress-p-123.html',sales_text='100+ sold')
+        detail = dict(product_id='123',detail_url=card['url'],rating_display='4.6')
+        def check(detail,reviews=0,rating=4.5):
+            return classify_candidate(card,detail,min_sold=101,min_reviews=reviews,min_rating=rating)
+        self.assertEqual(check(detail),'supplemental')
+        card['url']+='?color_id=9'
+        self.assertEqual(check(detail),'identity_mismatch')
+        detail['detail_url']=card['url']
+        self.assertEqual(check(dict(detail,rating_display='4.4')),'rating_threshold_failure')
+        self.assertEqual(check(dict(detail,reviews_display='10+'),reviews=50),'review_missing')
+        self.assertEqual(check(dict(detail,reviews_display='10'),reviews=50),'review_threshold_failure')
+        self.assertEqual(check(dict(detail,rating_display=None),rating=0),'supplemental')
+
     def test_rank_unique_explicit_sales_before_truncation(self):
         cards = [
             {'product_id': 'a', 'sales_text': '100+ sold', 'rank': 1},

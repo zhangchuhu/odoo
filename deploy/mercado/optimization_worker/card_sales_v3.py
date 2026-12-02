@@ -88,7 +88,7 @@ def classify_detail(sales_lower_bound, threshold, *, sales_text=None, include_pl
     return 'threshold_met' if effective>=threshold else 'supplemental'
 
 
-def assess_visual(source, candidate, source_secondary, candidate_secondary, source_style, candidate_style):
+def assess_visual(source, candidate, source_secondary, candidate_secondary, source_style, candidate_style, *, strict=False):
     from .visual_v2_rules import REQUIRED, FLEXIBLE, _value, compare_primary
     fields=REQUIRED+FLEXIBLE
     if not isinstance(source,dict) or not isinstance(candidate,dict) or set(source)!=set(fields) or set(candidate)!=set(fields):
@@ -114,6 +114,10 @@ def assess_visual(source, candidate, source_secondary, candidate_secondary, sour
         elif primary_matches>=3 and secondary_matches:level='highly_similar'
         elif primary_matches>=1:level='competitor'
         else:level='broad_competitor'
+    if strict:
+        outcome=compare_primary(source,candidate)['outcome']
+        if outcome!='pass':
+            level=outcome
     return dict(level=level,matches=matches,differences=differences,unknown=unknown,
                 primary_matches=sum(x in matches for x in fields if x not in ('category','components')),
                 secondary_matches=len(set(source_secondary or ()) & set(candidate_secondary or ())),

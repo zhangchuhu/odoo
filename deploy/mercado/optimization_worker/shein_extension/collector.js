@@ -553,7 +553,9 @@
         if(session?.strategy==='shein-home-v1') {
           const progress=await globalThis.collectorCheckpoint('next_candidate',{});
           if(!progress.candidate)throw Error('home_candidate_unavailable');
-          await globalThis.openCollectorCandidate(progress.candidate.identity,session.taskRecordId);return;
+          const result=await globalThis.openCollectorCandidate(progress.candidate.identity,session.taskRecordId,progress);
+          if(result?.decision)setStatus({retry:'当前商品导航需重试一次',skipped:'已跳过当前商品，请打开下一候选',wait:'连续任务标签错位，当前商品已保留，等待恢复任务'}[result.decision]);
+          return;
         }
         if (session?.acknowledgedQueries?.length !== 3) throw Error("checkpoint_search_incomplete");
         await globalThis.openCollectorCandidate(nextExpectedIdentity(session), session.taskRecordId);
@@ -569,6 +571,8 @@
           if(progress.stage!=='detail' || !progress.candidate)throw Error('home_detail_not_pending');
           const visible=await sendToPage({type:'SHEIN_COLLECTOR_EXTRACT_HOME_DETAIL',identity:progress.candidate.identity});
           const detail=homeDetailOutcome(progress.candidate.identity,visible);
+          if(progress.primary_policy && !matchesCollectorDestination(detail.detail_url,progress.candidate.url,progress.candidate.identity))
+            throw Error('home_detail_changed');
           const result=await globalThis.collectorCheckpoint('checkpoint_detail',{detail_index:progress.detail_index,detail,sales_only:true});
           setStatus(`已核验 ${progress.candidate.identity}：${result.sales_screen}。`);showNextCandidate();return;
         }
@@ -599,22 +603,35 @@
       } catch (error) { stopWithError(error); }
     }));
 
-    element('capture-review-photo').addEventListener('click',collectOnce(async()=>{
+    const captureReviewPhoto=photo=>collectOnce(async()=>{
       try {
         clearError();
         if(session?.strategy!=='shein-home-v1')throw Error('home_strategy_required');
         const next=await globalThis.collectorCheckpoint('next_candidate',{});
         if(next.stage!=='visual' || !next.candidate || !next.detail)throw Error('home_visual_not_pending');
         const identity=next.candidate.identity,binding=await globalThis.currentGalleryBinding();
-        const observed=await globalThis.readCandidatePhoto(chrome,binding,identity);
+        if(photo===2 && !next.primary_policy)throw Error('home_second_photo_unavailable');
+        const observed=await globalThis.readCandidatePhoto(chrome,binding,identity,next.primary_policy ? photo : undefined);
         const page=await sendToPage({type:'SHEIN_COLLECTOR_EXTRACT_HOME_DETAIL',identity});
-        if(!equal(homeDetailOutcome(identity,page),next.detail))throw Error('home_detail_changed');
+        const liveDetail=homeDetailOutcome(identity,page);
+        if(next.primary_policy && !matchesCollectorDestination(liveDetail.detail_url,next.candidate.url,identity))throw Error('home_detail_changed');
+        if(next.metric_source!=='search_card') {
+          if(next.metric_source && typeof next.metric_source==='object'){
+            for(const key of ['reviews_display','rating_display']){
+              if(next.metric_source[key]==='search_card')liveDetail[key]=next.detail[key];
+            }
+          }
+          if(!equal(liveDetail,next.detail))throw Error('home_detail_changed');
+        }
         await observed.recheck();
         const receipt=await globalThis.downloadVisualCandidatePhoto({api:chrome,requestId:binding.request_id,
-          checkpoint:globalThis.collectorCheckpoint,observation:{detail:next.detail,photo:1,source:observed.source,variant:observed.variant},recheck:observed.recheck});
+          checkpoint:globalThis.collectorCheckpoint,observation:{detail:next.detail,photo,source:observed.source,variant:observed.variant},recheck:observed.recheck});
+        element('capture-second-photo').hidden=!next.primary_policy || photo===2;
         setStatus('候选原图凭证已保存，请继续视觉判断。'+receipt.receipt);
       } catch(error) {stopWithError(error);}
-    }));
+    });
+    element('capture-review-photo').addEventListener('click',captureReviewPhoto(1));
+    element('capture-second-photo').addEventListener('click',captureReviewPhoto(2));
 
     element("stage-evidence").addEventListener("click", collectOnce(async () => {
       try {
