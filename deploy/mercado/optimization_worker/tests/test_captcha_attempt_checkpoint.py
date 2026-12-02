@@ -17,6 +17,14 @@ class CaptchaAttemptCheckpointTests(unittest.TestCase):
         with self.assertRaises(ValueError):reserve_attempt(self.db,self.task,self.challenge,'action-d',fence=lambda:True)
         self.assertEqual(attempts(self.db,self.task,self.challenge),3)
 
+    def test_control_failure_is_reported_separately_from_sent_and_unknown_actions(self):
+        from optimization_worker.captcha_attempt_checkpoint import record_attempt_diagnostic, request_attempt_counts
+        for action, outcome in [('first','action_not_started_control_unavailable'),('second','action_started'),('third','action_not_started_unknown')]:
+            reserve_attempt(self.db,self.task,self.challenge,action,fence=lambda:True)
+            for event in ('attempt_reserved',outcome):
+                record_attempt_diagnostic(self.db,self.task,self.challenge,action,event,fence=lambda:True,request_id='request',lease_epoch=1)
+        self.assertEqual(request_attempt_counts(self.db,'request',1),dict(reserved=3,started=1,not_started=1,unknown=1))
+
     def test_new_event_requires_verified_clear_and_durable_progress(self):
         from optimization_worker.captcha_attempt_checkpoint import current_challenge, mark_verified
         first=current_challenge(self.db,self.task,'{"imports":1}',fence=lambda:True)

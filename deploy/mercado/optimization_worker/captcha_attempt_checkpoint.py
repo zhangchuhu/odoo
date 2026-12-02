@@ -137,3 +137,16 @@ def finalize_unstarted_attempts(db,task,request_id,lease_epoch,*,fence):
     for challenge,action in rows:
         record_attempt_diagnostic(db,task,challenge,action,'action_not_started_unknown',fence=fence,request_id=request_id,lease_epoch=lease_epoch)
     return len(rows)
+
+
+def request_attempt_counts(db, request_id, lease_epoch):
+    """Count host-reported actions for this request without guessing missing outcomes."""
+    rows = db.execute("""SELECT action_id, MAX(event='action_started'),
+        MAX(event IN ('action_not_started_human_required','action_not_started_control_unavailable',
+                      'action_not_started_browser_unavailable'))
+        FROM captcha_attempt_diagnostics WHERE request_id=? AND lease_epoch=?
+        GROUP BY challenge_id,action_id""", (request_id, lease_epoch)).fetchall()
+    started = sum(row[1] for row in rows)
+    unstarted = sum(row[2] for row in rows)
+    return dict(reserved=len(rows), started=started, not_started=unstarted,
+                unknown=len(rows)-started-unstarted)

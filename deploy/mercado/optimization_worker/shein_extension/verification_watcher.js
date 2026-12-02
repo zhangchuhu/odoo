@@ -1,15 +1,36 @@
 'use strict';
 const SHEIN_VERIFY_PREFIX='shein-verification:';
 const checksInProgress = new Set();
+// Alarm and session storage updates must move together across asynchronous callbacks.
+const watchUpdates = new Map();
+async function updateWatch(key, change) {
+ const prior = watchUpdates.get(key) || Promise.resolve();
+ const next = prior.catch(() => {}).then(change);
+ watchUpdates.set(key, next);
+ try { return await next; }
+ finally { if (watchUpdates.get(key) === next) watchUpdates.delete(key); }
+}
+async function clearWatch(api,key,event) {
+ return updateWatch(key,async()=>{
+  const latest=(await api.storage.session.get(key))[key];
+  if(latest?.event_id!==event)return;
+  await api.alarms.clear(key);await api.storage.session.remove(key);
+ });
+}
 async function note(api,host,watch,code){
  try{const {request_id,tab_id,window_id,session_id,event_id}=watch;await api.runtime.sendNativeMessage(host,{operation:'home_verification_diagnostic',request_id,tab_id,window_id,session_id,event_id,code});}catch(_){}
 }
-async function startWatch(api,host,binding,rearm=false){
+async function startWatch(api,host,binding,rearm=false,expectedEvent){
  const {request_id,tab_id,window_id,session_id}=binding||{};
  if(typeof request_id!=='string'||!request_id||!Number.isSafeInteger(tab_id)||tab_id<1||!Number.isSafeInteger(window_id)||window_id<1||!/^[a-f0-9]{32}$/.test(session_id||''))return false;
  const info=await api.runtime.sendNativeMessage(host,{operation:rearm?'home_verification_rearm_gallery':'home_verification_info',request_id,tab_id,window_id,session_id});
- if(info?.ok!==true||!Number.isSafeInteger(info.event_id)||info.event_id<1||!['search','detail','gallery'].includes(info.stage)||info.expected?.platform!=='shein-us'||typeof (info.stage==='search'?info.expected.query:info.expected.product_id)!=='string')return false;
- const key=SHEIN_VERIFY_PREFIX+request_id,watch={...binding,event_id:info.event_id,stage:info.stage,expected:info.expected,expires:Date.now()+86400000};await api.storage.session.set({[key]:watch});await api.alarms.create(key,{periodInMinutes:0.5});await note(api,host,watch,'watch_started');return true;
+ if((expectedEvent!==undefined && info?.event_id!==expectedEvent)||info?.ok!==true||!Number.isSafeInteger(info.event_id)||info.event_id<1||!['search','detail','gallery'].includes(info.stage)||info.expected?.platform!=='shein-us'||typeof (info.stage==='search'?info.expected.query:info.expected.product_id)!=='string')return false;
+ const key=SHEIN_VERIFY_PREFIX+request_id,watch={...binding,event_id:info.event_id,stage:info.stage,expected:info.expected,expires:Date.now()+86400000};return updateWatch(key,async()=>{
+  const latest=(await api.storage.session.get(key))[key];
+  if(latest && latest.event_id>watch.event_id)return false;
+  await api.storage.session.set({[key]:watch});await api.alarms.create(key,{periodInMinutes:0.5});
+  await note(api,host,watch,'watch_started');return true;
+ });
 }
 async function checkWatch(api,host,request){
  const key=SHEIN_VERIFY_PREFIX+request;
@@ -17,7 +38,7 @@ async function checkWatch(api,host,request){
  checksInProgress.add(key);
  try{
   const watch=(await api.storage.session.get(key))[key];
-  if(!watch||watch.request_id!==request||Date.now()>=watch.expires){if(watch)await note(api,host,watch,'watch_expired');await api.alarms.clear(key);await api.storage.session.remove(key);return false;}
+  if(!watch||watch.request_id!==request||Date.now()>=watch.expires){if(watch)await note(api,host,watch,'watch_expired');await clearWatch(api,key,watch?.event_id);return false;}
   let tab;try{tab=await api.tabs.get(watch.tab_id);}catch(_){await note(api,host,watch,'tab_unavailable');return false;}
   if(tab?.id!==watch.tab_id||tab.windowId!==watch.window_id){await note(api,host,watch,'window_changed');return false;}
   const statusProbe={type:'SHEIN_COLLECTOR_STATUS',gallery:watch.stage==='gallery'};
@@ -48,10 +69,7 @@ async function checkWatch(api,host,request){
     session_id,event_id:watch.event_id,page:{url:gallery.page_url,product_id,blocked:false,
       gallery:{version:1,checkpoint,area:'viewer',width:image.width,height:image.height}}});
    if(result?.ok!==true)return false;
-   const latest=(await api.storage.session.get(key))[key];
-   if(latest?.event_id===watch.event_id){
-    await api.alarms.clear(key);await api.storage.session.remove(key);
-   }
+   await clearWatch(api,key,watch.event_id);
    return true;
   }
   async function sameUnblockedPage() {
@@ -68,7 +86,7 @@ async function checkWatch(api,host,request){
    await note(api,host,watch,'page_cleared');
    const {request_id,tab_id,window_id,session_id}=watch;
    const receipt=await api.runtime.sendNativeMessage(host,{operation:'home_verification_observed',request_id,tab_id,window_id,session_id,event_id:watch.event_id,page:{url:result.page_url,query:result.search_query,blocked:false}});
-   if(receipt?.ok!==true)return false;await api.alarms.clear(key);await api.storage.session.remove(key);return true;
+   if(receipt?.ok!==true)return false;await clearWatch(api,key,watch.event_id);return true;
   }
   let observed;try{observed=await api.tabs.sendMessage(watch.tab_id,{type:'SHEIN_COLLECTOR_EXTRACT_DETAIL',identity:'shein-us:'+watch.expected.product_id});}catch(_){await note(api,host,watch,'receiver_unavailable');return false;}
   if(observed?.blocked){await note(api,host,watch,'page_blocked');return false;}
@@ -77,7 +95,7 @@ async function checkWatch(api,host,request){
   await note(api,host,watch,'page_cleared');
   const {request_id,tab_id,window_id,session_id}=watch;
   const result=await api.runtime.sendNativeMessage(host,{operation:'home_verification_observed',request_id,tab_id,window_id,session_id,event_id:watch.event_id,page:{url:observed.page_url,product_id:observed.product_id,blocked:false}});
-  if(result?.ok!==true)return false;await api.alarms.clear(key);await api.storage.session.remove(key);return true;
+  if(result?.ok!==true)return false;await clearWatch(api,key,watch.event_id);return true;
  }catch(_){return false;}
  finally {checksInProgress.delete(key);}
 }

@@ -26,3 +26,28 @@ test('records safe state changes and missing tab without page contents',async()=
  assert.deepEqual(calls.filter(x=>x.operation==='home_verification_diagnostic').map(x=>x.code),['watch_started','page_blocked','page_changed','tab_unavailable']);
  assert.equal(JSON.stringify(calls).includes('PRIVATE'),false);
 });
+test('lost control probes only the saved observer at 5, 15 and 30 seconds',async()=>{
+ const {resumeObserver}=require('../shein_extension/collector_popup.js');
+ const saved=new Map(),times=[],storage={getItem:k=>saved.get(k),setItem:(k,v)=>saved.set(k,v)};
+ let now=0;
+ const run=()=>resumeObserver(storage,'request',()=>now,async()=>{times.push(now);return false});
+ for(now of [0,4999,5000,10000,15000,20000,30000,60000])await run();
+ assert.deepEqual(times,[5000,15000,30000]);
+});
+test('late detail receipt leaves the newer observer and alarm active',async()=>{
+ const state={},url='https://us.shein.com/a-p-123.html',binding={request_id:'r',tab_id:7,window_id:8,session_id:'a'.repeat(32)};
+ let event=1, clears=0;
+ const api={storage:{session:{get:async k=>({[k]:state[k]}),set:async data=>Object.assign(state,data),remove:async k=>delete state[k]}},
+  alarms:{create:async()=>{},clear:async()=>{clears++;}},
+  tabs:{get:async()=>({id:7,windowId:8,url}),sendMessage:async(_,m)=>m.type==='SHEIN_COLLECTOR_STATUS'?{page_url:url}:
+    {product_id:'123',identity_matches:true,title:'A',visual_bbox:[0,0,100,100],page_url:url}},
+  runtime:{sendNativeMessage:async(_,m)=>{
+   if(m.operation==='home_verification_info')return {ok:true,event_id:event,stage:'detail',expected:{platform:'shein-us',product_id:'123'}};
+   if(m.operation==='home_verification_observed'){event=2;await startWatch(api,'host',binding);}
+   return {ok:true};
+  }}};
+ await startWatch(api,'host',binding);
+ assert.equal(await checkWatch(api,'host','r'),true);
+ assert.equal(state['shein-verification:r'].event_id,2);
+ assert.equal(clears,0);
+});

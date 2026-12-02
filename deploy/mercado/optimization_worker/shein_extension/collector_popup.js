@@ -60,8 +60,27 @@
     };
   }
 
+  async function resumeObserver(storage, eventKey, clock, start, onExhausted = () => {}) {
+    const key = 'observer-reconnect:' + eventKey;
+    const now = clock();
+    const schedule = [5000, 15000, 30000];
+    const state = JSON.parse(storage.getItem(key) || 'null') || {since: now, probes: 0};
+    storage.setItem(key, JSON.stringify(state));
+    if (state.started || state.probes >= schedule.length || now - state.since < schedule[state.probes]) return;
+    state.probes++;
+    storage.setItem(key, JSON.stringify(state));
+    let started = false;
+    try { started = await start(); } catch (_) { /* Lost observer connection. */ }
+    if (started) {
+      state.started = true;
+      storage.setItem(key, JSON.stringify(state));
+    } else if (state.probes === schedule.length) {
+      onExhausted();
+    }
+  }
+
   function watchCompletion(api, host, scope, close,
-    repeat = (...args) => globalThis.setInterval(...args), cancel = id => globalThis.clearInterval(id)) {
+    repeat = (...args) => globalThis.setInterval(...args), cancel = id => globalThis.clearInterval(id), onObserver) {
     let busy = false;
     let stopped = false;
     const timer = repeat(async () => {
@@ -74,6 +93,8 @@
           && popup.tabs?.length === 1 && popup.tabs[0].id === tab.id;
         if (!ownsPopup(await api.windows.getCurrent({populate: true}))) return;
         const answer = await api.runtime.sendNativeMessage(host, {operation: 'collector_completion', ...scope});
+        if (answer?.ok === true && answer.request_id === scope.request_id && answer.task_id === scope.task_id &&
+            positiveId(answer.observer_event) && onObserver) await onObserver(answer.observer_event);
         if (answer?.ok === true && answer.complete === true && answer.request_id === scope.request_id
             && answer.task_id === scope.task_id) {
           if (!ownsPopup(await api.windows.get(tab.windowId, {populate: true}))) return;
@@ -83,7 +104,7 @@
         }
       } catch (_) { /* An unavailable host cannot confirm completion. */ }
       finally { busy = false; }
-    }, 10000);
+    }, 5000);
   }
 
   function monitor(api, host, page, target) {
@@ -92,7 +113,17 @@
     function follow(scope) {
       if (!scope || watching) return;
       watching = scope;
-      watchCompletion(api, host, scope, windowId => api.windows.remove(windowId));
+      watchCompletion(api, host, scope, windowId => api.windows.remove(windowId), undefined, undefined,
+        event => resumeObserver(page.sessionStorage, scope.request_id + ':' + event, Date.now, async () => {
+          const tab = await api.tabs.get(target);
+          const session = new URL(page.location.href).searchParams.get('popup_session');
+          const reply = await api.runtime.sendMessage({type:'shein_verification_watch_start', request_id:scope.request_id,
+            tab_id:target, window_id:tab.windowId, session_id:session, observer_event:event});
+          return reply?.ok === true;
+        }, () => {
+          const status = page.document.getElementById('home-watch-status');
+          if (status) status.textContent = '原任务标签页的观察连接未能恢复。请检查页面后点击“验证完成后自动恢复任务”。';
+        }));
     }
     const initial = scopeOf(url.searchParams.get('request'), Number(url.searchParams.get('task')));
     if (url.searchParams.has('popup_session')) follow(initial);
@@ -110,5 +141,5 @@
   }
 
   globalThis.CollectorPopup = {opener, monitor};
-  if (typeof module !== 'undefined') module.exports = {opener, monitor, watchCompletion};
+  if (typeof module !== 'undefined') module.exports = {opener, monitor, watchCompletion, resumeObserver};
 })();

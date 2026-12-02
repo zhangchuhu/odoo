@@ -26,8 +26,8 @@ chrome.runtime.onMessage.addListener((message,sender,respond)=>{
   (async()=>{const session=await sessionId(),tab=await chrome.tabs.get(message.tab_id);
    if(session!==message.session_id || tab.id!==message.tab_id || tab.windowId!==message.window_id)return {ok:false};
    const binding={request_id:message.request_id,tab_id:tab.id,window_id:tab.windowId,session_id:session};
-   let ok=await SheinVerificationWatcher.startWatch(chrome,HOST,binding,message.rearm===true);
-   if(!ok && message.rearm!==true)ok=await SheinVerificationWatcher.startWatch(chrome,HOST,binding,true);
+   let ok=await SheinVerificationWatcher.startWatch(chrome,HOST,binding,message.rearm===true,message.observer_event);
+   if(!ok && message.rearm!==true && message.observer_event===undefined)ok=await SheinVerificationWatcher.startWatch(chrome,HOST,binding,true);
    if(ok)await SheinVerificationWatcher.checkWatch(chrome,HOST,message.request_id);
    return {ok};
   })().then(respond,()=>respond({ok:false}));return true;

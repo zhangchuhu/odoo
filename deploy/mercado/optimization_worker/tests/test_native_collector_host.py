@@ -91,6 +91,29 @@ class NativeCollectorHostTests(unittest.TestCase):
     self.assertFalse(collector_completion(private,dict(message,request_id='5'+request[1:]))['complete'])
    finally:
     journal.close()
+ def test_popup_observer_hint_requires_same_wait_and_scope(self):
+  import os, sqlite3
+  from optimization_worker.native_collector_host import collector_completion
+  from optimization_worker.home_verification_watch import initialize, arm
+  from optimization_worker.journal import Journal
+  with TemporaryDirectory() as folder:
+   private=Path(folder); request='8ef82438-a6e9-4358-a47d-a67eb233c95c'
+   scope=(1,458,3,3); binding={'tab_id':7,'window_id':8,'session_id':'a'*32}
+   path=private/'collector-bindings.sqlite'
+   with sqlite3.connect(path) as db:
+    initialize(db);arm(db,request,scope,'detail',{'platform':'shein-us','product_id':'47147576'},binding,fence=lambda:True)
+   os.chmod(path,0o600)
+   journal=Journal(private/'research-scoped-worker.sqlite')
+   try:
+    claim=dict(company_id=1,id=458,snapshot_id=3,lease_epoch=3,task_type='research.bestseller',input_hash='fixture')
+    journal.save(dict(claim=claim,request_id=request,done=True,outcome='waiting'))
+    msg=dict(operation='collector_completion',task_id=458,request_id=request)
+    self.assertNotIn('observer_event',collector_completion(private,msg))
+    self.assertEqual(collector_completion(private,msg,include_observer=True)['observer_event'],1)
+    with sqlite3.connect(path) as db:db.execute("UPDATE home_verification_watch SET status='superseded'")
+    self.assertNotIn('observer_event',collector_completion(private,msg,include_observer=True))
+   finally:journal.close()
+
  def test_frame_roundtrip(self):
   buf=io.BytesIO(); write_message(buf, {'operation':'poll'});buf.seek(0);self.assertEqual(read_message(buf),{'operation':'poll'})
  def test_short_or_oversized_frame_refused(self):

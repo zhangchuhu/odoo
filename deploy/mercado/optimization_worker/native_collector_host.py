@@ -182,7 +182,7 @@ def forward_guard(sock_path, first, source, destination, *, trace_path=None):
                 if response.get('ok') is not True: return
             trace('guard_input_closed')
 
-def collector_completion(private, message):
+def collector_completion(private, message, *, include_observer=False):
     """Read the persisted Odoo completion receipt after the live broker exits."""
     task = message.get('task_id')
     request = message.get('request_id')
@@ -200,14 +200,30 @@ def collector_completion(private, message):
                     or stat.S_IMODE(info.st_mode) != 0o600):
                 continue
             with closing(sqlite3.connect(path.as_uri()+'?mode=ro', uri=True, timeout=0.5)) as db:
-                rows = db.execute("""SELECT 1 FROM runs WHERE id GLOB ?
+                rows = db.execute("""SELECT json_extract(record,'$.outcome'),json_extract(record,'$.claim.lease_epoch'),
+                           json_extract(record,'$.claim.snapshot_id'),json_extract(record,'$.claim.company_id')
+                        FROM runs WHERE id GLOB ?
                     AND json_extract(record,'$.request_id') = ?
                     AND json_extract(record,'$.claim.id') = ?
                     AND json_extract(record,'$.claim.task_type') = 'research.bestseller'
                     AND json_extract(record,'$.done') = 1
-                    AND json_extract(record,'$.outcome') = 'succeeded' LIMIT 1""", (f'{task}:*', request, task))
-                if rows.fetchone():
+                    AND json_extract(record,'$.outcome') IN ('succeeded','waiting') ORDER BY rowid DESC LIMIT 1""", (f'{task}:*', request, task))
+                row = rows.fetchone()
+                if row and row[0] == 'succeeded':
                     return dict(result, complete=True)
+                if row and include_observer and name == 'research-scoped-worker.sqlite':
+                    ledger = private / 'collector-bindings.sqlite'
+                    meta = ledger.lstat()
+                    if not stat.S_ISREG(meta.st_mode) or meta.st_uid != os.getuid() or stat.S_IMODE(meta.st_mode) != 0o600:
+                        continue
+                    with closing(sqlite3.connect(ledger.as_uri()+'?mode=ro', uri=True, timeout=.5)) as watches:
+                        watch = watches.execute("""SELECT event_id FROM home_verification_watch
+                            WHERE request_id=? AND task_id=? AND lease_epoch=? AND snapshot_id=? AND company_id=?
+                            AND status='armed' AND json_extract(expected,'$.platform')='shein-us'
+                            AND created BETWEEN strftime('%s','now')-86400 AND strftime('%s','now')+1""",
+                            (request, task, *row[1:])).fetchone()
+                        if watch:
+                            return dict(result, observer_event=watch[0])
         except (OSError, sqlite3.Error):
             continue
     return result
@@ -299,7 +315,8 @@ def main():
             write_message(sys.stdout.buffer,verification_watch(private,value,origin=sys.argv[1],allowed_origin=allowed,allowed_platform='shein-us' if peer else 'mercado-libre-mx'))
             continue
         if op == 'collector_completion':
-            completion = collector_completion(private, value)
+            completion = collector_completion(private, value, include_observer=(
+                sys.argv[1] == "chrome-extension://" + str(config.get("peer_extension_id")) + "/"))
             write_message(sys.stdout.buffer, completion)
             if completion.get('complete') is True:
                 trace_native(trace, op, 'forwarded', req)

@@ -770,14 +770,16 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
                 and diagnostic.get('symptom') in ('tab_mismatch','navigation_failed','results_not_visible')):
             target=supervisor.reread_landed_product(request_id,c['lease_epoch'])
         action=supervisor.direct_read_action() if target else None
+        attempt_counts = None
         if data['code']=='captcha_required':
             import sqlite3
             from contextlib import closing
-            from .captcha_attempt_checkpoint import initialize,finalize_unstarted_attempts
+            from .captcha_attempt_checkpoint import initialize,finalize_unstarted_attempts,request_attempt_counts
             try:
                 with closing(sqlite3.connect(str(ledger_path))) as ledger,ledger:
                     ledger.execute('BEGIN IMMEDIATE');initialize(ledger)
                     finalize_unstarted_attempts(ledger,(c['company_id'],c['id'],c['snapshot_id']),request_id,c['lease_epoch'],fence=lambda:claim()==c)
+                    attempt_counts = request_attempt_counts(ledger,request_id,c['lease_epoch'])
             except (OSError,sqlite3.Error,KeyError,TypeError,ValueError):
                 import logging
                 logging.getLogger(__name__).warning('captcha_no_action_diagnostic_unavailable')
@@ -800,6 +802,8 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
             record['page_block_diagnostic']={'timestamp':datetime.now(timezone.utc).isoformat(),
                 'reported':data.get('diagnostic'), 'prior_state':state,
                 'plan_bound':bool(record.get('collector_plan')), 'source':'host_report'}
+            if attempt_counts is not None:
+                record['page_block_diagnostic']['verification_actions'] = attempt_counts
             store._put(db, record)
 
     def require_gallery_identity(data):
