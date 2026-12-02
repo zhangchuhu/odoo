@@ -2,6 +2,7 @@
 import base64
 import copy
 import hashlib
+import logging
 import re
 import tempfile
 from pathlib import Path
@@ -75,8 +76,41 @@ def prepare_candidate_import(store, request_id, claim, identity, fence_request):
         return payload
 
 
+def _record_import_problem(store, request_id, claim, identity, digest, reason, previous_attempts, fence_request):
+    """Leave the original intent intact for reconciliation after two failed attempts."""
+    fence_request()
+    with store._db() as db:
+        record = store._get(db, request_id)
+        if record.get('retired') or record.get('state') != 'candidate_images_pending':
+            raise ValueError('Active original research request required')
+        intent = record['collector_pending']['candidate_imports'][identity]
+        if intent.get('digest') != digest:
+            raise ValueError('Candidate import intent changed')
+        if intent['state'] == 'confirmed':
+            return copy.deepcopy(intent['receipt'])
+        if intent['state'] == 'unknown' and intent.get('attempts', 0) == previous_attempts:
+            intent['attempts'] = intent.get('attempts', 0) + 1
+            intent['reason'] = reason
+            if intent['attempts'] >= 2:
+                intent['state'] = 'deferred'
+            store._put(db, record)
+            logging.getLogger(__name__).warning(
+                'Gallery import task=%s epoch=%s identity=%s operation=candidate-import '
+                'reason=%s http_status=%s attempt=%s next=%s',
+                claim.get('id'), claim.get('lease_epoch'),
+                identity, reason, 409 if reason == 'gallery_conflict' else 'unknown',
+                intent['attempts'], 'advance' if intent['state'] == 'deferred' else 'reconcile')
+    return None
+
+
 def import_candidate(store, request_id, claim, identity, client, fence_request):
     """Persist the import intent, reconcile uncertain outcomes, and confirm its receipt."""
+    from .gallery_recovery import ARCHIVE_CONFLICT, defer_archive_conflict, recover_candidate
+    recovered = recover_candidate(store, request_id, claim, identity, client, fence_request)
+    if recovered == ARCHIVE_CONFLICT:
+        return None
+    if recovered is not None:
+        return recovered
     if claim.get('shein_collection_policy')=='primary-v1':
         from .primary_candidate import repair_from_gallery
         if not repair_from_gallery(store,request_id,claim,identity,client,fence_request):
@@ -89,25 +123,64 @@ def import_candidate(store, request_id, claim, identity, client, fence_request):
         prior=imports.get(identity)
         if prior and prior.get('digest')!=digest:raise ValueError('Candidate import intent changed')
         if prior and prior.get('state')=='confirmed':return copy.deepcopy(prior['receipt'])
+        if prior and prior.get('state')=='deferred':return None
         if not prior:
             imports[identity]={'state':'unknown','digest':digest};store._put(db,record)
+    previous_attempts = (prior or {}).get('attempts', 0)
     if 'primary_evidence' in payload:
         result=client.research_candidate_import_status(claim,request_id,identity,payload['primary_evidence']['variant_key'])
     else:
         result=client.research_candidate_import_status(claim,request_id,identity) if prior else None
-    if result is None or ('primary_evidence' in payload and result.get('gallery_state')!='complete'):
-        fence_request();result=client.import_research_candidate(claim,request_id,payload)
+    if result is None or ('primary_evidence' in payload and isinstance(result,dict) and result.get('gallery_state')!='complete'):
+        from .client import APIError
+        fence_request()
+        try:
+            result = client.import_research_candidate(claim,request_id,payload)
+        except (APIError, OSError) as exc:
+            status = exc.status if isinstance(exc, APIError) else 0
+            if status not in (0, 408, 409, 504):
+                raise
+            # Status also verifies this request registration. A stale lease or
+            # unavailable registration must stop the run, after a conflict or lost POST response.
+            args = [claim,request_id,identity]
+            if 'primary_evidence' in payload:
+                args.append(payload['primary_evidence']['variant_key'])
+            result = client.research_candidate_import_status(*args)
+            if result is None or ('primary_evidence' in payload and isinstance(result,dict) and result.get('gallery_state')!='complete'):
+                reason = 'gallery_conflict' if status == 409 else 'receipt_unknown'
+                return _record_import_problem(store,request_id,claim,identity,digest,reason,previous_attempts,fence_request)
     if 'primary_evidence' in payload:
         primary=record['primary_imports'][identity]
         if (not isinstance(result,dict) or result.get('library_id')!=primary['receipt']['library_id']
                 or result.get('variant_key')!=primary['evidence']['variant_key'] or result.get('primary_sha256')!=primary['evidence']['sha256']
                 or result.get('gallery_state')!='complete'):
-            raise ValueError('Gallery upgrade receipt differs from the archived primary')
+            return _record_import_problem(store,request_id,claim,identity,digest,'receipt_unknown',previous_attempts,fence_request)
     proof_ok=(result.get('gallery_evidence_sha256')==canonical_hash(payload['gallery_evidence']) if isinstance(result,dict) and 'gallery_evidence' in payload
               else isinstance(result,dict) and type(result.get('screenshot_artifact_id')) is int and result['screenshot_artifact_id']>0)
-    if (not isinstance(result,dict) or result.get('identity')!=identity or ('primary_evidence' not in payload and result.get('payload_hash')!=digest)
+    if (not isinstance(result,dict) or result.get('identity')!=identity or result.get('payload_hash')!=digest
             or type(result.get('library_id')) is not int or result['library_id']<1 or not proof_ok):
-        raise ValueError('Candidate import receipt remains uncertain')
+        return _record_import_problem(store,request_id,claim,identity,digest,'receipt_unknown',previous_attempts,fence_request)
+    if 'primary_evidence' in payload:
+        # A business-key status or POST can return an already complete library row.
+        # Verify its archived artifacts even when its digest equals this request.
+        fence_request()
+        archived = client.recover_research_candidate(claim, request_id, identity, payload['primary_evidence']['variant_key'])
+        if archived == ARCHIVE_CONFLICT:
+            fence_request()
+            with store._db() as db:
+                record = store._get(db, request_id)
+                _active(record, claim, identity)
+                pending = record['collector_pending']
+                intent = pending['candidate_imports'][identity]
+                if intent.get('digest') != digest or intent.get('state') != 'unknown':
+                    raise ValueError('Candidate import intent changed')
+                defer_archive_conflict(pending, identity)
+                store._put(db, record)
+            return None
+        if not archived or archived.get('receipt') != result:
+            return _record_import_problem(store,request_id,claim,identity,digest,'receipt_unknown',previous_attempts,fence_request)
+        from .gallery_recovery import validate_recovery
+        validate_recovery(archived, identity, primary)
     fence_request()
     with store._db() as db:
         record=store._get(db,request_id);intent=record['collector_pending']['candidate_imports'].get(identity)
@@ -408,6 +481,13 @@ def finish(store, request_id, claim, fence_request, *, require_manifest=False, c
                 imported=r['collector_pending'].get('candidate_imports',{}).get(identity) or {}
                 if imported.get('state')!='confirmed' or type(imported.get('library_id')) is not int or imported['library_id']<1:
                     raise ValueError('Candidate library import requires a confirmed receipt')
+            recovery = r['collector_pending'].get('gallery_recoveries', {}).get(identity)
+            if recovery:
+                from .gallery_recovery import validate_recovery
+                validate_recovery(recovery['original'], identity, r.get('primary_imports', {}).get(identity))
+                if imported.get('receipt') != recovery['original']['receipt']:
+                    raise ValueError('Recovered import receipt changed')
+                continue
             if require_manifest:
                 if not manifest or manifest.get('detail_url') != c.get('url') or not manifest.get('images'):
                     raise ValueError('Complete candidate gallery manifest required')
@@ -442,7 +522,13 @@ def finish(store, request_id, claim, fence_request, *, require_manifest=False, c
             if primary.get('state')=='needs_detail':
                 r['primary_imports'][skip['identity']]=dict(state='skipped',reason='Variant recheck '+skip['reason'])
         resolved=result_without_gallery_skips(r['collector_pending'],r.get('primary_imports'))
+        if r['collector_pending'].get('gallery_recoveries'):
+            from .gallery_recovery import apply_recoveries
+            apply_recoveries(resolved, r['collector_pending'])
+            r['gallery_recoveries'] = copy.deepcopy(r['collector_pending']['gallery_recoveries'])
         r.update(state='resolved',result=resolved,candidate_image_receipts=copy.deepcopy(uploads),gallery_skips=skips)
+        if resolved.get('gallery_deferred'):
+            r['deferred_gallery_evidence'] = r['collector_pending']
         del r['collector_pending']
         store._put(db,r)
         return len(all_candidates(resolved))

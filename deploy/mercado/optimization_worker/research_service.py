@@ -193,12 +193,20 @@ def process_candidate_import_step(store, client, journal, request):
     record=store.inspect(request)
     if record.get('retired') or record.get('state')!='candidate_images_pending':return False
     step=next_gallery_step(record)
-    if not step or step.get('stage') not in ('import','reconcile_import','finish'):return False
+    lookup_step = (step and step.get('stage') in ('manifest', 'image')
+                   and callable(getattr(client, 'recover_research_candidate', None))
+                   and record['collector_pending'].get('candidate_import_v1') is True)
+    if not lookup_step and (not step or step.get('stage') not in ('import','reconcile_import','finish')):return False
     if step.get('stage')=='finish' and (record.get('collector_pending') or {}).get('candidate_import_v1') is not True:return False
     active=[row['claim'] for row in worker_records(journal) if not row.get('done') and not row.get('recovery_pending') and row.get('request_id')==request]
     if len(active)!=1:raise ValueError('Original active research lease required')
-    if step['stage']=='finish':finish(store,request,active[0],lambda:fence(client,journal,request),require_manifest=True,client=client)
-    else:import_candidate(store,request,active[0],step['identity'],client,lambda:fence(client,journal,request))
+    def renew():
+        fence(client, journal, request, expected_claim=active[0])
+    if lookup_step:
+        from .gallery_recovery import recover_candidate
+        return recover_candidate(store, request, active[0], step['identity'], client, renew) is not None
+    if step['stage']=='finish':finish(store,request,active[0],renew,require_manifest=True,client=client)
+    else:import_candidate(store,request,active[0],step['identity'],client,renew)
     return True
 
 
@@ -484,7 +492,20 @@ def main():
                 raise
             active=[row for row in records if not row.get('done') and not row.get('recovery_pending')]
             if len(active)>1: raise ValueError('Multiple active research requests require reconciliation')
-            return bool(active and process_candidate_import_step(store,client,journal,active[0]['request_id']))
+            if not active:
+                return False
+            request = active[0]['request_id']
+            advanced = process_candidate_import_step(store, client, journal, request)
+            if advanced and store.inspect(request).get('state') == 'candidate_images_pending':
+                try:
+                    bridge = build_bridge(request, client, store, journal,
+                                          ledger_path_override=Path(journal).parent/'collector-bindings.sqlite',
+                                          progress_only=True)
+                    bridge.poll_progress()
+                except (APIError, sqlite3.Error, ValueError, KeyError):
+                    # Progress reporting may resume at the next committed gallery step.
+                    pass
+            return advanced
         host_runner=CooperativeResearchHost(gate,worker,dispatcher.tick,idle_poll_seconds=idle_poll, isolate_unknown=isolate_unknown,
             dispatch_needed=dispatch_needed, status_provider=gated_client.queue_status, local_progress=local_progress,dispatch_ready=dispatch_ready)
         def locked_validation():

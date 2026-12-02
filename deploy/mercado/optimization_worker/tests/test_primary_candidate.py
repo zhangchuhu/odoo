@@ -135,6 +135,21 @@ class PrimaryCompletionTests(unittest.TestCase):
         self.assertEqual(result['supplemental_candidates'][0]['images'],[img])
         self.assertEqual(result['archive_counts'],dict(saved=1,complete=0,primary_only=1,skipped=0))
 
+    def test_deferred_complete_historical_receipt_retains_only_verified_primary(self):
+        from optimization_worker.research_result_candidates import result_without_gallery_skips
+        identity = 'shein-us:123'
+        primary = dict(source='cover', sha256='a'*64)
+        receipt = dict(gallery_state='complete', library_id=17, primary_image=primary,
+                       primary_source='cover', primary_sha256=primary['sha256'])
+        candidate = dict(platform='shein-us', item_id='123', images=[primary, {'source':'old'}])
+        pending = dict(result=dict(candidates=[candidate]), candidate_imports={
+            identity:dict(state='deferred', reason='gallery_conflict', attempts=2)})
+        result = result_without_gallery_skips(pending, {identity:dict(state='confirmed', receipt=receipt)})
+        row, = result['candidates']
+        self.assertEqual((row['gallery_state'], row['images'], row['gallery_image_urls']),
+                         ('primary_only', [primary], ['cover']))
+        self.assertEqual(result['archive_counts'], dict(saved=1, complete=0, primary_only=1, skipped=0))
+
     def test_recheck_ambiguous_photo_accepts_only_identical_image_at_verified_first_position(self):
         from contextlib import nullcontext
         from types import SimpleNamespace

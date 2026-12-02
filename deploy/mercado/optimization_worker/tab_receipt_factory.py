@@ -23,7 +23,7 @@ def can_rebind(record, run):
     uploads=pending.get('candidate_uploads',{})
     imports=pending.get('candidate_imports',{})
     return (isinstance(uploads,dict) and all(isinstance(v,dict) and v.get('state')=='confirmed' and str(v.get('artifact_id','')).isdigit() for v in uploads.values())
-            and isinstance(imports,dict) and all(isinstance(v,dict) and v.get('state')=='confirmed' for v in imports.values()))
+            and isinstance(imports,dict) and all(isinstance(v,dict) and v.get('state') in ('confirmed','deferred') for v in imports.values()))
 
 
 def build_native_broker(path, ledger, request_id, query_index, store, client, journal, *, rebind=False, watch_only=False, dedicated_required=False):
@@ -45,10 +45,10 @@ def build_native_broker(path, ledger, request_id, query_index, store, client, jo
         if len(rows)!=1 or rows[0]['claim'].get('task_type')!='research.bestseller': raise ValueError('Active original task required')
         return rows[0]['claim']
     def renew():
-        fence(client,journal,request_id,task_id=claim['id'])
+        fence(client,journal,request_id,task_id=claim['id'],expected_claim=claim)
         now=current(claim['id'])
         return now['lease_epoch']==claim['lease_epoch'] and now['input_hash']==claim['input_hash']
-    claim=current(); fence(client,journal,request_id,task_id=claim['id'])
+    claim=current(); fence(client,journal,request_id,task_id=claim['id'],expected_claim=claim)
     record=store.inspect(request_id); binding=record.get('collector_plan') or {}; signed=dict(binding); digest=signed.pop('digest',None)
     plan=binding.get('plan') or {}; queries=plan.get('queries')
     if dedicated_required and plan.get('platform') == 'shein-us' and not peer_origin:

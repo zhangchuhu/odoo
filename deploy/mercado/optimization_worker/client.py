@@ -88,6 +88,11 @@ class Client:
                             {'lease_token':claim['lease_token'],'lease_epoch':claim['lease_epoch'],'request_id':request_id,'identity':identity,
                              **({'variant_key':variant_key} if variant_key is not None else {})})
 
+    def recover_research_candidate(self, claim, request_id, identity, variant_key=None):
+        return self.request('POST', '/internal/meli-optimization/tasks/%s/candidate-import/recovery' % _id(claim['id']),
+                            dict(lease_token=claim['lease_token'], lease_epoch=claim['lease_epoch'],
+                                 request_id=request_id, identity=identity, variant_key=variant_key))
+
     def retry_unknown_research_batch(self):
         return self.request('POST', '/internal/meli-optimization/research-retry-unknown', {'limit': 50})
 

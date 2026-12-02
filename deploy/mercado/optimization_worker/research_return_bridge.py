@@ -83,6 +83,8 @@ def next_gallery_step(record):
     candidates.sort(key=lambda c:primary.get(c['platform']+':'+c['item_id'],{}).get('state')!='needs_detail')
     for candidate in candidates:
         identity = candidate['platform'] + ':' + candidate['item_id']
+        if identity in pending.get('gallery_recoveries', {}):
+            continue
         target = {'identity': identity, 'detail_url': candidate['url']}
         manifest = manifests.get(identity)
         if manifest is None:
@@ -129,15 +131,23 @@ def gallery_progress(record):
     for row in rows:
         identity=row['platform']+':'+row['item_id']; manifest=manifests.get(identity) or {}; images=manifest.get('images') or []
         gallery_done=identity not in skips and images and all(uploads.get(identity+':'+str(i),{}).get('state')=='confirmed' for i in range(len(images)))
+        if identity in pending.get('gallery_recoveries', {}) and identity not in skips:
+            completed += 1
+            continue
         if gallery_done and (not pending.get('candidate_import_v1') or pending.get('candidate_imports',{}).get(identity,{}).get('state')=='confirmed'): completed+=1
     step=next_gallery_step(record) or {}; current=step.get('identity') or ''
     progress={'total':len(rows),'completed':completed,'skipped':len(skips),'current':current,
               'stage':step.get('stage') or 'finish','retry':min(len(pending.get('gallery_failures',{}).get(current,[])),1)}
     if pending.get('candidate_import_v1') is True:
+        if pending.get('candidate_imports', {}).get(current, {}).get('attempts'):
+            progress['retry'] = 1
         reasons={row['identity']:row['reason'] for row in pending.get('gallery_skips',[])}; items=[]
         for row in rows:
             identity=row['platform']+':'+row['item_id']; receipt=pending.get('candidate_imports',{}).get(identity) or {}
             state='skipped' if identity in skips else 'imported' if receipt.get('state')=='confirmed' else 'reconciling' if receipt.get('state')=='unknown' else 'processing' if identity==current else 'pending'
+            if receipt.get('state') == 'deferred':
+                state = 'deferred'
+                reasons[identity] = receipt['reason']
             items.append({'identity':identity,'state':state,'library_id':receipt.get('library_id') if state=='imported' else None,'reason':reasons.get(identity,'')})
         progress['items']=items
     return progress
@@ -247,7 +257,7 @@ class ReturnBridge:
         return {'accepted':True}
 
 
-def build_bridge(request_id, client, store, journal, *, ledger_path_override=None):
+def build_bridge(request_id, client, store, journal, *, ledger_path_override=None, progress_only=False):
     import uuid
     attempt_id=uuid.uuid4().hex
     from .host_session import worker_records, fence
@@ -262,7 +272,7 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
     socket_path = private / 'collector-native.sock'
     supervisor = None
     last_progress = None
-    def renew(): fence(client,journal,request_id)
+    def renew(expected=None): fence(client,journal,request_id,expected_claim=expected)
     def home_options(binding):
         options = {'sales_known_target':binding.get('collection_config',{}).get('sales_known_target',100)}
         if (binding.get('plan') or {}).get('strategy')=='shein-home-v1':
@@ -423,7 +433,7 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
         count=import_evidence(store,request_id,c,data['evidence'],observed.isoformat(),client,renew,tab_receipts=receipts)
         if count == 0 and getattr(client,'research_ledger_enabled',False) is True:
             require_live_guard()
-            return finish(store,request_id,c,renew,require_manifest=True,client=client)
+            return finish(store,request_id,c,lambda:renew(c),require_manifest=True,client=client)
         if count and getattr(client,'research_ledger_enabled',False) is True:
             after_reconcile()
         return count
@@ -707,7 +717,7 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
         after_reconcile()
         return result
     def reconcile_original_image(c,d):
-        result=reconcile(store,request_id,c,d['identity'],d['artifact_id'],client,renew,order=d['order'])
+        result=reconcile(store,request_id,c,d['identity'],d['artifact_id'],client,lambda:renew(c),order=d['order'])
         after_reconcile()
         return result
     def window_blocked(c, data):
@@ -746,7 +756,7 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
         with tempfile.TemporaryDirectory(prefix='research-original-') as directory:
             source_file = Path(directory) / 'image'
             source_file.write_bytes(raw)
-            return send(store, request_id, c, step['identity'], source_file, screenshot, client, renew,
+            return send(store, request_id, c, step['identity'], source_file, screenshot, client, lambda: renew(c),
                         source=step['source'], order=step['order'])
 
     def page_blocked(c, data):
@@ -812,7 +822,7 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
 
     def image(c,d):
         require_gallery_identity(d)
-        return send(store,request_id,c,d['identity'],d['file'],d['screenshot'],client,renew,source=d['source'],order=d['order'])
+        return send(store,request_id,c,d['identity'],d['file'],d['screenshot'],client,lambda:renew(c),source=d['source'],order=d['order'])
 
     def visual(c, data):
         from .collector_cli import task_config
@@ -869,7 +879,7 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
         'submit_staged':submit_staged, 'image_saved':image_saved,
         'manifest':manifest,
         'image':image,
-        'finish':lambda c,d: finish(store,request_id,c,renew,require_manifest=True,client=client),
+        'finish':lambda c,d: finish(store,request_id,c,lambda:renew(c),require_manifest=True,client=client),
         'reconcile_evidence':reconcile_original_evidence,
         'reconcile_image':reconcile_original_image,
     }
@@ -885,6 +895,8 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
             raise ValueError('Image upload requires reconciliation')
     bridge=ReturnBridge(request_id,claim,renew,handlers,write_guard=require_live_guard)
     bridge.poll_progress=poll_progress
+    if progress_only:
+        return bridge
     bridge._close=lambda: supervisor.close() if supervisor is not None else None
     if getattr(client, 'research_ledger_enabled', False) is True:
         active_claim = claim()

@@ -149,6 +149,13 @@ class GalleryDownloads:
                 or u.get('ledger_v1') is not True or not str(u.get('artifact_id','')).isdigit() for u in uploads.values())):
             fail('gallery_download_reconcile','有图片上传结果待核对')
         identity = event['identity']
+        if not saved and pending.get('candidate_import_v1') is True:
+            from .gallery_recovery import ARCHIVE_CONFLICT, recover_candidate
+            recovery = recover_candidate(self.store, c['request_id'], self.claim, identity, self.client, live)
+            if recovery == ARCHIVE_CONFLICT:
+                fail('gallery_archive_unverified', '该候选的历史图库待核对，任务已继续处理其他候选')
+            if recovery:
+                return dict(ok=True, identity=identity, stage='complete')
         images = manifest['images']
         if not saved and all(uploads.get(f'{identity}:{i}',{}).get('source')==source for i,source in enumerate(images)):
             return dict(ok=True,identity=identity,stage='complete')

@@ -92,6 +92,7 @@ class LibraryCase(TransactionCase):
             self.assertEqual(first['primary_sha256'], first['primary_image']['sha256'])
             self.assertEqual(task.research_candidate_import(token,epoch,request,primary_payload),first)
             self.assertEqual(task.research_candidate_import_status(token,epoch,request,identity,variant),first)
+            self.assertIsNone(task.research_candidate_recovery(token,epoch,request,identity,variant))
             self.assertIsNone(task.research_candidate_import_status(token,epoch,request,identity,'[[],["blue"]]'))
             for change in ({'variant_key':'[[],["blue"]]'}, {'snapshot_id':scope['snapshot_id']+1}, {'sha256':'0'*64}):
                 with self.assertRaises(ValidationError):
@@ -104,12 +105,38 @@ class LibraryCase(TransactionCase):
             self.assertEqual((upgraded['gallery_state'],upgraded['library_id']),('complete',first['library_id']))
             self.assertEqual(task.research_candidate_import(token,epoch,request,primary_payload),upgraded)
             self.assertEqual(task.research_candidate_import_status(token,epoch,request,identity,variant),upgraded)
+            task.checkpoint(token, epoch, 'original-succeeded', {'request_id': request, 'state': 'succeeded'})
             new_token=str(uuid.uuid4())
             task.sudo()._set({'lease_epoch':epoch+1,'lease_token':new_token})
             with self.assertRaises(ValidationError):
                 task.research_candidate_import(token,epoch,request,primary_payload)
             task.checkpoint(new_token,epoch+1,'registered-2',{'request_id':'new-request','state':'unknown'})
             self.assertEqual(task.research_candidate_import_status(new_token,epoch+1,'new-request',identity,variant),upgraded)
+            recovered = task.research_candidate_recovery(new_token, epoch+1, 'new-request', identity, variant)
+            self.assertEqual(recovered, {'candidate': candidate, 'source_request_id': request,
+                                         'receipt': upgraded, 'evidence': result['evidence']})
+            self.assertIsNone(task.research_candidate_recovery(new_token, epoch+1, 'new-request', identity, '[[],["blue"]]'))
+            with self.assertRaises(ValidationError):
+                task.research_candidate_recovery(token, epoch, request, identity, variant)
+            with self.assertRaises(AccessError):
+                task.research_candidate_recovery(new_token, epoch+1, 'unregistered', identity, variant)
+            # Damage only the original binary, retaining its claimed digest and import receipt.
+            artifact = self.env['meli.optimization.artifact'].browse(img['artifact_id'])
+            with self.assertRaisesRegex(RuntimeError, 'restore fixture'), self.env.cr.savepoint():
+                artifact._set({'data': base64.b64encode(b'damaged').decode()})
+                self.assertEqual(task.research_candidate_recovery(new_token, epoch+1, 'new-request', identity, variant),
+                                 {'state': 'conflict', 'reason': 'archive_unverified'})
+                raise RuntimeError('restore fixture')
+            intent = 'evidence:' + hashlib.sha256(b'').hexdigest()
+            task.research_artifact(new_token, epoch+1, 'new-request', intent, {
+                'data': base64.b64encode(raw).decode(), 'digest': hashlib.sha256(raw).hexdigest(),
+                'mime_type': 'application/json'})
+            task.seal_scoped_manifest(new_token, epoch+1, 'new-request', [intent])
+            task.checkpoint(new_token, epoch+1, 'resolved', {'request_id': 'new-request', 'state': 'succeeded'})
+            task.complete(new_token, epoch+1, 'completed', result)
+            self.assertEqual(task.state, 'succeeded')
+            self.assertFalse(task.status_detail)
+
             self.assertEqual(self.env['meli.optimization.library'].search_count([('task_id','=',task.id)]),1)
             return
         task._set({'research_gallery_progress':{'total':2,'completed':0,'skipped':0,'current':identity,'stage':'import','retry':0,'items':[{'identity':identity,'state':'processing','library_id':None,'reason':''},{'identity':'shein-us:124','state':'pending','library_id':None,'reason':''}]}})
@@ -124,6 +151,9 @@ class LibraryCase(TransactionCase):
         self.assertTrue(operator['latest']['at'])
         self.assertNotIn('items',operator)
         self.assertEqual(task.research_candidate_import_status(token,epoch,request,identity),first)
+        recovered = task.research_candidate_recovery(token, epoch, request, identity, None)
+        self.assertEqual(recovered['candidate'], candidate)
+        self.assertEqual(recovered['source_request_id'], request)
         self.assertIsNone(task.research_candidate_import_status(token,epoch,request,'shein-us:999'))
         self.assertEqual(self.env['meli.optimization.library'].sudo().search_count([('task_id','=',task.id)]),1)
         changed=json.loads(json.dumps(payload['result']))
@@ -144,6 +174,17 @@ class LibraryCase(TransactionCase):
         altered=json.loads(json.dumps(payload));altered['images'][0]['artifact_id']='999'
         with self.assertRaises(ValidationError):task.research_candidate_import(token,epoch,request,altered)
         with self.assertRaises(ValidationError):task.research_candidate_import('wrong',epoch,request,payload)
+        # Legacy imports can have a second request-specific success for the same entry.
+        # Recovery cannot attribute those successes to a unique original request.
+        events = self.env['meli.optimization.event'].sudo()
+        original = events.search([('task_id', '=', task.id), ('kind', '=', 'candidate_import')])
+        task.checkpoint(token, epoch, 'second', {'request_id': 'second', 'state': 'unknown'})
+        key = 'candidate-import:' + hashlib.sha256(('second\0' + identity).encode()).hexdigest()
+        events._append(dict(task_id=task.id, company_id=task.company_id.id, submission_key=key,
+                            digest=original.digest, kind=original.kind, payload=original.payload,
+                            receipt=original.receipt, worker_uid=task.env.uid))
+        self.assertEqual(task.research_candidate_recovery(token, epoch, 'second', identity, None),
+                         {'state': 'conflict', 'reason': 'archive_unverified'})
 
     def test_shein_home_task_config_is_versioned_without_changing_legacy(self):
         image='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGgAAACEAIHJde6SAAAAAElFTkSuQmCC'

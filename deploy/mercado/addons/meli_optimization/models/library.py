@@ -153,6 +153,114 @@ class GalleryTaskAutomation(models.Model):
         if event and event.worker_uid.id!=self.env.uid:raise AccessError('采集回执归属不一致')
         return dict(event.receipt) if event else None
 
+    def research_candidate_recovery(self, token, epoch, request_id, identity, variant_key):
+        """Recover one original immutable import for the fenced research request."""
+        self.ensure_one()
+        self._fence(token, epoch)
+        if (self.env.su or self.env.user.has_group('base.group_system')
+                or not self.env.user.has_group('meli_optimization.group_research_worker')
+                or self.task_type != 'research.bestseller' or not self.scoped_research):
+            raise AccessError('Scoped research worker required')
+        case = self.case_id.sudo()
+        if (not case.collection or case.collection_archived or case._wb_snapshot(case) != self.snapshot_id
+                or not isinstance(identity, str) or not 1 <= len(identity) <= 200
+                or not isinstance(request_id, str) or not 1 <= len(request_id) <= 200):
+            raise ValidationError('Invalid gallery recovery scope')
+        scoped = self.shein_collection_policy == 'primary-v1'
+        platform, _, item = identity.partition(':')
+        if (not item or platform != self.snapshot_id.payload['collection_config']['platform']
+                or (scoped and (not isinstance(variant_key, str) or len(variant_key) > 3500))
+                or (not scoped and variant_key is not None)):
+            raise ValidationError('Invalid gallery recovery identity')
+        active = self.request_ids.filtered(lambda r: r.request_id == request_id and not r.retry_superseded
+                                           and r.state in ('unknown', 'dispatched'))
+        domain = [('task_id', '=', self.id), ('company_id', '=', self.company_id.id)]
+        events = self.env[PREFIX + 'event'].sudo()
+        registration = events.search(domain + [('kind', '=', 'scoped_request_registration'),
+            ('submission_key', '=', 'scoped-request:' + hashlib.sha256(request_id.encode()).hexdigest())])
+        if len(active) != 1 or len(registration) != 1 or registration.worker_uid != self.env.user:
+            raise AccessError('Active registered research request required')
+
+        business_key = (self._candidate_business_key(identity, variant_key) if scoped else
+                        canonical_hash(['research_candidate', self.company_id.id, self.id, platform, item]))
+        entry = self.env[PREFIX + 'library'].sudo().search(domain + [('case_id', '=', case.id),
+            ('snapshot_id', '=', self.snapshot_id.id), ('external_key', '=', business_key),
+            ('collection_archived', '=', False), ('gallery_state', '=', 'complete')])
+        if not entry:
+            return None
+        conflict = {'state': 'conflict', 'reason': 'archive_unverified'}
+        if len(entry) != 1:
+            return conflict
+        keys = {}
+        for rid in self.request_ids.mapped('request_id'):
+            suffix = (canonical_hash([rid, identity, variant_key, 'complete']) if scoped else
+                      hashlib.sha256((rid + '\0' + identity).encode()).hexdigest())
+            keys['candidate-import:' + suffix] = rid
+        original = events.search(domain + [('kind', '=', 'candidate_import'), ('submission_key', 'in', list(keys))])
+        if len(original) != 1:
+            return conflict
+        try:
+            recovered = self._verified_candidate_recovery(entry, original, keys[original.submission_key],
+                                                          identity, variant_key)
+        except (AttributeError, KeyError, TypeError, ValueError, ValidationError):
+            return conflict
+        return recovered or conflict
+
+    def _verified_candidate_recovery(self, entry, original, source_request_id, identity, variant_key):
+        case = self.case_id.sudo()
+        platform, _, item = identity.partition(':')
+        payload, receipt = original.payload, original.receipt
+        gallery = entry.payload
+        validate_gallery(gallery)
+        result = payload['result']
+        validate_result('research.bestseller', result)
+        candidates = result['candidates'] + result.get('supplemental_candidates', [])
+        candidate = gallery['research_candidate']
+        if (candidates != [candidate] or candidate['platform'] != platform or candidate['item_id'] != item
+                or payload['identity'] != identity or receipt['identity'] != identity or receipt['library_id'] != entry.id
+                or original.digest != canonical_hash(payload) or receipt['payload_hash'] != original.digest
+                or gallery['completeness_status'] != 'complete' or gallery['reference_item_id'] != item
+                or gallery['evidence'] != result['evidence'] or gallery['source_snapshot'] != self.snapshot_id.payload
+                or gallery['gallery_manifest_hash'] != canonical_hash(gallery['images'])):
+            return None
+        if variant_key is not None:
+            scope = payload['primary_evidence']
+            if (receipt != entry.candidate_receipt or scope != gallery['primary_evidence']
+                    or scope['variant_key'] != variant_key or scope['gallery_state'] != 'complete'
+                    or scope['task_id'] != self.id or scope['snapshot_id'] != self.snapshot_id.id
+                    or scope['identity'] != identity or receipt['gallery_state'] != 'complete'):
+                return None
+        images = candidate['images']
+        if (not images or len(images) != len(gallery['images']) or len(images) != len(payload['images'])
+                or [im['source'] for im in images] != candidate.get('gallery_image_urls', [candidate['image_url']])):
+            return None
+        if 'gallery_evidence' in payload:
+            from ..domain.gallery_evidence_v2 import validate_gallery_evidence
+            proof = payload['gallery_evidence']
+            validate_gallery_evidence(proof, platform, identity, [im['source'] for im in images])
+            if receipt.get('gallery_evidence_sha256') != canonical_hash(proof):
+                return None
+        else:
+            screenshot = self.env[PREFIX + 'artifact'].sudo().browse(receipt['screenshot_artifact_id']).exists()
+            if (not screenshot or screenshot.case_id != case or screenshot.company_id != self.company_id
+                    or screenshot.digest != payload['screenshot_sha256']
+                    or hashlib.sha256(base64.b64decode(screenshot.data, validate=True)).hexdigest() != screenshot.digest):
+                return None
+        for order, (image, archived, proof) in enumerate(zip(images, gallery['images'], payload['images'])):
+            # Library imports may normalize legacy duplicate image_id labels.
+            if (dict(image, image_id=archived['image_id']) != archived or image['order'] != order
+                    or proof != {'key': identity + ':' + str(order), 'artifact_id': str(image['artifact_id']),
+                                 'digest': image['sha256']}):
+                return None
+            case._library_image(case, archived)
+        evidence = self.env[PREFIX + 'artifact'].sudo().browse(int(payload['evidence_artifact_id'])).exists()
+        if (not evidence or evidence.case_id != case or evidence.company_id != self.company_id
+                or evidence.mime_type != 'application/json' or evidence.digest != payload['evidence_digest']
+                or hashlib.sha256(base64.b64decode(evidence.data, validate=True)).hexdigest() != evidence.digest):
+            return None
+        return {'source_request_id': source_request_id, 'candidate': candidate,
+                'receipt': receipt, 'evidence': result['evidence']}
+
     def _candidate_business_key(self, identity, variant_key):
         return canonical_hash(['research_variant',self.company_id.id,self.id,self.snapshot_id.id,identity,variant_key])
 
@@ -376,10 +484,11 @@ class GalleryTaskAutomation(models.Model):
                 raise ValidationError('无效的商品入库进度')
             for item in items:
                 if (not isinstance(item,dict) or set(item)!={'identity','state','library_id','reason'} or not isinstance(item['identity'],str) or not 1<=len(item['identity'])<=120
-                        or item['state'] not in ('pending','processing','reconciling','imported','skipped')
+                        or item['state'] not in ('pending','processing','reconciling','imported','skipped','deferred')
                         or (item['state']=='imported' and (type(item['library_id']) is not int or item['library_id']<1))
                         or (item['state']!='imported' and item['library_id'] is not None)
-                        or item['reason'] not in ('','operator_requested','retry_exhausted','primary_unverified')):raise ValidationError('无效的商品入库进度')
+                        or (item['state']=='deferred' and item['reason'] not in ('gallery_conflict','receipt_unknown','archive_unverified'))
+                        or (item['state']!='deferred' and item['reason'] not in ('','operator_requested','retry_exhausted','primary_unverified'))):raise ValidationError('无效的商品入库进度')
             if (len({item['identity'] for item in items})!=len(items) or sum(item['state']=='imported' for item in items)!=gallery['completed']
                     or sum(item['state']=='skipped' for item in items)!=gallery['skipped']):raise ValidationError('商品入库数量不一致')
         if card_v3 and (not isinstance(card,dict) or set(card)!=card_fields

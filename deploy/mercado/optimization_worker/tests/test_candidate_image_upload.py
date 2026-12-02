@@ -27,6 +27,65 @@ class CandidateUploadTest(unittest.TestCase):
             with patch('optimization_worker.candidate_image_upload.prepare_candidate_import',return_value=payload):
                 self.assertEqual(upload.import_candidate(store,'r',{},'shein-us:1',Client(),lambda:None),receipt)
                 self.assertEqual(upload.import_candidate(store,'r',{},'shein-us:1',Client(),lambda:None),receipt)
+    def test_deferred_conflict_and_uncertain_receipt_advance_the_queue(self):
+        from unittest.mock import Mock, patch
+        from optimization_worker.client import APIError
+        from optimization_worker.research_return_bridge import next_gallery_step, gallery_progress
+        for outcome, reason in [(APIError(409), 'gallery_conflict'), (TimeoutError(), 'receipt_unknown'),
+                                (APIError(0), 'receipt_unknown'), ({}, 'receipt_unknown')]:
+            with self.subTest(reason=reason), tempfile.TemporaryDirectory() as tmp:
+                store = SessionStore(Path(tmp)/'host.sqlite','test')
+                rows = [dict(platform='shein-us',item_id=i,url='url'+i) for i in ('1','2')]
+                first, second = 'shein-us:1', 'shein-us:2'
+                plan = {'request_id':'r'}
+                plan['digest'] = canonical_hash(plan)
+                pending = dict(candidate_import_v1=True,result=dict(candidates=rows),
+                               gallery_manifests={first:{'images':['a']}},
+                               candidate_uploads={first+':0':{'state':'confirmed'}})
+                with store._db() as db:
+                    store._put(db,dict(request_id='r',state='candidate_images_pending',collector_plan=plan,
+                                       collector_pending=pending))
+                client = Mock(spec=['research_candidate_import_status','import_research_candidate'])
+                client.research_candidate_import_status.return_value = None
+                if isinstance(outcome,Exception):
+                    client.import_research_candidate.side_effect = outcome
+                else:
+                    client.import_research_candidate.return_value = outcome
+                with patch.object(upload,'prepare_candidate_import',return_value={'identity':first}):
+                    for _ in range(2):
+                        upload.import_candidate(store,'r',{},first,client,lambda:None)
+                record = store.inspect('r')
+                self.assertEqual(next_gallery_step(record)['identity'],second)
+                progress = gallery_progress(record)
+                self.assertEqual(progress['items'][0], dict(identity=first,state='deferred',library_id=None,reason=reason))
+                with store._db() as db:
+                    record = store._get(db,'r')
+                    record['collector_pending']['gallery_skips'] = [dict(identity=second,reason='operator_requested')]
+                    store._put(db,record)
+                self.assertEqual(upload.finish(store,'r',{},lambda:None),0)
+                finished = store.inspect('r')
+                self.assertEqual(finished['result']['gallery_deferred'],[dict(identity=first,reason=reason,attempts=2)])
+                self.assertIn(first,finished['deferred_gallery_evidence']['candidate_imports'])
+
+    def test_global_import_outage_does_not_consume_candidate_budget(self):
+        from unittest.mock import Mock, patch
+        from optimization_worker.client import APIError
+        for post_status, read_status in [(503, None), (409, 409), (0, 503), (408, 409)]:
+            with self.subTest(post_status=post_status), tempfile.TemporaryDirectory() as tmp:
+                store = SessionStore(Path(tmp)/'host.sqlite','test')
+                with store._db() as db:
+                    store._put(db,dict(request_id='r',state='candidate_images_pending',collector_pending={}))
+                client = Mock(spec=['research_candidate_import_status','import_research_candidate'])
+                client.import_research_candidate.side_effect = APIError(post_status)
+                if read_status:
+                    client.research_candidate_import_status.side_effect = APIError(read_status)
+                with patch.object(upload,'prepare_candidate_import',return_value={'identity':'shein-us:1'}):
+                    with self.assertRaises(APIError):
+                        upload.import_candidate(store,'r',{},'shein-us:1',client,lambda:None)
+                intent = store.inspect('r')['collector_pending']['candidate_imports']['shein-us:1']
+                self.assertEqual(intent['state'],'unknown')
+                self.assertNotIn('attempts',intent)
+
     def test_prepare_candidate_import_without_screenshot(self):
         with tempfile.TemporaryDirectory() as tmp:
             store=SessionStore(Path(tmp)/'host.sqlite','test')
@@ -88,7 +147,6 @@ class CandidateUploadTest(unittest.TestCase):
                 def research_candidate_import_status(self,claim,request,identity):return {'identity':identity,'library_id':42,'screenshot_artifact_id':43,'payload_hash':canonical_hash({k:v for k,v in payload.items() if k!='screenshot'})}
             client=Client()
             with patch('optimization_worker.candidate_image_upload.prepare_candidate_import',return_value=payload):
-                with self.assertRaises(OSError):upload.import_candidate(store,'r',{},'shein-us:1',client,lambda:None)
                 result=upload.import_candidate(store,'r',{},'shein-us:1',client,lambda:None)
                 self.assertEqual(result['library_id'],42);self.assertEqual(client.calls,1)
                 self.assertEqual(store.inspect('r')['collector_pending']['candidate_imports']['shein-us:1']['state'],'confirmed')

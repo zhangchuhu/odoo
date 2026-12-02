@@ -1489,13 +1489,17 @@ def synchronize_live(client, store, journal_path):
             store.acknowledge_review_resume(request_id, remote['intent_id'])
 
 
-def fence(client, journal_path, request_id, *, task_id=None):
+def fence(client, journal_path, request_id, *, task_id=None, expected_claim=None):
     """Renew the exact original lease before any new external effect."""
     records = worker_records(journal_path, task_id=task_id)
     matches = [r for r in records if r.get('request_id') == request_id and not r.get('done') and not r.get('recovery_pending')]
     if len(matches) != 1:
         raise ValueError('Original active worker lease required')
-    client.heartbeat(matches[0]['claim'])
+    current = matches[0]['claim']
+    if expected_claim is not None and any(current.get(k) != expected_claim.get(k)
+                                          for k in ('id', 'lease_epoch', 'lease_token', 'input_hash')):
+        raise ValueError('Original active worker lease changed')
+    client.heartbeat(current)
 
 
 def replay_saved_image(store, client, journal, request_id):

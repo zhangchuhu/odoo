@@ -953,10 +953,21 @@ export class OptimizationWorkbench extends Component {
         if (task.task_type === 'image.generate' && task.state === 'succeeded' && task.result?.visual_qc?.status === 'manual_accepted') return '已完成 · 人工确认使用';
         if (task.task_type === 'research.bestseller') {
             if (task.status_detail?.code === 'research_images_pending') return '结果待入库';
+            if (task.state === 'succeeded' && task.result?.gallery_deferred?.length) return '已完成 · 部分入库待核对';
             if (task.state === 'succeeded' && task.result?.gallery_skips?.length) return (task.result?.candidates?.length || task.result?.supplemental_candidates?.length) ? '已完成 · 部分商品跳过' : '已完成 · 无可入库商品';
             if (task.state === 'succeeded' && Array.isArray(task.result?.candidates) && !task.result.candidates.length) return task.result?.supplemental_candidates?.length ? '未达销量门槛 · 有补充候选' : '未找到候选商品';
         }
         return this.label(task.state);
+    }
+    galleryItemReason(reason) {
+        return ({
+            gallery_conflict: '已有图库与本次证据冲突',
+            archive_unverified: '历史图库凭证待核对',
+            receipt_unknown: '入库结果待确认',
+            operator_requested: '人工跳过',
+            retry_exhausted: '重试后采集失败',
+            primary_unverified: '主图未能核验',
+        })[reason] || reason;
     }
     label(state) { return ({queued:'排队中',running:'执行中',waiting:'等待条件',succeeded:'已完成',failed:'失败',cancelled:'已取消',skipped:'已跳过'})[state] || state; }
     safeUrl(value) { return typeof value === 'string' && /^https?:\/\//i.test(value) ? value : ''; }

@@ -265,6 +265,16 @@ class OptimizationAPI(http.Controller):
             return reply(record('task',task_id).research_candidate_import(data['lease_token'],data['lease_epoch'],data['request_id'],data['payload']))
         return operation(run)
 
+    @http.route('/internal/meli-optimization/tasks/<int:task_id>/candidate-import/recovery', type='http', auth='meli_optimization', methods=['POST'], csrf=False)
+    def candidate_import_recovery(self, task_id):
+        def run():
+            data = body()
+            if set(data) != {'lease_token', 'lease_epoch', 'request_id', 'identity', 'variant_key'}:
+                raise ValueError('Invalid gallery recovery request')
+            return reply(record('task', task_id).research_candidate_recovery(
+                data['lease_token'], data['lease_epoch'], data['request_id'], data['identity'], data['variant_key']))
+        return operation(run)
+
     @http.route('/internal/meli-optimization/tasks/<int:task_id>/candidate-import-status', type='http', auth='meli_optimization', methods=['POST'], csrf=False)
     def candidate_import_status(self, task_id):
         def run():

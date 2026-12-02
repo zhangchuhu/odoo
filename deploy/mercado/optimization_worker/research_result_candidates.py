@@ -22,6 +22,8 @@ def gallery_candidates(pending):
         if not isinstance(entry,dict) or set(entry)!={'identity','reason'} or entry['reason'] not in ('operator_requested','retry_exhausted','primary_unverified') or entry['identity'] not in identities or entry['identity'] in excluded:
             raise ValueError('Invalid gallery skip')
         excluded.add(entry['identity'])
+    excluded.update(identity for identity, intent in pending.get('candidate_imports', {}).items()
+                    if intent.get('state') == 'deferred')
     return [row for row in rows if row['platform']+':'+row['item_id'] not in excluded]
 
 
@@ -67,7 +69,7 @@ def result_without_gallery_skips(pending,primary_imports=None):
                 continue
             receipt=primary['receipt']
             completed=pending.get('candidate_imports',{}).get(identity,{})
-            state='complete' if completed.get('state')=='confirmed' else receipt['gallery_state']
+            state='complete' if identity in keep and completed.get('state')=='confirmed' else 'primary_only'
             row.update(gallery_state=state,library_id=receipt['library_id'])
             if identity not in keep:
                 image=receipt['primary_image']
@@ -83,6 +85,12 @@ def result_without_gallery_skips(pending,primary_imports=None):
         result['gallery_skips']=[dict(row,failures=copy.deepcopy(failures.get(row['identity'],[]))) for row in skips]
         result['status']='partial' if result['candidates'] else 'empty'
         result['reason']='部分商品的图库未完成，已跳过' if result['candidates'] else '正式候选图库均未完成或已跳过'
+    deferred = [dict(identity=identity, reason=intent['reason'], attempts=intent['attempts'])
+                for identity, intent in pending.get('candidate_imports', {}).items()
+                if intent.get('state') == 'deferred']
+    if deferred:
+        result.update(gallery_deferred=deferred, status='partial' if result['candidates'] else 'empty',
+                      reason='部分商品的图库入库回执待核对')
     if primary_imports:
         rows=all_candidates(result)
         result['archive_counts']=dict(saved=len(rows),complete=sum(r.get('gallery_state')=='complete' for r in rows),
