@@ -40,3 +40,30 @@ def validate_gallery_evidence(evidence, platform, identity, images):
         if key in seen or key!=_image_identity(photo['thumbnail'],platform):raise ValueError('Thumbnail identity mismatch')
         seen.add(key)
     return copy.deepcopy(evidence)
+
+
+def normalize_shein_variant(raw, product_id):
+    """Bind a captured gallery selection to the expected SHEIN product."""
+    import json
+    parts = json.loads(raw)
+    if not isinstance(parts, list) or len(parts) not in (3, 4):
+        raise ValueError('Invalid SHEIN selection')
+    url, sku, labels = parts[:3]
+    parsed = urlsplit(url)
+    if (parsed.scheme != 'https' or parsed.netloc != 'us.shein.com'
+            or not re.search(r'-p-' + re.escape(product_id) + r'\.html$', parsed.path)
+            or not isinstance(sku, list) or not isinstance(labels, list)):
+        raise ValueError('Invalid SHEIN selection identity')
+    if len(parts) == 4:
+        if parts[3] == 'product' and not sku and not labels:
+            return 'product', ''
+        raise ValueError('Conflicting product-level selection')
+    if any(not isinstance(pair, list) or len(pair) != 2 or not all(isinstance(s,str) and s.strip() for s in pair) for pair in sku):
+        raise ValueError('Invalid selected SKU')
+    if any(not isinstance(label, str) for label in labels):
+        raise ValueError('Invalid selected variant label')
+    labels = sorted({label.strip() for label in labels if label.strip()})
+    sku = sorted([k.lower(), v.strip()] for k,v in sku)
+    if not sku and not labels:
+        raise ValueError('Unconfirmed SHEIN variant')
+    return 'variant', json.dumps([sku,labels], ensure_ascii=False, separators=(',',':'))

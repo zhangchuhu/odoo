@@ -19,7 +19,7 @@ def gallery_candidates(pending):
     identities={row['platform']+':'+row['item_id'] for row in rows}
     excluded=set()
     for entry in skips:
-        if not isinstance(entry,dict) or set(entry)!={'identity','reason'} or entry['reason'] not in ('operator_requested','retry_exhausted') or entry['identity'] not in identities or entry['identity'] in excluded:
+        if not isinstance(entry,dict) or set(entry)!={'identity','reason'} or entry['reason'] not in ('operator_requested','retry_exhausted','primary_unverified') or entry['identity'] not in identities or entry['identity'] in excluded:
             raise ValueError('Invalid gallery skip')
         excluded.add(entry['identity'])
     return [row for row in rows if row['platform']+':'+row['item_id'] not in excluded]

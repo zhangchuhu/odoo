@@ -15,7 +15,7 @@ function galleryError(code, message) {
   throw Error(code + '：' + message);
 }
 
-function sheinPhotoOrder(doc, isVisible) {
+function sheinPhotoOrder(doc, isVisible, limit=Infinity) {
   const viewers=[...doc.querySelectorAll('ul.big-picture__thumbs')].filter(isVisible);
   const galleries=[...doc.querySelectorAll('ul.one-picture__thumbs')].filter(isVisible);
   const viewerOpen=[...doc.querySelectorAll('.big-picture')].some(isVisible);
@@ -31,9 +31,30 @@ function sheinPhotoOrder(doc, isVisible) {
       const url=new URL(image.currentSrc);
       if(url.protocol!=='https:' || !/(^|\.)(ltwebstatic|sheincdn)\.com$/.test(url.hostname) || url.port || url.username || url.password)return null;
       urls.push(url.href);
+      if (urls.length===limit) break;
     } catch (_) {return null;}
   }
   return urls.length ? urls : null;
+}
+
+function sheinProductLevel(doc) {
+  // Only an explicit variant enumeration for this exact product establishes product scope.
+  const page = doc.location?.href;
+  if (!page) return false;
+  const controls = doc.querySelectorAll('.product-intro__color,.product-intro__size,[data-testid="color-selector"],[data-testid="size-selector"]');
+  if (controls.length) return false;
+  const groups = [];
+  for (const script of doc.querySelectorAll('script[type="application/ld+json"]')) {
+    try {
+      const root = JSON.parse(script.textContent);
+      for (const entry of Array.isArray(root) ? root : root?.['@graph'] || [root]) {
+        if (entry?.['@type'] === 'ProductGroup' && entry.url &&
+            new URL(entry.url,page).origin === new URL(page).origin &&
+            new URL(entry.url,page).pathname === new URL(page).pathname) groups.push(entry);
+      }
+    } catch (_) {}
+  }
+  return groups.length === 1 && Array.isArray(groups[0].hasVariant) && groups[0].hasVariant.length === 0;
 }
 
 // Only use loaded image URLs from the visible main gallery, including its opened viewer.
@@ -105,7 +126,12 @@ function readVisibleGallery(platform, doc, isVisible) {
   const variation = [...doc.querySelectorAll(selectors)].filter(isVisible).map(el => [el.getAttribute('aria-label'), el.getAttribute('title'), el.innerText].filter(Boolean).join(' ').trim());
   const result={rows, variation, sourceArea:viewer ? 'viewer' : 'gallery', slidePosition, slideTotal,
     photoTotal:mercado ? galleryPhotoCount(gallery,isVisible) : null};
-  if(!mercado) {const photoOrder=sheinPhotoOrder(doc,isVisible);if(photoOrder)result.photoOrder=photoOrder;}
+  if(!mercado && !variation.length && sheinProductLevel(doc)) result.productLevel=true;
+  if(!mercado) {const photoOrder=sheinPhotoOrder(doc,isVisible);if(photoOrder)result.photoOrder=photoOrder;
+    else {
+      const first=sheinPhotoOrder(doc,isVisible,1);
+      if(first)result.firstThumbnail=first[0];
+    }}
   return result;
 }
 if (typeof module !== 'undefined') module.exports = {readVisibleGallery};

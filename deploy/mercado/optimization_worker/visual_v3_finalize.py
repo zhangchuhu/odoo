@@ -20,7 +20,14 @@ def validate_shein_result_evidence(card,detail,observed,config):
             or detail.get('reviews_display')!=observed.get('reviews_display')
             or detail.get('min_reviews')!=config.get('min_reviews')):
         raise ValueError('SHEIN card or review evidence mismatch')
-    try:tier=classify_candidate(card,observed,min_sold=config['min_sold'],min_reviews=config['min_reviews'])
+    if detail.get('metric_source')=='search_card':
+        from .card_sales_v3_pipeline import shein_card_observation
+        if observed != shein_card_observation(card,config['min_sold'],config['min_reviews'],config['min_rating']):
+            raise ValueError('SHEIN card metric provenance mismatch')
+    min_rating = detail.get('min_rating')
+    if min_rating is not None and (min_rating!=config.get('min_rating') or detail.get('rating_display')!=observed.get('rating_display')):
+        raise ValueError('SHEIN rating evidence mismatch')
+    try:tier=classify_candidate(card,observed,min_sold=config['min_sold'],min_reviews=config['min_reviews'],min_rating=min_rating)
     except (KeyError,TypeError,ValueError) as exc:raise ValueError('Invalid SHEIN thresholds') from exc
     if tier not in ('threshold_met','supplemental') or detail.get('status')!=tier:
         raise ValueError('SHEIN card or review qualification mismatch')
@@ -53,7 +60,7 @@ def prepare_stage(db,key,photo_scope,plan,config,task_id,observed_at,verify_phot
     return evidence
 
 
-def build_result(db,key,photo_scope,plan,config,observed_at,verify_photo):
+def build_result(db,key,photo_scope,plan,config,observed_at,verify_photo,*,primary_ordinal=None):
     stamp=datetime.fromisoformat(observed_at.replace('Z','+00:00'))
     if stamp.utcoffset() is None or not callable(verify_photo):raise ValueError('Verified observation time and photos required')
     batches=db.execute('''SELECT b.body,e.screenshot_sha,e.screenshot_file,e.width,e.height FROM card_v3_batches b
@@ -71,7 +78,7 @@ def build_result(db,key,photo_scope,plan,config,observed_at,verify_photo):
             box=card.get('bbox')
             if (not isinstance(box,list) or len(box)!=4 or any(type(v) is not int for v in box) or box[0]<0 or box[1]<0
                     or box[2]<=0 or box[3]<=0 or box[0]+box[2]>width or box[1]+box[3]>height):raise ValueError('Search card screenshot bounds invalid')
-    selected=selection(db,key,config['result_limit'],save_all=plan.get('strategy')=='shein-home-v1')
+    selected=selection(db,key,config['result_limit'],save_all=plan.get('strategy')=='shein-home-v1',primary_ordinal=primary_ordinal)
     details=[json.loads(row[0]) for row in db.execute('SELECT body FROM card_v3_details WHERE request_id=? AND plan_digest=? AND lease_epoch=? ORDER BY ordinal',key)]
     eligible=[row for row in details if row['status']!='exclude']
     source=db.execute('SELECT body FROM card_v3_visual_source WHERE request_id=? AND plan_digest=? AND lease_epoch=?',key).fetchone()
@@ -84,6 +91,7 @@ def build_result(db,key,photo_scope,plan,config,observed_at,verify_photo):
     observations={row[0]:json.loads(row[1]) for row in db.execute('SELECT ordinal,body FROM card_v3_detail_observations WHERE request_id=? AND plan_digest=? AND lease_epoch=?',key)}
     qualified={}
     for ordinal,detail in enumerate(eligible):
+        if primary_ordinal is not None and ordinal!=primary_ordinal:continue
         pid=detail['identity'];identity=plan['platform']+':'+pid
         index=next(i for i,row in enumerate(details) if row['identity']==pid)
         observed=observations.get(index)
@@ -133,7 +141,7 @@ def build_result(db,key,photo_scope,plan,config,observed_at,verify_photo):
             result.update(price_display=currency+' ' + price['amount'] if price else None,
                 price=price.get('amount'), currency=price.get('currency'), price_source=price.get('source'),
                 price_observed_at=(observed.get('observed_at') or observed_at) if price else None,
-                rating_source='product_detail' if rating is not None else None, listed_at=None)
+                rating_source=(detail.get('metric_source') or 'product_detail') if rating is not None else None, listed_at=None)
         return result
     candidates=[candidate(row) for row in selected['threshold_met']]
     supplemental=[candidate(row) for row in selected['supplemental']]

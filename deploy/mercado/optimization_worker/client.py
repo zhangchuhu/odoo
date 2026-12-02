@@ -83,9 +83,10 @@ class Client:
         return self.request('POST','/internal/meli-optimization/tasks/%s/candidate-import' % _id(claim['id']),
                             {'lease_token':claim['lease_token'],'lease_epoch':claim['lease_epoch'],'request_id':request_id,'payload':payload})
 
-    def research_candidate_import_status(self, claim, request_id, identity):
+    def research_candidate_import_status(self, claim, request_id, identity, variant_key=None):
         return self.request('POST','/internal/meli-optimization/tasks/%s/candidate-import-status' % _id(claim['id']),
-                            {'lease_token':claim['lease_token'],'lease_epoch':claim['lease_epoch'],'request_id':request_id,'identity':identity})
+                            {'lease_token':claim['lease_token'],'lease_epoch':claim['lease_epoch'],'request_id':request_id,'identity':identity,
+                             **({'variant_key':variant_key} if variant_key is not None else {})})
 
     def retry_unknown_research_batch(self):
         return self.request('POST', '/internal/meli-optimization/research-retry-unknown', {'limit': 50})

@@ -309,6 +309,16 @@ def reconcile_evidence(store,request_id,claim,artifact_id,client):
             pending['artifact_id']=str(artifact_id)
             if binding.get('plan',{}).get('strategy') in ('card-home-v4','shein-home-v1'):
                 pending['candidate_import_v1']=True
+            from .primary_candidate import enabled
+            if enabled(claim,binding['plan']):
+                from .research_result_candidates import all_candidates
+                for candidate in all_candidates(result):
+                    identity=candidate['platform']+':'+candidate['item_id']
+                    primary=record.get('primary_imports',{}).get(identity,{})
+                    if primary.get('state')=='skipped':
+                        pending.setdefault('gallery_skips',[]).append(dict(identity=identity,reason='primary_unverified'))
+                    elif primary.get('state')!='confirmed':
+                        raise ValueError('Primary import requires reconciliation')
         from .research_result_candidates import all_candidates
         if pending.get('ledger_v1') is True or ('collection_config' in record['context']['snapshot'].get('payload', {}) and all_candidates(result)):
             record['state']='candidate_images_pending'

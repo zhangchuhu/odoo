@@ -89,7 +89,21 @@ def record_detail(db,scope,index,identity,sales_text,threshold,*,fence,homepage_
     return status
 
 
-def record_shein_detail(db,scope,index,detail,threshold,min_reviews,*,fence):
+def shein_card_observation(card,threshold,min_reviews,min_rating):
+    from .shein_home_sales import classify_candidate
+    metrics=card.get('card_metrics') or {}
+    pid=card['product_id']
+    observation=dict(identity='shein-us:'+pid,status='rejected',reason='metric_missing_or_ambiguous',
+        detail_url=card['url'],product_id=pid,title=card['title'],category=None,visual_category_code=None,
+        sold_display=None,reviews_display=metrics.get('reviews_display'),rating_display=metrics.get('rating_display'),
+        match_level=None,visual_features=None,price_observation=None,listed_at=None)
+    decision=classify_candidate(card,observation,min_sold=threshold,min_reviews=min_reviews,min_rating=min_rating)
+    if decision in ('rating_missing','review_missing'):
+        return None
+    return observation
+
+
+def record_shein_detail(db,scope,index,detail,threshold,min_reviews,*,fence,min_rating=None,metric_source=None):
     """Record a SHEIN review decision against the immutable selected card."""
     from .shein_home_sales import classify_candidate, parse_sales
     _fence(fence)
@@ -101,10 +115,11 @@ def record_shein_detail(db,scope,index,detail,threshold,min_reviews,*,fence):
     if not queued:raise ValueError('Wrong candidate')
     card=json.loads(queued[1])
     if card.get('product_id')!=queued[0]:raise ValueError('Wrong candidate')
-    outcome=classify_candidate(card,detail,min_sold=threshold,min_reviews=min_reviews)
+    outcome=classify_candidate(card,detail,min_sold=threshold,min_reviews=min_reviews,min_rating=min_rating)
     status=outcome if outcome in ('threshold_met','supplemental') else 'exclude'
     body=_body(dict(identity=queued[0],sales_text=card.get('sales_text'),sales_lower_bound=parse_sales(card.get('sales_text')),
-                    status=status,review_decision=outcome,reviews_display=detail.get('reviews_display'),min_reviews=min_reviews))
+                    status=status,review_decision=outcome,reviews_display=detail.get('reviews_display'),min_reviews=min_reviews,
+                    **(dict(metric_source=metric_source,min_rating=min_rating,rating_display=detail.get('rating_display')) if min_rating is not None else {})))
     rows=db.execute('SELECT ordinal,body FROM card_v3_details WHERE request_id=? AND plan_digest=? AND lease_epoch=? ORDER BY ordinal',scope).fetchall()
     if rows and any(json.loads(row[1]).get('min_reviews')!=min_reviews for row in rows):raise ValueError('Review threshold changed')
     if index<len(rows):
@@ -143,12 +158,12 @@ def record_visual(db,scope,ordinal,identity,decision,*,fence):
     _fence(fence);db.execute('INSERT INTO card_v3_visual VALUES (?,?,?,?,?,?)',(*scope,ordinal,identity,body))
 
 
-def record_visual_observation(db,scope,ordinal,identity,source,candidate,source_secondary,candidate_secondary,source_style,candidate_style,*,fence):
+def record_visual_observation(db,scope,ordinal,identity,source,candidate,source_secondary,candidate_secondary,source_style,candidate_style,*,fence,strict=False):
     from .card_sales_v3 import assess_visual
-    result=assess_visual(source,candidate,source_secondary,candidate_secondary,source_style,candidate_style)
+    result=assess_visual(source,candidate,source_secondary,candidate_secondary,source_style,candidate_style,strict=strict)
     _fence(fence)
     source_body=_body(dict(source=source,secondary=source_secondary,style=source_style))
-    evidence_body=_body(dict(identity=identity,candidate=candidate,secondary=candidate_secondary,style=candidate_style,result=result))
+    evidence_body=_body(dict(identity=identity,candidate=candidate,secondary=candidate_secondary,style=candidate_style,result=result,**({'strict':True} if strict else {})))
     prior=db.execute('SELECT body FROM card_v3_visual_source WHERE request_id=? AND plan_digest=? AND lease_epoch=?',scope).fetchone()
     if prior and prior[0]!=source_body:raise ValueError('Source visual evidence cannot change')
     previous=db.execute('SELECT body FROM card_v3_visual_evidence WHERE request_id=? AND plan_digest=? AND lease_epoch=? AND ordinal=?',(*scope,ordinal)).fetchone()
@@ -168,7 +183,7 @@ def record_visual_observation(db,scope,ordinal,identity,source,candidate,source_
     return result
 
 
-def selection(db,scope,result_limit,*,save_all=False):
+def selection(db,scope,result_limit,*,save_all=False,primary_ordinal=None):
     from .card_sales_v3 import assess_visual
     if type(result_limit) is not int or result_limit<1 or type(save_all) is not bool:raise ValueError('Invalid result target')
     meta=db.execute('SELECT 1 FROM card_v3_meta WHERE request_id=? AND plan_digest=? AND lease_epoch=?',scope).fetchone()
@@ -176,25 +191,28 @@ def selection(db,scope,result_limit,*,save_all=False):
     queue=db.execute('SELECT count(*) FROM card_v3_queue WHERE request_id=? AND plan_digest=? AND lease_epoch=?',scope).fetchone()[0]
     details=[json.loads(r[0]) for r in db.execute('SELECT body FROM card_v3_details WHERE request_id=? AND plan_digest=? AND lease_epoch=? ORDER BY ordinal',scope)]
     eligible=[d for d in details if d['status']!='exclude'][:30]
-    if len(details)<queue and len(eligible)<30:raise ValueError('Detail review incomplete')
+    if primary_ordinal is None and len(details)<queue and len(eligible)<30:raise ValueError('Detail review incomplete')
     visual=db.execute('SELECT product_id,body FROM card_v3_visual WHERE request_id=? AND plan_digest=? AND lease_epoch=? ORDER BY ordinal',scope).fetchall()
-    if len(visual)!=len(eligible):raise ValueError('Visual review incomplete')
+    if primary_ordinal is not None and not 0<=primary_ordinal<min(len(visual),len(eligible)):raise ValueError('Visual decision missing')
+    if primary_ordinal is None and len(visual)!=len(eligible):raise ValueError('Visual review incomplete')
     source_row=db.execute('SELECT body FROM card_v3_visual_source WHERE request_id=? AND plan_digest=? AND lease_epoch=?',scope).fetchone()
     if visual and not source_row:raise ValueError('Visual source evidence missing')
     source=json.loads(source_row[0]) if source_row else None
     rows=[]
     for ordinal,((pid,body),detail) in enumerate(zip(visual,eligible)):
+        if primary_ordinal is not None and ordinal!=primary_ordinal:continue
+        if detail['identity']!=pid:raise ValueError('Visual candidate identity mismatch')
         row=dict(json.loads(body),identity=pid,sales_lower_bound=detail['sales_lower_bound'],sales_tier=detail['status'])
         proof=db.execute('SELECT body FROM card_v3_visual_evidence WHERE request_id=? AND plan_digest=? AND lease_epoch=? AND ordinal=?',(*scope,ordinal)).fetchone()
         if not proof:raise ValueError('Visual observation evidence missing')
         observed=json.loads(proof[0])
         if observed['identity']!=pid:raise ValueError('Visual observation identity mismatch')
-        comparison=assess_visual(source['source'],observed['candidate'],source['secondary'],observed['secondary'],source['style'],observed['style'])
+        comparison=assess_visual(source['source'],observed['candidate'],source['secondary'],observed['secondary'],source['style'],observed['style'],strict=observed.get('strict',False))
         if comparison!=observed['result'] or any(row[k]!=comparison[k] for k in ('level','primary_matches','secondary_matches','style_matches','conflicts')):
             raise ValueError('Visual decision evidence mismatch')
         row['visual_comparison']=comparison
         rows.append(row)
-    ranked=rank_visual(rows,expected=len(eligible));passed=[r for r in ranked if r['level'] in ('highly_similar','competitor','broad_competitor')]
+    ranked=rank_visual(rows,expected=1 if primary_ordinal is not None else len(eligible));passed=[r for r in ranked if r['level'] in ('highly_similar','competitor','broad_competitor')]
     formal=[r for r in passed if r['sales_tier']=='threshold_met']
     return {'threshold_met':formal if save_all else formal[:result_limit],
             'supplemental':[r for r in passed if r['sales_tier']=='supplemental'],

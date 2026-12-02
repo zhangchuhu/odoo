@@ -62,6 +62,14 @@ def prepare_candidate_import(store, request_id, claim, identity, fence_request):
         if supplemental:result['reason']='supplemental_candidate'
         payload={'identity':identity,'result':result,'evidence_artifact_id':str(pending['artifact_id']),
                  'evidence_digest':pending['digest'],'images':receipts}
+        from .primary_candidate import enabled
+        if enabled(claim,binding.get('plan',{})):
+            from .domain import normalize_shein_variant
+            primary=record['primary_imports'][identity]['evidence']
+            if (not proof or normalize_shein_variant(proof['variant'],candidate['item_id'])!=(primary['variant_scope'],primary['variant_key'])
+                    or images[0]['source']!=primary['source'] or images[0]['sha256']!=primary['sha256']):
+                raise ValueError('Ordered gallery differs from the archived primary')
+            payload['primary_evidence']=dict(primary,gallery_state='complete',observed_at=candidate['observed_at'])
         if proof is not None:payload['gallery_evidence']=copy.deepcopy(proof)
         else:payload.update(screenshot_sha256=manifest['screenshot_sha256'],screenshot=base64.b64encode(screenshot.read_bytes()).decode('ascii'))
         return payload
@@ -79,12 +87,21 @@ def import_candidate(store, request_id, claim, identity, client, fence_request):
         if prior and prior.get('state')=='confirmed':return copy.deepcopy(prior['receipt'])
         if not prior:
             imports[identity]={'state':'unknown','digest':digest};store._put(db,record)
-    result=client.research_candidate_import_status(claim,request_id,identity) if prior else None
-    if result is None:
+    if 'primary_evidence' in payload:
+        result=client.research_candidate_import_status(claim,request_id,identity,payload['primary_evidence']['variant_key'])
+    else:
+        result=client.research_candidate_import_status(claim,request_id,identity) if prior else None
+    if result is None or ('primary_evidence' in payload and result.get('gallery_state')!='complete'):
         fence_request();result=client.import_research_candidate(claim,request_id,payload)
+    if 'primary_evidence' in payload:
+        primary=record['primary_imports'][identity]
+        if (not isinstance(result,dict) or result.get('library_id')!=primary['receipt']['library_id']
+                or result.get('variant_key')!=primary['evidence']['variant_key'] or result.get('primary_sha256')!=primary['evidence']['sha256']
+                or result.get('gallery_state')!='complete'):
+            raise ValueError('Gallery upgrade receipt differs from the archived primary')
     proof_ok=(result.get('gallery_evidence_sha256')==canonical_hash(payload['gallery_evidence']) if isinstance(result,dict) and 'gallery_evidence' in payload
               else isinstance(result,dict) and type(result.get('screenshot_artifact_id')) is int and result['screenshot_artifact_id']>0)
-    if (not isinstance(result,dict) or result.get('identity')!=identity or result.get('payload_hash')!=digest
+    if (not isinstance(result,dict) or result.get('identity')!=identity or ('primary_evidence' not in payload and result.get('payload_hash')!=digest)
             or type(result.get('library_id')) is not int or result['library_id']<1 or not proof_ok):
         raise ValueError('Candidate import receipt remains uncertain')
     fence_request()
@@ -172,6 +189,13 @@ def bind_gallery_v2(store,request_id,claim,event,fence_request):
                 raise ValueError('Original evidence required')
             manifest=_native_manifest(candidate,platform,event['detail_url'],event['manifest'])
             proof=validate_gallery_evidence(event['gallery_evidence'],platform,event['identity'],manifest['images'])
+            from .primary_candidate import enabled
+            if enabled(claim,binding.get('plan',{})):
+                from .domain import normalize_shein_variant
+                primary=record['primary_imports'][event['identity']]['evidence']
+                if (normalize_shein_variant(proof['variant'],candidate['item_id'])!=(primary['variant_scope'],primary['variant_key'])
+                        or manifest['images'][0]!=primary['source']):
+                    raise ValueError('Ordered gallery differs from the archived primary')
             if event.get('variant') is not None and event['variant']!=proof['variant']:raise ValueError('Variant differs')
         except (ValueError,KeyError,TypeError) as exc:
             raise CollectorProgressError('gallery_evidence_invalid','图库身份、规格或图片顺序无法核验') from exc

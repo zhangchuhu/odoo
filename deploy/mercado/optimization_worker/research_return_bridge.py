@@ -384,6 +384,21 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
         options={'max_queries':9} if visual else {}
         supervisor=NativeSupervisor(lambda number, rebind=False, watch_only=False: build_native_broker(socket_path,ledger_path,request_id,number,store,client,journal,rebind=rebind,watch_only=watch_only,dedicated_required=True),start_index=index,diagnostic=lambda phase,code,exception: trace_supervisor(private/'collector-window-trace.jsonl',request_id,phase,code,exception),expansion_state=(visual_state if visual else expansion_state if staged else None) if not direct_gallery else None,**options)
         supervisor.start()
+    def drain_primaries(c,identity=None):
+        from .primary_candidate import drain,enabled
+        from .collector_cli import task_config
+        from .visual_candidate import VisualCandidate
+        record=store.inspect(request_id)
+        binding=record.get('collector_plan') or {}
+        plan=binding.get('plan') or {}
+        if record.get('state')!='prepared' or not enabled(c,plan):
+            return {}
+        if getattr(client,'research_ledger_enabled',False) is not True:
+            raise ValueError('Primary imports require scoped research artifacts')
+        review=VisualCandidate(ledger_path,(request_id,binding['digest'],c['lease_epoch']),plan,
+                               task_config(record['context']['snapshot'],plan),c)
+        return drain(review,store,client,renew,identity=identity)
+
     def submit(c,data):
         # Caller must supply its actual observation timestamp in the evidence.
         if supervisor is None or not supervisor.fresh_confirmation():
@@ -399,6 +414,8 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
             receipts.require_checkpoint_evidence(request_id, binding.get('digest'), c['lease_epoch'], data['evidence'],staged=strategy=='staged-v1')
         if store.inspect(request_id).get('state')=='candidate_images_pending':
             raise ValueError('Research evidence is already archived for this request')
+        if any(row['state']=='unknown' for row in drain_primaries(c).values()):
+            raise ValueError('Primary imports require reconciliation')
         count=import_evidence(store,request_id,c,data['evidence'],observed.isoformat(),client,renew,tab_receipts=receipts)
         if count == 0 and getattr(client,'research_ledger_enabled',False) is True:
             require_live_guard()
@@ -800,7 +817,10 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
                 active = supervisor.active_broker if supervisor else None
                 return bool(active and active.verify_visual_page(identity,variant,sources))
             try:
-                return review.submit(data,store,renew,verify_page=verify_page)
+                verdict=review.submit(data,store,renew,verify_page=verify_page)
+                if verdict.get('status')=='qualified':
+                    drain_primaries(c,verdict['identity'])
+                return verdict
             except InvalidCandidateVerdict as exc:
                 from .collector_cli import validate_source
                 validate_source(record,c,plan)
@@ -818,6 +838,7 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
                 return result
         if not bridge.save_directory:
             raise ValueError('Missing private image directory')
+        drain_primaries(c)
         return review.status(store,bridge.save_directory)
 
     handlers={
@@ -858,6 +879,8 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
                 worker_records(journal), client, request_id, active_claim, renew)
             if restored:
                 bridge.restored_plan = store.inspect(request_id)['collector_plan']
+        if active_claim.get('shein_collection_policy')=='primary-v1':
+            drain_primaries(active_claim)
     if callable(getattr(store,'inspect',None)) and store.inspect(request_id).get('collector_plan'):
         ensure_supervisor()
     return bridge

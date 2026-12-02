@@ -17,7 +17,8 @@
     const url = new URL(page.page_url);
     const sku = [...url.searchParams.entries()].filter(([key]) => /^(?:sku(?:_code|_?id)?|searchVariation|variation(?:_?id)?|color(?:_?id)?|size(?:_?id)?)$/i.test(key));
     sku.sort(([keyA],[keyB]) => keyA.localeCompare(keyB));
-    return JSON.stringify([detailUrl(page.page_url), sku, page.variation]);
+    return JSON.stringify([detailUrl(page.page_url), sku, page.variation,
+      ...(page.productLevel && !sku.length && !page.variation.length ? ['product'] : [])]);
   }
 
   function imageKey(source) {
@@ -79,12 +80,19 @@
     return lines.join('\n');
   }
 
-  async function readCandidatePhoto(api,binding,identity) {
+  async function readCandidatePhoto(api,binding,identity,position) {
     const page=await observe(api,binding,identity,false),variant=variantKey(page);
     const source=page.rows[0]?.url;
+    function verifyPosition(current) {
+      if (!position) return;
+      const known=current.photoOrder?.[position-1] || (position===1 && current.firstThumbnail);
+      if (!known || imageKey(known)!==imageKey(current.rows[0]?.url)) throw Error('visual_photo_position_unverified');
+    }
     if(!source)throw Error('visual_photo_missing');
+    verifyPosition(page);
     return {source,variant,recheck:async()=>{
       const current=await observe(api,binding,identity,false);
+      verifyPosition(current);
       if(variantKey(current)!==variant || current.rows[0]?.url!==source)throw Error('visual_photo_changed');
     }};
   }
