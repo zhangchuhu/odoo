@@ -6,29 +6,30 @@ from odoo.exceptions import AccessError, ValidationError
 
 @tagged('post_install', '-at_install')
 class ScreeningCase(TransactionCase):
-    def test_inventory_only_imports_stocked_variants_of_matching_listing(self):
+    def test_inventory_only_applies_threshold_to_each_variant_group(self):
         criteria = dict(site_id='MLM', timezone='America/Mexico_City', stock_min=51)
         preview = self.ui.screening_preview(self.shop.id, 'stock-only', criteria)
         products, _, source = self.collected()
         products[0].update(
-            variations=[{'id': 101, 'available_quantity': 26}, {'id': 102, 'available_quantity': 25}],
+            variations=[{'id': 101, 'available_quantity': 51}, {'id': 102, 'available_quantity': 50}],
             _verified_parent_id='CBT1',
             _verified_variant_groups=[
-                dict(key='v', label='Violeta', variant_ids=['11'], site_variant_ids=['101'], stock=26,
+                dict(key='v', label='Violeta', variant_ids=['11'], site_variant_ids=['101'], stock=51,
                      picture_ids=['p1'], picture_urls=['https://http2.mlstatic.com/a.jpg'], sizes=['S']),
-                dict(key='g', label='Gray', variant_ids=['12'], site_variant_ids=['102'], stock=25,
+                dict(key='g', label='Gray', variant_ids=['12'], site_variant_ids=['102'], stock=50,
                      picture_ids=['p2'], picture_urls=['https://http2.mlstatic.com/b.jpg'], sizes=['S']),
             ])
         source.update(orders_complete=False, variant_groups_checked=True)
         with patch.object(type(self.ui), '_screen_collect', return_value=(products, [], source)):
             result = self.ui.screening_execute(preview['id'], preview['digest'])
             self.assertEqual(self.ui.screening_execute(preview['id'], preview['digest']), result)
-        self.assertEqual(len(result['case_ids']), 2)
-        for case in self.ui.browse(result['case_ids']):
-            snapshot = self.ui._wb_snapshot(case).payload
-            self.assertEqual(snapshot['listing_available_quantity'], 51)
-            self.assertNotIn('sales_units', snapshot)
-            self.assertEqual(case.batch_id.id, result['batch_id'])
+        self.assertEqual(len(result['case_ids']), 1)
+        case = self.ui.browse(result['case_ids'][0])
+        snapshot = self.ui._wb_snapshot(case).payload
+        self.assertEqual(snapshot['variant_scope']['label'], 'Violeta')
+        self.assertEqual(snapshot['available_quantity'], 51)
+        self.assertNotIn('sales_units', snapshot)
+        self.assertEqual(case.batch_id.id, result['batch_id'])
 
     def test_screening_applies_inventory_threshold_to_each_variant_group(self):
         preview=self.preview()
