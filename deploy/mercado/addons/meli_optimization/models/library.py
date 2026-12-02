@@ -311,7 +311,8 @@ class GalleryTaskAutomation(models.Model):
         if output['pending'] or len(output['library_ids'])!=1: raise ValidationError('商品图库校验未通过')
         returned={'identity':identity,'library_id':output['library_ids'][0],'payload_hash':digest}
         if scoped:
-            returned.update(gallery_state=scope['gallery_state'],variant_key=scope['variant_key'],primary_sha256=scope['sha256'])
+            returned.update(gallery_state=scope['gallery_state'],variant_key=scope['variant_key'],primary_sha256=scope['sha256'],
+                            primary_source=scope['source'], primary_image=dict(images[0]))
         if screenshot_free:
             returned['gallery_evidence_sha256']=canonical_hash(payload['gallery_evidence'])
         elif not primary:
@@ -1277,7 +1278,8 @@ class CollectionWorkbench(models.Model):
                     raise ValidationError('平台或图片不可用')
                 if config.get('strategy')=='shein-home-v1':
                     tier='supplemental' if candidate in supplemental else 'threshold_met'
-                    if not card_v3_tier_valid(candidate,config['min_sold'],tier,allow_plus_hundred=True,platform='shein-us'):
+                    if not card_v3_tier_valid(candidate,config['min_sold'],tier,allow_plus_hundred=True,platform='shein-us',
+                                              use_sales_lower_bound=task.shein_collection_policy=='primary-v1'):
                         raise ValidationError('候选销量分层不符合任务门槛')
                     reviews = candidate.get('review_count')
                     if reviews is None: reviews = _visible_review_lower_bound(candidate.get('reviews_display'))

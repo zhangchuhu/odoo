@@ -88,6 +88,8 @@ class LibraryCase(TransactionCase):
             primary_payload['result']['candidates'][0]['images'][0]['artifact_id']=str(image_receipt['artifact_id'])
             first=task.research_candidate_import(token,epoch,request,primary_payload)
             self.assertEqual(first['gallery_state'],'primary_only')
+            self.assertEqual(first['primary_source'], first['primary_image']['source'])
+            self.assertEqual(first['primary_sha256'], first['primary_image']['sha256'])
             self.assertEqual(task.research_candidate_import(token,epoch,request,primary_payload),first)
             self.assertEqual(task.research_candidate_import_status(token,epoch,request,identity,variant),first)
             self.assertIsNone(task.research_candidate_import_status(token,epoch,request,identity,'[[],["blue"]]'))
