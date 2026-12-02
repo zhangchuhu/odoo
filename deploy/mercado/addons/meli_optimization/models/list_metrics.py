@@ -51,9 +51,12 @@ class ListMetrics(models.Model):
         daily = self.env['meli.optimization.effect.daily'].sudo()
         sales = daily.search(base + [('day', 'in', days), ('source', '=', 'orders'), ('scope', '=', 'listing')])
         stock = daily.search(base + [('scope', '=', scope), ('source', '=', 'stock')], order='day desc', limit=1)
+        snapshot_stock = payload.get('available_quantity')
+        has_snapshot_stock = type(snapshot_stock) is int and snapshot_stock >= 0
         return dict(units=sum(r.values['units'] for r in sales) if len(sales) == 7 else None,
-                    days_read=len(sales), stock=stock.values['stock'] if stock else None,
-                    stock_at=fields.Datetime.to_string(stock.pulled_at) if stock else None,
+                    days_read=len(sales), stock=stock.values['stock'] if stock else snapshot_stock if has_snapshot_stock else None,
+                    stock_snapshot=not stock and has_snapshot_stock,
+                    stock_at=fields.Datetime.to_string(stock.pulled_at) if stock else payload.get('observed_at'),
                     start=str(days[0]), end=str(days[-1]))
 
     def _save_list_metric(self, shop, item, scope, source, day, values, observed):
