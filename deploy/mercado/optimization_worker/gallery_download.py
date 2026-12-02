@@ -159,7 +159,9 @@ class GalleryDownloads:
         if not supported_url(source,c['platform']):
             fail('gallery_image_invalid','图库原图来源未通过平台核验')
         try:
-            if reuse_requested and order == 0 and manifest.get('variant') and self.preview_reader:
+            primary_reuse=(not saved and self.claim.get('shein_collection_policy')=='primary-v1'
+                           and record.get('primary_imports',{}).get(identity,{}).get('state')=='confirmed')
+            if (reuse_requested or primary_reuse) and order==0 and manifest.get('variant') and self.preview_reader:
                 raw = self.preview_reader(identity,source,manifest['variant'])
             else:
                 raw = None

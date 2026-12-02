@@ -134,6 +134,14 @@
         await api.storage.local.remove(key);
         return draft.total;
       }
+      if (step.stage === 'reused') {
+        if (step.order !== 0 || expected !== undefined || step.source !== draft.images[0] ||
+            !/^[1-9][0-9]*$/.test(String(step.artifact_id)) || !/^[0-9a-f]{64}$/.test(step.digest))
+          fail('gallery_image_receipt_invalid','首图复用回执无法核验');
+        expected=1;
+        progress('已确认归档主图，继续保存剩余图库');
+        continue;
+      }
       if (step.stage !== 'image' || !Number.isInteger(step.order) || step.order < 0 || step.order >= draft.total ||
           (expected !== undefined && step.order !== expected) || draft.images[step.order] !== step.source || !validSlot(step,requestId)) {
         fail('gallery_download_step_invalid', '宿主要求的序号、原图或专用保存位置与已核验的清单不符');

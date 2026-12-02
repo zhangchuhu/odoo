@@ -115,7 +115,7 @@ def build_native_broker(path, ledger, request_id, query_index, store, client, jo
         gallery = GalleryBinding(gallery_target_reader(store,client,claim,request_id,record,outstanding))
         from .gallery_download import GalleryDownloads
         preview_reader = None
-        if plan['platform']=='mercado-libre-mx':
+        if plan['platform']=='mercado-libre-mx' or (plan['platform']=='shein-us' and claim.get('shein_collection_policy')=='primary-v1'):
             from .visual_candidate import VisualCandidate
             preview = VisualCandidate(ledger, (request_id,digest,claim['lease_epoch']), plan,
                                       None, claim)
