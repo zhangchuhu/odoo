@@ -111,7 +111,7 @@ def site_gallery_group(scope, parent, item):
     return site_group
 
 
-def publishable_variants(scope,current,target):
+def publishable_variants(scope,current,target,site_gallery=None):
     groups=[g for g in current.get('groups',[]) if g.get('key')==scope.get('key') and g.get('variant_ids')==scope.get('variant_ids')]
     if (len(groups)!=1 or groups[0].get('attribute_signature')!=scope.get('attribute_signature')
             or not set(scope.get('site_variant_ids',[])).issubset(set(current.get('site_variation_ids',[])))):
@@ -122,7 +122,21 @@ def publishable_variants(scope,current,target):
         return []
     if not scope.get('variant_ids') or not set(scope['variant_ids']).issubset({v['id'] for v in variants}):
         raise ValueError('平台变体组成已变化，请重新核对')
-    allowed=[v['id'] for v in variants if v['id'] in scope['variant_ids'] and v['picture_ids']==scope.get('picture_ids')]
+    reference = scope.get('picture_ids')
+    if site_gallery is not None:
+        group = groups[0]
+        if (not isinstance(site_gallery, dict) or site_gallery.get('source') != 'site_variations'
+                or site_gallery.get('item_id') != current.get('item_id')
+                or not scope.get('site_variant_ids')
+                or site_gallery.get('site_variant_ids') != scope['site_variant_ids']
+                or group.get('site_variant_ids') != scope['site_variant_ids']
+                or not group.get('selectable')):
+            raise ValueError('站点原图与所选规格不匹配，请重新核对')
+        reference = site_gallery.get('picture_ids')
+        if (not reference or reference != group.get('picture_ids')
+                or any(v['picture_ids'] != reference for v in variants if v['id'] in scope['variant_ids'])):
+            raise ValueError('所选规格的图库与最近同步的站点原图或顺序不一致，请同步原图后重新核对')
+    allowed=[v['id'] for v in variants if v['id'] in scope['variant_ids'] and v['picture_ids']==reference]
     if not allowed or (target.get('selected_variant_id') and target['selected_variant_id'] not in allowed):
         raise ValueError('所选规格的原图已变化，请重新核对')
     return allowed

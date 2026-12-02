@@ -82,6 +82,24 @@ class VariantPictureGroups(unittest.TestCase):
         with self.assertRaises(ValueError):m.publishable_variants(scope,dict(current,site_variation_ids=['101']),target)
         changed=dict(current,groups=[dict(current['groups'][0],attribute_signature='other')])
         with self.assertRaises(ValueError):m.publishable_variants(scope,changed,target)
+    def test_publish_uses_archived_site_gallery_of_the_exact_group(self):
+        m = importlib.import_module('optimization_unit.domain.variant_groups')
+        scope = dict(key='blue', variant_ids=['11','12'], site_variant_ids=['101','102'],
+                     attribute_signature='color', picture_ids=['old'])
+        pics = ['a','b']
+        current = dict(item_id='MLM1', groups=[dict(scope, picture_ids=pics, selectable=True)],
+                       site_variation_ids=['101','102','103'])
+        gallery = dict(source='site_variations', item_id='MLM1', site_variant_ids=['101','102'], picture_ids=pics)
+        target = dict(variants=[dict(id=k, picture_ids=pics) for k in scope['variant_ids']])
+        self.assertEqual(m.publishable_variants(scope,current,target,gallery), ['11','12'])
+        for bad in (dict(gallery,item_id='MLM2'), dict(gallery,site_variant_ids=['101','103']),
+                    dict(gallery,picture_ids=list(reversed(pics))), {}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                m.publishable_variants(scope,current,target,bad)
+        target['variants'][1] = dict(id='12',picture_ids=['replaced'])
+        with self.assertRaises(ValueError):
+            m.publishable_variants(scope,current,target,gallery)
+
     def test_screen_checkpoint_retains_variant_picture_identity_without_secrets(self):
         m=importlib.import_module('optimization_unit.domain.screening_resume')
         item={'id':'CBT1','site_id':'CBT','seller_id':'8','access_token':'secret',

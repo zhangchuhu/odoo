@@ -156,7 +156,7 @@ class ImagePublishingWorkbench(models.Model):
             if target.get('selected_group_variant_ids') and set(target['selected_group_variant_ids']) != set(scope['variant_ids']):
                 raise ValidationError('平台图片变体与当前商品快照的规格范围不一致')
             current = self._variant_read_product(shop, snapshot.payload.get('item_id'))
-            try:allowed=publishable_variants(scope,current,target)
+            try:allowed=publishable_variants(scope,current,target,snapshot.payload.get('site_gallery'))
             except ValueError as exc:raise ValidationError(str(exc)) from exc
             if target.get('variants'):target['allowed_variant_ids']=allowed
         desired_count = len(desired)
