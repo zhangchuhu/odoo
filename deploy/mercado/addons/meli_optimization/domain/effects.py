@@ -80,11 +80,7 @@ def summarize_effect_window(daily, start, end, scope):
     return {'metrics': metrics, 'coverage': statuses, 'range': (start, end), 'currency': samples.get('currency')}
 
 
-def aggregate_orders(orders, item_id, variant_ids, known_ids):
-    total_orders = set()
-    variant_orders = set()
-    total_units = variant_units = 0
-    ambiguous = False
+def paid_order_lines(orders, item_id):
     seen = set()
     for order in orders:
         oid = str(order['id'])
@@ -104,14 +100,23 @@ def aggregate_orders(orders, item_id, variant_ids, known_ids):
             quantity = line['quantity']
             if type(quantity) is not int or quantity <= 0:
                 raise ValueError('unknown_order_quantity')
-            total_orders.add(oid)
-            total_units += quantity
-            member = str(item.get('variation_id'))
-            if member in variant_ids:
-                variant_orders.add(oid)
-                variant_units += quantity
-            elif member not in known_ids:
-                ambiguous = True
+            yield oid, item.get('variation_id'), quantity
+
+
+def aggregate_orders(orders, item_id, variant_ids, known_ids):
+    total_orders = set()
+    variant_orders = set()
+    total_units = variant_units = 0
+    ambiguous = False
+    for oid, variation_id, quantity in paid_order_lines(orders, item_id):
+        total_orders.add(oid)
+        total_units += quantity
+        member = str(variation_id)
+        if member in variant_ids:
+            variant_orders.add(oid)
+            variant_units += quantity
+        elif member not in known_ids:
+            ambiguous = True
     return {'listing': ('ok', {'orders': len(total_orders), 'units': total_units}),
             'variant': ('partial' if ambiguous else 'ok', {'orders': len(variant_orders), 'units': variant_units})}
 

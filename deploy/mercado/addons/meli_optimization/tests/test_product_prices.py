@@ -131,3 +131,18 @@ class ProductPrices(TransactionCase):
         self.assertEqual(stock_quantity(item, {'site_variant_ids': ['2']}), 7)
         with self.assertRaises(ValueError):
             stock_quantity(item, {'site_variant_ids': ['3']})
+
+    def test_variant_sales_and_listing_unassigned_units(self):
+        from ..models.list_metrics import order_breakdown, weekly_sales
+        def order(oid, status, variation, quantity):
+            return dict(id=oid, status=status, order_items=[dict(item=dict(id='MLM1', variation_id=variation), quantity=quantity)])
+        orders = [order(1, 'paid', 11, 2), order(2, 'paid', '12', 1), order(3, 'paid', 13, 4),
+                  order(4, 'paid', None, 5), order(5, 'paid', 88, 2), order(6, 'cancelled', 11, 10)]
+        day = order_breakdown(orders, 'MLM1', lambda: {'variations': [{'id': i} for i in (11, 12, 13)]})
+        days = [day] + [{'units': 0}] * 6
+        for ids, expected in ((['11', '12'], 3), (['13'], 4), (['14'], 0)):
+            value = weekly_sales(days, {'site_variant_ids': ids})
+            self.assertEqual((value['units'], value['unassigned']), (expected, 7))
+        self.assertEqual(weekly_sales(days, None)['units'], 14)
+        self.assertIsNone(weekly_sales([{'units': 1}] + days[1:], {'site_variant_ids': ['11']})['units'])
+        self.assertEqual(weekly_sales([{'units': 0}] * 7, {'site_variant_ids': ['11']})['units'], 0)

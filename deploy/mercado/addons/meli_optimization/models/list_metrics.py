@@ -6,9 +6,40 @@ from odoo import api, fields, models
 from odoo.exceptions import AccessError, ValidationError
 
 from ..domain import canonical_hash
-from ..domain.effects import aggregate_orders
+from ..domain.effects import paid_order_lines
 from ..domain.screening import SITE_ZONES
 from .effect_sources import SourceIssue, _dated_orders, _item
+
+
+def order_breakdown(orders, item, read_item):
+    units = 0
+    by_id = {}
+    for _, variation_id, quantity in paid_order_lines(orders, item):
+        units += quantity
+        if type(variation_id) in (int, str) and str(variation_id).isascii() and str(variation_id).isdigit():
+            key = str(variation_id)
+            by_id[key] = by_id.get(key, 0) + quantity
+    if by_id:
+        variations = read_item().get('variations')
+        if not isinstance(variations, list):
+            raise ValueError('平台未返回规格列表')
+        known = {str(v['id']) for v in variations}
+        by_id = {key: count for key, count in by_id.items() if key in known}
+    return {'units': units, 'by_site_id': by_id, 'unassigned': units - sum(by_id.values())}
+
+
+def weekly_sales(days, variant):
+    grouped = bool(variant) and variant.get('key') != 'default'
+    members = {str(key) for key in (variant or {}).get('site_variant_ids', [])}
+    valid = [day for day in days if not grouped or 'by_site_id' in day or day['units'] == 0]
+    result = dict(days_read=len(valid), units=None, unassigned=None, sales_scope='variant' if grouped else 'listing')
+    if len(valid) == 7:
+        if grouped:
+            result['units'] = sum(n for day in valid for key, n in day.get('by_site_id', {}).items() if key in members)
+            result['unassigned'] = sum(day.get('unassigned', 0) if members else day['units'] for day in valid)
+        else:
+            result['units'] = sum(day['units'] for day in valid)
+    return result
 
 
 def stock_quantity(item, variant):
@@ -53,8 +84,8 @@ class ListMetrics(models.Model):
         stock = daily.search(base + [('scope', '=', scope), ('source', '=', 'stock')], order='day desc', limit=1)
         snapshot_stock = payload.get('available_quantity')
         has_snapshot_stock = type(snapshot_stock) is int and snapshot_stock >= 0
-        return dict(units=sum(r.values['units'] for r in sales) if len(sales) == 7 else None,
-                    days_read=len(sales), stock=stock.values['stock'] if stock else snapshot_stock if has_snapshot_stock else None,
+        return dict(**weekly_sales([r.values for r in sales], payload.get('variant_scope')),
+                    stock=stock.values['stock'] if stock else snapshot_stock if has_snapshot_stock else None,
                     stock_snapshot=not stock and has_snapshot_stock,
                     stock_at=fields.Datetime.to_string(stock.pulled_at) if stock else payload.get('observed_at'),
                     start=str(days[0]), end=str(days[-1]))
@@ -105,8 +136,8 @@ class ListMetrics(models.Model):
             start = datetime.combine(fields.Date.to_date(day), time.min, zone)
             orders = _dated_orders(shop, start, start + timedelta(days=1))
             for _, item in groups:
-                units = aggregate_orders(orders, item, set(), set())['listing'][1]['units']
-                self._save_list_metric(shop, item, 'listing', source, day, {'units': units}, observed)
+                values = order_breakdown(orders, item, lambda: _item(shop, item))
+                self._save_list_metric(shop, item, 'listing', source, day, values, observed)
         elif source == 'stock' and len(groups) == 1 and day is None:
             (_, item), ids = next(iter(groups.items()))
             product = _item(shop, item)
