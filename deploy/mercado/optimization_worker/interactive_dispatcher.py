@@ -186,7 +186,7 @@ def direct_collection_prompt(action):
             '在结果页 URL 末尾设置 step.fragment，点击 Chrome 工具栏的“SHEIN 运营中心绑定版”，扩展立即导出本批文件。'
             '继续同一词时先滚动到尚未提交的卡片并更新 fragment。实际到达词尾时在 fragment 末尾加 ~end 再点击扩展。'
             '从 Chrome 默认下载目录读取本步精确文件名，禁止枚举目录；等待文件完成后再提交。'
-            '文件名使用 shein-search-<operation_id>.json。保持文件原样，用 shell 输入重定向传给受控桥：'
+            '文件名通常为 shein-search-<operation_id>.json。若 Chrome 改名，通过下载记录核对刚导出的实际文件名，确认文件内 operation_id 等于当前步骤，再以实际路径原样提交。用 shell 输入重定向传给受控桥：'
             + shlex.quote(sys.executable) + ' -m optimization_worker.research_bridge_socket --socket "$OPTIMIZATION_RETURN_SOCKET" '
             '< "$HOME/Downloads/shein-search-<operation_id>.json"。响应丢失时原样重传这个文件。'
 
