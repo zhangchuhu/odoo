@@ -375,6 +375,9 @@ class SheinHomeSalesTest(unittest.TestCase):
             plan=dict(platform='shein-us',queries=[x['text'] for x in selected],category=source['category_code'],
                       result_limit=5,source_artifact_id='1',viewed_source_sha256=sha,visual_profile=source,
                       strategy='shein-home-v1',design_profile={'primary':primary,'secondary':[],'styles':[],'occasions':[]})
+            from optimization_worker.research_bridge_protocol import _valid_plan_input
+            self.assertTrue(_valid_plan_input(plan))
+            self.assertFalse(_valid_plan_input(dict(plan,queries=[*reversed(plan['queries'][:2]),plan['queries'][2]])))
             digest=bind_plan(store,request,claim,plan)
             self.assertEqual(bind_plan(store,request,claim,plan),digest)
             self.assertEqual(store.inspect(request)['collector_plan']['plan']['visual_rules_version'],'skirt-set-v2')

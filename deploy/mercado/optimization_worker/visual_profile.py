@@ -264,3 +264,13 @@ def _validate_category_code(profile):
 
 def validate_profile(raw, platform):
     return ProductVisualProfile.from_dict(raw, Platform(platform)).to_dict()
+
+
+def matches_plan_queries(profile, strategy, queries):
+    seeds = profile['query_seeds']
+    if strategy not in ('card-home-v4', 'shein-home-v1'):
+        return queries == seeds
+    if queries[0] == seeds[0]:
+        return True
+    return (strategy == 'shein-home-v1' and profile['category_code'] == 'womens_skirt_set'
+            and queries == seeds[1:] + seeds[:1])

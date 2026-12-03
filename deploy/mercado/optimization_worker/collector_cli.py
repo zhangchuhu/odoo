@@ -107,16 +107,13 @@ def validate_bound_profile(snapshot, plan, historical=False):
         return
     if historical and 'visual_profile' not in plan:
         return
-    from .visual_profile import validate_profile
+    from .visual_profile import matches_plan_queries, validate_profile
     try:
         profile = validate_profile(plan.get('visual_profile'), plan['platform'])
     except (TypeError, ValueError, KeyError) as exc:
         raise ValueError('Invalid source visual profile') from exc
     if (profile != plan['visual_profile'] or profile['category_code'] != plan['category']
-            or (plan.get('strategy') not in ('card-home-v4','shein-home-v1') and profile['query_seeds'] != plan['queries'])
-            or (plan.get('strategy') in ('card-home-v4','shein-home-v1') and profile['query_seeds'][0]!=plan['queries'][0]
-                and not (plan.get('strategy')=='shein-home-v1' and plan.get('category')=='womens_skirt_set'
-                         and plan['queries']==profile['query_seeds'][1:]+profile['query_seeds'][:1]))):
+            or not matches_plan_queries(profile, plan.get('strategy'), plan['queries'])):
         raise ValueError('Plan must use exact visual profile category and queries')
     if plan.get('strategy') in ('visual-v2','card-visual-v3','card-home-v4','shein-home-v1'):
         from .visual_v2_rules import validate_design_profile

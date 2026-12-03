@@ -8,7 +8,7 @@ import json
 _MAX_MESSAGE = 23 * 1024 * 1024
 _REJECT = b'{"accepted":false}'
 _ACCEPT = b'{"accepted":true}'
-_PLAN_GUIDANCE = '检查 category 与 visual_profile.category_code 一致；queries 与 query_seeds 一致，三条分别使用具体子类、构造特征、风格或场景，不能包含颜色尺码；校验其他字段及枚举。'
+_PLAN_GUIDANCE = '检查 category 与 visual_profile.category_code 一致；主页策略提交 seal_suggestions 返回的原顺序，其他策略使用 query_seeds 原顺序，搜索词不能包含颜色尺码；校验其他字段及枚举。'
 _PLAN_REJECT = json.dumps({'accepted':False,'code':'invalid_plan','guidance':_PLAN_GUIDANCE}, ensure_ascii=False, separators=(',',':')).encode()
 _VISUAL_REJECTIONS={
     'Existing visual decision conflicts with current candidate':'visual_decision_conflict',
@@ -35,7 +35,7 @@ def _unique(pairs):
 def _valid_plan_input(data):
     """Validate only caller-controlled syntax, before any fenced operation."""
     from .collector_import import _CATEGORIES, disallowed_term
-    from .visual_profile import validate_profile
+    from .visual_profile import matches_plan_queries, validate_profile
     required={'platform','queries','category','result_limit','source_artifact_id','viewed_source_sha256'}
     if set(data) not in (required,required | {'visual_profile'},required | {'visual_profile','strategy'},required | {'visual_profile','strategy','design_profile'}): return False
     if 'strategy' in data and not ((data['strategy'] in ('staged-v1','visual-v2','card-visual-v3','card-home-v4') and data.get('platform')=='mercado-libre-mx') or (data['strategy']=='shein-home-v1' and data.get('platform')=='shein-us')): return False
@@ -51,8 +51,7 @@ def _valid_plan_input(data):
         try: profile=validate_profile(data['visual_profile'],data['platform'])
         except (TypeError,ValueError,KeyError): return False
         if (profile != data['visual_profile'] or profile['category_code'] != data['category']
-                or (data.get('strategy') not in ('card-home-v4','shein-home-v1') and profile['query_seeds'] != queries)
-                or (data.get('strategy') in ('card-home-v4','shein-home-v1') and profile['query_seeds'][0] != queries[0])): return False
+                or not matches_plan_queries(profile, data.get('strategy'), queries)): return False
     if data.get('strategy') in ('visual-v2','card-visual-v3','card-home-v4','shein-home-v1'):
         from .visual_v2_rules import validate_design_profile
         try: validate_design_profile(data['design_profile'],data['category'])
