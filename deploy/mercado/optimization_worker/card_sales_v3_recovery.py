@@ -28,7 +28,7 @@ def validate_source_receipts(db,scope,*,verify_photo=None,homepage_only=False,pl
     if homepage_only:
         if any(page!=1 for _,page in pages):raise ValueError('Homepage recovery cannot include later pages')
         if db.execute("SELECT 1 FROM card_v3_pages WHERE request_id=? AND plan_digest=? AND lease_epoch=? AND status NOT IN ('home_complete',?)",(*scope,'shein_partial' if platform=='shein-us' else 'home_complete')).fetchone():raise ValueError('Invalid homepage history')
-    batches=db.execute('''SELECT e.screenshot_sha,e.screenshot_file,e.width,e.height FROM card_v3_batches b LEFT JOIN card_v3_batch_evidence e
+    batches=db.execute('''SELECT e.screenshot_sha,e.screenshot_file FROM card_v3_batches b LEFT JOIN card_v3_batch_evidence e
         USING (request_id,plan_digest,lease_epoch,query_index,page,batch_index)
         WHERE b.request_id=? AND b.plan_digest=? AND b.lease_epoch=?''',scope).fetchall()
     for sha,filename in batches:
