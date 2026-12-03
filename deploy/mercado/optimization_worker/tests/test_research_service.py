@@ -5,6 +5,13 @@ from pathlib import Path
 from optimization_worker.research_service import ResearchService
 
 class Tests(unittest.TestCase):
+    def test_new_claim_before_session_creation_has_no_gallery_work(self):
+        from optimization_worker.host_session import SessionStore
+        from optimization_worker.research_service import process_candidate_import_step
+        with tempfile.TemporaryDirectory() as directory:
+            store = SessionStore(Path(directory) / "host.sqlite", "test")
+            self.assertFalse(process_candidate_import_step(store, None, None, "new-request"))
+
     def test_only_existing_gallery_uses_screenshot_free_readiness(self):
         from optimization_worker.research_service import research_dispatch_ready
         calls=[]

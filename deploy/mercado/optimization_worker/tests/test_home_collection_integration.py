@@ -11,6 +11,12 @@ from optimization_worker.home_suggestions import rank_suggestions,initial_querie
 
 class HomeCollectionIntegrationTests(unittest.TestCase):
     def test_shein_home_receipts_card_and_review_flow(self):
+        self.run_shein_receipt_flow(False)
+
+    def test_verified_partial_advances_to_next_query_and_retains_candidates(self):
+        self.run_shein_receipt_flow(True)
+
+    def run_shein_receipt_flow(self,partial):
         import tempfile,base64,io
         from datetime import datetime,timezone
         from pathlib import Path
@@ -41,8 +47,11 @@ class HomeCollectionIntegrationTests(unittest.TestCase):
                         batch=dict(operation='card_v3_batch',request_id='req',tab_id=11,window_id=12,session_id=session,query_index=index,query=query,page=1,page_url=url,batch_index=0,cards=[card],screenshot=base64.b64encode(shot.getvalue()).decode(),native_origin=peer)
                         self.assertTrue(broker.save_card_v3_batch(batch))
                     finish=dict(operation='card_v3_page_finish',request_id='req',tab_id=11,window_id=12,session_id=session,query_index=index,query=query,page=1,page_url=url,status='home_complete' if index==0 else 'end_of_results',next_url=None,end_checks=3,end_evidence='scroll_end' if index==0 else 'empty_results',native_origin=peer)
+                    if partial and index==0:
+                        finish.update(status='shein_partial',end_checks=0,end_evidence='home_end_not_stable')
                     self.assertTrue(broker.finish_card_v3_page(finish))
             state=store.card_home_state(*scope,queries,lambda:True,platform='shein-us',threshold=500)
+            self.assertEqual(state['progress']['completed_pages'],[0 if partial else 1,1,1])
             self.assertIsNone(state['next_page']);self.assertEqual(state['known_products'],1)
             with sqlite3.connect(ledger) as db:
                 self.assertEqual(freeze_queue(db,scope,plan_exhausted=True,fence=lambda:True,homepage_only=True,platform='shein-us',threshold=500),['123'])

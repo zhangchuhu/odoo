@@ -489,10 +489,10 @@
           if(!progress.acknowledged || !Array.isArray(progress.cards))throw Error('home_binding_pending');
           const query=progress.queries[index];
           await sendToPage({type:'SHEIN_COLLECTOR_SEARCH_TOP'});
-          await SheinHomeCollector.collectHome({query,queryIndex:index,prior:progress.cards,nextBatch:progress.next_batch_index,
+          const result=await SheinHomeCollector.collectHome({query,queryIndex:index,prior:progress.cards,nextBatch:progress.next_batch_index,
             send:sendToPage,save:globalThis.saveSheinHomeBatch,finish:globalThis.finishSheinHomePage,delay,
             onProgress:n=>setStatus(`${query}：已确认 ${n} 张首页卡片。`)});
-          setStatus(`已完成 ${query} 的首页采集。`);return;
+          setStatus(result.searchComplete ? `已确认 ${result.knownProducts} 件销量明确的商品，进入候选筛选。` : `已结束 ${query} 的首页采集。`);return;
         }
         session.acknowledgedQueries ||= [];
         const blockIndex = session.acknowledgedQueries.length;

@@ -20,20 +20,29 @@ def record_end_reason(db,scope,reason,*,fence):
 
 
 def end_reason(db,scope):
-    initialize_end_reason(db)
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='home_collection_end'").fetchone():
+        return None
     row=db.execute('SELECT reason FROM home_collection_end WHERE request_id=? AND plan_digest=? AND lease_epoch=?',scope).fetchone()
     return row[0] if row else None
+
+
+def shein_anchor_index(db,scope):
+    """Return the most recent query with durable card evidence for a frozen search."""
+    row=db.execute("""SELECT max(query_index) FROM card_v3_batch_evidence
+        WHERE request_id=? AND plan_digest=? AND lease_epoch=? AND page=1""",scope).fetchone()
+    return row[0]
 
 
 def next_home_query(db,scope):
     if not isinstance(scope,tuple) or len(scope)!=3:raise ValueError('Invalid collection scope')
     pages=db.execute('SELECT query_index,page,status FROM card_v3_pages WHERE request_id=? AND plan_digest=? AND lease_epoch=?',scope).fetchall()
-    if any(page!=1 or status!='home_complete' for _,page,status in pages):
+    if any(page!=1 or status not in ('home_complete','shein_partial') for _,page,status in pages):
         raise ValueError('Invalid homepage completion')
     queries=db.execute('SELECT query_index FROM card_v3_queries WHERE request_id=? AND plan_digest=? AND lease_epoch=? ORDER BY query_index',scope).fetchall()
     if [row[0] for row in queries]!=list(range(len(queries))):raise ValueError('Invalid query sequence')
     if any(index not in range(len(queries)) for index,_,_ in pages):raise ValueError('Unknown homepage query')
     done={index for index,_,_ in pages}
+    if end_reason(db,scope)=='sales_target_reached':return None
     for index, in queries:
         if index not in done:return (index,1)
     return None
@@ -53,12 +62,12 @@ def home_query_candidates(db,scope,index):
     return rank_per_query([c for c in _observations(db,scope,index) if c['product_id'] not in conflicts],include_plus_hundred=True)
 
 
-def shein_home_query_candidates(db,scope,index,threshold):
+def shein_home_query_candidates(db,scope,index,threshold,*,allow_unfinished=False):
     """Select SHEIN cards after the homepage and cross-query evidence are sealed."""
     import json
     from .shein_home_sales import rank_cards
     row=db.execute('SELECT status FROM card_v3_pages WHERE request_id=? AND plan_digest=? AND lease_epoch=? AND query_index=? AND page=1',(*scope,index)).fetchone()
-    if row != ('home_complete',) or db.execute('SELECT 1 FROM card_v3_pages WHERE request_id=? AND plan_digest=? AND lease_epoch=? AND page<>1',scope).fetchone():
+    if (row not in (('home_complete',),('shein_partial',)) and not (allow_unfinished and row is None)) or db.execute('SELECT 1 FROM card_v3_pages WHERE request_id=? AND plan_digest=? AND lease_epoch=? AND page<>1',scope).fetchone():
         raise ValueError('Homepage incomplete or invalid')
     grouped={}; own=[]; sequence=0
     for query_index,body in db.execute('SELECT query_index,body FROM card_v3_batches WHERE request_id=? AND plan_digest=? AND lease_epoch=? ORDER BY rowid',scope):

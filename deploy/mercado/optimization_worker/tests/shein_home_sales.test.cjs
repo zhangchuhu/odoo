@@ -194,3 +194,16 @@ test('ambiguous native write is reported without automatic replay',async()=>{
     save:async()=>{calls++;throw Error('home_batch_submit_unknown')},finish:async()=>true,delay:async()=>{}}),/home_batch_submit_unknown/);
   assert.equal(calls,1);
 });
+
+test('a committed sales target receipt stops the first page before scrolling', async()=>{
+  const {collectHome}=require('../shein_extension/home_collector.js');
+  const result=await collectHome({query:'dress',queryIndex:0,prior:[],nextBatch:0,
+    send:async event=>{
+      assert.equal(event.type,'SHEIN_COLLECTOR_EXTRACT_HOME_SEARCH');
+      return {search_query:'dress',page_url:'https://us.shein.com/pdsearch/dress/',observations:[{product_id:'30'}]};
+    },
+    save:async()=>({ok:true,search_complete:true,known_products:30}),
+    finish:async()=>assert.fail('unexpected page end'),delay:async()=>{}});
+  assert.equal(result.knownProducts,30);
+  assert.equal(result.nextBatch,1);
+});

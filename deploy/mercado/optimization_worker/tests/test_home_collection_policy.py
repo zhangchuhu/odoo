@@ -142,6 +142,40 @@ class HomeCollectionPolicyTests(unittest.TestCase):
         body=json.loads(db.execute('select body from card_v3_queue').fetchone()[0])
         self.assertEqual(body['search_sources'],['query 0','query 1','query 2'])
 
+    def test_shein_partial_first_page_freezes_only_at_target(self):
+        import sqlite3,json,tempfile
+        from pathlib import Path
+        from optimization_worker.tab_receipt_store import TabReceiptStore
+        with tempfile.TemporaryDirectory() as tmp:
+            store=TabReceiptStore(str(Path(tmp)/'ledger'))
+            scope=('req','digest',1)
+            def state():
+                return store.card_home_state(*scope,['dress','skirt','top'],lambda:True,
+                                             platform='shein-us',threshold=100,sales_known_target=30)
+            state()
+            with sqlite3.connect(store.path) as db:
+                def batch(index,ids):
+                    cards=[dict(product_id=str(pid),rank=n+1,sales_text='500+ sold') for n,pid in enumerate(ids)]
+                    db.execute('INSERT INTO card_v3_batches VALUES (?,?,?,?,?,?,?)',(*scope,0,1,index,json.dumps(cards)))
+                    db.execute('INSERT INTO card_v3_batch_evidence VALUES (?,?,?,?,?,?,?,?,?,?)',(*scope,0,1,index,'abc','image.jpg',300,400))
+                    db.commit()
+                batch(0,range(29))
+                self.assertEqual(state()['next_page'],(0,1))
+                batch(1,[28,29])
+                from concurrent.futures import ThreadPoolExecutor
+                from unittest.mock import patch
+                with patch('optimization_worker.home_collection_policy.record_end_reason',side_effect=ValueError('lost lease')):
+                    with self.assertRaisesRegex(ValueError,'lost lease'):state()
+                self.assertEqual(db.execute('SELECT count(*) FROM card_v3_queue').fetchone()[0],0)
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    states=list(pool.map(lambda _:state(),range(2)))
+                for result in states:
+                    self.assertIsNone(result['next_page'])
+                    self.assertEqual(result['anchor_index'],0)
+                    self.assertEqual(result['end_reason'],'sales_target_reached')
+                    self.assertEqual(result['progress']['completed_pages'],[0,0,0])
+                    self.assertEqual(db.execute('SELECT count(*) FROM card_v3_queue').fetchone()[0],30)
+
     def test_shein_homepage_candidates_use_card_sales_and_reject_conflicts(self):
         import sqlite3,json
         from optimization_worker.card_sales_v3_checkpoints import initialize

@@ -25,6 +25,8 @@ class CandidateCheckpointTests(unittest.TestCase):
         self.assertIn('任务窗口连接',str(error.exception))
     def test_shein_home_guard_accepts_extended_query_indices(self):
         from optimization_worker.collector_progress import guarded_query_index_allowed
+        self.assertTrue(guarded_query_index_allowed(6, 0))
+        self.assertTrue(guarded_query_index_allowed(6, 1))
         self.assertTrue(guarded_query_index_allowed(6, 5))
         self.assertTrue(guarded_query_index_allowed(6, 8))
         self.assertFalse(guarded_query_index_allowed(6, 9))

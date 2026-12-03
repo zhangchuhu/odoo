@@ -175,10 +175,13 @@ class TabReceiptStore:
             queries=[row[0] for row in db.execute('SELECT query FROM card_v3_queries WHERE request_id=? AND plan_digest=? AND lease_epoch=? ORDER BY query_index',scope)]
             if queries[:3]!=initial_queries:raise ValueError('Original homepage plan changed')
             page=next_home_query(db,scope);known=shein_known_count(db,scope) if platform=='shein-us' else known_count(db,scope,include_plus_hundred=True)
-            if page is None and (known>=sales_known_target or len(queries)>=9):
+            early=platform=='shein-us' and known>=sales_known_target
+            if end_reason(db,scope) is None and (early or (page is None and (known>=sales_known_target or len(queries)>=9))):
                 freeze_queue(db,scope,plan_exhausted=len(queries)>=9,fence=fence,homepage_only=True,platform=platform,threshold=threshold,sales_known_target=sales_known_target)
                 record_end_reason(db,scope,'sales_target_reached' if known>=sales_known_target else 'query_limit',fence=fence)
-            state=dict(queries=queries,next_page=page,known_products=known,
+            from .home_collection_policy import shein_anchor_index
+            anchor=shein_anchor_index(db,scope) if early else None
+            state=dict(anchor_index=anchor if anchor is not None else len(queries)-1,queries=queries,next_page=None if early else page,known_products=known,
                        progress=progress(db,scope,homepage_only=True,platform=platform,threshold=threshold),end_reason=end_reason(db,scope))
             if fence() is not True:raise ValueError('Current lease required')
             return state
@@ -397,6 +400,10 @@ class TabReceiptStore:
                 pending=next_home_query(db,scope)
                 if pending is None:
                     last=db.execute('SELECT max(query_index) FROM card_v3_queries WHERE request_id=? AND plan_digest=? AND lease_epoch=?',scope).fetchone()[0]
+                    if request['version']==6:
+                        from .home_collection_policy import end_reason,shein_anchor_index
+                        if end_reason(db,scope)=='sales_target_reached':
+                            last=shein_anchor_index(db,scope)
                     if request['query_index']!=last:raise ValueError('Last completed homepage required')
                 elif pending!=(request['query_index'],1):raise ValueError('Current unfinished homepage required')
             elif (request['query_index'] != len(same) or len(same) >= ({1:3,2:6,3:9,4:9}[request['version']])

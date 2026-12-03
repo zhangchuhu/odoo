@@ -187,10 +187,14 @@ def isolate_prepared_research(store, request, diagnostic=None):
 
 
 def process_candidate_import_step(store, client, journal, request):
-    from .host_session import worker_records, fence
+    from .host_session import UnknownHostRequest, worker_records, fence
     from .candidate_image_upload import import_candidate, finish
     from .research_return_bridge import next_gallery_step
-    record=store.inspect(request)
+    try:
+        record = store.inspect(request)
+    except UnknownHostRequest:
+        # A new claim can reach the worker journal before the host creates its session.
+        return False
     if record.get('retired') or record.get('state')!='candidate_images_pending':return False
     step=next_gallery_step(record)
     lookup_step = (step and step.get('stage') in ('manifest', 'image')
@@ -420,7 +424,7 @@ def main():
                 with closing(sqlite3.connect(str(ledger))) as db:
                     steps=sum(db.execute('SELECT count(*) FROM '+table+' WHERE request_id=? AND plan_digest=? AND lease_epoch=?',key).fetchone()[0]
                               for table in ('card_v3_batches','card_v3_pages','card_v3_details','card_v3_visual_evidence'))
-                details=state['progress']['detail_count'] if groups>=3 else 0
+                details=state['progress']['detail_count'] if groups>=3 or (plan.get('strategy')=='shein-home-v1' and state.get('end_reason')) else 0
                 photos=VisualCandidate(ledger,key,plan,None,c).durable_photo_count()
                 return groups,details,photos,5+len(state['queries']),steps
             if plan.get('strategy')=='visual-v2':

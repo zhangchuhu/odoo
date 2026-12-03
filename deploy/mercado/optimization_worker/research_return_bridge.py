@@ -31,7 +31,7 @@ _PAGE_DIAGNOSTIC = {
 }
 _EXTENSION_DIAGNOSTIC = {
     'extension_stage': {'binding_tab','binding_session','binding_status','binding_anchor','binding_select','binding_confirm','binding_guard','binding_wait','binding_activate','binding_window','binding_task_tab','query_challenge','query_tab_get','query_page_extract','query_receipt','query_submit','collector_action','unknown'},
-    'extension_code': {'home_batch_unconfirmed','home_receipt_unconfirmed','home_tab_unavailable','home_capture_failed','home_capture_oversize','home_cards_changed','home_batch_submit_unknown','home_batch_rejected','session_timeout','status_timeout','select_timeout','anchor_recovery_timeout','anchor_recovery_unavailable','anchor_rebind_pending','anchor_select_pending','broker_identity_unavailable','window_timeout','tab_timeout','session_changed_reopen','task_tab_landing_timeout','guard_ack_timeout','guard_binding_changed','receipt_query_mismatch','receipt_page_url_mismatch','receipt_page_extract_error','content_receiver_missing','evidence_not_staged','visual_page_unverified','visual_photo_slot_invalid','visual_photo_receipt_invalid','visual_decision_conflict','visual_photo_unverified','visual_photo_mismatch','visual_detail_changed','visual_invalid_input','visual_not_pending','visual_unknown','error','type_error','other_error','unknown'},
+    'extension_code': {'home_page_binding_mismatch','home_content_unavailable','home_end_not_stable','home_finish_submit_unknown','home_finish_rejected','home_batch_unconfirmed','home_receipt_unconfirmed','home_tab_unavailable','home_capture_failed','home_capture_oversize','home_cards_changed','home_batch_submit_unknown','home_batch_rejected','session_timeout','status_timeout','select_timeout','anchor_recovery_timeout','anchor_recovery_unavailable','anchor_rebind_pending','anchor_select_pending','broker_identity_unavailable','window_timeout','tab_timeout','session_changed_reopen','task_tab_landing_timeout','guard_ack_timeout','guard_binding_changed','receipt_query_mismatch','receipt_page_url_mismatch','receipt_page_extract_error','content_receiver_missing','evidence_not_staged','visual_page_unverified','visual_photo_slot_invalid','visual_photo_receipt_invalid','visual_decision_conflict','visual_photo_unverified','visual_photo_mismatch','visual_detail_changed','visual_invalid_input','visual_not_pending','visual_unknown','error','type_error','other_error','unknown'},
 }
 
 def window_blocker_safe(supervisor, broker=None):
@@ -342,13 +342,13 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
             ledger.card_home_state(request_id,binding['digest'],current['lease_epoch'],plan['queries'],lambda:(renew() or True),**home_options(binding))
             def read_home_page_state():
                 state=ledger.card_home_state(request_id,binding['digest'],current['lease_epoch'],plan['queries'],lambda:(renew() or True),**home_options(binding))
-                if state['next_page'] is None and not ledger.current_binding(request_id):return (len(state['queries'])-1,0)
+                if state['next_page'] is None and not ledger.current_binding(request_id):return (state['anchor_index'],0)
                 return state['next_page']
             from .home_page_state_cache import HomePageStateCache
             home_page_state=HomePageStateCache(read_home_page_state)
             def home_rebind_step():
                 state=ledger.card_home_state(request_id,binding['digest'],current['lease_epoch'],plan['queries'],lambda:(renew() or True),**home_options(binding))
-                return (len(state['queries'])-1,0)
+                return (state['anchor_index'],0)
             def home_retry(index,clear=False):
                 import sqlite3
                 from contextlib import closing
@@ -544,7 +544,8 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
     def card_progress_report(c,current_record,item,card_state,queries,collection_stage,current_identity,snapshot=None):
         plan=item['plan']
         card_home=plan.get('strategy') in ('card-home-v4','shein-home-v1')
-        saved_groups=sum(n is not None for n in card_state['progress']['selected_per_query'])
+        saved_groups=(sum(card_state['progress']['completed_pages']) if card_home else
+                      sum(n is not None for n in card_state['progress']['selected_per_query']))
         cp=card_state['progress'];stage=(collection_stage or {}).get('stage')
         stage='finished' if stage=='finished' else 'visual' if stage in ('visual','detail') else 'search'
         keys=('known_products','completed_pages','selected_per_query','threshold_met','supplemental','excluded','visual_required','visual_done','visual_threshold_passed','visual_supplemental_passed')
@@ -612,8 +613,8 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
             if queries[:3]!=plan['queries']:
                 return
             counts=checkpoint_counts(db,scope,homepage_only=True,platform='shein-us',threshold=binding['collection_config']['min_sold'])
-            reason=db.execute('SELECT reason FROM home_collection_end WHERE request_id=? AND plan_digest=? AND lease_epoch=?',scope).fetchone()
-            state={'progress':counts,'end_reason':reason[0] if reason else None}
+            from .home_collection_policy import end_reason
+            state={'progress':counts,'end_reason':end_reason(db,scope)}
             report=card_progress_report(c,record,binding,state,queries,None,'',snapshot=db)
         publish_card_progress(c,report)
 
@@ -631,7 +632,7 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
         if card_home and isinstance(queries,list) and len(queries)==3:
             card_state=ledger.card_home_state(request_id,item['digest'],c['lease_epoch'],queries,lambda:(renew() or True),**home_options(item))
             queries=card_state['queries'];completed=sum(card_state['progress']['completed_pages'])
-            card_state['resume_step']=card_state['next_page'] or ((len(queries)-1,0) if not binding else None)
+            card_state['resume_step']=card_state['next_page'] or ((card_state.get('anchor_index',len(queries)-1),0) if not binding else None)
             card_state['resume_url']=None
         elif card_v3 and isinstance(queries,list) and len(queries)==3:
             card_state=ledger.card_v3_state(request_id,item['digest'],c['lease_epoch'],queries,lambda:(renew() or True))
@@ -647,7 +648,8 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
             completed=ledger.resume_index(request_id,item.get('digest'),queries,c.get('lease_epoch'),staged=True)
         else:
             completed=ledger.resume_index(request_id,item.get('digest'),queries,c.get('lease_epoch')) if isinstance(queries,list) and len(queries)==3 else 0
-        matches=bool(binding and completed>0 and binding.get('plan_digest')==item.get('digest'))
+        search_sealed=bool(card_state and plan.get('strategy')=='shein-home-v1' and card_state.get('end_reason')=='sales_target_reached')
+        matches=bool(binding and (completed>0 or search_sealed) and binding.get('plan_digest')==item.get('digest'))
         selection=supervisor.window_selection_status() if supervisor else {'registered':False,'window_id':None,'observation_seconds_remaining':0}
         gallery_step = next_gallery_step(current_record)
         if (current_record.get('state')=='candidate_images_pending' and getattr(client,'research_ledger_enabled',False) is True

@@ -242,8 +242,9 @@ def import_evidence(store, request_id, claim, data, observed_at, client=None, fe
                 with closing(sqlite3.connect(tab_receipts.path)) as ledger:
                     count=ledger.execute('''SELECT count(*) FROM card_v3_pages p JOIN card_v3_page_evidence e
                         USING (request_id,plan_digest,lease_epoch,query_index,page)
-                        WHERE p.request_id=? AND p.plan_digest=? AND p.lease_epoch=? AND p.page=1 AND p.status='home_complete' ''',(request_id,digest,claim['lease_epoch'])).fetchone()[0]
-                if state['next_page'] is not None or count!=len(state['queries']):raise ValueError('Verified homepage evidence required')
+                        WHERE p.request_id=? AND p.plan_digest=? AND p.lease_epoch=? AND p.page=1 AND (p.status='home_complete' OR (p.status='shein_partial' AND ?)) ''',(request_id,digest,claim['lease_epoch'],shein_home)).fetchone()[0]
+                early=shein_home and state['end_reason']=='sales_target_reached'
+                if state['next_page'] is not None or (not early and count!=len(state['queries'])):raise ValueError('Verified homepage evidence required')
             else:
                 state=tab_receipts.card_v3_state(request_id,digest,claim['lease_epoch'],plan['queries'],lambda:(fence_request() or True))
                 if state['next_page'] is not None or tab_receipts.resume_index(request_id,digest,state['queries'],claim['lease_epoch'],card_v3=True)!=len(state['queries']):

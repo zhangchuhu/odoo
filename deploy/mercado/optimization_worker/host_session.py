@@ -60,6 +60,10 @@ def _review_round(record, attempt, best=False):
     return {'attempt_id': attempt.get('attempt_id'), 'review_seq': 0, 'intent_id': None}
 
 
+class UnknownHostRequest(ValueError):
+    """The host has no persisted session for this request."""
+
+
 class SessionPending(Exception):
     """Host work is durably prepared and can be polled without redispatch."""
 
@@ -204,7 +208,7 @@ class SessionStore:
     def _get(self, db, request_id):
         row = db.execute('SELECT record FROM requests WHERE id=?', (request_id,)).fetchone()
         if not row:
-            raise ValueError('Unknown host request')
+            raise UnknownHostRequest('Unknown host request')
         return json.loads(row[0])
 
     def _put(self, db, record):

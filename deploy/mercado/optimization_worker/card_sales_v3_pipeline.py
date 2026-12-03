@@ -41,7 +41,16 @@ def freeze_queue(db,scope,*,plan_exhausted,fence,homepage_only=False,platform='m
     if platform=='shein-us':
         from .home_collection_policy import shein_home_query_candidates,shein_known_count
         known=shein_known_count(db,scope)
-        reader=lambda db,scope,index: shein_home_query_candidates(db,scope,index,threshold)
+        if known>=sales_known_target:
+            missing=db.execute("""SELECT 1 FROM card_v3_batches b LEFT JOIN card_v3_batch_evidence e
+                USING(request_id,plan_digest,lease_epoch,query_index,page,batch_index)
+                WHERE b.request_id=? AND b.plan_digest=? AND b.lease_epoch=? AND
+                (b.page<>1 OR e.batch_index IS NULL) AND NOT EXISTS
+                (SELECT 1 FROM card_v3_pages p WHERE p.request_id=b.request_id AND
+                 p.plan_digest=b.plan_digest AND p.lease_epoch=b.lease_epoch AND p.query_index=b.query_index
+                 AND p.page=b.page AND p.status='home_complete') LIMIT 1""",scope).fetchone()
+            if missing:raise ValueError('Unverified partial homepage batch')
+        reader=lambda db,scope,index: shein_home_query_candidates(db,scope,index,threshold,allow_unfinished=known>=sales_known_target)
     elif homepage_only:
         from .home_collection_policy import home_query_candidates
         reader=home_query_candidates;known=known_count(db,scope,include_plus_hundred=True)
@@ -248,7 +257,9 @@ def progress(db,scope,*,homepage_only=False,platform='mercado-libre-mx',threshol
     if platform=='shein-us':
         if not homepage_only or type(threshold) is not int or threshold<0:raise ValueError('Invalid SHEIN strategy')
         from .home_collection_policy import shein_home_query_candidates,shein_known_count
-        reader=lambda db,scope,index: shein_home_query_candidates(db,scope,index,threshold)
+        from .home_collection_policy import end_reason
+        sealed=end_reason(db,scope)=='sales_target_reached'
+        reader=lambda db,scope,index: shein_home_query_candidates(db,scope,index,threshold,allow_unfinished=sealed)
         known=shein_known_count(db,scope)
     elif homepage_only:
         from .home_collection_policy import home_query_candidates
@@ -257,7 +268,7 @@ def progress(db,scope,*,homepage_only=False,platform='mercado-libre-mx',threshol
     selected=[];pages=[]
     for index,_ in queries:
         history=db.execute('SELECT page,status FROM card_v3_pages WHERE request_id=? AND plan_digest=? AND lease_epoch=? AND query_index=? ORDER BY page',(*scope,index)).fetchall()
-        pages.append(len(history))
+        pages.append(sum(status=='home_complete' for _,status in history) if platform=='shein-us' else len(history))
         try:selected.append(len(reader(db,scope,index)))
         except ValueError:selected.append(None)
     details=[json.loads(row[0]) for row in db.execute('SELECT body FROM card_v3_details WHERE request_id=? AND plan_digest=? AND lease_epoch=? ORDER BY ordinal',scope)]

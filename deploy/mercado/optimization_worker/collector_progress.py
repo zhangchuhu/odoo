@@ -40,7 +40,9 @@ def reserve_staged_detail(db,key,identity,started):
 def guarded_query_index_allowed(version, index):
     if type(index) is not int:
         return False
-    return index == 2 or (version in (2, 3, 6) and 2 <= index <= (8 if version in (3, 6) else 5))
+    if version == 6:
+        return 0 <= index <= 8
+    return index == 2 or (version in (2, 3) and 2 <= index <= (8 if version == 3 else 5))
 
 
 def handle_progress(broker, event):
@@ -126,7 +128,11 @@ def handle_progress(broker, event):
             batches=[]
             if accessible:
                 batches=[json.loads(row[0]) for row in db.execute('SELECT body FROM card_v3_batches'+where+' AND query_index=? AND page=1 ORDER BY batch_index',(*key,index))]
-            return dict(ok=True,task=task,platform=platform,strategy=plan['strategy'],queries=declared,result_limit=config['result_limit'],
+            from .home_collection_policy import end_reason,shein_known_count
+            early=plan['strategy']=='shein-home-v1' and end_reason(db,key)=='sales_target_reached'
+            closed=db.execute('SELECT 1 FROM card_v3_pages'+where+' AND query_index=? AND page=1',(*key,index)).fetchone()
+            return dict(search_complete=early,known_products=shein_known_count(db,key) if early else None,query_closed=bool(closed or early),
+                        ok=True,task=task,platform=platform,strategy=plan['strategy'],queries=declared,result_limit=config['result_limit'],
                         query_index=index,page=1 if step==(index,1) else None,next_page=step,page_action='collect_page' if step else 'idle',
                         acknowledged=accessible,cards=[card for batch in batches for card in batch] if accessible else None,
                         next_batch_index=len(batches),binding=binding)

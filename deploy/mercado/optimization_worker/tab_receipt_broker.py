@@ -280,7 +280,12 @@ class Broker:
                 receipt=next((r for r in current if db.execute('''SELECT 1 FROM card_v3_pages p JOIN card_v3_queries q
                     USING(request_id,plan_digest,lease_epoch,query_index) JOIN card_v3_page_evidence e
                     USING(request_id,plan_digest,lease_epoch,query_index,page) WHERE p.request_id=? AND p.plan_digest=? AND p.lease_epoch=?
-                    AND p.query_index=? AND p.page=1 AND p.status='home_complete' AND q.query=?''',(*scope,r.get('query_index'),r.get('query'))).fetchone()),None)
+                    AND p.query_index=? AND p.page=1 AND (p.status='home_complete' OR (p.status='shein_partial' AND ?=6)) AND q.query=?''',(*scope,r.get('query_index'),self.challenge['version'],r.get('query'))).fetchone()),None)
+                if self.challenge['version']==6:
+                    from .home_collection_policy import end_reason,shein_anchor_index
+                    if end_reason(db,scope)=='sales_target_reached':
+                        anchor=shein_anchor_index(db,scope)
+                        receipt=next((r for r in current if r.get('query_index')==anchor),None)
             if receipt is None:return None
             selected['query']=receipt['query'];selected['query_index']=receipt['query_index']
         elif self.watch_only or (index>0 and not self.query_verified):
@@ -582,7 +587,7 @@ class Broker:
             return confirmed
         except (ValueError,TypeError,KeyError,sqlite3.Error):return False
 
-    def save_card_v3_batch(self,event):
+    def save_card_v3_batch(self,event,*,return_progress=False):
         fields={'operation','request_id','tab_id','window_id','session_id','query_index','query','page','page_url','batch_index','cards','screenshot','native_origin'}
         if (not isinstance(event,dict) or set(event)!=fields or event['operation']!='card_v3_batch'
                 or not self._card_v3_identity(event)
@@ -622,18 +627,36 @@ class Broker:
                 evidence=(screenshot_sha,screenshot_file,width,height)
                 if old and old!=evidence:raise ValueError('Batch screenshot changed')
                 if not old:db.execute('INSERT INTO card_v3_batch_evidence VALUES (?,?,?,?,?,?,?,?,?,?)',(*key,*evidence))
+                complete=False
+                if self.progress_plan and self.progress_plan[0].get('strategy')=='shein-home-v1':
+                    from .home_collection_policy import shein_known_count,record_end_reason
+                    from .card_sales_v3_pipeline import initialize_pipeline,freeze_queue
+                    config=self.progress_plan[1]
+                    target=config.get('sales_known_target',100)
+                    known=shein_known_count(db,scope)
+                    if known>=target:
+                        initialize_pipeline(db)
+                        freeze_queue(db,scope,plan_exhausted=False,fence=self.fence,homepage_only=True,
+                                     platform='shein-us',threshold=config['min_sold'],sales_known_target=target)
+                        record_end_reason(db,scope,'sales_target_reached',fence=self.fence)
+                        complete=True
                 if not self.anchor_guard_alive() or self.fence() is not True:raise ValueError('Lost browser guard')
+            if complete:
+                self.done=True
+                if return_progress:return dict(ok=True,search_complete=True,known_products=known)
             return True
         except (ValueError,TypeError,sqlite3.Error,OSError):return False
 
     def finish_card_v3_page(self,event):
         fields={'operation','request_id','tab_id','window_id','session_id','query_index','query','page','page_url','status','next_url','end_checks','end_evidence','native_origin'}
         home=bool(self.progress_plan and self.progress_plan[0].get('strategy') in ('card-home-v4','shein-home-v1'))
+        partial=bool(home and self.progress_plan[0].get('strategy')=='shein-home-v1' and isinstance(event,dict)
+                     and event.get('status')=='shein_partial' and event.get('end_evidence')=='home_end_not_stable' and event.get('end_checks')==0)
         if (not isinstance(event,dict) or set(event)!=fields or event['operation']!='card_v3_page_finish'
                 or not self._card_v3_identity(event) or event['query_index']!=self.challenge['query_index'] or event['query']!=self.challenge['query']
-                or type(event['page']) is not int or not 1<=event['page']<=3 or event['page']!=getattr(self,'requested_page',event['page']) or type(event['end_checks']) is not int or event['end_checks']<3):return False
+                or type(event['page']) is not int or not 1<=event['page']<=3 or event['page']!=getattr(self,'requested_page',event['page']) or type(event['end_checks']) is not int or (not partial and event['end_checks']<3)):return False
         if home:
-            if event['page']!=1 or event['next_url'] is not None or (event['status'],event['end_evidence']) not in (('home_complete','scroll_end'),('end_of_results','empty_results')):return False
+            if event['page']!=1 or event['next_url'] is not None or (not partial and (event['status'],event['end_evidence']) not in (('home_complete','scroll_end'),('end_of_results','empty_results'))):return False
         elif (event['status'] not in ('has_next','end_of_results','page_limit') or
                 (event['status']=='has_next' and event['end_evidence']!='next_link') or
                 (event['status']=='end_of_results' and event['end_evidence'] not in ('disabled_next','empty_results')) or
@@ -650,7 +673,11 @@ class Broker:
                 count=db.execute('SELECT count(*) FROM card_v3_batches WHERE request_id=? AND plan_digest=? AND lease_epoch=? AND query_index=? AND page=?',(*scope,event['query_index'],event['page'])).fetchone()[0]
                 if not count and event['end_evidence']!='empty_results':return False
                 if count and event['end_evidence']=='empty_results':return False
-                if home:
+                if partial:
+                    db.execute('INSERT INTO card_v3_pages VALUES (?,?,?,?,?,?)',(*scope,event['query_index'],1,'shein_partial'))
+                    db.execute('INSERT INTO card_v3_page_evidence VALUES (?,?,?,?,?,?,?,?,?)',
+                               (*scope,event['query_index'],1,event['page_url'],matches[-1]['nonce'],event['end_evidence'],0))
+                elif home:
                     from .home_collection_checkpoint import finish_homepage
                     data=dict(url=event['page_url'],receipt_nonce=matches[-1]['nonce'],end_checks=event['end_checks'],no_results=not count)
                     finish_homepage(db,scope,event['query_index'],data,fence=self.fence,verify=lambda _:bool(matches) and self.anchor_guard_alive(),platform=self.challenge['platform'])
@@ -1049,7 +1076,8 @@ class Broker:
                     elif op == 'card_v3_page_confirm':
                         result={'ok':self.confirm_card_v3_page(message)}
                     elif op == 'card_v3_batch':
-                        result={'ok':self.save_card_v3_batch(message)}
+                        saved=self.save_card_v3_batch(message,return_progress=True)
+                        result=saved if isinstance(saved,dict) else {'ok':saved}
                     elif op == 'card_v3_page_finish':
                         result={'ok':self.finish_card_v3_page(message)}
                     elif op == 'card_v3_progress':

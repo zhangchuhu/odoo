@@ -227,21 +227,53 @@
       const reply=await bounded(chrome.runtime.sendNativeMessage(HOST,{operation:'card_v3_batch',request_id:requestId,tab_id:target,
         window_id:tab.windowId,session_id:session,query_index:queryIndex,query,page:1,page_url:tab.url,batch_index:batchIndex,cards,screenshot:match[1]}),'cards_timeout');
       if(reply?.ok!==true){stage='home_batch_rejected';throw Error(stage);}
-      return true;
-    } catch (_) {throw Error(stage);}
+      return reply.search_complete ? reply : true;
+    } catch (_) {
+      if(stage==='home_batch_submit_unknown'){
+        const progress=await globalThis.collectorCheckpoint('collector_progress',{query_index:queryIndex}).catch(()=>null);
+        if(progress?.queries?.[queryIndex]===query && progress.search_complete)return {ok:true,search_complete:true,known_products:progress.known_products};
+        if(progress?.acknowledged && progress.next_batch_index===batchIndex+1 &&
+           cards.every((c,i)=>progress.cards?.[prior.length+i]?.product_id===c.product_id))return true;
+      }
+      throw Error(stage);
+    }
   };
   globalThis.finishSheinHomePage=async(queryIndex,query,noResults=false)=>{
-    try {
-      if(!await globalThis.confirmSheinHomePage(queryIndex,query))return false;
-      const tab=await chrome.tabs.get(target),session=await sessionId();
-      for(let i=0;i<3;i++){
-        const state=await chrome.tabs.sendMessage(target,noResults?{type:'SHEIN_COLLECTOR_EXTRACT_HOME_SEARCH',query,prior:[],limit:10000}:{type:'SHEIN_COLLECTOR_SCROLL'}),current=await chrome.tabs.get(target);
-        if(state?.error || (noResults ? state?.no_results!==true : state?.at_end!==true) || current.url!==tab.url)return false;
+    for(let attempt=0;attempt<2;attempt++){
+      let stage='home_receipt_unconfirmed';
+      try {
+        if(!await globalThis.confirmSheinHomePage(queryIndex,query))throw Error(stage);
+        const tab=await chrome.tabs.get(target),session=await sessionId();
+        let partial=false;
+        for(let i=0;i<3;i++){
+          stage='home_content_unavailable';
+          const state=await chrome.tabs.sendMessage(target,noResults?{type:'SHEIN_COLLECTOR_EXTRACT_HOME_SEARCH',query,prior:[],limit:10000}:{type:'SHEIN_COLLECTOR_SCROLL'});
+          const current=await chrome.tabs.get(target);
+          if(current.pendingUrl || current.url!==tab.url)throw Error('home_page_binding_mismatch');
+          if(!state || state.error)throw Error(stage);
+          if(noResults ? state.no_results!==true : state.at_end!==true){
+            if(attempt===0 || noResults)throw Error('home_end_not_stable');
+            partial=true;break;
+          }
+        }
+        stage='home_finish_submit_unknown';
+        const reply=await bounded(chrome.runtime.sendNativeMessage(HOST,{operation:'card_v3_page_finish',request_id:requestId,tab_id:target,
+          window_id:tab.windowId,session_id:session,query_index:queryIndex,query,page:1,page_url:tab.url,
+          status:partial?'shein_partial':noResults?'end_of_results':'home_complete',next_url:null,end_checks:partial?0:3,
+          end_evidence:partial?'home_end_not_stable':noResults?'empty_results':'scroll_end'}),'cards_timeout');
+        if(reply?.ok!==true)throw Error('home_finish_rejected');
+        return true;
+      } catch(error) {
+        const code=error.message?.startsWith('home_')?error.message:stage;
+        if(code==='home_page_binding_mismatch')throw error;
+        if(code==='home_finish_submit_unknown' || code==='home_finish_rejected'){
+          const progress=await globalThis.collectorCheckpoint('collector_progress',{query_index:queryIndex}).catch(()=>null);
+          if(progress?.queries?.[queryIndex]===query && progress.query_closed===true)return true;
+        }
+        if(attempt===1)throw Error(code);
+        await new Promise(resolve=>setTimeout(resolve,700));
       }
-      const reply=await bounded(chrome.runtime.sendNativeMessage(HOST,{operation:'card_v3_page_finish',request_id:requestId,tab_id:target,
-        window_id:tab.windowId,session_id:session,query_index:queryIndex,query,page:1,page_url:tab.url,status:noResults?'end_of_results':'home_complete',next_url:null,end_checks:3,end_evidence:noResults?'empty_results':'scroll_end'}),'cards_timeout');
-      return reply?.ok===true;
-    } catch (_) {return false;}
+    }
   };
   globalThis.openCollectorCandidate = async (expectedIdentity, taskRecordId, progress) => {
     if (!selected || !enabled || !requestId) throw Error('checkpoint_disconnected');

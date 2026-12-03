@@ -130,7 +130,10 @@ def build_native_broker(path, ledger, request_id, query_index, store, client, jo
                 all_queries=[row[0] for row in db.execute('SELECT query FROM card_v3_queries WHERE request_id=? AND plan_digest=? AND lease_epoch=? ORDER BY query_index',scope)]
                 pages_complete=next_home_query(db,scope) is None
                 evidence_count=db.execute('SELECT count(*) FROM card_v3_page_evidence WHERE request_id=? AND plan_digest=? AND lease_epoch=? AND page=1',scope).fetchone()[0]
-            complete=len(all_queries) if pages_complete and evidence_count==len(all_queries) else 0
+                from .home_collection_policy import end_reason,shein_anchor_index
+                early=(plan.get('strategy')=='shein-home-v1' and end_reason(db,scope)=='sales_target_reached'
+                       and shein_anchor_index(db,scope) is not None)
+            complete=len(all_queries) if pages_complete and (early or evidence_count==len(all_queries)) else 0
         elif plan.get('strategy')=='card-visual-v3':
             from .card_sales_v3_checkpoints import next_page
             with closing(sqlite3.connect(str(ledger))) as db:

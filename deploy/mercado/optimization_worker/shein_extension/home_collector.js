@@ -19,7 +19,12 @@ async function collectHome({query,queryIndex,prior,nextBatch,send,save,finish,de
     for(let i=0;i<added.length;i+=100) {
       const chunk=added.slice(i,i+100);
       try {
-        if(await save(queryIndex,query,batch,chunk,cards.slice())!==true)throw Error('home_batch_unconfirmed');
+        const receipt=await save(queryIndex,query,batch,chunk,cards.slice());
+        if(receipt?.ok===true && receipt.search_complete===true){
+          cards.push(...chunk);onProgress(cards.length);
+          return {cards,nextBatch:batch+1,pageUrl:url,searchComplete:true,knownProducts:receipt.known_products};
+        }
+        if(receipt!==true)throw Error('home_batch_unconfirmed');
       } catch(error) {
         const transient=['home_receipt_unconfirmed','home_capture_failed','home_cards_changed'];
         if(!transient.includes(error.message) || retries>=2)throw error;
