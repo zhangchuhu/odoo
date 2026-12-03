@@ -7,6 +7,7 @@ from contextlib import closing
 import fcntl
 import hashlib
 import json
+import logging
 import re
 import os
 from pathlib import Path
@@ -538,6 +539,10 @@ def gallery_advanced(request, previous, current):
         return False
 
 
+class DetailsBeforeThreeGroups(ValueError):
+    code = 'details_before_three_groups'
+
+
 class Dispatcher:
     def __init__(self, journal, store, runner=subprocess.run, before=lambda request: None, timeout=1800, bridge_factory=None, config=None, host_probe=None, progress_probe=None):
         self.journal, self.store, self.runner, self.before, self.timeout = str(journal), store, runner, before, timeout
@@ -657,9 +662,14 @@ class Dispatcher:
             value = (*value, 0)
         if (not isinstance(value, tuple) or len(value) not in (4,5)
                 or any(type(n) is not int or n < 0 for n in value) or value[0] > (9 if value[3]>=8 else 6 if value[3] else 3)
-                or value[3]>14 or (5<=value[3]<8) or (value[3]>=8 and value[0]>value[3]-5)
-                or (value[1] and value[0] < 3)):
+                or value[3]>14 or (5<=value[3]<8) or (value[3]>=8 and value[0]>value[3]-5)):
             raise ValueError('Invalid verified collection progress')
+        if value[1] and value[0] < 3:
+            logging.getLogger(__name__).warning(
+                'research progress rejected request=%s reason=%s completed_groups=%d details=%d '
+                'photos=%d expansion_marker=%d durable_steps=%s',
+                request, DetailsBeforeThreeGroups.code, *value[:4], value[4] if len(value) == 5 else None)
+            raise DetailsBeforeThreeGroups('Invalid verified collection progress')
         return value
 
     def tick(self):
@@ -882,9 +892,11 @@ class Dispatcher:
                                 'verified_visual_handoff' if visual_advanced else 'verified_gallery_handoff',time.monotonic())
             try:
                 final_progress = self._verified_progress(request)
-            except ValueError:
+            except ValueError as exc:
                 current = self.store.inspect(request)
                 if not handed_off(current):
+                    if isinstance(exc, DetailsBeforeThreeGroups):
+                        self._diagnostic(request, checkpoint, exc.code)
                     raise
                 final_progress = progress
         else:

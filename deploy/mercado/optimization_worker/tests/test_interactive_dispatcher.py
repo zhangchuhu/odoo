@@ -146,6 +146,16 @@ class DispatcherTests(unittest.TestCase):
         self.assertEqual(dispatcher._verified_progress('r'),(1,0,0,8,4))
         dispatcher.progress_probe=lambda _:(1,0,0,8,-1)
         with self.assertRaises(ValueError):dispatcher._verified_progress('r')
+    def test_505_partial_search_detail_progress_reports_failed_check(self):
+        from optimization_worker.interactive_dispatcher import DetailsBeforeThreeGroups
+        with tempfile.TemporaryDirectory() as tmp:
+            dispatcher = Dispatcher(Path(tmp)/'dispatch.sqlite', Store(), progress_probe=lambda _: (0,23,15,9,46))
+            with self.assertLogs('optimization_worker.interactive_dispatcher', level='WARNING') as logs:
+                with self.assertRaises(DetailsBeforeThreeGroups):
+                    dispatcher._verified_progress('request-505')
+            self.assertIn('reason=details_before_three_groups completed_groups=0 details=23 photos=15', logs.output[0])
+            self.assertIn('durable_steps=46', logs.output[0])
+
     def test_card_v3_prompt_preserves_page_and_visual_limits(self):
         from optimization_worker.interactive_dispatcher import research_prompt
         prompt=research_prompt({'action':'browse_research','collector_plan':{'strategy':'card-visual-v3'}})
