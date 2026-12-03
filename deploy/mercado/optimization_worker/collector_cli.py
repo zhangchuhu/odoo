@@ -129,6 +129,7 @@ def validate_new_query_anchor(plan):
 
 def bind_plan(store, request_id, claim, plan, *, recovery=False):
     from .skirt_set_visual import CATEGORY, VERSION
+    from .direct_collection_mode import is_direct_collection
     rules_version = plan.get('visual_rules_version') if isinstance(plan, dict) else None
     if rules_version is not None:
         if rules_version != VERSION or plan.get('strategy') != 'shein-home-v1' or plan.get('category') != CATEGORY:
@@ -180,7 +181,7 @@ def bind_plan(store, request_id, claim, plan, *, recovery=False):
         config=task_config(snap,plan)
         validate_platform_site(snap, config['platform'], claim['payload'].get('site_id'))
         if (plan.get('strategy') == 'shein-home-v1' and plan.get('category') == CATEGORY
-                and (rules_version == VERSION or (not recovery and selection.get('specific_first') is True))):
+                and (rules_version == VERSION or (not recovery and (is_direct_collection(record) or selection.get('specific_first') is True)))):
             plan = dict(plan, visual_rules_version=VERSION)
         binding={'protocol_version':7 if plan.get('strategy')=='shein-home-v1' else 6 if plan.get('strategy')=='card-home-v4' else 5 if plan.get('strategy')=='card-visual-v3' else 4 if plan.get('strategy')=='visual-v2' else 3 if plan.get('strategy')=='staged-v1' else 2,'collection_config':config,'company_id':claim['company_id'],'case_id':snap['case_id'],'snapshot_id':claim['snapshot_id'],'request_id':request_id,'collector_id':collector_id(request_id),'input_hash':claim['input_hash'],'plan':copy.deepcopy(plan)}
         if record.get('collector_plan') and 'collection_config' not in record['collector_plan'] and 'collection_config' not in snap.get('payload', {}):

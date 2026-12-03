@@ -24,7 +24,7 @@
         observation:{...observation,operation_id:match[1],end},screenshot:shot.split(',')[1]}};
       const objectUrl=URL.createObjectURL(new Blob([JSON.stringify(packet)],{type:'application/json'}));
       try {
-        await chrome.downloads.download({url:objectUrl,filename:'shein-search-'+match[1]+'.json',saveAs:true});
+        await chrome.downloads.download({url:objectUrl,filename:'shein-search-'+match[1]+'.json',saveAs:false,conflictAction:'overwrite'});
         status.textContent='已导出本次批次';
       } finally { setTimeout(()=>URL.revokeObjectURL(objectUrl),30000); }
     } catch(error) {

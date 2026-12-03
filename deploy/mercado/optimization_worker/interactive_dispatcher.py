@@ -183,12 +183,12 @@ def direct_collection_prompt(action):
                 '按已签封词及核实的人群、风格约束生成并提交 plan。')
         instructions += (
             '先调用 search_next({})。进入 search 阶段时用搜索框提交本步的词，'
-            '在结果页 URL 末尾设置 step.fragment，点击 Chrome 工具栏的“SHEIN 运营中心绑定版”，扩展立即导出批次，直接处理系统保存窗口。'
+            '在结果页 URL 末尾设置 step.fragment，点击 Chrome 工具栏的“SHEIN 运营中心绑定版”，扩展立即导出本批文件。'
             '继续同一词时先滚动到尚未提交的卡片并更新 fragment。实际到达词尾时在 fragment 末尾加 ~end 再点击扩展。'
-            '先用 shell 展开本次请求的 TMPDIR。在 Chrome 另存为对话框内选择该绝对目录，'
+            '从 Chrome 默认下载目录读取本步精确文件名，禁止枚举目录；等待文件完成后再提交。'
             '文件名使用 shein-search-<operation_id>.json。保持文件原样，用 shell 输入重定向传给受控桥：'
             + shlex.quote(sys.executable) + ' -m optimization_worker.research_bridge_socket --socket "$OPTIMIZATION_RETURN_SOCKET" '
-            '< "$TMPDIR/shein-search-<operation_id>.json"。响应丢失时原样重传这个文件。'
+            '< "$HOME/Downloads/shein-search-<operation_id>.json"。响应丢失时原样重传这个文件。'
 
             '文件中的 search_save 请求包含原始 observation 和截图。按返回步骤滚动或按页继续；'
             '达到 30 个销量明确的不同商品即停，禁止继续翻页。搜索词扩展由后台处理。'

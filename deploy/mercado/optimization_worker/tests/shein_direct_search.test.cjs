@@ -41,6 +41,8 @@ test('marked tab exports one complete operation scoped packet',async()=>{
   assert.equal(packet.data.observation.end,false);
   assert.equal(packet.data.screenshot,'Zm9v');
   assert.equal(state.downloads.length,1);
+  assert.equal(state.downloads[0].saveAs,false);
+  assert.equal(state.downloads[0].filename,'shein-search-'+packet.data.operation_id+'.json');
 });
 
 test('switching tab during a read prevents export',async()=>{

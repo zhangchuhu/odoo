@@ -99,8 +99,10 @@ def seal_suggestion_plan(store,request_id,claim,db,profile,*,fence):
         constrained = previous is None or previous.get('constraint_version') == 1
         if constrained:
             ranked = constrained_suggestions(ranked, checked)
+        from .direct_collection_mode import is_direct_collection
         specific_first = (previous.get('specific_first', False) if previous else
-                          platform == 'shein-us' and draft['category'] == 'womens_skirt_set')
+                          platform == 'shein-us' and draft['category'] == 'womens_skirt_set'
+                          and not (ranked and is_direct_collection(record)))
         selected = initial_queries(draft['anchor'], [] if specific_first else ranked, checked['query_seeds'][1:])
         if specific_first:
             # Search the source-specific terms before the category anchor.
