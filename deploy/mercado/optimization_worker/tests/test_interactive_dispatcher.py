@@ -406,6 +406,20 @@ class DispatcherTests(unittest.TestCase):
             with sqlite3.connect(path) as db:
                 self.assertEqual(db.execute('SELECT server,tool,error_class FROM invocation_tool_failures').fetchall(),[('computer-use','get_app_state','sender_not_authenticated')])
 
+    def test_cua_window_loss_preserves_tool_and_error_class(self):
+        import sqlite3
+        import time
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'journal'
+            dispatcher = Dispatcher(path, Store(), host_probe=lambda: True)
+            dispatcher._tool_failure('r', 'search', {
+                'server': 'cua_repl', 'tool': 'js',
+                'result': {'content': [{'type': 'text', 'text': 'Computer Use server error -10005: noWindowsAvailable'}]},
+            }, time.monotonic())
+            with sqlite3.connect(path) as db:
+                self.assertEqual(db.execute('SELECT server,tool,error_class FROM invocation_tool_failures').fetchone(),
+                                 ('cua_repl', 'js', 'no_windows_available'))
+
     def test_failed_tool_records_only_fixed_error_signals(self):
         import json,sqlite3
         with tempfile.TemporaryDirectory() as tmp:

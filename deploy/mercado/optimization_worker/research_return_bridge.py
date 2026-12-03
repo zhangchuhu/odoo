@@ -881,6 +881,10 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
             record['page_block_diagnostic']={'timestamp':datetime.now(timezone.utc).isoformat(),
                 'reported':data.get('diagnostic'), 'prior_state':state,
                 'plan_bound':bool(record.get('collector_plan')), 'source':'host_report'}
+            if data['code'] in ('page_unreadable', 'browser_unavailable') and record.get('collector_plan'):
+                from .card_sales_v3_checkpoints import blocked_search_progress
+                record['page_block_diagnostic']['last_search_page'] = blocked_search_progress(
+                    ledger_path, request_id, c['lease_epoch'])
             if attempt_counts is not None:
                 record['page_block_diagnostic']['verification_actions'] = attempt_counts
             store._put(db, record)

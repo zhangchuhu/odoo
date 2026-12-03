@@ -545,7 +545,7 @@ class Dispatcher:
         self._telemetry(request,checkpoint,'tool_failure_shape',shape,started)
         raw_server=item.get('server')
         normalized=raw_server.lower().replace('-','_') if isinstance(raw_server,str) else ''
-        family='computer_use' if 'computer_use' in normalized or normalized in ('cua','mcp__cua') else 'node_repl' if 'node_repl' in normalized else 'web' if normalized in ('web','mcp__web') else 'other'
+        family='computer_use' if 'computer_use' in normalized or normalized in ('cua','mcp__cua','cua_repl','mcp__cua_repl') else 'node_repl' if 'node_repl' in normalized else 'web' if normalized in ('web','mcp__web') else 'other'
         self._telemetry(request,checkpoint,'tool_server_family',family,started)
         result=item.get('result'); content=result.get('content') if isinstance(result,dict) else None
         if isinstance(content,list):
@@ -563,7 +563,7 @@ class Dispatcher:
             elif isinstance(value,list): detail='list'
             else: detail='other'
             self._telemetry(request,checkpoint,'tool_'+field+'_shape',detail,started)
-        allowed={'node_repl': {'js', 'js_reset', 'js_add_node_module_dir'},
+        allowed={'cua_repl': {'js'}, 'mcp__cua_repl': {'js'}, 'node_repl': {'js', 'js_reset', 'js_add_node_module_dir'},
                  'computer-use': {'js', 'getApp', 'get_app', 'getState', 'getScreenshot', 'get_app_state', 'list_apps', 'perform_secondary_action', 'set_value', 'select_text', 'drag', 'press_key', 'type_text', 'screenshot', 'click', 'scroll', 'type'},
                  'computer': {'screenshot', 'click', 'scroll', 'type', 'get_state'},
                  'web': {'run'}, 'functions': {'exec'}}
@@ -591,6 +591,8 @@ class Dispatcher:
         status=int(match.group(1)) if match else None
         if 'sender process is not authenticated' in message: category='sender_not_authenticated'
         elif 'native communication pipe' in message and ('closed' in message or '关闭' in message): category='native_pipe_closed'
+        elif 'nowindowsavailable' in message: category='no_windows_available'
+        elif 'fragment unconfirmed' in message: category='operation_fragment_unconfirmed'
         elif status==403: category='http_forbidden'
         elif status==429: category='http_rate_limited'
         elif status: category='http_server_error'

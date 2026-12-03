@@ -24,6 +24,41 @@ def initialize(db):
         PRIMARY KEY(request_id,plan_digest,lease_epoch,query_index,page))''')
 
 
+def blocked_search_progress(ledger_path, request_id, epoch):
+    """Summarize the last search page without copying card content into diagnostics."""
+    import sqlite3
+    from contextlib import closing
+
+    try:
+        uri = ledger_path.resolve().as_uri() + '?mode=ro'
+        with closing(sqlite3.connect(uri, uri=True, timeout=0.2)) as db:
+            db.execute('BEGIN')
+            last = db.execute(
+                'SELECT plan_digest, query_index, page FROM card_v3_batches '
+                'WHERE request_id=? AND lease_epoch=? ORDER BY rowid DESC LIMIT 1',
+                (request_id, epoch)).fetchone()
+            if last is None:
+                return {'status': 'no_saved_batch'}
+            digest, query_index, page = last
+            seen, known = set(), set()
+            count = 0
+            for batch, body in db.execute(
+                    'SELECT batch_index, body FROM card_v3_batches WHERE request_id=? '
+                    'AND plan_digest=? AND lease_epoch=? AND query_index=? AND page=? ORDER BY batch_index',
+                    (request_id, digest, epoch, query_index, page)):
+                previous = len(seen)
+                for card in json.loads(body):
+                    seen.add(card['product_id'])
+                    if card['sales_status'] == 'known':
+                        known.add(card['product_id'])
+                count += 1
+            return dict(status='observed', query_index=query_index, page=page, batches=count,
+                        last_batch=batch, distinct_products=len(seen), sales_known=len(known),
+                        last_batch_new=len(seen) - previous)
+    except (sqlite3.Error, OSError, ValueError, KeyError, TypeError):
+        return {'status': 'checkpoint_unavailable'}
+
+
 def _fence(fence):
     if not callable(fence) or fence() is not True:raise ValueError('Active lease required')
 
