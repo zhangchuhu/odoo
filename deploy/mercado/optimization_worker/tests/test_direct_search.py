@@ -65,3 +65,43 @@ class DirectSearchTests(unittest.TestCase):
                      search_query=term,observations=[],no_results=True)
             step=run((step['operation_id'],obs,buf.getvalue()))
         self.assertEqual(step['end_reason'],'terms_exhausted')
+
+    def test_tiered_search_pauses_then_appends_unseen_candidates(self):
+        from optimization_worker.direct_detail import process
+        from uuid import uuid4
+        db = sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        scope=('tiers','digest',1)
+        tiers=['strict','sleeve','midi','broad']
+        config=dict(min_sold=101,min_reviews=16,min_rating=4.1,visual_limit=15,sales_known_target=2)
+        buf=io.BytesIO()
+        Image.new('RGB',(120,120)).save(buf,'JPEG')
+        def run(payload=None):
+            return run_search(db,scope,tiers[:3],config,payload,lambda:True,lambda _: 's.jpg',tiers=tiers)
+        def save(step,ids,end=False):
+            term=step['query']
+            rows=[dict(query=term,product_id=pid,url=f'https://us.shein.com/Dress-p-{pid}.html',
+                       rank=i+1,bbox=[1,2,10,10],sales_text='200 sold',is_ad=False,title='Dress') for i,pid in enumerate(ids)]
+            obs=dict(operation_id=step['operation_id'],page_url=f'https://us.shein.com/pdsearch/{term}/',
+                     search_query=term,observations=rows,end=end,no_results=not ids)
+            return run((step['operation_id'],obs,buf.getvalue()))
+        def low_reviews():
+            step=process(db,scope,config,None,lambda:True)
+            pid=step['product_id']
+            obs=dict(read_id=str(uuid4()),status='ok',product_id=pid,detail_url=step['url'].split('#')[0],
+                     title='Dress',reviews_display='1',rating_display='4.6',price_observation=None,listed_at=None)
+            process(db,scope,config,dict(operation_id=step['operation_id'],observation=obs),lambda:True)
+        self.assertEqual(save(run(),['11','12'])['stage'],'detail')
+        low_reviews()
+        self.assertEqual(run()['stage'],'detail')
+        low_reviews()
+        step=run()
+        self.assertEqual(step['query'],'sleeve')
+        self.assertEqual(save(step,['11','13'])['query'],'sleeve')
+        self.assertEqual(save(run(),['14'])['stage'],'detail')
+        low_reviews()
+        low_reviews()
+        self.assertEqual(save(run(),[],True)['query'],'broad')
+        self.assertEqual(save(run(),[],True)['stage'],'finished')
+        self.assertEqual(run()['stage'],'finished')
+        self.assertEqual([p for p, in db.execute('select product_id from card_v3_queue order by ordinal')],['11','12','13','14'])

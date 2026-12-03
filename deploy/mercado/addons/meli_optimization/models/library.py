@@ -337,17 +337,30 @@ class GalleryTaskAutomation(models.Model):
                 from ..domain.gallery_evidence_v2 import normalize_shein_variant
                 if primary:
                     photo=observed['primary_photo']
-                    from ..domain.gallery_evidence_v2 import _image_identity
+                    from ..domain.gallery_evidence_v2 import gallery_image_identity as _image_identity
                     _image_identity(photo['source'],'shein-us')
+                    thumbnail_review = photo.get('image_kind') == 'thumbnail'
+                    if thumbnail_review:
+                        packet = observed['variant_recheck']
+                        manifest = packet['gallery']
+                        originals = [r['source'] for r in manifest['photos']]
+                        from ..domain.gallery_evidence_v2 import validate_gallery_evidence
+                        validate_gallery_evidence(manifest,'shein-us',identity,originals)
+                        if (normalize_shein_variant(packet['original_variant'],candidate['item_id']) != (scope['variant_scope'],scope['variant_key'])
+                                or manifest['variant'] != photo['variant'] or originals[0] != scope['source']
+                                or _image_identity(photo['source'],'shein-us') != _image_identity(originals[0],'shein-us')):
+                            raise ValueError()
+                    visual_source = photo['source'] if thumbnail_review else scope['source']
+                    visual_sha = photo['sha256'] if thumbnail_review else scope['sha256']
                     if (observed.get('primary_evidence')!=scope or photo['photo']!=1
                             or photo['detail'].get('identity')!=identity or photo['detail'].get('detail_url')!=candidate['raw_url']
-                            or photo['source']!=scope['source'] or photo['sha256']!=scope['sha256']):
+                            or photo['source']!=visual_source or photo['sha256']!=visual_sha):
                         raise ValueError()
                     verdicts=[v for v in original['photos'] if v.get('identity')==identity]
                     if (len(verdicts)!=1 or verdicts[0].get('status')!='qualified'
                             or verdicts[0].get('classification')!=candidate['selection_reason']
-                            or not verdicts[0].get('images') or verdicts[0]['images'][0].get('source')!=scope['source']
-                            or verdicts[0]['images'][0].get('sha256')!=scope['sha256']):
+                            or not verdicts[0].get('images') or verdicts[0]['images'][0].get('source')!=visual_source
+                            or verdicts[0]['images'][0].get('sha256')!=visual_sha):
                         raise ValueError()
                     raw_variant=photo['variant']
                 else:
@@ -465,7 +478,7 @@ class GalleryTaskAutomation(models.Model):
         if isinstance(config,dict) and config.get('strategy')=='shein-home-v1':card_fields|={'reviews_met','reviews_below','reviews_unknown'}
         if (self.task_type!='research.bestseller' or not isinstance(request_id,str)
                 or not isinstance(progress,dict) or set(progress)!=(base|{'card_v3'} if card_v3 else base)
-                or (home and (progress.get('strategy')!=config['strategy'] or progress.get('end_reason') not in (None,'sales_target_reached','query_limit','terms_exhausted')))
+                or (home and (progress.get('strategy')!=config['strategy'] or progress.get('end_reason') not in (None,'sales_target_reached','query_limit','terms_exhausted','visual_limit_reached')))
                 or progress['stage'] not in (('search','visual','finished') if visual else ('search','repeated','single','expanded','finished'))
                 or any(type(progress[k]) is not int for k in ('queries','reviewed','qualified','target'))
                 or not 0<=progress['queries']<=(9 if visual else 6) or not 0<=progress['reviewed']<=(900 if visual else 60)

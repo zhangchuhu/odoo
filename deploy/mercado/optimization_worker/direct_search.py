@@ -17,7 +17,7 @@ from .shein_home_sales import parse_sales
 WHERE = ' WHERE request_id=? AND plan_digest=? AND lease_epoch=?'
 
 
-def run_search(db, scope, initial, config, data, fence, store_photo, expand=lambda used: []):
+def run_search(db, scope, initial, config, data, fence, store_photo, expand=lambda used: [], *, tiers=None):
     with db:
         db.execute('BEGIN IMMEDIATE')
         cards.initialize(db)
@@ -26,27 +26,39 @@ def run_search(db, scope, initial, config, data, fence, store_photo, expand=lamb
             (request_id TEXT, plan_digest TEXT, lease_epoch INTEGER, operation_id TEXT,
              digest TEXT NOT NULL, query_index INTEGER NOT NULL, batch_index INTEGER NOT NULL,
              observed_url TEXT NOT NULL, obs_json TEXT NOT NULL, screenshot_sha TEXT NOT NULL, observed_at TEXT NOT NULL, PRIMARY KEY(request_id,plan_digest,lease_epoch,operation_id))''')
-        for index, query in enumerate(initial):
+        if tiers:
+            from .tiered_search import initialize
+            if not 3 <= len(tiers) <= 4 or tiers[:3] != initial:
+                raise ValueError('Invalid tiered search plan')
+            initialize(db,scope)
+        for index, query in enumerate(tiers or initial):
             cards.seal_query(db, scope, index, query, fence=fence)
 
         def next_step():
             known = shein_known_count(db, scope)
             target = config['sales_known_target']
-            reason = end_reason(db, scope)
-            current = next_home_query(db, scope)
-            if not current and not reason and known < target:
-                used = [row[0] for row in db.execute('SELECT query FROM card_v3_queries'+WHERE+' ORDER BY query_index',scope)]
-                for i, term in enumerate(expand(used)[:min(3, 9-len(used))] if len(used)<9 else [],len(used)):
-                    cards.seal_query(db,scope,i,term,fence=fence)
+            if tiers:
+                from .tiered_search import next_stage
+                stage = next_stage(db,scope,tiers,config,known,fence)
+                if stage['stage'] != 'search':
+                    return stage
+                index = stage['query_index']
+            else:
+                reason = end_reason(db, scope)
                 current = next_home_query(db, scope)
-            if not reason and (known >= target or current is None):
-                freeze_queue(db,scope,plan_exhausted=current is None,fence=fence,homepage_only=True,
-                             platform='shein-us',threshold=config['min_sold'],sales_known_target=target)
-                reason = 'sales_target_reached' if known >= target else 'terms_exhausted'
-                record_end_reason(db,scope,reason,fence=fence)
-            if reason:
-                return dict(stage='detail',known_products=known,end_reason=reason)
-            index = current[0]
+                if not current and not reason and known < target:
+                    used = [row[0] for row in db.execute('SELECT query FROM card_v3_queries'+WHERE+' ORDER BY query_index',scope)]
+                    for i, term in enumerate(expand(used)[:min(3, 9-len(used))] if len(used)<9 else [],len(used)):
+                        cards.seal_query(db,scope,i,term,fence=fence)
+                    current = next_home_query(db, scope)
+                if not reason and (known >= target or current is None):
+                    freeze_queue(db,scope,plan_exhausted=current is None,fence=fence,homepage_only=True,
+                                 platform='shein-us',threshold=config['min_sold'],sales_known_target=target)
+                    reason = 'sales_target_reached' if known >= target else 'terms_exhausted'
+                    record_end_reason(db,scope,reason,fence=fence)
+                if reason:
+                    return dict(stage='detail',known_products=known,end_reason=reason)
+                index = current[0]
             query, = db.execute('SELECT query FROM card_v3_queries'+WHERE+' AND query_index=?',(*scope,index)).fetchone()
             batch, = db.execute('SELECT count(*) FROM card_v3_batches'+WHERE+' AND query_index=?',(*scope,index)).fetchone()
             previous = db.execute('SELECT observed_url FROM shein_direct_search_reads_v1'+WHERE+
@@ -66,7 +78,7 @@ def run_search(db, scope, initial, config, data, fence, store_photo, expand=lamb
                 if replay[0] != digest or op != canonical_hash([*scope,replay[1],replay[2]]):
                     raise ValueError('Search replay conflict')
             elif step.get('operation_id') == op:
-                _save(db,scope,step,obs,raw,sha,fence,store_photo)
+                _save(db,scope,step,obs,raw,sha,fence,store_photo, tiered=bool(tiers))
                 db.execute('INSERT INTO shein_direct_search_reads_v1 VALUES (?,?,?,?,?,?,?,?,?,?,?)',
                            (*scope,op,digest,step['query_index'],step['batch_index'],obs['page_url'],
                             json.dumps(obs,ensure_ascii=False,sort_keys=True,allow_nan=False),sha,datetime.now(timezone.utc).isoformat()))
@@ -77,7 +89,7 @@ def run_search(db, scope, initial, config, data, fence, store_photo, expand=lamb
         return step
 
 
-def _save(db,scope,step,obs,raw,sha,fence,store_photo):
+def _save(db,scope,step,obs,raw,sha,fence,store_photo, *, tiered=False):
     url = urlsplit(obs['page_url'])
     query = step['query']
     path = re.fullmatch(r'/pdsearch/([^/]+)/?',url.path,re.I)
@@ -103,7 +115,7 @@ def _save(db,scope,step,obs,raw,sha,fence,store_photo):
     if not rows and (obs.get('end') is True or obs.get('no_results') is True):
         store_photo(raw)
     if rows:
-        cards.append_page_batch(db,scope,index,1,batch,rows,fence=fence,platform='shein-us')
+        cards.append_page_batch(db,scope,index,1,batch,rows,fence=fence,platform='shein-us',append_round=tiered)
         db.execute('INSERT INTO card_v3_batch_evidence VALUES (?,?,?,?,?,?,?,?,?,?)',
                    (*scope,index,1,batch,sha,store_photo(raw),w,h))
     if obs.get('end') is True or obs.get('no_results') is True:

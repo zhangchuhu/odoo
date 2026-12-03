@@ -82,7 +82,7 @@ function sheinSelectedVariant(doc,isVisible) {
 }
 
 // Only use loaded image URLs from the visible main gallery, including its opened viewer.
-function readVisibleGallery(platform, doc, isVisible) {
+function readVisibleGallery(platform, doc, isVisible, visualOnly=false) {
   const mercado = platform === 'mercado-libre-mx';
   const containers = mercado ? '.ui-pdp-gallery' : '.product-intro__gallery, .product-intro__gallery-wrap, .product-intro__galleryWrap, [data-testid="product-gallery"], section.main-picture';
   const roots = [...doc.querySelectorAll(containers)].filter(isVisible);
@@ -139,7 +139,7 @@ function readVisibleGallery(platform, doc, isVisible) {
         url.href.length > 2048 || url.username || url.password || url.port) continue;
     if (!rows.some(row => row.url === url.href)) rows.push({url:url.href,width:img.naturalWidth,height:img.naturalHeight});
   }
-  if (!rows.length) {
+  if (!rows.length && !visualOnly) {
     if (!loaded) galleryError('gallery_image_not_loaded', '尚未观察到已加载的可见原图，请打开当前商品的放大图库');
     if (!large) galleryError('gallery_thumbnail_only', '当前只能确认较小的预览图，请显示放大图库中的原图');
     galleryError('gallery_source_untrusted', '当前可见图片没有可核验的平台 HTTPS 原图地址');
@@ -155,7 +155,7 @@ function readVisibleGallery(platform, doc, isVisible) {
   if(!mercado) {const photoOrder=sheinPhotoOrder(doc,isVisible);if(photoOrder)result.photoOrder=photoOrder;
     else {
       const first=sheinPhotoOrder(doc,isVisible,1);
-      if(first)result.firstThumbnail=first[0];
+      if(first){result.firstThumbnail=first[0];if(visualOnly)result.photoOrder=sheinPhotoOrder(doc,isVisible,2) || first;}
     }}
   return result;
 }

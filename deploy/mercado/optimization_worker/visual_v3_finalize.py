@@ -55,7 +55,10 @@ def snapshot_evidence(db,key,photo_scope,plan,result,task_id,*,direct=False):
                 (photo_scope,verdict['ordinal'],first['receipt'],first['sha256'])).fetchone()
             if not metadata:
                 raise ValueError('Missing reviewed primary image')
-            verdict['selected_variant'] = json.loads(metadata[0])['variant']
+            meta = json.loads(metadata[0])
+            verdict['selected_variant'] = meta['variant']
+            if meta.get('image_kind'):
+                verdict['primary_image_kind'] = meta['image_kind']
     by_identity={row['identity']:originals[i] for i,row in enumerate(details) if i in originals}
     selected=result['candidates']+result['supplemental_candidates']
     selected_details=[]

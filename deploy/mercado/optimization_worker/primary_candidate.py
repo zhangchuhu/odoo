@@ -101,6 +101,8 @@ def _material(review, store, verdict):
 
 def _deliver(review,store,client,fence,verdict):
     result,candidate,proof,raw,evidence = _material(review,store,verdict)
+    if evidence['primary_photo'].get('image_kind') == 'thumbnail':
+        return dict(state='needs_detail',reason='thumbnail_review',result=result,evidence_packet=evidence)
     if proof['variant_scope'] is None:
         return dict(state='needs_detail',reason='variant_unconfirmed',result=result,evidence_packet=evidence)
     return _archive(review.claim,review.key[0],result,candidate,proof,raw,evidence,client,fence)
@@ -203,7 +205,15 @@ def repair_from_gallery(store,request,claim,identity,client,fence,*,partial=Fals
         gallery=validate_gallery_evidence(manifest.get('gallery_evidence'),'shein-us',identity,manifest['images'])
         scope,variant=normalize_shein_variant(gallery['variant'],candidate['item_id'])
         reviewed=evidence['v3_observations']['photos'][0]['images']
-        if not images or any(photo['source'] not in manifest['images'] for photo in reviewed):
+        thumbnail_review = primary.get('reason') == 'thumbnail_review'
+        if thumbnail_review:
+            from .domain import gallery_image_identity
+            if normalize_shein_variant(evidence['primary_photo']['variant'],candidate['item_id']) != (scope,variant):
+                raise ValueError('Reviewed variant changed')
+            if any(i>=len(manifest['images']) or gallery_image_identity(photo['source'],'shein-us')
+                   !=gallery_image_identity(manifest['images'][i],'shein-us') for i,photo in enumerate(reviewed)):
+                raise ValueError('Reviewed photos differ from gallery order')
+        elif not images or any(photo['source'] not in manifest['images'] for photo in reviewed):
             raise ValueError('Reviewed photos do not occur in this variant gallery')
         actual={}
         for i,image in enumerate(images):
@@ -212,9 +222,13 @@ def repair_from_gallery(store,request,claim,identity,client,fence,*,partial=Fals
                     or upload['source']!=image['source'] or upload['order']!=i or image['order']!=i):
                 raise ValueError('Gallery image receipt changed')
             actual[image['source']]=image['sha256']
-        if partial and any(photo['source'] not in actual for photo in reviewed):
+        if thumbnail_review and len(actual)<len(reviewed):
             return None
-        if (images[0]['source']!=proof['source'] or images[0]['sha256']!=proof['sha256']
+        if not thumbnail_review and partial and any(photo['source'] not in actual for photo in reviewed):
+            return None
+        if thumbnail_review:
+            proof.update(source=images[0]['source'],sha256=images[0]['sha256'])
+        elif (images[0]['source']!=proof['source'] or images[0]['sha256']!=proof['sha256']
                 or any(actual.get(photo['source'])!=photo['sha256'] for photo in reviewed)):
             raise ValueError('Reviewed photos do not match this variant gallery')
     except ValueError as exc:

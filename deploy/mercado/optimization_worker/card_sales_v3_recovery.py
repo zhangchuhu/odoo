@@ -129,6 +129,16 @@ def validate_direct_reads(db, scope, verify_photo):
             if end != (url,op[:32]):
                 raise ValueError('Direct page boundary differs from receipt')
             seen_pages.add((index,1,'home_complete'))
+    from .tiered_search import active
+    if active(db,scope):
+        for index,url,nonce in db.execute(
+                'SELECT p.query_index,e.page_url,e.receipt_nonce FROM card_v3_pages p JOIN card_v3_page_evidence e '
+                'USING(request_id,plan_digest,lease_epoch,query_index,page) '+WHERE+" AND p.status='shein_partial'",scope):
+            last=db.execute('SELECT observed_url,operation_id FROM shein_direct_search_reads_v1'+WHERE+
+                            ' AND query_index=? ORDER BY batch_index DESC LIMIT 1',(*scope,index)).fetchone()
+            if not last or last[0]!=url or last[1][:32]!=nonce:
+                raise ValueError('Unverified tier boundary')
+            seen_pages.add((index,1,'shein_partial'))
     batches = set(db.execute('SELECT query_index,page,batch_index FROM card_v3_batches'+WHERE,scope))
     pages = set(db.execute('SELECT query_index,page,status FROM card_v3_pages'+WHERE,scope))
     if batches != seen_batches or pages != seen_pages:
@@ -147,6 +157,9 @@ def restore_scope(db,source,target,source_plan_hash,target_plan_hash,*,authorize
         PRIMARY KEY(request_id,plan_digest,lease_epoch))''')
     export={}
     tables = TABLES + ('shein_direct_search_reads_v1',) if direct else TABLES
+    from .tiered_search import active
+    if direct and active(db,source):
+        tables += ('shein_search_rounds',)
     for table in tables:
         columns=[r[1] for r in db.execute('PRAGMA table_info('+table+')')]
         if columns[:3]!=['request_id','plan_digest','lease_epoch']:raise ValueError('Recovery schema missing')

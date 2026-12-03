@@ -270,6 +270,9 @@ def matches_plan_queries(profile, strategy, queries):
     seeds = profile['query_seeds']
     if strategy not in ('card-home-v4', 'shein-home-v1'):
         return queries == seeds
+    if strategy == 'shein-home-v1' and len(queries)==3 and all(queries) and set(queries)!=set(seeds):
+        # bind_plan independently matches all three against the verified selection.
+        return True
     if queries[0] == seeds[0]:
         return True
     return (strategy == 'shein-home-v1' and profile['category_code'] == 'womens_skirt_set'

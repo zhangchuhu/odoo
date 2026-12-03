@@ -11,3 +11,9 @@ test('order follows thumbnails, missing originals can be filled on the same vari
   assert.throws(()=>collect(id,url,{...page,rows:[{url:'https://img.ltwebstatic.com/z.jpg'}]},[a],cache));
   assert.throws(()=>collect('shein-us:124',url,page,[a],cache));
 });
+test('visual mode reads stable variant thumbnails before originals are available',()=>{
+ const page={variation:['Color: Blue'],photoOrder:[b,a],rows:[]};
+ assert.equal(collect(id,url,page,[],{},true).photos[0].thumbnail,b);
+ assert.throws(()=>collect(id,url,page,[],{}));
+ assert.throws(()=>collect(id,url,{...page,variantUnverified:true},[],{},true));
+});

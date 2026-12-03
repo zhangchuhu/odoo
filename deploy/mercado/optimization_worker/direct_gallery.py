@@ -9,7 +9,8 @@ import secrets
 from PIL import Image
 
 from .collector_import import _identity
-from .domain import normalize_shein_variant, validate_gallery_evidence
+from .collector_progress import CollectorProgressError
+from .domain import gallery_image_identity, normalize_shein_variant, validate_gallery_evidence
 from .gallery_download import fetch_verified_source
 
 
@@ -26,7 +27,7 @@ def gallery_event(identity, observed, photo=None):
     if photo is not None:
         if type(photo) is not int or not 1 <= photo <= min(2,len(rows)):
             raise ValueError('Invalid visual position')
-        rows = rows[:photo]
+        rows = [dict(row, source=row['source'] or row['thumbnail']) for row in rows[:photo]]
     images = [row['source'] for row in rows]
     proof = validate_gallery_evidence(dict(version='gallery_evidence_v2', platform='shein-us',
         identity=identity, variant=observed['variant'], photos=rows), 'shein-us', identity, images)
@@ -46,7 +47,11 @@ def verify_reviewed_gallery(record, event):
     identity = event['identity']
     variant, source = reviewed_target(record, identity)
     normalize = lambda value: normalize_shein_variant(value, identity.split(':')[1])
-    if normalize(variant)!=normalize(event['gallery_evidence']['variant']) or source!=event['manifest']['images'][0]:
+    first = event['manifest']['images'][0]
+    proof = next(v for v in record['collector_evidence']['v3_observations']['photos'] if v['identity']==identity)
+    same_image = (gallery_image_identity(source,'shein-us') == gallery_image_identity(first,'shein-us')
+                  if proof.get('primary_image_kind')=='thumbnail' else source==first)
+    if normalize(variant)!=normalize(event['gallery_evidence']['variant']) or not same_image:
         raise ValueError('Gallery no longer matches the reviewed variant and primary photo')
 
 
@@ -56,6 +61,8 @@ def store_visual_photo(review, store, data, fence):
     variant = event['gallery_evidence']['variant']
     sources = event['manifest']['images']
     source = sources[-1]
+    thumbnail = data['observation']['photos'][photo-1]['thumbnail']
+    original = data['observation']['photos'][photo-1]['source']
     def check(db):
         ordinal, pending = review.current(db)
         if pending != identity:
@@ -68,21 +75,32 @@ def store_visual_photo(review, store, data, fence):
         if photo == 2:
             first = db.execute('SELECT metadata FROM visual_photos WHERE scope=? AND ordinal=? AND photo=1 AND sha IS NOT NULL',
                                (review.scope,ordinal)).fetchone()
-            if not first or (json.loads(first[0])['variant'],json.loads(first[0])['source']) != (variant,sources[0]):
+            if not first or (json.loads(first[0])['variant'],gallery_image_identity(json.loads(first[0])['source'],'shein-us')) != (variant,gallery_image_identity(sources[0],'shein-us')):
                 raise ValueError('Current variant primary photo required')
-        meta = json.dumps(dict(detail=json.loads(row[0]),source=source,variant=variant,photo=photo),sort_keys=True,ensure_ascii=False)
+        meta = json.dumps(dict(detail=json.loads(row[0]),source=source,variant=variant,photo=photo,
+                               thumbnail=thumbnail,image_kind='original' if source==original else 'thumbnail'),
+                          sort_keys=True,ensure_ascii=False)
         prior = db.execute('SELECT metadata,sha FROM visual_photos WHERE scope=? AND ordinal=? AND photo=?',(review.scope,ordinal,photo)).fetchone()
-        if prior and (prior[0]!=meta or not prior[1]):
+        if prior and (json.loads(prior[0]).get('thumbnail')!=thumbnail or json.loads(prior[0])['variant']!=variant or not prior[1]):
             raise ValueError('Conflicting visual photo')
         return ordinal, meta, prior
     with closing(review.open()) as db:
         if check(db)[2]:
             return
-    raw = fetch_verified_source(source,'shein-us')
-    with Image.open(io.BytesIO(raw)) as img:
-        if img.format not in ('JPEG','PNG','WEBP') or min(img.size)<100 or img.width*img.height>30_000_000:
-            raise ValueError('Invalid visual image')
-        img.load()
+    def fetch_image(url):
+        raw = fetch_verified_source(url,'shein-us')
+        with Image.open(io.BytesIO(raw)) as img:
+            if img.format not in ('JPEG','PNG','WEBP') or min(img.size)<100 or img.width*img.height>30_000_000:
+                raise ValueError('Invalid visual image')
+            img.load()
+        return raw
+    try:
+        raw = fetch_image(source)
+    except (CollectorProgressError, ValueError, OSError):
+        if source == thumbnail:
+            raise
+        source = thumbnail
+        raw = fetch_image(source)
     file = Path(store._file(raw))
     with closing(review.open()) as db, db:
         db.execute('BEGIN IMMEDIATE')

@@ -163,3 +163,44 @@ def verify_sealed_queries(selected,ranked,fallback):
         return False
     try:return selected==initial_queries(selected[0]['text'],ranked,fallback)
     except (ValueError,TypeError,KeyError):return False
+
+
+def tiered_shein_queries(ranked, profile):
+    """Keep observed wording intact; only append attributes confirmed by the source."""
+    codes = set(profile.get('selling_point_codes', []))
+    sleeves = [s for c,s in [('long_sleeve','long sleeve'),('short_sleeve','short sleeve'),
+                              ('sleeveless','sleeveless')] if c in codes]
+    lengths = [s for c,s in [('midi_length','midi'),('mini_length','mini'),('maxi_length','maxi')] if c in codes]
+    sleeve = sleeves[0] if len(sleeves)==1 else None
+    length = lengths[0] if len(lengths)==1 else None
+    seeds = [dict(text=t,source='image_fallback') for t in profile['query_seeds']]
+    if 'query_language' in profile:
+        seeds = [dict(r,observed_text=None) for r in constrained_suggestions(seeds,profile)]
+    bases = ranked + seeds
+    results = []
+    seen = set()
+    def add(base, constraints):
+        words = _normalized(base['text'])
+        extra = [s for s in constraints if s and s not in words]
+        query = ' '.join([base['text'],*extra])
+        if len(query)>120:
+            return False
+        key = _normalized(query)
+        if key in seen:
+            return False
+        seen.add(key)
+        results.append(dict(base,text=query,added_attributes=extra))
+        return True
+
+    for fields in ((sleeve,length),(sleeve,),(length,),()):
+        constraints = {f for f in fields if f}
+        for base in bases:
+            words = _normalized(base['text'])
+            fixed = set(re.findall(r'\b(?:long sleeve|short sleeve|sleeveless|mini|midi|maxi)\b',words))
+            if fixed <= constraints and add(base, fields):
+                break
+    for base in bases:
+        if len(results)>=3:
+            break
+        add(base, ())
+    return results[:4]

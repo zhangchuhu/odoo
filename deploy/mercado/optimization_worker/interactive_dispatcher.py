@@ -191,13 +191,13 @@ def direct_collection_prompt(action):
             '< "$HOME/Downloads/shein-search-<operation_id>.json"。响应丢失时原样重传这个文件。'
 
             '文件中的 search_save 请求包含原始 observation 和截图。按返回步骤滚动或按页继续；'
-            '达到 30 个销量明确的不同商品即停，禁止继续翻页。搜索词扩展由后台处理。'
+            '每词仅处理首页，首页末尾发送 ~end。每批按 Worker 返回的 stage 行动；达到本轮目标后先处理详情。若 detail_next 或 detail_save 返回 search，调用 search_next，按新操作号和查询补搜；不同查询之间不复用旧批次。最多四词或实际看图十五件。'
             '进入 detail 后调用 detail_next({})，打开 step.url，点击“读取当前商品”，调用 detail_save，'
             'data 为 operation_id 和原始 observation；明确下架或跳错商品时使用 navigation_attempt_id 如实报告。能控制任务标签且地址属于目标商品，等待加载后正文仍不可读时，若可排除验证墙或登录页，用 detail_save 提交本步 operation_id 和 observation={status:"read_failed",read_id:本步navigation_attempt_id}；按返回步骤重新加载实际重试，再失败按同一规则登记并继续。'
-            'visual 时在同件详情添加 #codex-gallery=<纯数字商品ID>，选择当前变体，点击“读取当前图库”，'
+            'visual 时在同件详情添加 #codex-visual=<纯数字商品ID>，选择当前变体，点击“读取当前图库”，'
             '以 identity、photo（首图为 1）和原始 observation 调用 direct_visual_photo。'
             '通过 visual_candidate_status 获取图像引用和回执，实际观察后用 submit_visual_verdict 提交。'
-            '关键结构遮挡时可补同规格第二张。仅明确本商品下架或核实无法读取当前原图时，'
+            '允许以已核实的清晰变体缩略图判图；关键结构遮挡时可补同规格第二张，仍看不清的字段记录未知。仅明确本商品下架或核实无法读取当前原图时，'
             '用 direct_visual_unavailable({identity,attempt_id}) 登记单件失败。若任务页仍显示正确商品、变体和读取按钮，按钮已返回“请核对选中规格并显示缩略图”，这次读取已执行但缺少本件原图，可登记一次并重试；辅助点击或滚动返回 noWindowsAvailable 后重新读取当前窗口，能核对相同商品并再次操作读取按钮即按该商品的真实读取结果处理。整台浏览器失联才报告 browser_unavailable。每次实际尝试生成独立 UUID，'
             '响应未知时沿用相同 UUID。再调用 detail_next，最多 15 件进入视觉。'
             'finished 时调用 submit_staged，传真实 UTC observed_at，Worker 从进度生成证据。')

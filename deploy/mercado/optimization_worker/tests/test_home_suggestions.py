@@ -93,3 +93,11 @@ class ConstraintTests(unittest.TestCase):
         rows = [dict(text='blusas románticas'), dict(text='blusa de encaje')]
         self.assertEqual([r['text'] for r in constrained_suggestions(rows, profile)],
                          ['blusas románticas', 'blusa de encaje romántico'])
+
+class TieredQueries(unittest.TestCase):
+    def test_strict_to_broad_preserves_observed_phrase(self):
+        from optimization_worker.home_suggestions import tiered_shein_queries
+        profile=dict(selling_point_codes=['long_sleeve','midi_length'],query_seeds=['skirt set','two piece skirt set','skirt suit'])
+        rows=tiered_shein_queries([dict(text='skirt set women elegant',observed_text='skirt set',position=1,source='platform_suggestion')],profile)
+        self.assertEqual([r['added_attributes'] for r in rows],[['long sleeve','midi'],['long sleeve'],['midi'],[]])
+        self.assertTrue(all(r['observed_text']=='skirt set' for r in rows))

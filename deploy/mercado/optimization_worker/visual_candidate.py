@@ -243,7 +243,8 @@ class VisualCandidate:
             except FileExistsError:
                 if target.is_symlink() or target.read_bytes() != data:
                     raise ValueError('Staged photo changed')
-            images.append(dict(receipt=receipt,sha256=sha,path=str(target),source=meta['source'],photo=meta['photo']))
+            images.append(dict(receipt=receipt,sha256=sha,path=str(target),source=meta['source'],photo=meta['photo'],
+                               **({'image_kind':meta['image_kind']} if 'image_kind' in meta else {})))
         return dict(identity=identity,ordinal=ordinal,images=images)
 
     def durable_photo_count(self):

@@ -8,7 +8,7 @@ def initialize_end_reason(db):
 
 
 def record_end_reason(db,scope,reason,*,fence):
-    if reason not in ('sales_target_reached','query_limit','terms_exhausted') or not callable(fence) or fence() is not True:
+    if reason not in ('sales_target_reached','query_limit','terms_exhausted','visual_limit_reached') or not callable(fence) or fence() is not True:
         raise ValueError('Invalid homepage completion reason')
     initialize_end_reason(db)
     row=db.execute('SELECT reason FROM home_collection_end WHERE request_id=? AND plan_digest=? AND lease_epoch=?',scope).fetchone()

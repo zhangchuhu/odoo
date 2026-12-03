@@ -245,7 +245,18 @@ def import_evidence(store, request_id, claim, data, observed_at, client=None, fe
                         USING (request_id,plan_digest,lease_epoch,query_index,page)
                         WHERE p.request_id=? AND p.plan_digest=? AND p.lease_epoch=? AND p.page=1 AND (p.status='home_complete' OR (p.status='shein_partial' AND ?)) ''',(request_id,digest,claim['lease_epoch'],shein_home)).fetchone()[0]
                 early=shein_home and state['end_reason']=='sales_target_reached'
-                if state['next_page'] is not None or (not early and count!=len(state['queries'])):raise ValueError('Verified homepage evidence required')
+                tier_terms = (record.get('suggestion_selection') or {}).get('search_tiers')
+                completed_terms = len(state['queries'])
+                if tier_terms:
+                    with closing(sqlite3.connect(tab_receipts.path)) as ledger:
+                        from .direct_detail import queue_state
+                        key = (request_id,digest,claim['lease_epoch'])
+                        last, = ledger.execute('SELECT max(query_index) FROM shein_search_rounds WHERE request_id=? AND plan_digest=? AND lease_epoch=?',key).fetchone()
+                        if (state['queries'] != [r['text'] for r in tier_terms] or last is None
+                                or not state['end_reason'] or queue_state(ledger,key,config)[0]['stage']!='finished'):
+                            raise ValueError('Tiered search has unfinished candidates')
+                        completed_terms = last+1
+                if state['next_page'] is not None or (not early and count!=completed_terms):raise ValueError('Verified homepage evidence required')
             else:
                 state=tab_receipts.card_v3_state(request_id,digest,claim['lease_epoch'],plan['queries'],lambda:(fence_request() or True))
                 if state['next_page'] is not None or tab_receipts.resume_index(request_id,digest,state['queries'],claim['lease_epoch'],card_v3=True)!=len(state['queries']):

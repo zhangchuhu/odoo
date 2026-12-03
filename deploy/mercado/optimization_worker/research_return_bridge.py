@@ -583,7 +583,8 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
             progress['strategy']=plan['strategy']
             progress['end_reason']=card_state['end_reason']
             progress['search_terms']=[{'text':row['text'],'source':row['source']} for row in selected]
-            progress['search_terms'] += [{'text':term,'source':'platform_suggestion'} for term in queries[3:]]
+            sources = {row['text']: row['source'] for row in (current_record.get('suggestion_selection') or {}).get('search_tiers',[])}
+            progress['search_terms'] += [{'text':term,'source':sources.get(term,'platform_suggestion')} for term in queries[3:]]
             gallery=gallery_progress(current_record)
             if gallery is not None: progress['gallery']=gallery
             if plan['strategy']=='shein-home-v1':
@@ -663,7 +664,8 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
             def expand(used):
                 return [row['text'] for row in available_expansion(store,request_id,c,db,used,fence=fence)]
             return run_search(db,scope,item['plan']['queries'],item['collection_config'],payload,
-                              fence,lambda raw: Path(store._file(raw)).name,expand)
+                              fence,lambda raw: Path(store._file(raw)).name,expand,
+                              tiers=[r['text'] for r in (record.get('suggestion_selection') or {}).get('search_tiers',[])])
 
     def direct_step(c, data):
         import sqlite3
@@ -681,8 +683,11 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
                 or item.get('digest') != canonical_hash({k:v for k,v in item.items() if k!='digest'})):
             raise ValueError('Direct detail pilot requires a current SHEIN snapshot')
         with closing(sqlite3.connect(str(ledger_path))) as db:
-            return process(db, (request_id,item['digest'],c['lease_epoch']),
+            step = process(db, (request_id,item['digest'],c['lease_epoch']),
                            item['collection_config'], data or None, lambda: claim()==c)
+        if step['stage']=='finished' and (record.get('suggestion_selection') or {}).get('search_tiers'):
+            return direct_search(c,{})
+        return step
 
     def binding_status(c,data):
         nonlocal last_progress

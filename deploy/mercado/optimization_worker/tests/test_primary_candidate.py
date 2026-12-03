@@ -172,6 +172,21 @@ class PrimaryCompletionTests(unittest.TestCase):
         base=dict(primary_imports={identity:dict(state='needs_detail',result=dict(candidates=[row],supplemental_candidates=[]),evidence_packet=evidence)},
                   collector_pending=dict(gallery_manifests={identity:dict(images=[original],gallery_evidence=gallery)},
                                          candidate_uploads={identity+':0':dict(source=original,digest=sha,order=0,state='confirmed',image_path='/fixture')}))
+        thumb=original.replace('a.jpg','a_thumbnail_120x.webp')
+        thumb_record=copy.deepcopy(base)
+        pending=thumb_record['primary_imports'][identity]
+        pending['reason']='thumbnail_review'
+        packet=pending['evidence_packet']
+        packet['primary_photo'].update(variant=fingerprint,source=thumb,sha256='d'*64,image_kind='thumbnail')
+        packet['v3_observations']['photos'][0]['images'][0].update(source=thumb,sha256='d'*64)
+        packet['primary_evidence'].update(source=thumb,sha256='d'*64)
+        store=SimpleNamespace(inspect=lambda _:thumb_record,_db=nullcontext,_get=lambda *_:thumb_record,_put=lambda *_:None)
+        with patch('optimization_worker.candidate_image_upload._active',return_value=({},row)), patch(
+                'optimization_worker.host_session._raster',return_value=(b'photo',)), patch(
+                'optimization_worker.primary_candidate._archive',return_value=dict(state='confirmed')) as archive:
+            self.assertTrue(repair_from_gallery(store,'request',claim,identity,None,lambda:True))
+            self.assertEqual(archive.call_args.args[4]['sha256'],sha)
+            self.assertEqual(archive.call_args.args[4]['source'],original)
         for changed in (True,False):
             record=copy.deepcopy(base)
             candidate=copy.deepcopy(row)

@@ -56,7 +56,7 @@ def _page_ready(db,scope,index,page):
     return q[0]
 
 
-def append_page_batch(db,scope,index,page,batch_index,cards,*,fence,platform='mercado-libre-mx'):
+def append_page_batch(db,scope,index,page,batch_index,cards,*,fence,platform='mercado-libre-mx',append_round=False):
     from .collector_import import _identity
     _fence(fence);query=_page_ready(db,scope,index,page)
     if platform not in ('mercado-libre-mx','shein-us'):raise ValueError('Invalid platform')
@@ -75,7 +75,9 @@ def append_page_batch(db,scope,index,page,batch_index,cards,*,fence,platform='me
     if batch_index<len(rows):
         if rows[batch_index]!=(batch_index,body):raise ValueError('Confirmed batch cannot change')
         return
-    if _frozen(db,scope):raise ValueError('Candidate plan already frozen')
+    if _frozen(db,scope) and not (append_round and platform=='shein-us' and db.execute(
+            'SELECT max(query_index) FROM shein_search_rounds WHERE request_id=? AND plan_digest=? AND lease_epoch=?',scope).fetchone()==(index,)):
+        raise ValueError('Candidate plan already frozen')
     if batch_index!=len(rows) or db.execute('SELECT 1 FROM card_v3_pages WHERE request_id=? AND plan_digest=? AND lease_epoch=? AND query_index=? AND page=?',key).fetchone():raise ValueError('Invalid page progress')
     _fence(fence);db.execute('INSERT INTO card_v3_batches VALUES (?,?,?,?,?,?,?)',(*key,batch_index,body))
 

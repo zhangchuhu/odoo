@@ -4,7 +4,7 @@ import re
 from urllib.parse import urlsplit
 
 
-def _image_identity(url, platform):
+def gallery_image_identity(url, platform):
     if not isinstance(url,str) or len(url)>2048:raise ValueError('Invalid image URL')
     parsed=urlsplit(url)
     hosts=('ltwebstatic.com','sheincdn.com') if platform=='shein-us' else ('mlstatic.com',)
@@ -36,8 +36,8 @@ def validate_gallery_evidence(evidence, platform, identity, images):
         if (not isinstance(photo,dict) or set(photo)!={'order','thumbnail','source'}
                 or type(photo['order']) is not int or photo['order']!=index or photo['source']!=source):
             raise ValueError('Gallery order mismatch')
-        key=_image_identity(source,platform)
-        if key in seen or key!=_image_identity(photo['thumbnail'],platform):raise ValueError('Thumbnail identity mismatch')
+        key=gallery_image_identity(source,platform)
+        if key in seen or key!=gallery_image_identity(photo['thumbnail'],platform):raise ValueError('Thumbnail identity mismatch')
         seen.add(key)
     return copy.deepcopy(evidence)
 

@@ -38,7 +38,10 @@ class LibraryCase(TransactionCase):
     def test_primary_only_replay_and_single_photo_upgrade(self):
         self._check_running_research_candidate_import(True,primary=True)
 
-    def _check_running_research_candidate_import(self,no_screenshot,primary=False):
+    def test_thumbnail_review_upgrades_using_original_bytes(self):
+        self._check_running_research_candidate_import(True,primary=True,thumbnail=True)
+
+    def _check_running_research_candidate_import(self,no_screenshot,primary=False,thumbnail=False):
         image='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGgAAACEAIHJde6SAAAAAElFTkSuQmCC'
         values={'source_sku':'SKU','image_data':image,'image_mime':'image/png','platform':'shein-us','min_sold':500,'min_reviews':20,'min_rating':4.1,'result_limit':5,'strategy':'shein-home-v1'}
         d=self.ui.workbench_collection_create(values);self.start_collection(d)
@@ -76,6 +79,12 @@ class LibraryCase(TransactionCase):
             data['primary_photo']=dict(photo=1,detail=data['details'][0],variant=raw_variant,source=scope['source'],sha256=scope['sha256'])
             data['primary_evidence']=scope
             data['v3_observations']['photos']=[dict(identity=identity,status='qualified',classification='highly_similar',images=[data['primary_photo']])]
+            if thumbnail:
+                thumb=scope['source'].replace('1.png','1_thumbnail_120x.webp')
+                data['primary_photo'].update(image_kind='thumbnail',source=thumb,sha256='b'*64)
+                gallery=dict(payload['gallery_evidence'],variant=raw_variant)
+                gallery['photos']=[dict(order=0,thumbnail=thumb,source=scope['source'])]
+                data['variant_recheck']=dict(original_variant=raw_variant,gallery=gallery)
             raw=json.dumps(data).encode()
             primary_key=identity+':'+hashlib.sha256(variant.encode()).hexdigest()+':0'
             image_receipt=upload('primary-image:'+hashlib.sha256(primary_key.encode()).hexdigest(),base64.b64decode(image),'image/png')

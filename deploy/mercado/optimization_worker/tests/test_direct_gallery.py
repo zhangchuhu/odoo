@@ -59,6 +59,17 @@ class DirectGalleryTests(unittest.TestCase):
                 store_visual_photo(review,store,data,lambda:True)
                 self.assertEqual(fetch.call_count,1)
             self.assertEqual(len(review.status(store,folder)['images']),1)
+            with closing(review.open()) as db, db:
+                db.execute('DELETE FROM visual_photos')
+            self.obs['photos'][0]['source']=None
+            with patch('optimization_worker.direct_gallery.fetch_verified_source',return_value=out.getvalue()) as fetch:
+                store_visual_photo(review,store,data,lambda:True)
+                fetch.assert_called_once_with(self.row['thumbnail'],'shein-us')
+            image=review.status(store,folder)['images'][0]
+            self.assertEqual(image['image_kind'],'thumbnail')
+            self.assertEqual(image['source'],self.row['thumbnail'])
+            with self.assertRaises(ValueError):
+                gallery_event(self.pid,self.obs)
 
     def test_two_colors_sharing_first_image_still_require_original_variant(self):
         from optimization_worker.direct_gallery import verify_reviewed_gallery
