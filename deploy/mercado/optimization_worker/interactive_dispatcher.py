@@ -193,7 +193,7 @@ def direct_collection_prompt(action):
             '文件中的 search_save 请求包含原始 observation 和截图。按返回步骤滚动或按页继续；'
             '达到 30 个销量明确的不同商品即停，禁止继续翻页。搜索词扩展由后台处理。'
             '进入 detail 后调用 detail_next({})，打开 step.url，点击“读取当前商品”，调用 detail_save，'
-            'data 为 operation_id 和原始 observation；明确下架或跳错商品时使用 navigation_attempt_id 如实报告。'
+            'data 为 operation_id 和原始 observation；明确下架或跳错商品时使用 navigation_attempt_id 如实报告。能控制任务标签且地址属于目标商品，等待加载后正文仍不可读时，若可排除验证墙或登录页，用 detail_save 提交本步 operation_id 和 observation={status:"read_failed",read_id:本步navigation_attempt_id}；按返回步骤重新加载实际重试，再失败按同一规则登记并继续。'
             'visual 时在同件详情添加 #codex-gallery=<纯数字商品ID>，选择当前变体，点击“读取当前图库”，'
             '以 identity、photo（首图为 1）和原始 observation 调用 direct_visual_photo。'
             '通过 visual_candidate_status 获取图像引用和回执，实际观察后用 submit_visual_verdict 提交。'
