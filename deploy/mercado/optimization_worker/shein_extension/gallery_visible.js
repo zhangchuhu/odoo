@@ -69,6 +69,11 @@ function sheinSelectedVariant(doc,isVisible) {
   const colorSelector='.product-intro__color [aria-checked="true"], .product-intro__color-block_active, [data-testid="color-selector"] [aria-checked="true"]';
   const colors=selected(colorSelector,'colou?r');
   const headings=visible('.product-intro__color-title');
+  for (const heading of visible('.main-sales-attr__header h2.color-block')) {
+    const label = heading.querySelector('.title')?.textContent?.trim();
+    const value = heading.querySelector('.sub-title')?.textContent?.trim();
+    if (/^colou?r\s*:$/i.test(label || '') && value && !placeholder.test(value)) colors.push(value);
+  }
   for(const el of headings) {
     const match=/^colou?r\s*:\s*(.+?)\s*$/i.exec(el.innerText || '');
     if(match && !placeholder.test(match[1]))colors.push(match[1]);

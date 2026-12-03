@@ -207,3 +207,10 @@ test('a committed sales target receipt stops the first page before scrolling', a
   assert.equal(result.knownProducts,30);
   assert.equal(result.nextBatch,1);
 });
+
+test('SHEIN current color heading reads only its value, excluding adjacent Large Image action', () => {
+  const {sheinSelectedVariant}=require('../shein_extension/gallery_visible.js');
+  const heading={querySelector:sel=>({textContent:sel==='.title'?'Color:':'Black'})};
+  const doc={querySelectorAll:sel=>sel==='.main-sales-attr__header h2.color-block'?[heading]:[]};
+  assert.deepEqual(sheinSelectedVariant(doc,()=>true),{variation:['Color: Black'],unresolved:false});
+});
