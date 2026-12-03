@@ -397,10 +397,10 @@ class VisualCandidate:
                 'SELECT ordinal,body FROM card_v3_details'+where+' ORDER BY ordinal',self.key)]
             for _, row in rows:
                 for prior in row.get('visual_failures',[]):
-                    if prior['attempt_id'] == submission:
+                    if prior.get('code')=='visual_invalid_input' and prior['attempt_id'] == submission:
                         if prior['digest'] != digest:
                             raise ValueError('Visual decision submission conflict')
-                        return dict(identity='shein-us:'+row['identity'],decision=prior['decision'],code=prior['code'])
+                        return dict(identity='shein-us:'+row['identity'],decision=prior['decision'],code=prior['code'],reason=prior.get('reason','Invalid card-v3 verdict'))
             ordinal,identity = self.current(db)
             if identity != verified_identity:
                 raise ValueError('Visual page verification required')
@@ -422,7 +422,7 @@ class VisualCandidate:
             failures = row.setdefault('visual_failures',[])
             previous = next((prior for i,prior in reversed(rows) if i < index and prior['review_decision'] in
                              ('threshold_met','supplemental')), {})
-            if not failures and previous.get('visual_failures'):
+            if not failures and any(event.get('code')=='visual_invalid_input' for event in previous.get('visual_failures',[])):
                 return dict(identity=identity,decision='wait',code='visual_invalid_input')
             decision = 'skipped' if failures else 'retry'
             failures.append(dict(attempt_id=submission,digest=digest,stage='visual',code='visual_invalid_input',
@@ -433,7 +433,7 @@ class VisualCandidate:
             db.execute('UPDATE card_v3_details SET body=?'+where+' AND ordinal=?',(json.dumps(row),*self.key,index))
             if fence() is False:
                 raise ValueError('Active lease required')
-            return dict(identity=identity,decision=decision,code='visual_invalid_input')
+            return dict(identity=identity,decision=decision,code='visual_invalid_input',reason=reason)
 
     def submit_card_v3(self,data,store,fence,*,verify_page=None):
         from .collector_cli import validate_source

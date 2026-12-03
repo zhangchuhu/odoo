@@ -241,6 +241,11 @@ class SheinHomeSalesTest(unittest.TestCase):
                     self.assertEqual(resumed.current(),(0,'shein-us:124'))
                     next_request=dict(invalid,submission_id='shein-next-attempt',receipts=[next_token])
                     self.assertEqual(retry(next_request)['decision'],'wait')
+                    with sqlite3.connect(restored.name) as db:
+                        first=json.loads(db.execute('SELECT body FROM card_v3_details WHERE ordinal=0').fetchone()[0])
+                        first['visual_failures']=[dict(stage='visual',code='content_unavailable',attempt_id='prior-attempt')]
+                        db.execute('UPDATE card_v3_details SET body=? WHERE ordinal=0',(json.dumps(first),))
+                    self.assertEqual(retry(next_request)['decision'],'retry')
                     with patch('optimization_worker.collector_cli.validate_source'):
                         accepted=resumed.submit(dict(next_request,submission_id='shein-next-verdict',candidate_primary=primary),
                                                 store,lambda:True,verify_page=lambda identity,*_:identity=='shein-us:124')
