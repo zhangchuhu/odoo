@@ -8,6 +8,7 @@ from decimal import Decimal
 from datetime import datetime, timezone
 from urllib.parse import urlsplit, urlunsplit
 from .domain import validate_result
+from .query_terms import strip_possessive_suffixes
 
 _CARD={'query','rank','is_ad','title','url','product_id','thumbnail_url'}
 _DETAIL={'identity','status','reason','detail_url','product_id','title','category','visual_category_code','sold_display','reviews_display','rating_display','match_level','visual_features'}
@@ -28,7 +29,7 @@ _COLOR_SIZE = re.compile(r'(?<!\w)(?:aqua|beige|black|blue|brown|burgundy|champa
 _CHINESE_COLOR_SIZE = re.compile(r'(?:黑白|粉白|红白|蓝白|蓝黑|黑红|灰白|黑灰|[黑白红蓝绿黄粉紫橙灰棕褐金银米咖青]色|藏青|卡其|驼色|肤色|杏色|酒红|深蓝|浅蓝|深绿|浅绿|尺码|尺寸|大码|小码|均码|加大码)')
 
 def disallowed_term(value):
-    normalized=unicodedata.normalize('NFKD',value)
+    normalized=unicodedata.normalize('NFKD',strip_possessive_suffixes(value))
     return any(unicodedata.category(c)=='Cf' for c in value) or bool(_CHINESE_COLOR_SIZE.search(value)) or bool(_COLOR_SIZE.search(''.join(c for c in normalized if not unicodedata.combining(c))))
 
 

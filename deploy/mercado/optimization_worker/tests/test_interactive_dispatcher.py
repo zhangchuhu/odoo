@@ -139,8 +139,8 @@ class DispatcherTests(unittest.TestCase):
         self.assertIn('回传当前任务证据',prompt)
         self.assertIn('submit_staged',prompt)
         self.assertIn('首次提交前不要调用 reconcile_evidence',prompt)
-        self.assertIn('30 个合格候选',prompt)
-        self.assertIn('不能仅因达到结果目标而提前提交',prompt)
+        self.assertIn('常规视觉预算 30 个',prompt)
+        self.assertIn('只按 next_candidate 给出的下一步推进，直到返回 finish',prompt)
     def test_card_v3_progress_preserves_page_checkpoint_count(self):
         store=Store();dispatcher=Dispatcher('unused',store,progress_probe=lambda _:(1,0,0,8,4))
         self.assertEqual(dispatcher._verified_progress('r'),(1,0,0,8,4))

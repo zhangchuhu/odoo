@@ -54,6 +54,7 @@ _SOURCE_COLOR_MODIFIERS = frozenset({
 _SOURCE_COLOR_CONNECTORS = frozenset({
     "and", "con", "de", "del", "e", "o", "or", "with", "y",
 })
+_POSSESSIVE_SUFFIX_RE = re.compile(r"(?<=\w)['’]s\b", re.IGNORECASE)
 _LETTER_SIZE_RE = re.compile(r"(?<![\w-])(?:xxs|xs|s|m|l|xl|xxl|xxxl|2xl|3xl|4xl|5xl)(?![\w-])", re.IGNORECASE)
 _NUMERIC_SIZE_RE = re.compile(
     r"\b(?:size|talla|tallas|tamano|tamanos)\s*(?:\d{1,3}|xxs|xs|s|m|l|xl|xxl|xxxl|2xl|3xl|4xl|5xl)\b",
@@ -73,6 +74,10 @@ def _contains_phrase(words: tuple[str, ...], phrases: Iterable[tuple[str, ...]])
         if any(words[index:index + width] == phrase for index in range(len(words) - width + 1)):
             return True
     return False
+
+
+def strip_possessive_suffixes(text: str) -> str:
+    return _POSSESSIVE_SUFFIX_RE.sub("", text)
 
 
 def contains_color_or_size(text: str, language: str, source_color: str = "") -> bool:
@@ -98,7 +103,9 @@ def contains_color_or_size(text: str, language: str, source_color: str = "") -> 
     if _contains_phrase(words, _ALL_SIZE_PHRASES):
         return True
 
-    normalized_text = " ".join(words)
+    # An English possessive such as "women's" does not carry an S size.
+    size_text = strip_possessive_suffixes(text)
+    normalized_text = " ".join(_normalized_words(size_text))
     if _LETTER_SIZE_RE.search(normalized_text) or _NUMERIC_SIZE_RE.search(normalized_text):
         return True
 

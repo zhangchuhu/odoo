@@ -8,6 +8,17 @@ def profile():
 
 
 class ProfileTests(unittest.TestCase):
+    def test_womens_possessive_is_not_letter_size_in_shein_queries(self):
+        from optimization_worker.collector_import import disallowed_term
+        from optimization_worker.query_terms import contains_color_or_size
+        for apostrophe in ("'", "’"):
+            query = f"women{apostrophe}s two piece skirt set"
+            with self.subTest(query=query):
+                self.assertFalse(contains_color_or_size(query, 'en-US'))
+                self.assertTrue(contains_color_or_size(f'{query} S', 'en-US'))
+                self.assertFalse(disallowed_term(query))
+                self.assertTrue(disallowed_term(f'{query} S'))
+
     def test_mexico_party_lace_dress_profile_keeps_dress_category_and_party_anchor(self):
         p={'category_code':'dress','category':'vestido','subtype':'vestido fiesta',
            'silhouette':'falda corte A','fit':'cintura entallada','color':'blanco',
