@@ -198,6 +198,9 @@ def visual_budget(db, scope, plan, config):
     """Continue after the initial pass only while the formal target is unmet."""
     from .skirt_set_visual import VERSION
     base = config.get('visual_limit', 30)
+    if (db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='direct_detail_scopes'").fetchone()
+            and db.execute('SELECT 1 FROM direct_detail_scopes WHERE request_id=? AND plan_digest=? AND lease_epoch=?',scope).fetchone()):
+        return base
     if plan.get('visual_rules_version') != VERSION:
         return base
     where = ' WHERE request_id=? AND plan_digest=? AND lease_epoch=?'

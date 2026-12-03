@@ -20,7 +20,7 @@ def expansion_progress_event(broker, request_id, queries):
                 session_id=broker.session,tab_id=broker.tab,native_origin=origin,queries=queries)
 
 _UUID = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
-_FIELDS = {'candidate_failure': {'identity','stage','code'}, 'prepare_suggestions': {'source_artifact_id','viewed_source_sha256','category','anchor'}, 'record_suggestions': {'page_url','prefix','visible_input','state','suggestions','screenshot'}, 'suggestions_unavailable': {'reason'}, 'seal_suggestions': {'profile'}, 'home_expansion_options': set(), 'reserve_captcha_attempt': {'stage','action_id'}, 'captcha_attempt_diagnostic': {'action_id','event'}, 'arm_home_verification': {'stage'}, 'visual_candidate_status': set(), 'submit_visual_verdict': {'submission_id','receipts','status','reason','category','match_level','features'}, 'page_blocked': {'code'}, 'window_blocked': {'code'}, 'binding_status': set(), 'seal_expansion': {'queries'}, 'prior_lease_status': {'request_id'}, 'plan': None, 'submit': None, 'submit_staged': {'observed_at'}, 'manifest': {'identity','manifest','screenshot'},
+_FIELDS = {'detail_next': set(), 'detail_save': {'operation_id','observation'}, 'candidate_failure': {'identity','stage','code'}, 'prepare_suggestions': {'source_artifact_id','viewed_source_sha256','category','anchor'}, 'record_suggestions': {'page_url','prefix','visible_input','state','suggestions','screenshot'}, 'suggestions_unavailable': {'reason'}, 'seal_suggestions': {'profile'}, 'home_expansion_options': set(), 'reserve_captcha_attempt': {'stage','action_id'}, 'captcha_attempt_diagnostic': {'action_id','event'}, 'arm_home_verification': {'stage'}, 'visual_candidate_status': set(), 'submit_visual_verdict': {'submission_id','receipts','status','reason','category','match_level','features'}, 'page_blocked': {'code'}, 'window_blocked': {'code'}, 'binding_status': set(), 'seal_expansion': {'queries'}, 'prior_lease_status': {'request_id'}, 'plan': None, 'submit': None, 'submit_staged': {'observed_at'}, 'manifest': {'identity','manifest','screenshot'},
            'image_saved': {'identity','order'}, 'image': {'identity','file','screenshot','source','order'}, 'finish': set(),
            'reconcile_image': {'identity','artifact_id','order'}, 'reconcile_evidence': {'artifact_id'}}
 _PAGE_DIAGNOSTIC = {
@@ -248,6 +248,8 @@ class ReturnBridge:
         if operation=='candidate_failure':
             if not isinstance(result,dict) or result.get('decision') not in ('retry','skipped'): raise ValueError('Invalid candidate failure result')
             return {'accepted':True,'failure':result}
+        if operation in ('detail_next','detail_save'):
+            return {'accepted': True, 'step': result}
         if operation=='binding_status':
             if not isinstance(result,dict): raise ValueError('Invalid binding status')
             return {'accepted':True,'binding':result}
@@ -618,6 +620,25 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
             report=card_progress_report(c,record,binding,state,queries,None,'',snapshot=db)
         publish_card_progress(c,report)
 
+    def direct_step(c, data):
+        import sqlite3
+        from contextlib import closing
+        from .direct_detail import process
+        from .domain import canonical_hash
+        record = store.inspect(request_id)
+        snapshot = record.get('context', {}).get('snapshot', {})
+        item = record.get('collector_plan') or {}
+        if (snapshot.get('payload', {}).get('detail_mode') != 'codex-v1'
+                or record.get('state') != 'prepared' or record.get('retired')
+                or item.get('plan', {}).get('strategy') != 'shein-home-v1'
+                or item.get('snapshot_id') != c['snapshot_id'] or item.get('request_id') != request_id
+                or item.get('company_id') != c['company_id'] or item.get('input_hash') != c['input_hash']
+                or item.get('digest') != canonical_hash({k:v for k,v in item.items() if k!='digest'})):
+            raise ValueError('Direct detail pilot requires a current SHEIN snapshot')
+        with closing(sqlite3.connect(str(ledger_path))) as db:
+            return process(db, (request_id,item['digest'],c['lease_epoch']),
+                           item['collection_config'], data or None, lambda: claim()==c)
+
     def binding_status(c,data):
         nonlocal last_progress
         current_record = store.inspect(request_id)
@@ -875,7 +896,7 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
     handlers={
         'candidate_failure':candidate_failure,
         'prepare_suggestions':prepare_suggestions, 'record_suggestions':record_suggestions, 'suggestions_unavailable':suggestions_unavailable, 'seal_suggestions':seal_suggestions, 'home_expansion_options':home_expansion_options, 'reserve_captcha_attempt':reserve_captcha_attempt, 'captcha_attempt_diagnostic':captcha_attempt_diagnostic, 'arm_home_verification':arm_home_verification, 'window_blocked':window_blocked, 'page_blocked': page_blocked,
-        'binding_status':binding_status,
+        'binding_status':binding_status, 'detail_next':direct_step, 'detail_save':direct_step,
         'seal_expansion':seal_expansion,
         'visual_candidate_status':visual,
         'submit_visual_verdict':visual,

@@ -50,6 +50,8 @@ class Tests(unittest.TestCase):
                 self.assertEqual(result,{'accepted':False,'code':'visual_decision_conflict'})
     def test_home_protocol_responses_reach_the_child(self):
         responses = {
+            'detail_next': {'accepted':True,'step':{'stage':'detail'}},
+            'detail_save': {'accepted':True,'step':{'stage':'visual','saved':'threshold_met'}},
             'seal_suggestions': {'accepted': True, 'selection': {'queries': [{'query': 'a'}, {'query': 'b'}, {'query': 'c'}]}},
             'home_expansion_options': {'accepted': True, 'expansion': {'queries': ['d']}},
             'reserve_captcha_attempt': {'accepted': True, 'captcha': {'attempt': 1}},

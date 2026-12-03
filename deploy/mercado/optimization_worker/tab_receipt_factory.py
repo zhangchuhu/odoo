@@ -183,6 +183,8 @@ def build_native_broker(path, ledger, request_id, query_index, store, client, jo
             store._put(db,current_record)
     broker.wait_for_navigation=wait_for_navigation
     broker.shein_collection_policy = claim.get('shein_collection_policy')
+    broker.direct_detail = (plan.get('strategy') == 'shein-home-v1' and
+                            record.get('context', {}).get('snapshot', {}).get('payload', {}).get('detail_mode') == 'codex-v1')
     broker.task_id = claim['id']
     if plan.get('strategy') in ('card-visual-v3','card-home-v4','shein-home-v1'):
         broker.card_v3_store_screenshot=lambda raw:Path(store._file(raw)).name

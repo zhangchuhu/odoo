@@ -229,6 +229,11 @@ def handle_progress(broker, event):
                             **{k:event[k] for k in ('request_id','window_id','session_id','tab_id')})
             if not frozen or len(details)>len(queue) or visual_done>len(eligible):raise CollectorProgressError('checkpoint_cards_missing','候选队列尚未冻结')
             limit = visual_budget(db, key, plan, config)
+            direct_detail = getattr(broker, 'direct_detail', False)
+            if direct_detail:
+                limit = config['visual_limit']
+                if op=='checkpoint_detail' or (op=='candidate_navigation_failure' and event.get('stage')=='detail'):
+                    raise ValueError('Use the direct detail return bridge')
             if op=='candidate_navigation_failure':
                 if not primary_policy:
                     raise ValueError('Primary SHEIN policy required')
@@ -238,7 +243,7 @@ def handle_progress(broker, event):
                     raise ValueError('Task binding lost')
                 return dict(ok=True,decision=decision)
             if op=='next_candidate':
-                if primary_policy and visual_done==len(eligible):
+                if primary_policy and not direct_detail and visual_done==len(eligible):
                     from .card_sales_v3_pipeline import shein_card_observation
                     while len(details)<len(queue) and len(eligible)<limit:
                         index=len(details)

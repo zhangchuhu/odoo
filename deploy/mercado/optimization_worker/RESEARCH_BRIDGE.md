@@ -109,6 +109,20 @@ The task threshold applies to the search-card sales, not a recommended product
 or a fabricated detail-page value. Missing or insufficient reviews exclude the
 candidate; rating is optional.
 
+For a new SHEIN snapshot with `detail_mode=codex-v1`, claim the next detail
+with `{"operation":"detail_next","data":{}}` after the search queue freezes.
+Open the returned URL in the same product tab and click **读取当前商品**.
+Pass its complete JSON as `observation` and the returned `operation_id` in
+`detail_save`. On a lost response resend the identical payload. Continue from
+the returned step. A blocked page or unavailable browser requires waiting.
+If the page positively indicates that this item is unavailable or has redirected
+to another product and the reader is absent, submit an observation containing
+only `read_id=step.navigation_attempt_id` and `status=product_unavailable`
+or `product_redirect`. Reuse that attempt ID on transport retry. Use a new
+navigation attempt only after observing the page again. An inaccessible
+browser, lost connection or verification screen is a task-level wait.
+After a visual decision ask for the next step again.
+
 For a visual candidate, show the product's main gallery and choose **核验并保存当前候选原图**.
 Read the saved photo via `visual_candidate_status`, compare it with the source
 image, then call `submit_visual_verdict` with `submission_id`, `receipts`,

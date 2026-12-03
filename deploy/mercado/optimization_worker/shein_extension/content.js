@@ -349,6 +349,7 @@
   }
 
   if (typeof chrome !== "undefined" && chrome.runtime?.onMessage) {
+    if (typeof SheinDirectDetail !== "undefined") SheinDirectDetail.install(canonicalProductId, extractHomeDetail);
     chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       if (message?.type === "SHEIN_COLLECTOR_STATUS") {
         const galleryChallenge = message.gallery === true &&

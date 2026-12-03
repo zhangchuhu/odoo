@@ -1122,6 +1122,9 @@ class CollectionWorkbench(models.Model):
             snapshot_payload['source_provenance'] = source_provenance
         if config is not None:
             snapshot_payload['collection_config'] = config
+            if (config.get('strategy') == 'shein-home-v1' and self.env['ir.config_parameter'].sudo().get_param(
+                    'meli_optimization.shein_direct_detail', '0') == '1'):
+                snapshot_payload['detail_mode'] = 'codex-v1'
         if external_source is not None:
             snapshot_payload['source'] = 'feishu_task'
             snapshot_payload['external_source'] = external_source

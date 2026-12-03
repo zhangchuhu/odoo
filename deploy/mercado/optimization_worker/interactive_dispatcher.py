@@ -174,12 +174,21 @@ def research_prompt(action):
                        if supplied else
                        '分析源图，登记英文品类核心词。女装裙装套装的 query_seeds 第 2、3 项用原图已核实的款式词组合，例如确认短款、长袖和长裙时才使用 long sleeve crop top maxi skirt two piece set；系统优先搜索这两组具体词。调用 prepare_suggestions 登记源图并读取 SHEIN 搜索框实际联想词；'
                        '读取失败时如实登记原因并使用图片回退词。调用 seal_suggestions 绑定初始词和来源，再绑定计划。')
+        direct = snapshot.get('payload', {}).get('detail_mode') == 'codex-v1'
+        detail_instruction = ('本任务详情由 Codex 控制。搜索结束后立即调用 detail_next（data={}）。'
+            'stage=detail 时在专用商品标签打开 step.url，点击“读取当前商品”，逐字回传本次结构化结果。'
+            '调用 detail_save，data 含 operation_id 和原始 observation。按返回的 step 继续，无需重新绑定。'
+            'saved=retry 重新读取一次；action=wait 或 saved=wait 保留现场并按实际原因报告。'
+            '如该商品明确下架或跳到了其他商品且没有读取按钮，提交 observation={read_id:当前 step.navigation_attempt_id,status:product_unavailable 或 product_redirect}。连接故障与验证码进入等待。'
+            '保存响应丢失重发原请求。stage=visual 时用原视觉流程，提交视觉结果后再调用 detail_next。'
+            'finished 后回传证据。浏览器整体不可用时报告阻塞，禁止编造读取结果。'
+            if direct else '此时恢复采集器，在详情阶段点击“打开下一候选”和“采集当前详情”，视觉阶段核验候选原图。')
         return ('执行 SHEIN US shein-home-v1 采集，仅记录当前任务的真实可见证据。先阅读 '+str(bridge)+'。'
                 + preparation +
                 '只采集首页，按后台检查点和浏览器绑定执行；每组按搜索卡片中该商品明确销量排序，最多 30 个，'
                 f'按商品 ID 去重，保留来源；前三组完成且销量明确商品不足 {known_target} 时，先调用 home_expansion_options，'
                 '将返回的 queries 原样全部提交 seal_expansion（空数组也须提交以结束扩展），最多九组。'
-                '仅当 collection_stage.requires_expansion 为 true 时扩词。card_v3.end_reason 为 sales_target_reached 就已结束搜索，即使只有一个或零个完整首页。此时恢复采集器，在详情阶段点击“打开下一候选”和“采集当前详情”，视觉阶段核验候选原图。无需再次扩词、采集首页或等待搜索结束回执。'
+                '仅当 collection_stage.requires_expansion 为 true 时扩词。card_v3.end_reason 为 sales_target_reached 就已结束搜索，即使只有一个或零个完整首页。' + detail_instruction + '无需再次扩词、采集首页或等待搜索结束回执。'
                 '以任务设置的销量门槛区分正式和补充结果，100+ sold 可作为补充；销量缺失不得推测。'
                 '按 next_candidate 的 stage 执行。detail 时在同件详情补读一次，visual 时使用绑定标签核验主图。'
                 '评论数必须能归属当前商品；启用 primary-v1 时按当前任务的最低评论数和最低评分判断资格，默认只看已核验的同规格首图；适用关键结构遮挡时可再看一张同规格图，仍不明则标为未知。components 逐件描述；上衣短款用 cropped top，齐臀用 hip-length top，只看到长袖不能推断衣身长度。length 对于裙装套装记录裙长，sleeve_length 单独记录袖长。'
