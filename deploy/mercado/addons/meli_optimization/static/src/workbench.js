@@ -962,10 +962,10 @@ export class OptimizationWorkbench extends Component {
     rows(result) { return candidateRows(result); }
     value(value) { return displayValue(value); }
     json(value) { return JSON.stringify(value,null,2); }
-    researchReason(value) { return ({target_reached:'达到目标结果数量',candidates_exhausted:'已核验完可用候选',budget_exhausted:'达到候选核验数量上限',time_budget_exhausted:'达到采集时间上限',search_plan_exhausted:'搜索词及候选已处理完',visual_candidate_limit_reached:'已完成最多 30 个候选的视觉筛选'})[value] || value; }
+    researchReason(value) { return ({target_reached:'达到目标结果数量',candidates_exhausted:'已核验完可用候选',budget_exhausted:'达到候选核验数量上限',time_budget_exhausted:'达到采集时间上限',search_plan_exhausted:'搜索词及候选已处理完',visual_candidate_limit_reached:'达到本次款式核验上限'})[value] || value; }
     similarityLabel(value) { return ({highly_similar:'高度相似',competitor:'类似竞品',broad_competitor:'宽范围竞品'})[value] || value; }
     designComparison(row) {
-        const labels={category:'商品类别',components:'套装组成',length:'主要长度',shoulders:'肩部形态',structure:'穿着结构',silhouette:'整体廓形',fit:'整体版型',sleeve_length:'袖长'};
+        const labels={category:'商品类别',components:'套装组成',piece_count:'套装件数',top_length:'上衣衣长',skirt_length:'裙长',length:'主要长度',shoulders:'肩部形态',structure:'穿着结构',silhouette:'整体廓形',fit:'整体版型',sleeve_length:'袖长'};
         const states={match:'符合',mismatch:'不符合',unknown:'待核对',not_applicable:'未比较'};
         const fields=row?.design_comparison?.features;
         const comparison=row?.design_comparison;

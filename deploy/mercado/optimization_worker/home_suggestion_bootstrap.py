@@ -99,8 +99,15 @@ def seal_suggestion_plan(store,request_id,claim,db,profile,*,fence):
         constrained = previous is None or previous.get('constraint_version') == 1
         if constrained:
             ranked = constrained_suggestions(ranked, checked)
-        selected=initial_queries(draft['anchor'],ranked,checked['query_seeds'][1:])
+        specific_first = (previous.get('specific_first', False) if previous else
+                          platform == 'shein-us' and draft['category'] == 'womens_skirt_set')
+        selected = initial_queries(draft['anchor'], [] if specific_first else ranked, checked['query_seeds'][1:])
+        if specific_first:
+            # Search the source-specific terms before the category anchor.
+            selected = selected[1:] + selected[:1]
         sealed={'profile':checked,'queries':selected}
+        if specific_first:
+            sealed['specific_first']=True
         if constrained:
             sealed['constraint_version'] = 1
         if record.get('suggestion_selection') is not None and record['suggestion_selection']!=sealed:

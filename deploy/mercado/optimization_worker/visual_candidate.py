@@ -88,7 +88,8 @@ class VisualCandidate:
             rows=[json.loads(row[0]) for row in db.execute('SELECT body FROM card_v3_details WHERE request_id=? AND plan_digest=? AND lease_epoch=? ORDER BY ordinal',self.key)]
             eligible=[row for row in rows if row.get('status') in ('threshold_met','supplemental')]
             ordinal=db.execute('SELECT count(*) FROM card_v3_visual_evidence WHERE request_id=? AND plan_digest=? AND lease_epoch=?',self.key).fetchone()[0]
-            if ordinal>=len(eligible) or ordinal>=self.config.get('visual_limit',30):raise ValueError('No pending candidate')
+            from .card_sales_v3_pipeline import visual_budget
+            if ordinal>=len(eligible) or ordinal>=visual_budget(db, self.key, self.plan, self.config):raise ValueError('No pending candidate')
             return ordinal,self.plan['platform']+':'+eligible[ordinal]['identity']
         if self.plan.get('strategy') == 'visual-v2':
             from .visual_v2_checkpoints import read_queries
@@ -496,7 +497,8 @@ class VisualCandidate:
             source_style=list(dict.fromkeys((design['styles'] or [])+(design['occasions'] or [])))
             candidate_style=list(dict.fromkeys(data['styles']+data['occasions']))
             outcome=record_visual_observation(db,self.key,ordinal,eligible[ordinal]['identity'],design['primary'],data['candidate_primary'],
-                design['secondary'],data['secondary'],source_style,candidate_style,fence=live,strict=self.primary_policy())
+                design['secondary'],data['secondary'],source_style,candidate_style,fence=live,strict=self.primary_policy(),
+                rules_version=self.plan.get('visual_rules_version'))
             if not live():raise ValueError('Current lease required')
             existing=db.execute('SELECT receipt FROM visual_verdicts WHERE scope=? AND ordinal=?',(self.scope,ordinal)).fetchone()
             if existing:

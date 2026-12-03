@@ -172,7 +172,7 @@ def research_prompt(action):
                        '先检查 binding_status.card_v3.resume_step；若需要重新绑定，在专用任务标签打开对应搜索词的首页并完成扩展核验，'
                        '等待守卫确认和 watch-only 阶段后再请求扩展词，不要重复写入已完成的首页。'
                        if supplied else
-                       '分析源图，使用英文品类核心词，调用 prepare_suggestions 登记源图并读取 SHEIN 搜索框实际联想词；'
+                       '分析源图，登记英文品类核心词。女装裙装套装的 query_seeds 第 2、3 项用原图已核实的款式词组合，例如确认短款、长袖和长裙时才使用 long sleeve crop top maxi skirt two piece set；系统优先搜索这两组具体词。调用 prepare_suggestions 登记源图并读取 SHEIN 搜索框实际联想词；'
                        '读取失败时如实登记原因并使用图片回退词。调用 seal_suggestions 绑定初始词和来源，再绑定计划。')
         return ('执行 SHEIN US shein-home-v1 采集，仅记录当前任务的真实可见证据。先阅读 '+str(bridge)+'。'
                 + preparation +
@@ -182,10 +182,10 @@ def research_prompt(action):
                 '扩展尚未封存时不要打开下一候选，也不要重复采集已完成的首页。'
                 '以任务设置的销量门槛区分正式和补充结果，100+ sold 可作为补充；销量缺失不得推测。'
                 '按 next_candidate 的 stage 执行。detail 时在同件详情补读一次，visual 时使用绑定标签核验主图。'
-                '评论数必须能归属当前商品；启用 primary-v1 时按当前任务的最低评论数和最低评分判断资格，默认只看已核验的同规格首图；适用关键结构遮挡时可再看一张同规格图，仍不明则标为未知。'
+                '评论数必须能归属当前商品；启用 primary-v1 时按当前任务的最低评论数和最低评分判断资格，默认只看已核验的同规格首图；适用关键结构遮挡时可再看一张同规格图，仍不明则标为未知。components 逐件描述；上衣短款用 cropped top，齐臀用 hip-length top，只看到长袖不能推断衣身长度。length 对于裙装套装记录裙长，sleeve_length 单独记录袖长。'
                 '若电脑工具无法枚举应用窗口，先用 cua.getApp("com.google.Chrome") 直接打开 Chrome；不要仅凭枚举失败认定网页不可读。若 listTabs 失败，先读取 binding_status，使用已确认的 tab_id 直接 cua.getTab，或通过采集器切换已绑定标签后读取 Chrome。page_blocked 回执含 read_bound_tab 时，按返回标签直接读取一次，核对本次商品、变体及页面内容。直接读取仍失败时按实际故障上报。'
-                f'价格和评分仅记录当前商品的可见信息，上架日期无法确认时保留未知。最多 {visual_limit} 个进入视觉判断并按相似度排序。'
-                f'必须处理候选队列直到已处理全部候选或已有 {visual_limit} 个合格候选完成视觉判断，不能仅因达到结果目标而提前提交；'
+                f'价格和评分仅记录当前商品的可见信息，上架日期无法确认时保留未知。常规视觉预算 {visual_limit} 个；新版女装裙装套装未达目标时由后台最多追加 10 个。'
+                '只按 next_candidate 给出的下一步推进，直到返回 finish；禁止自行提前提交或扩大预算。'
                 '视觉提交回执含 decision=retry 时，重新读取 visual_candidate_status 并核验同件原图与详情，重建请求，使用新 submission_id。'
                 '网络重发沿用原 submission_id；decision=skipped 时继续下一件；decision=wait 表示宿主已保存任务级等待，停止本次执行。visual_page_unverified 表示绑定页待核验，恢复当前商品页后再提交。'
                 '候选处理完毕后，在绑定的采集器点击“回传当前任务证据”，确认暂存成功后调用 submit_staged 并填写真实 UTC 时间；'

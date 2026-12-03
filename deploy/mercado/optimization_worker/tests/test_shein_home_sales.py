@@ -335,3 +335,46 @@ class SheinHomeSalesTest(unittest.TestCase):
             digest=bind_plan(store,request,claim,plan)
             self.assertEqual(bind_plan(store,request,claim,plan),digest)
             self.assertEqual(store.inspect(request)['collector_plan']['protocol_version'],7)
+
+
+    def test_new_shein_skirt_set_locks_specific_terms_before_anchor(self):
+        import base64, hashlib, io, sqlite3, tempfile
+        from pathlib import Path
+        from PIL import Image
+        from optimization_worker.collector_cli import bind_plan
+        from optimization_worker.home_suggestion_bootstrap import bind_bootstrap, mark_suggestions_unavailable, seal_suggestion_plan
+        from optimization_worker.home_suggestion_checkpoint import initialize
+        from optimization_worker.host_session import SessionStore
+        from optimization_worker.tests.test_visual_profile_local import profile
+        source = profile()
+        source.update(category_code='womens_skirt_set', category="women's skirt set", subtype='skirt set',
+                      silhouette='A-line skirt', fit='fitted cropped top and flared skirt',
+                      style=['elegant'], style_codes=['elegant'], construction=['cropped long sleeve top','separate long skirt'],
+                      query_seeds=['skirt set','skirt set long sleeve','elegant skirt set'])
+        request='01234567-89ab-4cde-8fab-0123456789ab'
+        claim=dict(id=1,company_id=2,snapshot_id=3,lease_epoch=1,input_hash='h',
+                   task_type='research.bestseller',payload={'site_id':'SHEIN_US'})
+        config=dict(platform='shein-us',result_limit=5,min_sold=500,min_reviews=20,min_rating=4.1,
+                    strategy='shein-home-v1',initial_query_count=3,max_expansion_queries=6,max_pages_per_query=1,
+                    sales_known_target=30,top_per_query=30,visual_limit=15)
+        raw=io.BytesIO()
+        Image.new('RGB',(2,2),'red').save(raw,format='PNG')
+        data=raw.getvalue(); sha=hashlib.sha256(data).hexdigest()
+        with tempfile.TemporaryDirectory() as tmp:
+            store=SessionStore(Path(tmp)/'session.db','test')
+            store.enqueue(request,'research.bestseller',claim['payload'],
+                          {'snapshot':{'case_id':4,'snapshot_id':3,'payload':{'source_image_artifact_ids':['1'],'collection_config':config}},
+                           'artifacts':{'1':{'case_id':4,'company_id':2,'data':base64.b64encode(data).decode(),'digest':sha}}})
+            bind_bootstrap(store,request,claim,'1',sha,source['category_code'],'skirt set',fence=lambda:True)
+            mark_suggestions_unavailable(store,request,claim,'suggestions_unavailable',fence=lambda:True)
+            db=sqlite3.connect(':memory:'); self.addCleanup(db.close); initialize(db)
+            selected=seal_suggestion_plan(store,request,claim,db,source,fence=lambda:True)
+            self.assertEqual([x['text'] for x in selected], source['query_seeds'][1:]+source['query_seeds'][:1])
+            primary=dict(category=source['category_code'],components='cropped top and skirt',length='long skirt',
+                         shoulders='covered',structure='two_piece',silhouette='a_line',fit='loose',sleeve_length='long sleeve')
+            plan=dict(platform='shein-us',queries=[x['text'] for x in selected],category=source['category_code'],
+                      result_limit=5,source_artifact_id='1',viewed_source_sha256=sha,visual_profile=source,
+                      strategy='shein-home-v1',design_profile={'primary':primary,'secondary':[],'styles':[],'occasions':[]})
+            digest=bind_plan(store,request,claim,plan)
+            self.assertEqual(bind_plan(store,request,claim,plan),digest)
+            self.assertEqual(store.inspect(request)['collector_plan']['plan']['visual_rules_version'],'skirt-set-v2')

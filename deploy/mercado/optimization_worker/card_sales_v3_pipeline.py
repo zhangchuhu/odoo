@@ -160,12 +160,12 @@ def record_visual(db,scope,ordinal,identity,decision,*,fence):
     _fence(fence);db.execute('INSERT INTO card_v3_visual VALUES (?,?,?,?,?,?)',(*scope,ordinal,identity,body))
 
 
-def record_visual_observation(db,scope,ordinal,identity,source,candidate,source_secondary,candidate_secondary,source_style,candidate_style,*,fence,strict=False):
+def record_visual_observation(db,scope,ordinal,identity,source,candidate,source_secondary,candidate_secondary,source_style,candidate_style,*,fence,strict=False,rules_version=None):
     from .card_sales_v3 import assess_visual
-    result=assess_visual(source,candidate,source_secondary,candidate_secondary,source_style,candidate_style,strict=strict)
+    result=assess_visual(source,candidate,source_secondary,candidate_secondary,source_style,candidate_style,strict=strict,rules_version=rules_version)
     _fence(fence)
     source_body=_body(dict(source=source,secondary=source_secondary,style=source_style))
-    evidence_body=_body(dict(identity=identity,candidate=candidate,secondary=candidate_secondary,style=candidate_style,result=result,**({'strict':True} if strict else {})))
+    evidence_body=_body(dict(identity=identity,candidate=candidate,secondary=candidate_secondary,style=candidate_style,result=result,**({'strict':True} if strict else {}), **({'rules_version':rules_version} if rules_version else {})))
     prior=db.execute('SELECT body FROM card_v3_visual_source WHERE request_id=? AND plan_digest=? AND lease_epoch=?',scope).fetchone()
     if prior and prior[0]!=source_body:raise ValueError('Source visual evidence cannot change')
     previous=db.execute('SELECT body FROM card_v3_visual_evidence WHERE request_id=? AND plan_digest=? AND lease_epoch=? AND ordinal=?',(*scope,ordinal)).fetchone()
@@ -185,7 +185,25 @@ def record_visual_observation(db,scope,ordinal,identity,source,candidate,source_
     return result
 
 
-def selection(db,scope,result_limit,*,save_all=False,primary_ordinal=None,visual_limit=30):
+def visual_budget(db, scope, plan, config):
+    """Continue after the initial pass only while the formal target is unmet."""
+    from .skirt_set_visual import VERSION
+    base = config.get('visual_limit', 30)
+    if plan.get('visual_rules_version') != VERSION:
+        return base
+    where = ' WHERE request_id=? AND plan_digest=? AND lease_epoch=?'
+    details = {pid: json.loads(raw)['status'] for pid, raw in
+               db.execute('SELECT product_id,body FROM card_v3_details' + where, scope)}
+    verdicts = list(db.execute('SELECT product_id,body FROM card_v3_visual' + where, scope))
+    passed = sum(details.get(pid) == 'threshold_met'
+                 and json.loads(raw)['level'] in ('highly_similar', 'competitor', 'broad_competitor')
+                 for pid, raw in verdicts)
+    if passed >= config['result_limit']:
+        return max(base, len(verdicts))
+    return min(30, base + 10)
+
+
+def selection(db,scope,result_limit,*,save_all=False,primary_ordinal=None,visual_limit=30,rules_version=None):
     from .card_sales_v3 import assess_visual
     if type(result_limit) is not int or result_limit<1 or type(save_all) is not bool:raise ValueError('Invalid result target')
     meta=db.execute('SELECT 1 FROM card_v3_meta WHERE request_id=? AND plan_digest=? AND lease_epoch=?',scope).fetchone()
@@ -208,8 +226,9 @@ def selection(db,scope,result_limit,*,save_all=False,primary_ordinal=None,visual
         proof=db.execute('SELECT body FROM card_v3_visual_evidence WHERE request_id=? AND plan_digest=? AND lease_epoch=? AND ordinal=?',(*scope,ordinal)).fetchone()
         if not proof:raise ValueError('Visual observation evidence missing')
         observed=json.loads(proof[0])
-        if observed['identity']!=pid:raise ValueError('Visual observation identity mismatch')
-        comparison=assess_visual(source['source'],observed['candidate'],source['secondary'],observed['secondary'],source['style'],observed['style'],strict=observed.get('strict',False))
+        if observed['identity']!=pid or observed.get('rules_version')!=rules_version:
+            raise ValueError('Visual observation identity or rules version mismatch')
+        comparison=assess_visual(source['source'],observed['candidate'],source['secondary'],observed['secondary'],source['style'],observed['style'],strict=observed.get('strict',False),rules_version=rules_version)
         if comparison!=observed['result'] or any(row[k]!=comparison[k] for k in ('level','primary_matches','secondary_matches','style_matches','conflicts')):
             raise ValueError('Visual decision evidence mismatch')
         row['visual_comparison']=comparison

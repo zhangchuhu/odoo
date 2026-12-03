@@ -90,6 +90,26 @@ class CardSalesTests(unittest.TestCase):
         self.assertEqual(level(dict(source,length='short')),'reject')
         self.assertEqual(level(dict(source,category='dress')),'reject')
 
+    def test_skirt_set_rules_keep_top_length_separate_from_sleeves(self):
+        source = dict(category='womens_skirt_set', components='cropped top and skirt', length='long skirt',
+                      shoulders='covered', structure='two_piece', silhouette='a_line', fit='fitted', sleeve_length='long sleeve')
+
+        def assess(**changes):
+            return assess_visual(source, dict(source, **changes), ['lace'], ['lace'], [], [],
+                                 strict=True, rules_version='skirt-set-v2')
+
+        self.assertEqual(assess(components='long sleeve cropped top and skirt')['level'], 'highly_similar')
+        uncertain = assess(components='long sleeve top and skirt')
+        self.assertEqual(uncertain['level'], 'review')
+        self.assertIn('top_length_unverified', uncertain['reason_codes'])
+        self.assertNotIn('components', uncertain['differences'])
+        wrong_length = assess(components='hip-length top and skirt')
+        self.assertEqual(wrong_length['level'], 'reject')
+        self.assertIn('top_length_mismatch', wrong_length['reason_codes'])
+        wrong_set = assess(components='vest, knit top and skirt')
+        self.assertEqual(wrong_set['level'], 'reject')
+        self.assertIn('components_mismatch', wrong_set['reason_codes'])
+
     def test_no_features_cannot_be_invented_as_confirmed_similarity(self):
         source=dict(category='dress',components={'status':'not_applicable','value':None},length='long',shoulders=None,structure='one_piece',silhouette=None,fit=None,sleeve_length=None)
         candidate=dict(source,length=None)

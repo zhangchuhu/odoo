@@ -26,6 +26,27 @@ class PipelineTest(unittest.TestCase):
         result=selection(self.db,self.scope,10)
         self.assertEqual([x['identity'] for x in result['threshold_met']],['MLM0'])
         self.assertEqual([x['identity'] for x in result['supplemental']],['MLM1'])
+    def test_versioned_skirt_set_budget_only_extends_when_needed(self):
+        from optimization_worker.card_sales_v3_pipeline import visual_budget
+        freeze_queue(self.db, self.scope, plan_exhausted=True, fence=lambda: True)
+        record_detail(self.db, self.scope, 0, 'MLM0', '+500 vendidos', 500, fence=lambda: True)
+        config = dict(visual_limit=15, result_limit=1)
+        plan = dict(visual_rules_version='skirt-set-v2')
+        self.assertEqual(visual_budget(self.db, self.scope, {}, config), 15)
+        self.assertEqual(visual_budget(self.db, self.scope, plan, config), 25)
+        source = dict(category='womens_skirt_set', components='cropped top and skirt', length='long skirt',
+                      shoulders='covered', structure='two_piece', silhouette='a_line', fit='fitted', sleeve_length='long sleeve')
+        record_visual_observation(self.db, self.scope, 0, 'MLM0', source, source, ['lace'], ['lace'],
+                                  [], [], fence=lambda: True, rules_version='skirt-set-v2')
+        self.assertEqual(visual_budget(self.db, self.scope, plan, config), 15)
+        for i, count in ((1, 350), (2, 200)):
+            record_detail(self.db, self.scope, i, 'MLM'+str(i), f'+{count} vendidos',500,fence=lambda:True)
+            record_visual_observation(self.db,self.scope,i,'MLM'+str(i),source,source,['lace'],[],[],[],
+                                      fence=lambda:True,rules_version='skirt-set-v2')
+        self.assertEqual(len(selection(self.db,self.scope,1,rules_version='skirt-set-v2')['threshold_met']),1)
+        with self.assertRaises(ValueError):
+            selection(self.db,self.scope,1)
+
     def test_retry_and_changed_results(self):
         freeze_queue(self.db,self.scope,plan_exhausted=True,fence=lambda:True)
         record_detail(self.db,self.scope,0,'MLM0','+500 vendidos',500,fence=lambda:True)

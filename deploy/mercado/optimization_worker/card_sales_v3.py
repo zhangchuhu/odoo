@@ -88,12 +88,19 @@ def classify_detail(sales_lower_bound, threshold, *, sales_text=None, include_pl
     return 'threshold_met' if effective>=threshold else 'supplemental'
 
 
-def assess_visual(source, candidate, source_secondary, candidate_secondary, source_style, candidate_style, *, strict=False):
+def assess_visual(source, candidate, source_secondary, candidate_secondary, source_style, candidate_style, *, strict=False, rules_version=None):
     from .visual_v2_rules import REQUIRED, FLEXIBLE, _value, compare_primary
     fields=REQUIRED+FLEXIBLE
     if not isinstance(source,dict) or not isinstance(candidate,dict) or set(source)!=set(fields) or set(candidate)!=set(fields):
         raise ValueError('Complete visual attributes required')
     compare_primary(source,candidate)  # Reuse bounded attribute/type validation.
+    if rules_version == 'skirt-set-v2':
+        from .skirt_set_visual import compare_skirt_set
+        return compare_skirt_set(source, candidate, source_secondary, candidate_secondary,
+                                 source_style, candidate_style)
+    if rules_version is not None:
+        raise ValueError('Unsupported visual rules version')
+
     for value in (source_secondary,candidate_secondary,source_style,candidate_style):
         if value is not None and (not isinstance(value,(list,tuple,set)) or any(not isinstance(x,str) or not x.strip() for x in value)):
             raise ValueError('Invalid visual evidence')

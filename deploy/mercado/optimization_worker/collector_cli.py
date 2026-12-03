@@ -114,7 +114,9 @@ def validate_bound_profile(snapshot, plan, historical=False):
         raise ValueError('Invalid source visual profile') from exc
     if (profile != plan['visual_profile'] or profile['category_code'] != plan['category']
             or (plan.get('strategy') not in ('card-home-v4','shein-home-v1') and profile['query_seeds'] != plan['queries'])
-            or (plan.get('strategy') in ('card-home-v4','shein-home-v1') and profile['query_seeds'][0]!=plan['queries'][0])):
+            or (plan.get('strategy') in ('card-home-v4','shein-home-v1') and profile['query_seeds'][0]!=plan['queries'][0]
+                and not (plan.get('strategy')=='shein-home-v1' and plan.get('category')=='womens_skirt_set'
+                         and plan['queries']==profile['query_seeds'][1:]+profile['query_seeds'][:1]))):
         raise ValueError('Plan must use exact visual profile category and queries')
     if plan.get('strategy') in ('visual-v2','card-visual-v3','card-home-v4','shein-home-v1'):
         from .visual_v2_rules import validate_design_profile
@@ -129,6 +131,12 @@ def validate_new_query_anchor(plan):
 
 
 def bind_plan(store, request_id, claim, plan, *, recovery=False):
+    from .skirt_set_visual import CATEGORY, VERSION
+    rules_version = plan.get('visual_rules_version') if isinstance(plan, dict) else None
+    if rules_version is not None:
+        if rules_version != VERSION or plan.get('strategy') != 'shein-home-v1' or plan.get('category') != CATEGORY:
+            raise ValueError('Invalid visual rules version')
+        plan = {key: value for key, value in plan.items() if key != 'visual_rules_version'}
     required={'platform','queries','category','result_limit','source_artifact_id','viewed_source_sha256'}
     if not isinstance(plan,dict) or set(plan) not in (required, required | {'visual_profile'},required | {'visual_profile','strategy'},required | {'visual_profile','strategy','design_profile'}) or plan['platform'] not in ('shein-us','mercado-libre-mx') or ('strategy' in plan and not ((plan['strategy'] in ('staged-v1','visual-v2','card-visual-v3','card-home-v4') and plan['platform']=='mercado-libre-mx') or (plan['strategy']=='shein-home-v1' and plan['platform']=='shein-us'))) or (('design_profile' in plan) != (plan.get('strategy') in ('visual-v2','card-visual-v3','card-home-v4','shein-home-v1'))) or not isinstance(plan['queries'],list) or len(plan['queries'])!=3 or any(not isinstance(x,str) or not x.strip() or len(x)>200 or disallowed_term(x) for x in plan['queries']) or len(set(plan['queries']))!=3 or plan['category'] not in _CATEGORIES or type(plan['result_limit'])!=int or plan['result_limit']<1:
         raise ValueError('Invalid collector plan')
@@ -150,7 +158,8 @@ def bind_plan(store, request_id, claim, plan, *, recovery=False):
                     or existing.get('request_id') != request_id or existing.get('company_id') != claim['company_id']
                     or existing.get('case_id') != snap['case_id'] or existing.get('snapshot_id') != claim['snapshot_id']
                     or existing.get('input_hash') != claim['input_hash'] or existing.get('collector_id') != collector_id(request_id)
-                    or existing.get('plan') != plan):
+                    or {k: v for k, v in existing.get('plan', {}).items() if k != 'visual_rules_version'} != plan
+                    or (rules_version is not None and existing['plan'].get('visual_rules_version') != rules_version)):
                 raise ValueError('Collector plan is immutable')
             historical = existing.get('protocol_version', 1) == 1
             validate_source(record, claim, plan, historical=historical)
@@ -173,6 +182,9 @@ def bind_plan(store, request_id, claim, plan, *, recovery=False):
         validate_bound_profile(snap, plan)
         config=task_config(snap,plan)
         validate_platform_site(snap, config['platform'], claim['payload'].get('site_id'))
+        if (plan.get('strategy') == 'shein-home-v1' and plan.get('category') == CATEGORY
+                and (rules_version == VERSION or (not recovery and selection.get('specific_first') is True))):
+            plan = dict(plan, visual_rules_version=VERSION)
         binding={'protocol_version':7 if plan.get('strategy')=='shein-home-v1' else 6 if plan.get('strategy')=='card-home-v4' else 5 if plan.get('strategy')=='card-visual-v3' else 4 if plan.get('strategy')=='visual-v2' else 3 if plan.get('strategy')=='staged-v1' else 2,'collection_config':config,'company_id':claim['company_id'],'case_id':snap['case_id'],'snapshot_id':claim['snapshot_id'],'request_id':request_id,'collector_id':collector_id(request_id),'input_hash':claim['input_hash'],'plan':copy.deepcopy(plan)}
         if record.get('collector_plan') and 'collection_config' not in record['collector_plan'] and 'collection_config' not in snap.get('payload', {}):
             binding.pop('collection_config')
