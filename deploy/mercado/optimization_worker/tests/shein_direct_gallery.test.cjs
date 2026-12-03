@@ -17,3 +17,19 @@ test('visual mode reads stable variant thumbnails before originals are available
  assert.throws(()=>collect(id,url,page,[],{}));
  assert.throws(()=>collect(id,url,{...page,variantUnverified:true},[],{},true));
 });
+test('visual preview keeps the loaded thumbnail when size selection scrolls it out of view',()=>{
+  const {readVisibleGallery}=require('../shein_extension/gallery_visible.js');
+  const item={querySelector:sel=>sel==='img'?{complete:true,currentSrc:a}:null};
+  const gallery={contains:()=>false,querySelectorAll:()=>[]};
+  const thumbs={querySelectorAll:()=>[item]};
+  const heading={querySelector:sel=>({textContent:sel==='.title'?'Color:':'Blue'})};
+  const doc={querySelectorAll:sel=>{
+    if(sel.includes('section.main-picture'))return [gallery];
+    if(sel==='ul.one-picture__thumbs')return [thumbs];
+    if(sel==='.main-sales-attr__header h2.color-block')return [heading];
+    return [];
+  }};
+  const page=readVisibleGallery('shein-us',doc,()=>false,true,()=>true);
+  assert.equal(collect(id,url,page,[],{},true).photos[0].thumbnail,a);
+  assert.throws(()=>readVisibleGallery('shein-us',doc,()=>false,false,()=>true),/gallery_not_visible/);
+});

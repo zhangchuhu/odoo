@@ -349,7 +349,7 @@
   }
 
   if (typeof chrome !== "undefined" && chrome.runtime?.onMessage) {
-    if (typeof SheinDirectGallery !== "undefined") SheinDirectGallery.install(canonicalProductId,isVisible,detectBlockingWall);
+    if (typeof SheinDirectGallery !== "undefined") SheinDirectGallery.install(canonicalProductId,isVisible,detectBlockingWall,isRendered);
     if (typeof SheinDirectDetail !== "undefined") SheinDirectDetail.install(canonicalProductId, extractHomeDetail);
     let documentId;
     chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {

@@ -87,10 +87,11 @@ function sheinSelectedVariant(doc,isVisible) {
 }
 
 // Only use loaded image URLs from the visible main gallery, including its opened viewer.
-function readVisibleGallery(platform, doc, isVisible, visualOnly=false) {
+function readVisibleGallery(platform, doc, isVisible, visualOnly=false, isRendered=isVisible) {
   const mercado = platform === 'mercado-libre-mx';
   const containers = mercado ? '.ui-pdp-gallery' : '.product-intro__gallery, .product-intro__gallery-wrap, .product-intro__galleryWrap, [data-testid="product-gallery"], section.main-picture';
-  const roots = [...doc.querySelectorAll(containers)].filter(isVisible);
+  const galleryVisible = visualOnly && !mercado ? isRendered : isVisible;
+  const roots = [...doc.querySelectorAll(containers)].filter(galleryVisible);
   const galleries = roots.filter(node => !roots.some(other => other !== node && other.contains(node)));
   const viewers = [...doc.querySelectorAll(mercado ? '.pswp.pswp--open, .pswp[aria-hidden="false"]' : '.big-picture')].filter(isVisible);
   if (galleries.length > 1 || viewers.length > 1) galleryError('gallery_ambiguous', '当前页面存在多个可见主图库');
@@ -149,7 +150,7 @@ function readVisibleGallery(platform, doc, isVisible, visualOnly=false) {
     if (!large) galleryError('gallery_thumbnail_only', '当前只能确认较小的预览图，请显示放大图库中的原图');
     galleryError('gallery_source_untrusted', '当前可见图片没有可核验的平台 HTTPS 原图地址');
   }
-  const selected=mercado ? null : sheinSelectedVariant(doc,isVisible);
+  const selected=mercado ? null : sheinSelectedVariant(doc,galleryVisible);
   const variation=selected ? selected.variation : [...doc.querySelectorAll(
     '.ui-pdp-variations [aria-checked="true"], .ui-pdp-variations [aria-pressed="true"], .ui-pdp-variations__selected'
   )].filter(isVisible).map(el=>[el.getAttribute('aria-label'),el.getAttribute('title'),el.innerText].filter(Boolean).join(' ').trim());
@@ -157,10 +158,10 @@ function readVisibleGallery(platform, doc, isVisible, visualOnly=false) {
     photoTotal:mercado ? galleryPhotoCount(gallery,isVisible) : null};
   if(selected?.unresolved)result.variantUnverified=true;
   if(!mercado && !selected.unresolved && !variation.length && sheinProductLevel(doc)) result.productLevel=true;
-  if(!mercado) {const photoOrder=sheinPhotoOrder(doc,isVisible);if(photoOrder)result.photoOrder=photoOrder;
+  if(!mercado) {const photoOrder=sheinPhotoOrder(doc,galleryVisible);if(photoOrder)result.photoOrder=photoOrder;
     else {
-      const first=sheinPhotoOrder(doc,isVisible,1);
-      if(first){result.firstThumbnail=first[0];if(visualOnly)result.photoOrder=sheinPhotoOrder(doc,isVisible,2) || first;}
+      const first=sheinPhotoOrder(doc,galleryVisible,1);
+      if(first){result.firstThumbnail=first[0];if(visualOnly)result.photoOrder=sheinPhotoOrder(doc,galleryVisible,2) || first;}
     }}
   return result;
 }

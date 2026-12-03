@@ -21,7 +21,7 @@ const SheinDirectGallery = (() => {
     for (const source of sources) if(keys.has(key(source))) memory.urls.set(key(source),source);
     return {identity,detail_url:url.href,variant,photos:thumbnails.map((thumbnail,order)=>({order,thumbnail,source:memory.urls.get(key(thumbnail)) || null}))};
   }
-  function install(productId,visible,blocked) {
+  function install(productId,visible,blocked,rendered=visible) {
     const original=productId(location.href), memory={};
     let panel;
     function update() {
@@ -35,7 +35,7 @@ const SheinDirectGallery = (() => {
       function observe(cache) {
           const canonical=productId(document.querySelector('link[rel="canonical"]')?.href);
           if(blocked() || productId(location.href)!==pid || (canonical && canonical!==pid)) throw Error('页面或身份尚未核实');
-          const page=readVisibleGallery('shein-us',document,visible,visualOnly);
+          const page=readVisibleGallery('shein-us',document,visible,visualOnly,rendered);
           const images=[...document.querySelectorAll('.product-intro__gallery img,.product-intro__galleryWrap img,.product-intro__gallery-wrap img,section.main-picture img,.big-picture img')].filter(i=>i.complete && Math.min(i.naturalWidth,i.naturalHeight)>=500 && !i.closest('ul.one-picture__thumbs,ul.big-picture__thumbs,.thumbs-video') && /^https:\/\//.test(i.currentSrc));
           const sources=images.map(i=>i.currentSrc).filter(s=>{try{return !!key(s)}catch{return false}});
           return collect('shein-us:'+pid,location.href,page,[...sources,...page.rows.map(r=>r.url)],cache,visualOnly);
