@@ -256,6 +256,19 @@ def import_evidence(store, request_id, claim, data, observed_at, client=None, fe
                                 or not state['end_reason'] or queue_state(ledger,key,config)[0]['stage']!='finished'):
                             raise ValueError('Tiered search has unfinished candidates')
                         completed_terms = last+1
+                        from .direct_collection_mode import uses_continuous_search
+                        if uses_continuous_search(record):
+                            # A confirmed empty partial manifest has no captured page to attach.
+                            count += ledger.execute('''SELECT count(*) FROM card_v3_pages p
+                                WHERE p.request_id=? AND p.plan_digest=? AND p.lease_epoch=? AND p.page=1
+                                AND p.status='shein_partial' AND EXISTS(SELECT 1 FROM shein_term_runs t
+                                    WHERE (t.request_id,t.plan_digest,t.lease_epoch,t.query_index)=
+                                          (p.request_id,p.plan_digest,p.lease_epoch,p.query_index)
+                                    AND t.start_batch=0 AND t.confirmed=0
+                                    AND t.reason IN ('read_failure','no_progress','timeout'))
+                                AND NOT EXISTS(SELECT 1 FROM card_v3_batch_evidence e
+                                    WHERE (e.request_id,e.plan_digest,e.lease_epoch,e.query_index)=
+                                          (p.request_id,p.plan_digest,p.lease_epoch,p.query_index))''',key).fetchone()[0]
                 if state['next_page'] is not None or (not early and count!=completed_terms):raise ValueError('Verified homepage evidence required')
             else:
                 state=tab_receipts.card_v3_state(request_id,digest,claim['lease_epoch'],plan['queries'],lambda:(fence_request() or True))

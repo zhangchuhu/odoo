@@ -20,7 +20,7 @@ def expansion_progress_event(broker, request_id, queries):
                 session_id=broker.session,tab_id=broker.tab,native_origin=origin,queries=queries)
 
 _UUID = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
-_FIELDS = {'search_next':set(), 'search_save':{'operation_id','observation','screenshot'}, 'direct_visual_photo': {'identity','photo','observation'}, 'direct_visual_unavailable': {'identity','attempt_id'}, 'direct_gallery_manifest': {'identity','observation'}, 'direct_gallery_image': {'identity','order'}, 'detail_next': set(), 'detail_save': {'operation_id','observation'}, 'candidate_failure': {'identity','stage','code'}, 'prepare_suggestions': {'source_artifact_id','viewed_source_sha256','category','anchor'}, 'record_suggestions': {'page_url','prefix','visible_input','state','suggestions','screenshot'}, 'suggestions_unavailable': {'reason'}, 'seal_suggestions': {'profile'}, 'home_expansion_options': set(), 'reserve_captcha_attempt': {'stage','action_id'}, 'captcha_attempt_diagnostic': {'action_id','event'}, 'arm_home_verification': {'stage'}, 'visual_candidate_status': set(), 'submit_visual_verdict': {'submission_id','receipts','status','reason','category','match_level','features'}, 'page_blocked': {'code'}, 'window_blocked': {'code'}, 'binding_status': set(), 'seal_expansion': {'queries'}, 'prior_lease_status': {'request_id'}, 'plan': None, 'submit': None, 'submit_staged': {'observed_at'}, 'manifest': {'identity','manifest','screenshot'},
+_FIELDS = {'search_next':set(), 'search_term_pending':{'term_id','confirmed'}, 'search_term_save':{'term_id','first_batch','batches','reason','final_count'}, 'search_save':{'operation_id','observation','screenshot'}, 'direct_visual_photo': {'identity','photo','observation'}, 'direct_visual_unavailable': {'identity','attempt_id'}, 'direct_gallery_manifest': {'identity','observation'}, 'direct_gallery_image': {'identity','order'}, 'detail_next': set(), 'detail_save': {'operation_id','observation'}, 'candidate_failure': {'identity','stage','code'}, 'prepare_suggestions': {'source_artifact_id','viewed_source_sha256','category','anchor'}, 'record_suggestions': {'page_url','prefix','visible_input','state','suggestions','screenshot'}, 'suggestions_unavailable': {'reason'}, 'seal_suggestions': {'profile'}, 'home_expansion_options': set(), 'reserve_captcha_attempt': {'stage','action_id'}, 'captcha_attempt_diagnostic': {'action_id','event'}, 'arm_home_verification': {'stage'}, 'visual_candidate_status': set(), 'submit_visual_verdict': {'submission_id','receipts','status','reason','category','match_level','features'}, 'page_blocked': {'code'}, 'window_blocked': {'code'}, 'binding_status': set(), 'seal_expansion': {'queries'}, 'prior_lease_status': {'request_id'}, 'plan': None, 'submit': None, 'submit_staged': {'observed_at'}, 'manifest': {'identity','manifest','screenshot'},
            'image_saved': {'identity','order'}, 'image': {'identity','file','screenshot','source','order'}, 'finish': set(),
            'reconcile_image': {'identity','artifact_id','order'}, 'reconcile_evidence': {'artifact_id'}}
 _PAGE_DIAGNOSTIC = {
@@ -31,7 +31,7 @@ _PAGE_DIAGNOSTIC = {
 }
 _EXTENSION_DIAGNOSTIC = {
     'extension_stage': {'binding_tab','binding_session','binding_status','binding_anchor','binding_select','binding_confirm','binding_guard','binding_wait','binding_activate','binding_window','binding_task_tab','query_challenge','query_tab_get','query_page_extract','query_receipt','query_submit','collector_action','unknown'},
-    'extension_code': {'home_page_binding_mismatch','home_content_unavailable','home_end_not_stable','home_finish_submit_unknown','home_finish_rejected','home_batch_unconfirmed','home_receipt_unconfirmed','home_tab_unavailable','home_capture_failed','home_capture_oversize','home_cards_changed','home_batch_submit_unknown','home_batch_rejected','session_timeout','status_timeout','select_timeout','anchor_recovery_timeout','anchor_recovery_unavailable','anchor_rebind_pending','anchor_select_pending','broker_identity_unavailable','window_timeout','tab_timeout','session_changed_reopen','task_tab_landing_timeout','guard_ack_timeout','guard_binding_changed','receipt_query_mismatch','receipt_page_url_mismatch','receipt_page_extract_error','content_receiver_missing','evidence_not_staged','visual_page_unverified','visual_photo_slot_invalid','visual_photo_receipt_invalid','visual_decision_conflict','visual_photo_unverified','visual_photo_mismatch','visual_detail_changed','visual_invalid_input','visual_not_pending','visual_unknown','error','type_error','other_error','unknown'},
+    'extension_code': {'term_protocol_mismatch','term_handoff_pending','home_page_binding_mismatch','home_content_unavailable','home_end_not_stable','home_finish_submit_unknown','home_finish_rejected','home_batch_unconfirmed','home_receipt_unconfirmed','home_tab_unavailable','home_capture_failed','home_capture_oversize','home_cards_changed','home_batch_submit_unknown','home_batch_rejected','session_timeout','status_timeout','select_timeout','anchor_recovery_timeout','anchor_recovery_unavailable','anchor_rebind_pending','anchor_select_pending','broker_identity_unavailable','window_timeout','tab_timeout','session_changed_reopen','task_tab_landing_timeout','guard_ack_timeout','guard_binding_changed','receipt_query_mismatch','receipt_page_url_mismatch','receipt_page_extract_error','content_receiver_missing','evidence_not_staged','visual_page_unverified','visual_photo_slot_invalid','visual_photo_receipt_invalid','visual_decision_conflict','visual_photo_unverified','visual_photo_mismatch','visual_detail_changed','visual_invalid_input','visual_not_pending','visual_unknown','error','type_error','other_error','unknown'},
 }
 
 def window_blocker_safe(supervisor, broker=None):
@@ -248,7 +248,7 @@ class ReturnBridge:
         if operation=='candidate_failure':
             if not isinstance(result,dict) or result.get('decision') not in ('retry','skipped'): raise ValueError('Invalid candidate failure result')
             return {'accepted':True,'failure':result}
-        if operation in ('search_next','search_save','detail_next','detail_save'):
+        if operation in ('search_next','search_save','search_term_save','search_term_pending','detail_next','detail_save'):
             return {'accepted': True, 'step': result}
         if operation=='binding_status':
             if not isinstance(result,dict): raise ValueError('Invalid binding status')
@@ -646,6 +646,7 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
         import sqlite3
         from contextlib import closing
         from .direct_collection_mode import is_direct_collection
+        from .direct_collection_mode import uses_continuous_search
         from .direct_search import run_search
         from .home_suggestion_bootstrap import available_expansion
         from .domain import canonical_hash
@@ -658,14 +659,28 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
                 or item.get('digest') != canonical_hash({k:v for k,v in item.items() if k!='digest'})):
             raise ValueError('Active direct search plan required')
         scope = (request_id,item['digest'],c['lease_epoch'])
-        payload = (data['operation_id'],data['observation'],Path(data['screenshot']).read_bytes()) if data else None
+        continuous = uses_continuous_search(record)
         with closing(sqlite3.connect(str(ledger_path))) as db:
             fence = lambda: claim()==c
+            tiers = [r['text'] for r in (record.get('suggestion_selection') or {}).get('search_tiers', [])]
+            if continuous:
+                if data and 'term_id' not in data:
+                    raise ValueError('Continuous search snapshot requires a term packet')
+                from .direct_search import run_term
+                return run_term(db,scope,item['plan']['queries'],item['collection_config'],data or None,
+                                fence,lambda raw: Path(store._file(raw)).name,tiers=tiers)
+            if 'term_id' in data:
+                raise ValueError('Snapshot does not support term packets')
+            payload = (data['operation_id'],data['observation'],Path(data['screenshot']).read_bytes()) if data else None
             def expand(used):
                 return [row['text'] for row in available_expansion(store,request_id,c,db,used,fence=fence)]
             return run_search(db,scope,item['plan']['queries'],item['collection_config'],payload,
                               fence,lambda raw: Path(store._file(raw)).name,expand,
-                              tiers=[r['text'] for r in (record.get('suggestion_selection') or {}).get('search_tiers',[])])
+                              tiers=tiers)
+
+    def pending_term(c, data):
+        return direct_search(c, dict(term_id=data['term_id'],first_batch=data['confirmed'],
+                                     batches=[],reason='pending_recovery',final_count=data['confirmed']))
 
     def direct_step(c, data):
         import sqlite3
@@ -1039,7 +1054,7 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
         'direct_visual_unavailable':direct_visual_unavailable, 'direct_visual_photo':direct_visual_photo, 'direct_gallery_manifest':direct_gallery_manifest,
         'direct_gallery_image':direct_gallery_image, 'candidate_failure':candidate_failure,
         'prepare_suggestions':prepare_suggestions, 'record_suggestions':record_suggestions, 'suggestions_unavailable':suggestions_unavailable, 'seal_suggestions':seal_suggestions, 'home_expansion_options':home_expansion_options, 'reserve_captcha_attempt':reserve_captcha_attempt, 'captcha_attempt_diagnostic':captcha_attempt_diagnostic, 'arm_home_verification':arm_home_verification, 'window_blocked':window_blocked, 'page_blocked': page_blocked,
-        'binding_status':binding_status, 'search_next':direct_search,'search_save':direct_search,'detail_next':direct_step, 'detail_save':direct_step,
+        'binding_status':binding_status, 'search_next':direct_search,'search_save':direct_search,'search_term_save':direct_search,'search_term_pending':pending_term,'detail_next':direct_step, 'detail_save':direct_step,
         'seal_expansion':seal_expansion,
         'visual_candidate_status':visual,
         'submit_visual_verdict':visual,

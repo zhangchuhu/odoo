@@ -240,7 +240,7 @@ def selection(db,scope,result_limit,*,save_all=False,primary_ordinal=None,visual
     for ordinal,((pid,body),detail) in enumerate(zip(visual,eligible)):
         if primary_ordinal is not None and ordinal!=primary_ordinal:continue
         if detail['identity']!=pid:raise ValueError('Visual candidate identity mismatch')
-        row=dict(json.loads(body),identity=pid,sales_lower_bound=detail['sales_lower_bound'],sales_tier=detail['status'])
+        row=dict(json.loads(body),identity=pid,sales_lower_bound=detail['sales_lower_bound'],sales_tier=detail.get('final_sales_status',detail['status']))
         proof=db.execute('SELECT body FROM card_v3_visual_evidence WHERE request_id=? AND plan_digest=? AND lease_epoch=? AND ordinal=?',(*scope,ordinal)).fetchone()
         if not proof:raise ValueError('Visual observation evidence missing')
         observed=json.loads(proof[0])
@@ -255,7 +255,7 @@ def selection(db,scope,result_limit,*,save_all=False,primary_ordinal=None,visual
     formal=[r for r in passed if r['sales_tier']=='threshold_met']
     return {'threshold_met':formal if save_all else formal[:result_limit],
             'supplemental':[r for r in passed if r['sales_tier']=='supplemental'],
-            'review':[r for r in ranked if r['level']=='review']}
+            'review':[r for r in ranked if r['level']=='review' and r['sales_tier']!='exclude']}
 
 
 def progress(db,scope,*,homepage_only=False,platform='mercado-libre-mx',threshold=None):
@@ -281,17 +281,17 @@ def progress(db,scope,*,homepage_only=False,platform='mercado-libre-mx',threshol
         try:selected.append(len(reader(db,scope,index)))
         except ValueError:selected.append(None)
     details=[json.loads(row[0]) for row in db.execute('SELECT body FROM card_v3_details WHERE request_id=? AND plan_digest=? AND lease_epoch=? ORDER BY ordinal',scope)]
-    statuses=[item['status'] for item in details]
+    statuses=[item.get('final_sales_status',item['status']) for item in details]
     visual_done=db.execute('SELECT count(*) FROM card_v3_visual_evidence WHERE request_id=? AND plan_digest=? AND lease_epoch=?',scope).fetchone()[0]
     eligible=[row for row in details if row['status']!='exclude']
     decisions=[json.loads(row[0]) for row in db.execute('SELECT body FROM card_v3_visual WHERE request_id=? AND plan_digest=? AND lease_epoch=? ORDER BY ordinal',scope)]
     if len(decisions)>len(eligible):raise ValueError('Invalid visual progress')
     passed={'threshold_met':0,'supplemental':0}
     for detail,decision in zip(eligible,decisions):
-        if decision.get('level') in ('highly_similar','competitor','broad_competitor'):passed[detail['status']]+=1
+        if detail.get('final_sales_status')!='exclude' and decision.get('level') in ('highly_similar','competitor','broad_competitor'):passed[detail['status']]+=1
     result=dict(known_products=known,selected_per_query=selected,completed_pages=pages,
                 detail_count=len(details),threshold_met=statuses.count('threshold_met'),supplemental=statuses.count('supplemental'),
-                excluded=statuses.count('exclude'),visual_required=statuses.count('threshold_met')+statuses.count('supplemental'),visual_done=visual_done,
+                excluded=statuses.count('exclude'),visual_required=len(eligible),visual_done=visual_done,
                 visual_threshold_passed=passed['threshold_met'],visual_supplemental_passed=passed['supplemental'])
     if platform=='shein-us':
         decisions=[row.get('review_decision') for row in details]

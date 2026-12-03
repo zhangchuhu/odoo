@@ -262,6 +262,10 @@ def restore_card_v3_checkpoint(ledger,store,runs,client,request_id,claim,renew):
                     validate_source_receipts(db,scope,verify_photo=verify_photo,homepage_only=plan.get('strategy') in ('card-home-v4','shein-home-v1'),platform=plan['platform'])
                 count=sum(db.execute('SELECT count(*) FROM '+table+' WHERE request_id=? AND plan_digest=? AND lease_epoch=?',scope).fetchone()[0]
                           for table in ('card_v3_pages','card_v3_batches','card_v3_details'))
+                if is_direct_collection(target) and db.execute(
+                        "SELECT 1 FROM sqlite_master WHERE name='shein_term_runs'").fetchone():
+                    count += db.execute('SELECT count(*) FROM shein_term_runs WHERE request_id=? '
+                                        'AND plan_digest=? AND lease_epoch=?',scope).fetchone()[0]
             if count:candidates.append((count,prior['lease_epoch'],rid,digest,plan))
         except (ValueError,TypeError,KeyError,sqlite3.Error):continue
     for _,epoch,rid,source_digest,plan in sorted(candidates,key=lambda row:row[:2],reverse=True):

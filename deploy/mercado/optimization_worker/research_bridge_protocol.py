@@ -68,7 +68,7 @@ def handle_message(bridge, raw):
         if not isinstance(message,dict) or set(message)!={'operation','data'} or not isinstance(message['data'],dict):
             return _REJECT
         operation=message['operation']
-        if operation not in ('search_next','search_save','direct_visual_unavailable','direct_visual_photo','direct_gallery_image','direct_gallery_manifest','detail_next','detail_save','candidate_failure','prepare_suggestions','record_suggestions','suggestions_unavailable','seal_suggestions','home_expansion_options','reserve_captcha_attempt','captcha_attempt_diagnostic','arm_home_verification','visual_candidate_status','submit_visual_verdict','window_blocked','page_blocked','binding_status','seal_expansion','prior_lease_status','plan','submit','submit_staged','manifest','image','image_saved','finish','reconcile_image','reconcile_evidence'):
+        if operation not in ('search_next','search_save','search_term_save','search_term_pending','direct_visual_unavailable','direct_visual_photo','direct_gallery_image','direct_gallery_manifest','detail_next','detail_save','candidate_failure','prepare_suggestions','record_suggestions','suggestions_unavailable','seal_suggestions','home_expansion_options','reserve_captcha_attempt','captcha_attempt_diagnostic','arm_home_verification','visual_candidate_status','submit_visual_verdict','window_blocked','page_blocked','binding_status','seal_expansion','prior_lease_status','plan','submit','submit_staged','manifest','image','image_saved','finish','reconcile_image','reconcile_evidence'):
             return _REJECT
         data=dict(message['data'])
         if operation == 'plan' and not _valid_plan_input(data): return _PLAN_REJECT
@@ -90,7 +90,7 @@ def handle_message(bridge, raw):
             return json.dumps(result,separators=(',',':')).encode()
         if operation=='prior_lease_status' and isinstance(result,dict) and set(result)=={'accepted','inactive'} and result['accepted'] is True and type(result['inactive']) is bool:
             return json.dumps(result,separators=(',',':')).encode()
-        if operation in ('search_next','search_save','detail_next','detail_save') and result.get('accepted') is True and isinstance(result.get('step'),dict):
+        if operation in ('search_next','search_save','search_term_save','search_term_pending','detail_next','detail_save') and result.get('accepted') is True and isinstance(result.get('step'),dict):
             return json.dumps(result,ensure_ascii=False,allow_nan=False).encode()
         if operation=='binding_status' and isinstance(result,dict) and result.get('accepted') is True and isinstance(result.get('binding'),dict):
             return json.dumps(result,ensure_ascii=False,separators=(',',':'),allow_nan=False).encode()

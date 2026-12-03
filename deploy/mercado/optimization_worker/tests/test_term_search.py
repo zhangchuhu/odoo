@@ -1,0 +1,131 @@
+import base64
+import io
+import sqlite3
+import unittest
+
+from PIL import Image
+from optimization_worker.direct_search import run_term
+
+
+class TermSearchTests(unittest.TestCase):
+    def setUp(self):
+        self.db = sqlite3.connect(':memory:')
+        self.addCleanup(self.db.close)
+        self.terms = ['strict', 'mid', 'broad']
+        self.config = dict(min_sold=500, sales_known_target=2, visual_limit=15)
+        self.live = True
+        buffer = io.BytesIO()
+        Image.new('RGB', (120, 120)).save(buffer,'JPEG')
+        self.jpeg = base64.b64encode(buffer.getvalue()).decode()
+
+    def run_term(self, packet=None):
+        return run_term(self.db, ('task','digest',1), self.terms,self.config,packet,
+                        lambda: self.live, lambda _: 'photo.jpg',tiers=self.terms)
+
+    def packet(self, step, groups, reason, first=None):
+        query, token = step['query'], step['term_id']
+        first = step['start_batch'] if first is None else first
+        batches = []
+        for group in groups:
+            obs = dict(operation_id=token,search_query=query,page_url='https://us.shein.com/pdsearch/'+query+'/',
+                       observations=[dict(query=query,product_id=str(pid),rank=i+1,bbox=[0,0,10,10],is_ad=False,
+                                          title='Dress',sales_text='600 sold',url=f'https://us.shein.com/Dress-p-{pid}.html')
+                                     for i,pid in enumerate(group)])
+            batches.append(dict(observation=obs,screenshot=self.jpeg))
+        return dict(term_id=token,first_batch=first,final_count=first+len(groups),reason=reason,batches=batches)
+
+    def test_target_crossed_in_middle_of_shard_and_replay(self):
+        step = self.run_term()
+        first = self.packet(step, [[1,2]], 'more')
+        ack = self.run_term(first)
+        self.assertEqual((ack['stage'], ack['receipt']['confirmed']), ('search',1))
+        tail = self.packet(step,[[3],[4]],'target',first=1)
+        with self.assertRaises(ValueError):
+            self.run_term(dict(tail,first_batch=2,final_count=4))
+        result = self.run_term(tail)
+        self.assertEqual((result['stage'],result['known_products']),('detail',4))
+        self.assertEqual(self.run_term(tail), result)
+        self.assertEqual(self.run_term(first)['receipt'], ack['receipt'])
+        self.assertEqual(self.run_term(first)['stage'], 'detail')
+        self.assertEqual(self.db.execute('SELECT count(*) FROM card_v3_queue').fetchone(),(4,))
+        with self.assertRaises(ValueError):
+            self.run_term(self.packet(step,[[5]],'more'))
+        self.live = False
+        with self.assertRaises(ValueError):
+            self.run_term(tail)
+
+    def test_conflict_rollback_and_estimated_target_shortfall(self):
+        step = self.run_term()
+        self.run_term(self.packet(step,[[1]],'more'))
+        with self.assertRaises(ValueError):
+            self.run_term(self.packet(step,[[2],[3]],'target'))
+        next_step = self.run_term(self.packet(step,[[1]],'target',first=1))
+        self.assertEqual((next_step['query'],next_step['start_batch']),('strict',2))
+        self.assertNotEqual(step['term_id'],next_step['term_id'])
+        result=self.run_term(self.packet(next_step,[],'read_failure'))
+        self.assertEqual(result['stage'],'detail')
+
+    def test_zero_manifest_advances_without_photo_or_fake_end(self):
+        step=self.run_term()
+        for query in self.terms:
+            self.assertEqual(query,step['query'])
+            step=self.run_term(self.packet(step,[],'read_failure'))
+        self.assertEqual(step['stage'],'finished')
+        self.assertEqual(self.db.execute('SELECT count(*) FROM card_v3_page_evidence').fetchone(),(0,))
+        self.assertEqual(self.db.execute('SELECT DISTINCT status FROM card_v3_pages').fetchall(),[('shein_partial',)])
+
+    def test_pending_recovery_prevents_advancing_and_handles_suffix(self):
+        step=self.run_term()
+        self.assertEqual(self.run_term(self.packet(step,[],'pending_recovery'))['stage'],'awaiting_term')
+        partial=self.run_term(self.packet(step,[[1]],'more'))
+        self.assertEqual(partial['stage'],'detail')
+        self.assertEqual(self.run_term()['pending_term_id'],step['term_id'])
+        final=self.run_term(self.packet(step,[[2]],'read_failure',first=1))
+        self.assertNotIn('pending_term_id',final)
+        self.assertEqual(self.db.execute('SELECT count(*) FROM card_v3_queue').fetchone(),(2,))
+
+    def test_final_suffix_reclassifies_processed_provisional_candidate(self):
+        import json
+        from uuid import uuid4
+        from optimization_worker.direct_detail import process
+        self.config.update(min_reviews=16,min_rating=4.1)
+        step=self.run_term()
+        first=self.packet(step,[[1]],'more')
+        first['batches'][0]['observation']['observations'][0]['sales_text']='200+ sold'
+        self.run_term(first)
+        self.run_term(self.packet(step,[],'pending_recovery',first=1))
+        scope=('task','digest',1)
+        action=process(self.db,scope,self.config,None,lambda:True)
+        obs=dict(read_id=str(uuid4()),status='ok',product_id='1',detail_url=action['url'].split('#')[0],
+                 title='Dress',reviews_display='16',rating_display='4.6',price_observation=None,listed_at=None)
+        process(self.db,scope,self.config,dict(operation_id=action['operation_id'],observation=obs),lambda:True)
+        def tier():
+            return json.loads(self.db.execute('SELECT body FROM card_v3_details').fetchone()[0])['status']
+        self.assertEqual(tier(),'supplemental')
+        self.assertEqual(process(self.db,scope,self.config,None,lambda:True)['stage'],'awaiting_term')
+        self.run_term(self.packet(step,[[1,2]],'read_failure',first=1))
+        self.assertEqual(tier(),'threshold_met')
+        self.assertEqual(process(self.db,scope,self.config,None,lambda:True)['stage'],'visual')
+        self.assertEqual(self.db.execute('SELECT count(*) FROM card_v3_details').fetchone(),(1,))
+
+    def test_authorized_recovery_overlapping_prefix_checks_original_digest(self):
+        from optimization_worker.card_sales_v3_recovery import restore_scope, validate_direct_reads
+        import hashlib
+        source=('task','digest',1)
+        target=('recovered','new-digest',2)
+        filename=hashlib.sha256(base64.b64decode(self.jpeg)).hexdigest()+'.jpg'
+        def run(scope,packet=None):
+            return run_term(self.db,scope,self.terms,self.config,packet,lambda:True,lambda _:filename,tiers=self.terms)
+        step=run(source)
+        run(source,self.packet(step,[[1]],'more'))
+        restore_scope(self.db,source,target,'same-plan','same-plan',authorize=lambda:True,fence=lambda:True,direct=True)
+        self.db.commit()
+        with self.assertRaisesRegex(ValueError,'replay conflict'):
+            run(target,self.packet(step,[[9],[2]],'read_failure'))
+        result=run(target,self.packet(step,[[1],[2]],'read_failure'))
+        self.assertEqual(result['receipt'],dict(term_id=step['term_id'],confirmed=2,terminal=True))
+        validate_direct_reads(self.db,target,lambda name,sha:self.assertEqual(name,filename))
+        unrelated=('unrelated','new-digest',2)
+        run(unrelated)
+        with self.assertRaisesRegex(ValueError,'expired'):
+            run(unrelated,self.packet(step,[[1],[2]],'read_failure'))

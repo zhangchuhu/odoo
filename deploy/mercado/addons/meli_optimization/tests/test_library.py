@@ -459,7 +459,13 @@ class LibraryCase(TransactionCase):
                       min_rating=4.1, result_limit=5, image_mime='image/png',
                       image_data='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGgAAACEAIHJde6SAAAAAElFTkSuQmCC')
         params.set_param(key, '1')
+        term_key = 'meli_optimization.shein_continuous_search'
+        params.set_param(term_key, '0')
+        previous = self.ui.workbench_collection_create(values)['snapshot']
+        params.set_param(term_key, '1')
         pilot = self.ui.workbench_collection_create(values)['snapshot']
+        self.assertEqual(pilot['payload']['search_mode'], 'continuous-v1')
+        self.assertNotIn('search_mode', self.env['meli.optimization.snapshot'].browse(previous['id']).payload)
         self.assertEqual(pilot['payload']['collection_mode'], 'shein-codex-v1')
         self.assertEqual(pilot['payload']['detail_mode'], 'codex-v1')
         self.assertEqual(pilot['payload']['collection_config']['visual_limit'], 15)

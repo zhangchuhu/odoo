@@ -26,7 +26,14 @@ def queue_state(db, scope, config):
     if not db.execute('SELECT 1 FROM card_v3_meta' + WHERE, scope).fetchone():
         step = dict(stage='search')
     elif done < len(eligible):
-        step = dict(stage='visual', product_id=eligible[done]['identity'])
+        pending = None
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='shein_term_runs'").fetchone():
+            pending = db.execute("SELECT term_id,confirmed FROM shein_term_runs" + WHERE +
+                                 " AND reason='pending_recovery'", scope).fetchone()
+        if pending:
+            step = dict(stage='awaiting_term', term_id=pending[0], confirmed=pending[1])
+        else:
+            step = dict(stage='visual', product_id=eligible[done]['identity'])
     elif len(details) >= len(queue) or len(eligible) >= visual_budget(db, scope, {}, config):
         step = dict(stage='finished')
     else:

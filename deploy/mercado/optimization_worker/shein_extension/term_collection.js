@@ -1,0 +1,44 @@
+'use strict';
+globalThis.SheinTerm = (() => {
+  const limits = {bytes:19*1024*1024, delay:700, stalls:3, idle:120000, target:30};
+  const normalize = s => s.trim().replace(/\s+/g,' ').toLowerCase();
+  function binding(raw) {
+    try {
+      const url=new URL(raw);
+      const path=/^\/pdsearch\/([^/]+)\/?$/i.exec(url.pathname);
+      const start=/^#codex-term=([a-f0-9]{64})~(.+)~(\d+)$/.exec(url.hash);
+      const ack=/^#codex-term-ack=([a-f0-9]{64})~(\d+)~(.+)$/.exec(url.hash);
+      if(url.origin!=='https://us.shein.com' || !path || !(start||ack))return null;
+      const query=decodeURIComponent(start?start[2]:ack[3]);
+      const offset=Number(start?start[3]:ack[2]);
+      if(!Number.isSafeInteger(offset) || normalize(decodeURIComponent(path[1]))!==normalize(query))return null;
+      return {id:(start||ack)[1],query,offset,ack:!!ack};
+    } catch {return null;}
+  }
+  function knownSales(text) {
+    if(typeof text!=='string'||text.length>100)return false;
+    const m=/^\s*(\+)?\s*(\d{1,3}(?:,\d{3})+|\d+(?:\.\d{1,2})?)\s*(k)?\s*(\+)?\s+sold\s*$/i.exec(text);
+    return !!m && !(m[1]&&m[4]) && (!m[2].includes('.')||!!m[3]) &&
+      Number(m[2].replaceAll(',',''))*(m[3]?1000:1)<=1e9;
+  }
+  async function* shards(s,read,max=limits.bytes) {
+    let first=s.offset,batches=[];
+    const packet=(reason)=>({operation:'search_term_save',data:{term_id:s.id,first_batch:first,batches,reason,final_count:first+batches.length}});
+    let bytes=new Blob([JSON.stringify(packet('read_failure'))]).size+32;
+    const overhead=bytes;
+    for(let i=first;i<s.count;i++) {
+      const batch=await read(i);
+      if(!batch)throw Error('missing_batch');
+      const added=new Blob([JSON.stringify(batch)]).size+1;
+      if(added+overhead>max)throw Error('batch_too_large');
+      if(bytes+added>max || batches.length>=256) {
+        yield packet('more');
+        first=i;batches=[];bytes=overhead;
+      }
+      batches.push(batch);bytes+=added;
+    }
+    yield packet(s.reason);
+  }
+  return {binding,knownSales,shards,normalize,limits};
+})();
+if(typeof module!=='undefined')module.exports=SheinTerm;

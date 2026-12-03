@@ -116,6 +116,7 @@ def build_result(db,key,photo_scope,plan,config,observed_at,verify_photo,*,prima
         observed=observations.get(index)
         if not observed or observed.get('identity')!=identity or observed.get('product_id')!=pid:
             raise ValueError('Detail evidence mismatch')
+        if detail.get('final_sales_status')=='exclude':continue
         if plan['platform']=='shein-us':validate_shein_result_evidence(queue[pid],detail,observed,config)
         elif observed.get('sold_display')!=detail['sales_text']:raise ValueError('Detail evidence mismatch')
         if _identity(observed['detail_url'],plan['platform'])[0]!=pid:raise ValueError('Detail identity mismatch')

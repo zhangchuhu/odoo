@@ -18,6 +18,12 @@ class DirectDispatchTests(unittest.TestCase):
         self.assertIn('direct_gallery_manifest', gallery)
         self.assertNotIn('连接当前任务', gallery)
 
+    def test_continuous_snapshot_uses_term_handoff_only(self):
+        self.record['context']['snapshot']['payload']['search_mode'] = 'continuous-v1'
+        prompt = research_prompt(self.record)
+        self.assertIn('search_term_save', prompt)
+        self.assertNotIn('shein-search-<operation_id>.json', prompt)
+
     def test_restored_plan_never_starts_native_supervisor(self):
         store = Mock()
         store.inspect.return_value = self.record

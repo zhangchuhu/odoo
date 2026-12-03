@@ -1141,6 +1141,8 @@ class CollectionWorkbench(models.Model):
             snapshot_payload['collection_config'] = config
             if full_collection:
                 snapshot_payload.update(collection_mode='shein-codex-v1', detail_mode='codex-v1')
+                if self.env['ir.config_parameter'].sudo().get_param('meli_optimization.shein_continuous_search', '0') == '1':
+                    snapshot_payload['search_mode'] = 'continuous-v1'
             elif (config.get('strategy') == 'shein-home-v1' and self.env['ir.config_parameter'].sudo().get_param(
                     'meli_optimization.shein_direct_detail', '0') == '1'):
                 snapshot_payload['detail_mode'] = 'codex-v1'

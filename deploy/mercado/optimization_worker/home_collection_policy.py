@@ -83,10 +83,17 @@ def shein_home_query_candidates(db,scope,index,threshold,*,allow_unfinished=Fals
 
 
 def shein_known_count(db,scope):
+    return len(shein_known_ids(db,scope))
+
+
+def shein_known_ids(db,scope,*,before=None):
     import json,re
     from .shein_home_sales import parse_sales
     grouped={}
-    for body, in db.execute('SELECT body FROM card_v3_batches WHERE request_id=? AND plan_digest=? AND lease_epoch=? ORDER BY rowid',scope):
+    sql = 'SELECT body FROM card_v3_batches WHERE request_id=? AND plan_digest=? AND lease_epoch=?'
+    if before is not None:
+        sql += ' AND query_index<?'
+    for body, in db.execute(sql,scope if before is None else (*scope,before)):
         for card in json.loads(body):
             if card.get('sales_status') in ('missing','ambiguous','conflict'):continue
             text=card.get('sales_text');value=parse_sales(text)
@@ -94,12 +101,12 @@ def shein_known_count(db,scope):
             lower=101 if value==100 and '+' in text else value
             upper=None if '+' in text or re.search(r'k\s*\+?\s+sold\s*$',text,re.I) else value
             grouped.setdefault(card['product_id'],[]).append((lower,upper))
-    count=0
-    for intervals in grouped.values():
+    known=set()
+    for pid,intervals in grouped.items():
         lower=max(x[0] for x in intervals)
         upper=min((x[1] for x in intervals if x[1] is not None),default=None)
-        if upper is None or lower<=upper:count+=1
-    return count
+        if upper is None or lower<=upper:known.add(pid)
+    return known
 
 
 def next_home_action(completed, known_products, terms_exhausted, *, sales_known_target=30):

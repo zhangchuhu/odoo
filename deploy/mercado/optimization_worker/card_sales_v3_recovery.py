@@ -139,6 +139,16 @@ def validate_direct_reads(db, scope, verify_photo):
             if not last or last[0]!=url or last[1][:32]!=nonce:
                 raise ValueError('Unverified tier boundary')
             seen_pages.add((index,1,'shein_partial'))
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='shein_term_runs'").fetchone():
+        for token,index,start,confirmed,reason in db.execute(
+                'SELECT term_id,query_index,start_batch,confirmed,reason FROM shein_term_runs'+WHERE,scope):
+            if (index not in queries or token not in {canonical_hash(['term',*key,index,start]) for key in ancestors}
+                    or not 0 <= start <= confirmed):
+                raise ValueError('Invalid recovered search term')
+            if start == confirmed == 0 and reason in ('read_failure','no_progress','timeout'):
+                if any(i == index for i,_,_ in seen_batches):
+                    raise ValueError('Empty term conflicts with saved batches')
+                seen_pages.add((index,1,'shein_partial'))
     batches = set(db.execute('SELECT query_index,page,batch_index FROM card_v3_batches'+WHERE,scope))
     pages = set(db.execute('SELECT query_index,page,status FROM card_v3_pages'+WHERE,scope))
     if batches != seen_batches or pages != seen_pages:
@@ -160,6 +170,11 @@ def restore_scope(db,source,target,source_plan_hash,target_plan_hash,*,authorize
     from .tiered_search import active
     if direct and active(db,source):
         tables += ('shein_search_rounds',)
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='shein_term_runs'").fetchone():
+            term_rows = db.execute('SELECT 1 FROM shein_term_runs WHERE request_id=? AND plan_digest=? '
+                                   'AND lease_epoch=? LIMIT 1', source).fetchone()
+            if term_rows:
+                tables += ('shein_term_runs','shein_term_packets')
     for table in tables:
         columns=[r[1] for r in db.execute('PRAGMA table_info('+table+')')]
         if columns[:3]!=['request_id','plan_digest','lease_epoch']:raise ValueError('Recovery schema missing')

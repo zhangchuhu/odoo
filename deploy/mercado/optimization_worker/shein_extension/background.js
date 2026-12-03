@@ -61,3 +61,5 @@ chrome.tabs.onCreated.addListener(async tab=>{
   await chrome.runtime.sendNativeMessage(HOST,{operation:'observe_tab',request_id:c.request_id,nonce:c.nonce,lease_epoch:c.lease_epoch,plan_digest:c.plan_digest,tab_id:tab.id,window_id:tab.windowId,session_id:session,observed_at});
  } catch (_) { /* No challenge or broker: never create a binding. */ }
 });
+
+importScripts('term_collection.js','term_background.js');

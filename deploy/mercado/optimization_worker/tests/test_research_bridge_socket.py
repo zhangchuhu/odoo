@@ -51,6 +51,8 @@ class Tests(unittest.TestCase):
     def test_home_protocol_responses_reach_the_child(self):
         responses = {
             'search_next': {'accepted':True,'step':{'stage':'search'}},
+            'search_term_pending': {'accepted':True,'step':{'stage':'awaiting_term'}},
+            'search_term_save': {'accepted':True,'step':{'stage':'detail'}},
             'search_save': {'accepted':True,'step':{'stage':'detail'}},
             'detail_next': {'accepted':True,'step':{'stage':'detail'}},
             'detail_save': {'accepted':True,'step':{'stage':'visual','saved':'threshold_met'}},

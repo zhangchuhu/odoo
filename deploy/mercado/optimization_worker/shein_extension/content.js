@@ -351,8 +351,17 @@
   if (typeof chrome !== "undefined" && chrome.runtime?.onMessage) {
     if (typeof SheinDirectGallery !== "undefined") SheinDirectGallery.install(canonicalProductId,isVisible,detectBlockingWall);
     if (typeof SheinDirectDetail !== "undefined") SheinDirectDetail.install(canonicalProductId, extractHomeDetail);
+    let documentId;
     chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
-      if (message?.type === "SHEIN_COLLECTOR_STATUS") {
+      if (message?.type === 'SHEIN_TERM_VIEWPORT') {
+        documentId ||= crypto.randomUUID();
+        const blocked=detectBlockingWall();
+        sendResponse(blocked ? {blocked:true} : {...extractSearch(message.query,[],100,true),document_id:documentId,
+          at_end:Math.ceil(scrollY + innerHeight)>=document.documentElement.scrollHeight});
+      } else if(message?.type==='SHEIN_TERM_SCROLL'){
+        if(message.document_id!==documentId || message.url!==location.href)sendResponse({error:'document_changed'});
+        else sendResponse(detectBlockingWall()?{blocked:true}:scrollPage());
+      } else if (message?.type === "SHEIN_COLLECTOR_STATUS") {
         const galleryChallenge = message.gallery === true &&
           /please click to complete the following actions to verify you are human/i.test(document.body?.innerText || '');
         sendResponse({error: detectBlockingWall() || (galleryChallenge ? 'gallery_still_blocked' : null),

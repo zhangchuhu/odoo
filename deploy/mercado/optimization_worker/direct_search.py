@@ -13,6 +13,7 @@ from .card_sales_v3_pipeline import freeze_queue, initialize_pipeline
 from .domain import canonical_hash
 from .home_collection_policy import end_reason, next_home_query, record_end_reason, shein_known_count
 from .shein_home_sales import parse_sales
+from .term_search import run_term
 
 WHERE = ' WHERE request_id=? AND plan_digest=? AND lease_epoch=?'
 
@@ -20,19 +21,7 @@ WHERE = ' WHERE request_id=? AND plan_digest=? AND lease_epoch=?'
 def run_search(db, scope, initial, config, data, fence, store_photo, expand=lambda used: [], *, tiers=None):
     with db:
         db.execute('BEGIN IMMEDIATE')
-        cards.initialize(db)
-        initialize_pipeline(db)
-        db.execute('''CREATE TABLE IF NOT EXISTS shein_direct_search_reads_v1
-            (request_id TEXT, plan_digest TEXT, lease_epoch INTEGER, operation_id TEXT,
-             digest TEXT NOT NULL, query_index INTEGER NOT NULL, batch_index INTEGER NOT NULL,
-             observed_url TEXT NOT NULL, obs_json TEXT NOT NULL, screenshot_sha TEXT NOT NULL, observed_at TEXT NOT NULL, PRIMARY KEY(request_id,plan_digest,lease_epoch,operation_id))''')
-        if tiers:
-            from .tiered_search import initialize
-            if not 3 <= len(tiers) <= 4 or tiers[:3] != initial:
-                raise ValueError('Invalid tiered search plan')
-            initialize(db,scope)
-        for index, query in enumerate(tiers or initial):
-            cards.seal_query(db, scope, index, query, fence=fence)
+        _initialize(db,scope,initial,tiers,fence)
 
         def next_step():
             known = shein_known_count(db, scope)
@@ -126,3 +115,19 @@ def _save(db,scope,step,obs,raw,sha,fence,store_photo, *, tiered=False):
                    (*scope,index,1,url.geturl(),step['operation_id'][:32],'{"source":"direct_search"}',1))
     elif not rows:
         raise ValueError('No readable cards')
+
+
+def _initialize(db,scope,initial,tiers,fence):
+    cards.initialize(db)
+    initialize_pipeline(db)
+    db.execute('''CREATE TABLE IF NOT EXISTS shein_direct_search_reads_v1
+        (request_id TEXT, plan_digest TEXT, lease_epoch INTEGER, operation_id TEXT,
+         digest TEXT NOT NULL, query_index INTEGER NOT NULL, batch_index INTEGER NOT NULL,
+         observed_url TEXT NOT NULL, obs_json TEXT NOT NULL, screenshot_sha TEXT NOT NULL, observed_at TEXT NOT NULL, PRIMARY KEY(request_id,plan_digest,lease_epoch,operation_id))''')
+    if tiers:
+        from .tiered_search import initialize
+        if not 3 <= len(tiers) <= 4 or tiers[:3] != initial:
+            raise ValueError('Invalid tiered search plan')
+        initialize(db,scope)
+    for index, query in enumerate(tiers or initial):
+        cards.seal_query(db, scope, index, query, fence=fence)
