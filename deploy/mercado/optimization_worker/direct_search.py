@@ -78,6 +78,15 @@ def run_search(db, scope, initial, config, data, fence, store_photo, expand=lamb
         return step
 
 
+def clip_viewport_rounding(row, width, height):
+    # Chrome rounds scaled origins and extents independently at fractional zoom.
+    x, y, w, h = row['bbox']
+    if (all(type(value) is int for value in (x,y,w,h)) and 0 <= x < width and 0 <= y < height
+            and 0 < w <= width-x+1 and 0 < h <= height-y+1):
+        return dict(row, bbox=[x,y,min(w,width-x),min(h,height-y)])
+    return row
+
+
 def _save(db,scope,step,obs,raw,sha,fence,store_photo, *, tiered=False):
     url = urlsplit(obs['page_url'])
     query = step['query']
@@ -95,6 +104,7 @@ def _save(db,scope,step,obs,raw,sha,fence,store_photo, *, tiered=False):
         if img.format!='JPEG' or min(w,h)<100 or w*h>30000000: raise ValueError('Invalid viewport image')
         img.verify()
     index,batch = step['query_index'],step['batch_index']
+    rows = [clip_viewport_rounding(row,w,h) for row in rows]
     for row in rows:
         x,y,bw,bh = row['bbox']
         if (any(type(v) is not int for v in (x,y,bw,bh)) or min(x,y)<0 or min(bw,bh)<1

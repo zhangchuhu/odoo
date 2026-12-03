@@ -30,7 +30,8 @@
     if (![left, top, right, bottom].every(Number.isFinite) || right <= left || bottom <= top) {
       return null;
     }
-    return [left, top, right - left, bottom - top].map((value) => Math.round(value * scale));
+    const [x, y, endX, endY] = [left, top, right, bottom].map(value => Math.round(value * scale));
+    return endX > x && endY > y ? [x, y, endX-x, endY-y] : null;
   }
 
   function classifyVisibleAd(card) {

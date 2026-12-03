@@ -65,6 +65,21 @@ class TermSearchTests(unittest.TestCase):
         result=self.run_term(self.packet(next_step,[],'read_failure'))
         self.assertEqual(result['stage'],'detail')
 
+    def test_fractional_zoom_one_pixel_edge_keeps_original_packet_replayable(self):
+        import json
+        step=self.run_term()
+        packet=self.packet(step,[[1]],'read_failure')
+        row=packet['batches'][0]['observation']['observations'][0]
+        row['bbox']=[100,100,20,22]
+        with self.assertRaisesRegex(ValueError,'Invalid viewport card'):
+            self.run_term(packet)
+        row['bbox']=[100,100,20,21]
+        first=self.run_term(packet)
+        self.assertEqual(self.run_term(packet),first)
+        cards=json.loads(self.db.execute('SELECT body FROM card_v3_batches').fetchone()[0])
+        self.assertEqual(cards[0]['bbox'],[100,100,20,20])
+        self.assertEqual(row['bbox'],[100,100,20,21])
+
     def test_zero_manifest_advances_without_photo_or_fake_end(self):
         step=self.run_term()
         for query in self.terms:

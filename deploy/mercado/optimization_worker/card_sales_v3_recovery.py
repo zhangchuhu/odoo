@@ -28,7 +28,7 @@ def validate_source_receipts(db,scope,*,verify_photo=None,homepage_only=False,pl
     if homepage_only:
         if any(page!=1 for _,page in pages):raise ValueError('Homepage recovery cannot include later pages')
         if db.execute("SELECT 1 FROM card_v3_pages WHERE request_id=? AND plan_digest=? AND lease_epoch=? AND status NOT IN ('home_complete',?)",(*scope,'shein_partial' if platform=='shein-us' else 'home_complete')).fetchone():raise ValueError('Invalid homepage history')
-    batches=db.execute('''SELECT e.screenshot_sha,e.screenshot_file FROM card_v3_batches b LEFT JOIN card_v3_batch_evidence e
+    batches=db.execute('''SELECT e.screenshot_sha,e.screenshot_file,e.width,e.height FROM card_v3_batches b LEFT JOIN card_v3_batch_evidence e
         USING (request_id,plan_digest,lease_epoch,query_index,page,batch_index)
         WHERE b.request_id=? AND b.plan_digest=? AND b.lease_epoch=?''',scope).fetchall()
     for sha,filename in batches:
@@ -117,10 +117,13 @@ def validate_direct_reads(db, scope, verify_photo):
         if obs['observations']:
             expected = [dict(r,sales_status='known' if parse_sales(r.get('sales_text')) is not None else 'missing')
                         for r in obs['observations']]
-            stored = db.execute('SELECT b.body,e.screenshot_sha,e.screenshot_file FROM card_v3_batches b '
+            stored = db.execute('SELECT b.body,e.screenshot_sha,e.screenshot_file,e.width,e.height FROM card_v3_batches b '
                                 'JOIN card_v3_batch_evidence e USING(request_id,plan_digest,lease_epoch,query_index,page,batch_index) '
                                 +WHERE+' AND query_index=? AND page=1 AND batch_index=?',(*scope,index,batch)).fetchone()
-            if not stored or json.loads(stored[0]) != expected or stored[1:] != (sha,sha+'.jpg'):
+            from .direct_search import clip_viewport_rounding
+            if stored:
+                expected = [clip_viewport_rounding(row,stored[3],stored[4]) for row in expected]
+            if not stored or json.loads(stored[0]) != expected or stored[1:3] != (sha,sha+'.jpg'):
                 raise ValueError('Direct viewport differs from receipt')
             seen_batches.add((index,1,batch))
         if obs.get('end') is True or obs.get('no_results') is True:
