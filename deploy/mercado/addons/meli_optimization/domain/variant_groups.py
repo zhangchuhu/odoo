@@ -111,6 +111,28 @@ def site_gallery_group(scope, parent, item):
     return site_group
 
 
+def gallery_append_preserves_inputs(old, new, old_digests, new_digests):
+    """Allow reuse only when the synced variant gallery gained a suffix."""
+    gallery_fields = {'pictures', 'site_gallery', 'source_image_artifact_ids'}
+    if any(old.get(key) != new.get(key) for key in (old.keys() | new.keys()) - gallery_fields):
+        return False
+    scope = old.get('variant_scope') or {}
+    previous, current = old.get('site_gallery'), new.get('site_gallery')
+    if (scope.get('model') != 'traditional' or not scope.get('site_variant_ids')
+            or not isinstance(previous, dict) or not isinstance(current, dict)):
+        return False
+    identity = {'source': 'site_variations', 'item_id': old.get('item_id'),
+                'site_variant_ids': scope['site_variant_ids']}
+    if not identity['item_id'] or any(previous.get(k) != v or current.get(k) != v for k, v in identity.items()):
+        return False
+    before, after = previous.get('picture_ids'), current.get('picture_ids')
+    return (isinstance(before, list) and bool(before) and isinstance(after, list)
+            and len(after) > len(before) and after[:len(before)] == before
+            and len(old_digests) == len(before) and len(new_digests) == len(after)
+            and all(old_digests) and old_digests == new_digests[:len(before)])
+
+
+
 def publishable_variants(scope,current,target,site_gallery=None):
     groups=[g for g in current.get('groups',[]) if g.get('key')==scope.get('key') and g.get('variant_ids')==scope.get('variant_ids')]
     if (len(groups)!=1 or groups[0].get('attribute_signature')!=scope.get('attribute_signature')

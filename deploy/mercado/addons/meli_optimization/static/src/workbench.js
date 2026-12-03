@@ -1035,6 +1035,17 @@ export class OptimizationWorkbench extends Component {
         });
     }
     preview(proposal) { this.state.preview={...proposal,case_id:this.state.detail.id,revision:this.state.detail.revision}; this.state.modal='preview'; }
+    async refreshImageProposal(proposal) {
+        const context = {version:this.navigationVersion, case_id:this.state.detail.id, revision:this.state.detail.revision};
+        await this.perform(async () => {
+            const refreshed = await this.rpc('workbench_refresh_image_proposal', [context.case_id, proposal.id, context.revision]);
+            if (!this.contextMatches(context)) return;
+            await this.load();
+            if (!this.contextMatches(context)) return;
+            const draft = this.state.detail.proposals.find(row => row.id === refreshed.id);
+            if (draft) this.preview(draft);
+        }, '已基于同步后的图库创建待确认方案');
+    }
     async previewImagePublish(proposal, variantId=null, imageIndices=null) {
         const context={version:this.navigationVersion,case_id:this.state.detail.id,revision:this.state.detail.revision};
         await this.perform(async () => {

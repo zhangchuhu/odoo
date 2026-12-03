@@ -82,6 +82,21 @@ class VariantPictureGroups(unittest.TestCase):
         with self.assertRaises(ValueError):m.publishable_variants(scope,dict(current,site_variation_ids=['101']),target)
         changed=dict(current,groups=[dict(current['groups'][0],attribute_signature='other')])
         with self.assertRaises(ValueError):m.publishable_variants(scope,changed,target)
+    def test_image_plan_refresh_requires_an_unchanged_original_gallery_prefix(self):
+        m = importlib.import_module('optimization_unit.domain.variant_groups')
+        gallery = dict(source='site_variations', item_id='MLM1', site_variant_ids=['101'], picture_ids=['a','b'])
+        old = dict(variant_scope=dict(model='traditional', site_variant_ids=['101']), site_gallery=gallery,
+                   pictures=[], source_image_artifact_ids=['1','2'], title='Pink', item_id='MLM1')
+        new = dict(old, site_gallery=dict(gallery, picture_ids=['a','b','c']), source_image_artifact_ids=['3','4','5'])
+        self.assertTrue(m.gallery_append_preserves_inputs(old, new, ['one','two'], ['one','two','three']))
+        for bad, digests in (
+            (new, ['one','changed','three']),
+            (dict(new, title='New'), ['one','two','three']),
+            (dict(new, site_gallery=dict(gallery, picture_ids=['b','a','c'])), ['one','two','three']),
+            (dict(new, site_gallery=dict(gallery, site_variant_ids=['102'], picture_ids=['a','b','c'])), ['one','two','three']),
+        ):
+            self.assertFalse(m.gallery_append_preserves_inputs(old, bad, ['one','two'], digests))
+
     def test_publish_uses_archived_site_gallery_of_the_exact_group(self):
         m = importlib.import_module('optimization_unit.domain.variant_groups')
         scope = dict(key='blue', variant_ids=['11','12'], site_variant_ids=['101','102'],

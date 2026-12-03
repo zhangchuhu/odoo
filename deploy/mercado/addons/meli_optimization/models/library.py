@@ -539,7 +539,7 @@ class GalleryTaskAutomation(models.Model):
     image_qc_key = fields.Char(readonly=True, index=True)
     _unique_image_qc_key = models.Constraint('UNIQUE(image_qc_key)', 'Image QC already exists')
 
-    def _validate_manual_review_decision(self, result):
+    def _validate_manual_review_decision(self, result, *, snapshot=None):
         self.ensure_one()
         qc = result.get('visual_qc') if isinstance(result, dict) else None
         if not isinstance(qc, dict) or qc.get('status') != 'manual_accepted':
@@ -548,7 +548,7 @@ class GalleryTaskAutomation(models.Model):
         event = self.env[PREFIX + 'event'].sudo().browse(event_id).exists() if type(event_id) is int and event_id > 0 else self.env[PREFIX + 'event']
         p = event.payload if event else None
         image = result.get('image') or {}
-        if (self.snapshot_id != self.case_id._wb_snapshot(self.case_id)
+        if (self.snapshot_id != (snapshot if snapshot is not None else self.case_id._wb_snapshot(self.case_id))
                 or not event or event.task_id != self or event.company_id != self.company_id or event.kind != 'image_review_decision'
                 or not isinstance(p,dict) or event.digest != canonical_hash(p) or p.get('action') != 'manual_accept'
                 or p.get('case_id') != self.case_id.id or p.get('snapshot_id') != self.snapshot_id.id

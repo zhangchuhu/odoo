@@ -438,6 +438,52 @@ class OperationsWorkbench(models.Model):
         proposal = self.env[PREFIX + 'proposal'].create({'case_id': case.id, 'payload': payload})
         return {'id': proposal.id, 'digest': proposal.digest, 'payload': payload}
 
+    @api.model
+    def workbench_refresh_image_proposal(self, case_id, proposal_id, expected_revision):
+        case = self._wb_case(case_id, True)
+        case._lock()
+        if type(expected_revision) is not int or case.revision != expected_revision:
+            raise ValidationError('商品已变化，请刷新后重试')
+        if type(proposal_id) is not int or proposal_id <= 0:
+            raise ValidationError('图片方案无效')
+        proposals = self.env[PREFIX + 'proposal']
+        source = proposals.browse(proposal_id).exists()
+        if not source or source.case_id != case:
+            raise ValidationError('图片方案不属于当前商品')
+        source._authorize()
+        payload = source.payload
+        snap = self._wb_snapshot(case)
+        if (payload.get('action') != 'images' or not payload.get('task_ids')
+                or payload.get('snapshot_id') == snap.id):
+            raise ValidationError('请先同步原图，再重新核对旧图片方案')
+        refreshed = dict(payload, snapshot_id=snap.id,
+                         source_snapshot_id=payload.get('source_snapshot_id', payload['snapshot_id']),
+                         refreshes_proposal_id=source.id)
+        case._validate_image_plan_proposal(refreshed)
+        existing = proposals.search([('case_id', '=', case.id), ('input_revision', '=', case.revision)])
+        proposal = existing.filtered(lambda p: p.digest == canonical_hash(refreshed))[:1]
+        if not proposal:
+            proposal = proposals.create({'case_id': case.id, 'payload': refreshed})
+        return {'id': proposal.id, 'digest': proposal.digest}
+
+    def _check_image_plan_gallery_append(self, source, current):
+        from ..domain.variant_groups import gallery_append_preserves_inputs
+        if not self.variant_identity or not source or source.case_id != self or source.company_id != self.company_id:
+            raise ValidationError('原图片方案的快照身份无效')
+        artifacts = self.env[PREFIX + 'artifact']
+
+        def digests(snap):
+            refs = snap.payload.get('source_image_artifact_ids') or []
+            if not isinstance(refs, list) or any(type(ref) is not str or not ref.isdecimal() for ref in refs):
+                return []
+            images = artifacts.browse([int(ref) for ref in refs]).exists()
+            if len(images) != len(refs) or any(img.case_id != self or img.company_id != self.company_id for img in images):
+                return []
+            return images.mapped('digest')
+
+        if not gallery_append_preserves_inputs(source.payload, current.payload, digests(source), digests(current)):
+            raise ValidationError('原图、顺序或商品事实已经改变，请基于新快照重新生成图片方案')
+
     def _validate_image_plan_proposal(self, payload):
         self.ensure_one()
         ids, hashes, images = payload.get('task_ids'), payload.get('result_hashes'), payload.get('desired_value')
@@ -451,16 +497,23 @@ class OperationsWorkbench(models.Model):
         plan = self.env[PREFIX + 'artifact'].browse(plan_id).exists()
         data = plan.payload if plan else None
         snap = self._wb_snapshot(self)
+        generation_snapshot = snap
+        if 'source_snapshot_id' in payload:
+            source_id = payload['source_snapshot_id']
+            if type(source_id) is not int or source_id <= 0 or source_id == snap.id:
+                raise ValidationError('原图片方案的快照身份无效')
+            generation_snapshot = self.env[PREFIX + 'snapshot'].browse(source_id).exists()
+            self._check_image_plan_gallery_append(generation_snapshot, snap)
         if (not plan or plan.case_id != self or plan.company_id != self.company_id or not isinstance(data, dict)
                 or plan.digest != canonical_hash(data) or data.get('operation') != 'garment_swap'
-                or data.get('case_id') != self.id or data.get('snapshot_id') != snap.id or payload.get('snapshot_id') != snap.id
+                or data.get('case_id') != self.id or data.get('snapshot_id') != generation_snapshot.id or payload.get('snapshot_id') != snap.id
                 or not isinstance(data.get('target_artifact_ids'), list)):
             raise ValidationError('生成计划或商品快照已失效')
         targets = set()
         for task_id, result_hash, image, resolution in zip(ids, hashes, images, resolutions):
             task = self.env[PREFIX + 'task'].browse(task_id).exists()
             if (not task or task.task_type != 'image.generate' or task.case_id != self or task.company_id != self.company_id
-                    or task.snapshot_id != snap or str(task.payload.get('generation_plan_id')) != str(plan_id)
+                    or task.snapshot_id != generation_snapshot or str(task.payload.get('generation_plan_id')) != str(plan_id)
                     or canonical_hash(task.result) != result_hash or not isinstance(image, dict)
                     or resolution != (task.result.get('visual_qc') or {}).get('status', 'passed')):
                 raise ValidationError('图片任务、计划或结果已变化')
@@ -468,7 +521,7 @@ class OperationsWorkbench(models.Model):
             if not target or target in targets or target not in [str(x) for x in data['target_artifact_ids']]:
                 raise ValidationError('目标构图不存在或重复')
             targets.add(target)
-            self._require_passed_image_qc(task, [image])
+            self._require_passed_image_qc(task, [image], snapshot=generation_snapshot)
 
     @api.model
     def workbench_confirm(self, case_id, proposal_id, digest):
@@ -486,14 +539,14 @@ class OperationsWorkbench(models.Model):
             case._require_passed_image_qc(task, proposal.payload.get('desired_value') or [])
         return proposal.confirm(digest).id
 
-    def _require_passed_image_qc(self, task, images):
+    def _require_passed_image_qc(self, task, images, *, snapshot=None):
         self.ensure_one()
         from ..domain import validate_internal_image_qc, DomainError
-        if task.state != 'succeeded' or task.case_id != self or task.snapshot_id != self._wb_snapshot(self):
+        if task.state != 'succeeded' or task.case_id != self or task.snapshot_id != (snapshot if snapshot is not None else self._wb_snapshot(self)):
             raise ValidationError('生成任务或商品快照无效')
         try:
             validate_internal_image_qc(task.result, allow_legacy=True)
-            task._validate_manual_review_decision(task.result)
+            task._validate_manual_review_decision(task.result, snapshot=snapshot)
         except DomainError as exc:
             raise ValidationError('图片需要通过当前任务的内部质检') from exc
         for image in images:
