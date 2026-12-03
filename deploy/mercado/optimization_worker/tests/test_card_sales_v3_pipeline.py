@@ -21,6 +21,12 @@ class PipelineTest(unittest.TestCase):
         def read():
             return continuous_progress(self.db,self.scope,'photo-scope',0,4)
         self.assertEqual(read(), (0,1,0,9,7))
+        self.db.execute('INSERT INTO visual_photos VALUES (?,?)', ('photo-scope','sha'))
+        before_skip = read()
+        self.db.execute('DELETE FROM visual_photos')
+        self.db.execute("""UPDATE card_v3_details SET body=json_set(body,'$.visual_failures',
+            json('[{"decision":"skipped","released_photos":1}]'))""")
+        self.assertEqual(read(), before_skip)
         self.db.execute('UPDATE card_v3_queue SET lease_epoch=2')
         with self.assertRaisesRegex(ValueError,'identity mismatch'):
             read()

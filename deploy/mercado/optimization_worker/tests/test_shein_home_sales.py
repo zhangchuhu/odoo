@@ -238,6 +238,7 @@ class SheinHomeSalesTest(unittest.TestCase):
                         record_shein_detail(db,scope,0,detail,500,50,fence=lambda:True)
                         saved=json.loads(db.execute('SELECT body FROM card_v3_details').fetchone()[0])
                         self.assertEqual((saved['status'],len(saved['visual_failures'])),('exclude',2))
+                        self.assertEqual(saved['visual_failures'][-1]['released_photos'], 2)
                         second_card=dict(card,product_id='124',url=card['url'].replace('123','124'))
                         next_detail=dict(detail,product_id='124',identity='shein-us:124',detail_url=second_card['url'])
                         db.execute('INSERT INTO card_v3_queue VALUES (?,?,?,?,?,?)',(*scope,1,'124',json.dumps(second_card)))

@@ -40,7 +40,11 @@ def continuous_progress(db, scope, photo_scope, groups, query_count):
         raise ValueError('Continuous progress candidate identity mismatch')
     photos = db.execute('SELECT count(*) FROM visual_photos WHERE scope=? AND sha IS NOT NULL',
                         (photo_scope,)).fetchone()[0]
-    return ContinuousSearchProgress((groups, details, photos, 5 + query_count, batches + pages + details + visual))
+    released = db.execute("""SELECT coalesce(sum(json_extract(f.value,'$.released_photos')),0)
+        FROM card_v3_details d, json_each(d.body,'$.visual_failures') f
+        WHERE request_id=? AND plan_digest=? AND lease_epoch=?
+        AND json_extract(f.value,'$.decision')='skipped'""", scope).fetchone()[0]
+    return ContinuousSearchProgress((groups, details, photos + released, 5 + query_count, batches + pages + details + visual))
 
 
 def next_stage(db, scope, terms, config, known, fence, *, require_manifest=False, pending=None, reconcile=False):

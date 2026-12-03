@@ -13,6 +13,15 @@ def initialize(db):
 WHERE=' WHERE request_id=? AND plan_digest=? AND lease_epoch=?'
 
 
+def release_skipped_photos(db, scope, ordinal, failure):
+    # Account for verified temporary photos before freeing the skipped candidate's slots.
+    params = (scope, ordinal)
+    failure['released_photos'] = db.execute(
+        'SELECT count(*) FROM visual_photos WHERE scope=? AND ordinal=? AND sha IS NOT NULL', params
+    ).fetchone()[0]
+    db.execute('DELETE FROM visual_photos WHERE scope=? AND ordinal=?', params)
+
+
 def record(db,key,event,queue,details,eligible,visual_done,config,visual_scope):
     from .shein_home_sales import parse_sales
     initialize(db)
@@ -55,7 +64,7 @@ def record(db,key,event,queue,details,eligible,visual_done,config,visual_scope):
         if decision=='skipped':
             row['status']='exclude'
             if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='visual_photos'").fetchone():
-                db.execute('DELETE FROM visual_photos WHERE scope=? AND ordinal=?',(visual_scope,visual_done))
+                release_skipped_photos(db, visual_scope, visual_done, failure)
         db.execute('UPDATE card_v3_details SET body=?'+WHERE+' AND ordinal=?',(json.dumps(row),*key,index))
     elif decision=='skipped':
         card=queue[index][1]

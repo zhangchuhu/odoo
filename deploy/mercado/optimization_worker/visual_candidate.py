@@ -429,7 +429,8 @@ class VisualCandidate:
                                  timestamp=datetime.now(timezone.utc).isoformat(),decision=decision,reason=reason))
             if decision == 'skipped':
                 row['status'] = 'exclude'
-                db.execute('DELETE FROM visual_photos WHERE scope=? AND ordinal=?',(self.scope,ordinal))
+                from .shein_navigation_failure import release_skipped_photos
+                release_skipped_photos(db, self.scope, ordinal, failures[-1])
             db.execute('UPDATE card_v3_details SET body=?'+where+' AND ordinal=?',(json.dumps(row),*self.key,index))
             if fence() is False:
                 raise ValueError('Active lease required')

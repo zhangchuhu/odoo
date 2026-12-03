@@ -80,7 +80,7 @@ class CandidateCheckpointTests(unittest.TestCase):
                 pid=str(100+ordinal)
                 card=dict(product_id=pid,title='Dress',sales_text='600 sold',url=f'https://us.shein.com/dress-p-{pid}.html',card_metrics=metrics)
                 db.execute('INSERT INTO card_v3_queue VALUES (?,?,?,?,?,?)',(*self.key,ordinal,pid,json.dumps(card)))
-            db.execute('CREATE TABLE visual_photos(scope TEXT,ordinal INTEGER)')
+            db.execute('CREATE TABLE visual_photos(scope TEXT,ordinal INTEGER,sha TEXT)')
         next_event=dict(self.event,operation='next_candidate')
         result=handle_progress(self.broker,next_event)
         self.assertEqual((result['stage'],result['candidate']['identity'],result['metric_source']),('visual','shein-us:101','search_card'))
