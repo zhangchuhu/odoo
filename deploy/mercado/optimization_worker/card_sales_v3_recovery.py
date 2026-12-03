@@ -98,7 +98,7 @@ def validate_direct_reads(db, scope, verify_photo):
     queries = dict(db.execute('SELECT query_index,query FROM card_v3_queries'+WHERE,scope))
     seen_batches, seen_pages = set(), set()
     rows = db.execute('SELECT operation_id,digest,query_index,batch_index,observed_url,obs_json,screenshot_sha,observed_at '
-                      'FROM shein_direct_search_reads'+WHERE,scope)
+                      'FROM shein_direct_search_reads_v1'+WHERE,scope)
     for op, digest, index, batch, url, body, sha, stamp in rows:
         obs = json.loads(body)
         at = datetime.fromisoformat(stamp)
@@ -146,7 +146,7 @@ def restore_scope(db,source,target,source_plan_hash,target_plan_hash,*,authorize
         source_request TEXT,source_digest TEXT,source_epoch INTEGER,content_hash TEXT,
         PRIMARY KEY(request_id,plan_digest,lease_epoch))''')
     export={}
-    tables = TABLES + ('shein_direct_search_reads',) if direct else TABLES
+    tables = TABLES + ('shein_direct_search_reads_v1',) if direct else TABLES
     for table in tables:
         columns=[r[1] for r in db.execute('PRAGMA table_info('+table+')')]
         if columns[:3]!=['request_id','plan_digest','lease_epoch']:raise ValueError('Recovery schema missing')

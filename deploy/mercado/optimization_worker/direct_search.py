@@ -22,7 +22,7 @@ def run_search(db, scope, initial, config, data, fence, store_photo, expand=lamb
         db.execute('BEGIN IMMEDIATE')
         cards.initialize(db)
         initialize_pipeline(db)
-        db.execute('''CREATE TABLE IF NOT EXISTS shein_direct_search_reads
+        db.execute('''CREATE TABLE IF NOT EXISTS shein_direct_search_reads_v1
             (request_id TEXT, plan_digest TEXT, lease_epoch INTEGER, operation_id TEXT,
              digest TEXT NOT NULL, query_index INTEGER NOT NULL, batch_index INTEGER NOT NULL,
              observed_url TEXT NOT NULL, obs_json TEXT NOT NULL, screenshot_sha TEXT NOT NULL, observed_at TEXT NOT NULL, PRIMARY KEY(request_id,plan_digest,lease_epoch,operation_id))''')
@@ -49,7 +49,7 @@ def run_search(db, scope, initial, config, data, fence, store_photo, expand=lamb
             index = current[0]
             query, = db.execute('SELECT query FROM card_v3_queries'+WHERE+' AND query_index=?',(*scope,index)).fetchone()
             batch, = db.execute('SELECT count(*) FROM card_v3_batches'+WHERE+' AND query_index=?',(*scope,index)).fetchone()
-            previous = db.execute('SELECT observed_url FROM shein_direct_search_reads'+WHERE+
+            previous = db.execute('SELECT observed_url FROM shein_direct_search_reads_v1'+WHERE+
                                   ' AND query_index=? ORDER BY batch_index DESC LIMIT 1',(*scope,index)).fetchone()
             operation = canonical_hash([*scope,index,batch])
             return dict(stage='search',query=query,query_index=index,batch_index=batch,operation_id=operation,
@@ -61,13 +61,13 @@ def run_search(db, scope, initial, config, data, fence, store_photo, expand=lamb
             op, obs, raw = data
             sha = hashlib.sha256(raw).hexdigest()
             digest = canonical_hash([obs,sha])
-            replay = db.execute('SELECT digest,query_index,batch_index FROM shein_direct_search_reads'+WHERE+' AND operation_id=?',(*scope,op)).fetchone()
+            replay = db.execute('SELECT digest,query_index,batch_index FROM shein_direct_search_reads_v1'+WHERE+' AND operation_id=?',(*scope,op)).fetchone()
             if replay:
                 if replay[0] != digest or op != canonical_hash([*scope,replay[1],replay[2]]):
                     raise ValueError('Search replay conflict')
             elif step.get('operation_id') == op:
                 _save(db,scope,step,obs,raw,sha,fence,store_photo)
-                db.execute('INSERT INTO shein_direct_search_reads VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+                db.execute('INSERT INTO shein_direct_search_reads_v1 VALUES (?,?,?,?,?,?,?,?,?,?,?)',
                            (*scope,op,digest,step['query_index'],step['batch_index'],obs['page_url'],
                             json.dumps(obs,ensure_ascii=False,sort_keys=True,allow_nan=False),sha,datetime.now(timezone.utc).isoformat()))
                 step = next_step()
