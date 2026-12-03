@@ -217,11 +217,22 @@ def _read_visual_v2(path, record, claim, binding):
 
 def restore_card_v3_checkpoint(ledger,store,runs,client,request_id,claim,renew):
     """Recover only recent, independently authorized v3 business checkpoints."""
-    from .card_sales_v3_recovery import validate_source_receipts,restore_scope
+    from .card_sales_v3_recovery import validate_source_receipts,validate_direct_reads,restore_scope
+    from .direct_collection_mode import is_direct_collection
     from .collector_cli import bind_plan
     target=store.inspect(request_id)
     if target.get('retired') or target.get('state')!='prepared' or claim.get('lease_epoch',0)<2:return False
-    fixed=(target.get('collector_plan') or {}).get('plan');candidates=[]
+    binding = target.get('collector_plan') or {}
+    if is_direct_collection(target) and binding.get('digest'):
+        # A later invocation of the same lease must use its own durable progress.
+        # A plan alone can also mean that an interrupted handoff still needs copying.
+        with closing(sqlite3.connect(ledger.path)) as db:
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name='card_v3_queries'").fetchone():
+                active = db.execute('SELECT 1 FROM card_v3_queries WHERE request_id=? AND plan_digest=? AND lease_epoch=? LIMIT 1',
+                                    (request_id,binding['digest'],claim['lease_epoch'])).fetchone()
+                if active:
+                    return False
+    fixed=binding.get('plan');candidates=[]
     for run in runs:
         prior=run.get('claim',{});rid=run.get('request_id')
         if (not rid or rid==request_id or not run.get('done') or not 0<prior.get('lease_epoch',0)<claim['lease_epoch']
@@ -241,7 +252,14 @@ def restore_card_v3_checkpoint(ledger,store,runs,client,request_id,claim,renew):
             with closing(sqlite3.connect(ledger.path)) as db:
                 from .visual_candidate import VisualCandidate
                 review=VisualCandidate(ledger.path,scope,plan,None,prior)
-                validate_source_receipts(db,scope,verify_photo=lambda filename,sha:review.photo(store.files,filename,sha),homepage_only=plan.get('strategy') in ('card-home-v4','shein-home-v1'),platform=plan['platform'])
+                def verify_photo(filename,sha):
+                    return review.photo(store.files,filename,sha)
+                if is_direct_collection(target):
+                    if not is_direct_collection(record):
+                        continue
+                    validate_direct_reads(db,scope,verify_photo)
+                else:
+                    validate_source_receipts(db,scope,verify_photo=verify_photo,homepage_only=plan.get('strategy') in ('card-home-v4','shein-home-v1'),platform=plan['platform'])
                 count=sum(db.execute('SELECT count(*) FROM '+table+' WHERE request_id=? AND plan_digest=? AND lease_epoch=?',scope).fetchone()[0]
                           for table in ('card_v3_pages','card_v3_batches','card_v3_details'))
             if count:candidates.append((count,prior['lease_epoch'],rid,digest,plan))
@@ -261,7 +279,7 @@ def restore_card_v3_checkpoint(ledger,store,runs,client,request_id,claim,renew):
         with closing(sqlite3.connect(ledger.path)) as db,db:
             db.execute('BEGIN IMMEDIATE')
             restore_scope(db,(rid,source_digest,epoch),(request_id,digest,claim['lease_epoch']),plan_hash,plan_hash,
-                          authorize=lambda:True,fence=lambda:(renew() or True))
+                          authorize=lambda:True,fence=lambda:(renew() or True),direct=is_direct_collection(target))
             if plan.get('strategy') in ('card-home-v4','shein-home-v1'):
                 from .visual_candidate import VisualCandidate,restore_visual_receipts
                 old_claim=next(run['claim'] for run in runs if run.get('request_id')==rid and run.get('claim',{}).get('lease_epoch')==epoch)
@@ -282,6 +300,9 @@ def restore_search_checkpoint(ledger, store, runs, client, request_id, claim, re
     if target.get('retired') or target.get('state') != 'prepared' or claim['lease_epoch'] < 2:
         return False
     if restore_card_v3_checkpoint(ledger,store,runs,client,request_id,claim,renew):return True
+    from .direct_collection_mode import is_direct_collection
+    if is_direct_collection(target):
+        return False
     fixed_plan = (target.get('collector_plan') or {}).get('plan')
     candidates = []
     for run in runs:

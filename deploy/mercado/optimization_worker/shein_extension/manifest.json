@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "SHEIN 运营中心绑定版采集器",
-  "version": "0.1.6",
+  "version": "0.2.0",
   "permissions": [
     "activeTab",
     "alarms",
@@ -15,7 +15,7 @@
   ],
   "action": {
     "default_title": "SHEIN 运营中心绑定版",
-    "default_popup": "collector.html"
+    "default_popup": "popup_entry.html"
   },
   "content_scripts": [
     {
@@ -27,6 +27,7 @@
         "gallery_visible.js",
         "home_sales.js",
         "direct_detail.js",
+        "direct_gallery.js",
         "content.js"
       ],
       "run_at": "document_idle"

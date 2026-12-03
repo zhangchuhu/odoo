@@ -20,7 +20,7 @@ def expansion_progress_event(broker, request_id, queries):
                 session_id=broker.session,tab_id=broker.tab,native_origin=origin,queries=queries)
 
 _UUID = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
-_FIELDS = {'detail_next': set(), 'detail_save': {'operation_id','observation'}, 'candidate_failure': {'identity','stage','code'}, 'prepare_suggestions': {'source_artifact_id','viewed_source_sha256','category','anchor'}, 'record_suggestions': {'page_url','prefix','visible_input','state','suggestions','screenshot'}, 'suggestions_unavailable': {'reason'}, 'seal_suggestions': {'profile'}, 'home_expansion_options': set(), 'reserve_captcha_attempt': {'stage','action_id'}, 'captcha_attempt_diagnostic': {'action_id','event'}, 'arm_home_verification': {'stage'}, 'visual_candidate_status': set(), 'submit_visual_verdict': {'submission_id','receipts','status','reason','category','match_level','features'}, 'page_blocked': {'code'}, 'window_blocked': {'code'}, 'binding_status': set(), 'seal_expansion': {'queries'}, 'prior_lease_status': {'request_id'}, 'plan': None, 'submit': None, 'submit_staged': {'observed_at'}, 'manifest': {'identity','manifest','screenshot'},
+_FIELDS = {'search_next':set(), 'search_save':{'operation_id','observation','screenshot'}, 'direct_visual_photo': {'identity','photo','observation'}, 'direct_visual_unavailable': {'identity','attempt_id'}, 'direct_gallery_manifest': {'identity','observation'}, 'direct_gallery_image': {'identity','order'}, 'detail_next': set(), 'detail_save': {'operation_id','observation'}, 'candidate_failure': {'identity','stage','code'}, 'prepare_suggestions': {'source_artifact_id','viewed_source_sha256','category','anchor'}, 'record_suggestions': {'page_url','prefix','visible_input','state','suggestions','screenshot'}, 'suggestions_unavailable': {'reason'}, 'seal_suggestions': {'profile'}, 'home_expansion_options': set(), 'reserve_captcha_attempt': {'stage','action_id'}, 'captcha_attempt_diagnostic': {'action_id','event'}, 'arm_home_verification': {'stage'}, 'visual_candidate_status': set(), 'submit_visual_verdict': {'submission_id','receipts','status','reason','category','match_level','features'}, 'page_blocked': {'code'}, 'window_blocked': {'code'}, 'binding_status': set(), 'seal_expansion': {'queries'}, 'prior_lease_status': {'request_id'}, 'plan': None, 'submit': None, 'submit_staged': {'observed_at'}, 'manifest': {'identity','manifest','screenshot'},
            'image_saved': {'identity','order'}, 'image': {'identity','file','screenshot','source','order'}, 'finish': set(),
            'reconcile_image': {'identity','artifact_id','order'}, 'reconcile_evidence': {'artifact_id'}}
 _PAGE_DIAGNOSTIC = {
@@ -248,7 +248,7 @@ class ReturnBridge:
         if operation=='candidate_failure':
             if not isinstance(result,dict) or result.get('decision') not in ('retry','skipped'): raise ValueError('Invalid candidate failure result')
             return {'accepted':True,'failure':result}
-        if operation in ('detail_next','detail_save'):
+        if operation in ('search_next','search_save','detail_next','detail_save'):
             return {'accepted': True, 'step': result}
         if operation=='binding_status':
             if not isinstance(result,dict): raise ValueError('Invalid binding status')
@@ -324,9 +324,11 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
         rows=[r for r in worker_records(journal) if r.get('request_id')==request_id and not r.get('done')]
         if len(rows)!=1: raise ValueError('Active lease required')
         return rows[0]['claim']
+    from .direct_collection_mode import is_direct_collection
+
     def ensure_supervisor():
         nonlocal supervisor
-        if supervisor is not None: return
+        if supervisor is not None or is_direct_collection(store.inspect(request_id)): return
         renew()
         current=claim()
         record=store.inspect(request_id)
@@ -415,9 +417,9 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
                                task_config(record['context']['snapshot'],plan),c)
         return drain(review,store,client,renew,identity=identity)
 
-    def submit(c,data):
+    def submit(c,data, *, from_direct_ledger=False):
         # Caller must supply its actual observation timestamp in the evidence.
-        if supervisor is None or not supervisor.fresh_confirmation():
+        if not from_direct_ledger and (supervisor is None or not supervisor.fresh_confirmation()):
             raise ValueError('Current browser session requires fresh verification')
         if set(data)!={'evidence','observed_at'} or not isinstance(data['observed_at'],str): raise ValueError('Observation time required')
         observed=datetime.fromisoformat(data['observed_at'].replace('Z','+00:00'))
@@ -446,6 +448,25 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
     def submit_staged(c,data):
         import sqlite3
         from contextlib import closing
+        from .direct_collection_mode import is_direct_collection
+        record = store.inspect(request_id)
+        if is_direct_collection(record):
+            from .collector_cli import collector_id, task_config
+            from .visual_candidate import VisualCandidate
+            from .visual_v3_finalize import prepare_stage
+            binding = record.get('collector_plan') or {}
+            if (record.get('retired') or record.get('state') != 'prepared'
+                    or binding.get('request_id') != request_id or binding.get('snapshot_id') != c['snapshot_id']):
+                raise ValueError('Active direct collection plan required')
+            plan = binding['plan']
+            key = (request_id, binding['digest'], c['lease_epoch'])
+            config = task_config(record['context']['snapshot'], plan)
+            review = VisualCandidate(ledger_path, key, plan, config, c)
+            with closing(review.open()) as db:
+                db.execute('BEGIN')
+                evidence = prepare_stage(db, key, review.scope, plan, config, collector_id(request_id),
+                                         data['observed_at'], lambda name, sha: review.photo(store.files, name, sha), direct=True)
+            return submit(c, dict(evidence=evidence, observed_at=data['observed_at']), from_direct_ledger=True)
         with closing(sqlite3.connect(str(ledger_path))) as db:
             row=db.execute('SELECT body FROM staged_evidence WHERE request_id=? AND lease_epoch=?',(request_id,c['lease_epoch'])).fetchone()
         if not row: raise ValueError('No evidence staged for current lease')
@@ -620,6 +641,30 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
             report=card_progress_report(c,record,binding,state,queries,None,'',snapshot=db)
         publish_card_progress(c,report)
 
+    def direct_search(c, data):
+        import sqlite3
+        from contextlib import closing
+        from .direct_collection_mode import is_direct_collection
+        from .direct_search import run_search
+        from .home_suggestion_bootstrap import available_expansion
+        from .domain import canonical_hash
+        record = store.inspect(request_id)
+        item = record.get('collector_plan') or {}
+        if (not is_direct_collection(record) or record.get('state') != 'prepared' or record.get('retired')
+                or item.get('plan', {}).get('strategy') != 'shein-home-v1'
+                or item.get('snapshot_id') != c['snapshot_id'] or item.get('request_id') != request_id
+                or item.get('company_id') != c['company_id'] or item.get('input_hash') != c['input_hash']
+                or item.get('digest') != canonical_hash({k:v for k,v in item.items() if k!='digest'})):
+            raise ValueError('Active direct search plan required')
+        scope = (request_id,item['digest'],c['lease_epoch'])
+        payload = (data['operation_id'],data['observation'],Path(data['screenshot']).read_bytes()) if data else None
+        with closing(sqlite3.connect(str(ledger_path))) as db:
+            fence = lambda: claim()==c
+            def expand(used):
+                return [row['text'] for row in available_expansion(store,request_id,c,db,used,fence=fence)]
+            return run_search(db,scope,item['plan']['queries'],item['collection_config'],payload,
+                              fence,lambda raw: Path(store._file(raw)).name,expand)
+
     def direct_step(c, data):
         import sqlite3
         from contextlib import closing
@@ -642,6 +687,12 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
     def binding_status(c,data):
         nonlocal last_progress
         current_record = store.inspect(request_id)
+        if is_direct_collection(current_record) and current_record.get('state') == 'candidate_images_pending':
+            step=next_gallery_step(current_record)
+            if step and step.get('stage')=='manifest' and current_record.get('collector_evidence'):
+                from .direct_gallery import reviewed_target
+                step['selected_variant'],step['primary_source']=reviewed_target(current_record,step['identity'])
+            return {'anchor_required':False, 'gallery_step':step}
         item=current_record.get('collector_plan') or {}
         plan=item.get('plan') or {};queries=plan.get('queries')
         ledger=TabReceiptStore(str(ledger_path));binding=ledger.current_binding(request_id)
@@ -829,6 +880,75 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
                 record['page_block_diagnostic']['verification_actions'] = attempt_counts
             store._put(db, record)
 
+    def direct_gallery_context(c):
+        from .direct_collection_mode import is_direct_collection
+        from .domain import canonical_hash
+        record = store.inspect(request_id)
+        binding = record.get('collector_plan') or {}
+        if (not is_direct_collection(record) or record.get('retired')
+                or binding.get('request_id') != request_id
+                or any(binding.get(k) != c[k] for k in ('company_id','input_hash','snapshot_id'))
+                or binding.get('digest') != canonical_hash({k:v for k,v in binding.items() if k!='digest'})):
+            raise ValueError('Current direct SHEIN collection required')
+        return record, binding
+
+    def direct_review(c):
+        from .visual_candidate import VisualCandidate
+        from .collector_cli import task_config
+        record,binding = direct_gallery_context(c)
+        if record.get('state') != 'prepared':
+            raise ValueError('No active visual review')
+        plan=binding['plan']
+        review=VisualCandidate(ledger_path,(request_id,binding['digest'],c['lease_epoch']),plan,
+                               task_config(record['context']['snapshot'],plan),c)
+        return review
+
+    def direct_visual_photo(c,d):
+        from .direct_gallery import store_visual_photo
+        store_visual_photo(direct_review(c),store,d,lambda:renew(c))
+
+    def direct_visual_unavailable(c,d):
+        from .direct_detail import queue_state
+        from .shein_navigation_failure import record as record_failure
+        from contextlib import closing
+        review=direct_review(c)
+        with closing(review.open()) as db,db:
+            db.execute('BEGIN IMMEDIATE')
+            _,queue,details,eligible,done=queue_state(db,review.key,review.config)
+            event=dict(stage='visual',identity=d['identity'],attempt_id=d['attempt_id'],
+                       code='content_unavailable',duration_ms=0)
+            record_failure(db,review.key,event,queue,details,eligible,done,review.config,review.scope)
+            renew(c)
+
+    def direct_gallery_manifest(c,d):
+        from .direct_gallery import gallery_event, verify_reviewed_gallery
+        from .candidate_image_upload import bind_gallery_v2
+        record,_=direct_gallery_context(c)
+        event=gallery_event(d['identity'],d['observation'])
+        verify_reviewed_gallery(record,event)
+        return bind_gallery_v2(store,request_id,c,event,lambda:renew(c))
+
+    def direct_gallery_image(c,d):
+        from .gallery_download import fetch_verified_source
+        from .visual_candidate import VisualCandidate
+        record,binding=direct_gallery_context(c)
+        step=next_gallery_step(record) or {}
+        if (step.get('stage')!='image' or step['identity']!=d['identity'] or
+                type(d['order']) is not int or step['order']!=d['order']):
+            raise ValueError('Recheck the current gallery step')
+        raw=None
+        if step['order']==0:
+            review=VisualCandidate(ledger_path,(request_id,binding['digest'],c['lease_epoch']),binding['plan'],None,c)
+            manifest=record['collector_pending']['gallery_manifests'][step['identity']]
+            raw=review.reuse_first_photo(store,step['identity'],step['source'],manifest['variant'])
+        if raw is None:
+            raw=fetch_verified_source(step['source'],'shein-us')
+        with tempfile.TemporaryDirectory(prefix='direct-gallery-') as directory:
+            path=Path(directory)/'original'
+            path.write_bytes(raw)
+            return send(store,request_id,c,d['identity'],path,None,client,lambda:renew(c),
+                        source=step['source'],order=d['order'])
+
     def require_gallery_identity(data):
         record = store.inspect(request_id)
         if (record.get('state')=='candidate_images_pending' and (record.get('collector_pending') or {}).get('ledger_v1') is True
@@ -844,7 +964,15 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
 
     def candidate_failure(c,d):
         from .research_result_candidates import record_candidate_failure
-        require_gallery_identity(d)
+        from .direct_collection_mode import is_direct_collection
+        record=store.inspect(request_id)
+        if is_direct_collection(record):
+            direct_gallery_context(c)
+            step=next_gallery_step(record) or {}
+            if step.get('identity')!=d['identity'] or step.get('stage') not in ('manifest','image'):
+                raise ValueError('Candidate failure outside the current gallery step')
+        else:
+            require_gallery_identity(d)
         return {'decision':record_candidate_failure(store,request_id,d['identity'],d['stage'],d['code'],attempt_id)}
 
     def image(c,d):
@@ -866,6 +994,11 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
             if plan.get('strategy') != 'shein-home-v1':
                 return review.submit(data,store,renew)
             def verify_page(identity,variant,sources):
+                from .direct_collection_mode import is_direct_collection
+                if is_direct_collection(record):
+                    # verified_submission_page checks the current candidate, ordered file receipts and variant.
+                    direct_gallery_context(c)
+                    return True
                 active = supervisor.active_broker if supervisor else None
                 return bool(active and active.verify_visual_page(identity,variant,sources))
             try:
@@ -894,9 +1027,10 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
         return review.status(store,bridge.save_directory)
 
     handlers={
-        'candidate_failure':candidate_failure,
+        'direct_visual_unavailable':direct_visual_unavailable, 'direct_visual_photo':direct_visual_photo, 'direct_gallery_manifest':direct_gallery_manifest,
+        'direct_gallery_image':direct_gallery_image, 'candidate_failure':candidate_failure,
         'prepare_suggestions':prepare_suggestions, 'record_suggestions':record_suggestions, 'suggestions_unavailable':suggestions_unavailable, 'seal_suggestions':seal_suggestions, 'home_expansion_options':home_expansion_options, 'reserve_captcha_attempt':reserve_captcha_attempt, 'captcha_attempt_diagnostic':captcha_attempt_diagnostic, 'arm_home_verification':arm_home_verification, 'window_blocked':window_blocked, 'page_blocked': page_blocked,
-        'binding_status':binding_status, 'detail_next':direct_step, 'detail_save':direct_step,
+        'binding_status':binding_status, 'search_next':direct_search,'search_save':direct_search,'detail_next':direct_step, 'detail_save':direct_step,
         'seal_expansion':seal_expansion,
         'visual_candidate_status':visual,
         'submit_visual_verdict':visual,
@@ -911,7 +1045,18 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
         'reconcile_image':reconcile_original_image,
     }
     def require_live_guard():
-        if supervisor is None or not supervisor.fresh_confirmation():
+        record = store.inspect(request_id)
+        if is_direct_collection(record):
+            from .domain import canonical_hash
+            c = claim()
+            renew(c)
+            binding = record.get('collector_plan') or {}
+            if (record.get('retired') or record.get('state') not in ('prepared','candidate_images_pending')
+                    or binding.get('request_id') != request_id or binding.get('company_id') != c['company_id']
+                    or binding.get('snapshot_id') != c['snapshot_id'] or binding.get('input_hash') != c['input_hash']
+                    or binding.get('digest') != canonical_hash({k:v for k,v in binding.items() if k!='digest'})):
+                raise ValueError('Current direct collection scope required')
+        elif supervisor is None or not supervisor.fresh_confirmation():
             raise ValueError('Current browser session requires fresh verification')
         current=store.inspect(request_id)
         if current.get('state')=='collector_upload_unknown':

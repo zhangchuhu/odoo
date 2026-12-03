@@ -79,7 +79,63 @@ def validate_source_receipts(db,scope,*,verify_photo=None,homepage_only=False,pl
     return True
 
 
-def restore_scope(db,source,target,source_plan_hash,target_plan_hash,*,authorize,fence):
+def validate_direct_reads(db, scope, verify_photo):
+    """Check every saved viewport and term boundary against its original read."""
+    from urllib.parse import unquote, urlsplit
+    from .domain import canonical_hash
+    from .shein_home_sales import parse_sales
+    from .direct_search import WHERE
+    ancestors = [scope]
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='card_v3_lineage'").fetchone():
+        while len(ancestors) < 32:
+            prior = db.execute('SELECT source_request,source_digest,source_epoch FROM card_v3_lineage'+WHERE,
+                               ancestors[-1]).fetchone()
+            if not prior:
+                break
+            if not 0 < prior[2] < ancestors[-1][2]:
+                raise ValueError('Invalid direct recovery lineage')
+            ancestors.append(prior)
+    queries = dict(db.execute('SELECT query_index,query FROM card_v3_queries'+WHERE,scope))
+    seen_batches, seen_pages = set(), set()
+    rows = db.execute('SELECT operation_id,digest,query_index,batch_index,observed_url,obs_json,screenshot_sha,observed_at '
+                      'FROM shein_direct_search_reads'+WHERE,scope)
+    for op, digest, index, batch, url, body, sha, stamp in rows:
+        obs = json.loads(body)
+        at = datetime.fromisoformat(stamp)
+        if at.tzinfo is None or not 0 <= (datetime.now(timezone.utc)-at).total_seconds() < 86400:
+            raise ValueError('Stale direct search observation')
+        parsed = urlsplit(url)
+        def normalized(value):
+            return ' '.join(value.casefold().split())
+        if (op not in {canonical_hash([*key,index,batch]) for key in ancestors}
+                or op != obs['operation_id'] or digest != canonical_hash([obs,sha]) or url != obs['page_url']
+                or parsed.scheme != 'https' or parsed.netloc != 'us.shein.com'
+                or normalized(unquote(parsed.path).rstrip('/')) != '/pdsearch/'+normalized(queries[index])
+                or normalized(obs['search_query']) != normalized(queries[index])):
+            raise ValueError('Invalid direct search receipt')
+        verify_photo(sha+'.jpg',sha)
+        if obs['observations']:
+            expected = [dict(r,sales_status='known' if parse_sales(r.get('sales_text')) is not None else 'missing')
+                        for r in obs['observations']]
+            stored = db.execute('SELECT b.body,e.screenshot_sha,e.screenshot_file FROM card_v3_batches b '
+                                'JOIN card_v3_batch_evidence e USING(request_id,plan_digest,lease_epoch,query_index,page,batch_index) '
+                                +WHERE+' AND query_index=? AND page=1 AND batch_index=?',(*scope,index,batch)).fetchone()
+            if not stored or json.loads(stored[0]) != expected or stored[1:] != (sha,sha+'.jpg'):
+                raise ValueError('Direct viewport differs from receipt')
+            seen_batches.add((index,1,batch))
+        if obs.get('end') is True or obs.get('no_results') is True:
+            end = db.execute('SELECT page_url,receipt_nonce FROM card_v3_page_evidence'+WHERE+
+                             ' AND query_index=? AND page=1',(*scope,index)).fetchone()
+            if end != (url,op[:32]):
+                raise ValueError('Direct page boundary differs from receipt')
+            seen_pages.add((index,1,'home_complete'))
+    batches = set(db.execute('SELECT query_index,page,batch_index FROM card_v3_batches'+WHERE,scope))
+    pages = set(db.execute('SELECT query_index,page,status FROM card_v3_pages'+WHERE,scope))
+    if batches != seen_batches or pages != seen_pages:
+        raise ValueError('Missing direct search receipt')
+
+
+def restore_scope(db,source,target,source_plan_hash,target_plan_hash,*,authorize,fence,direct=False):
     if (not isinstance(source,tuple) or not isinstance(target,tuple) or len(source)!=3 or len(target)!=3
             or source==target or type(source[2]) is not int or type(target[2]) is not int or not 0<source[2]<target[2]
             or not source_plan_hash or source_plan_hash!=target_plan_hash or not callable(authorize) or authorize() is not True
@@ -90,7 +146,8 @@ def restore_scope(db,source,target,source_plan_hash,target_plan_hash,*,authorize
         source_request TEXT,source_digest TEXT,source_epoch INTEGER,content_hash TEXT,
         PRIMARY KEY(request_id,plan_digest,lease_epoch))''')
     export={}
-    for table in TABLES:
+    tables = TABLES + ('shein_direct_search_reads',) if direct else TABLES
+    for table in tables:
         columns=[r[1] for r in db.execute('PRAGMA table_info('+table+')')]
         if columns[:3]!=['request_id','plan_digest','lease_epoch']:raise ValueError('Recovery schema missing')
         export[table]=db.execute('SELECT * FROM '+table+' WHERE request_id=? AND plan_digest=? AND lease_epoch=? ORDER BY rowid',source).fetchall()
@@ -127,7 +184,7 @@ def restore_scope(db,source,target,source_plan_hash,target_plan_hash,*,authorize
     if (db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='accepted_receipts'").fetchone()
             and db.execute('SELECT 1 FROM accepted_receipts WHERE request_id=? LIMIT 1',(target[0],)).fetchone()):
         raise ValueError('Target browser session already started')
-    target_tables = TABLES + ('shein_confirmations',) if confirmations_exist else TABLES
+    target_tables = tables + ('shein_confirmations',) if confirmations_exist else tables
     for table in (*target_tables,nav_table):
         if db.execute('SELECT 1 FROM '+table+' WHERE request_id=? AND plan_digest=? AND lease_epoch=? LIMIT 1',target).fetchone():
             raise ValueError('Target has existing progress')

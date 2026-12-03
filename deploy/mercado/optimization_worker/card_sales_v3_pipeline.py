@@ -200,7 +200,10 @@ def visual_budget(db, scope, plan, config):
     base = config.get('visual_limit', 30)
     if (db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='direct_detail_scopes'").fetchone()
             and db.execute('SELECT 1 FROM direct_detail_scopes WHERE request_id=? AND plan_digest=? AND lease_epoch=?',scope).fetchone()):
-        return base
+        skipped, = db.execute("""SELECT count(*) FROM card_v3_details
+            WHERE request_id=? AND plan_digest=? AND lease_epoch=? AND json_extract(body,'$.status')='exclude'
+            AND json_extract(body,'$.review_decision') IN ('threshold_met','supplemental')""", scope).fetchone()
+        return max(0, base - skipped)
     if plan.get('visual_rules_version') != VERSION:
         return base
     where = ' WHERE request_id=? AND plan_digest=? AND lease_epoch=?'

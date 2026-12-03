@@ -3,7 +3,7 @@ import hashlib
 import json
 from uuid import NAMESPACE_URL, UUID, uuid5
 
-from .card_sales_v3_pipeline import record_shein_detail
+from .card_sales_v3_pipeline import record_shein_detail, visual_budget
 from .collector_import import _identity, valid_detail_fields
 from .collector_progress import record_shein_confirmation
 from .shein_home_sales import classify_candidate
@@ -27,7 +27,7 @@ def queue_state(db, scope, config):
         step = dict(stage='search')
     elif done < len(eligible):
         step = dict(stage='visual', product_id=eligible[done]['identity'])
-    elif len(details) >= len(queue) or len(eligible) >= config['visual_limit']:
+    elif len(details) >= len(queue) or len(eligible) >= visual_budget(db, scope, {}, config):
         step = dict(stage='finished')
     else:
         pid, card = queue[len(details)]

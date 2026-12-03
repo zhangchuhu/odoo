@@ -257,7 +257,9 @@ def import_evidence(store, request_id, claim, data, observed_at, client=None, fe
             with closing(sqlite3.connect(tab_receipts.path)) as ledger:
                 result=build_result(ledger,(request_id,digest,claim['lease_epoch']),review.scope,plan,config,observed_at,
                                     lambda filename,sha:review.photo(store.files,filename,sha))
-                if snapshot_evidence(ledger,(request_id,digest,claim['lease_epoch']),review.scope,plan,result,collector_id(request_id))!=data:
+                from .direct_collection_mode import is_direct_collection
+                if snapshot_evidence(ledger,(request_id,digest,claim['lease_epoch']),review.scope,plan,result,
+                                     collector_id(request_id),direct=is_direct_collection(record))!=data:
                     raise ValueError('Evidence differs from durable card checkpoints')
         verified=True if visual or card_v3 else (tab_receipts and (tab_receipts.verified_queries(request_id,digest,query_plan,claim.get('lease_epoch'),staged=True)
                                    if staged else tab_receipts.verified_queries(request_id,digest,query_plan,claim.get('lease_epoch'))))

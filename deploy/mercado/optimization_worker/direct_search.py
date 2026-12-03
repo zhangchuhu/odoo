@@ -1,0 +1,116 @@
+"""Receive one Codex-controlled viewport at a time under the existing lease."""
+import hashlib
+import io
+import json
+import re
+from datetime import datetime, timezone
+from urllib.parse import quote, unquote, urlsplit
+
+from PIL import Image
+
+from . import card_sales_v3_checkpoints as cards
+from .card_sales_v3_pipeline import freeze_queue, initialize_pipeline
+from .domain import canonical_hash
+from .home_collection_policy import end_reason, next_home_query, record_end_reason, shein_known_count
+from .shein_home_sales import parse_sales
+
+WHERE = ' WHERE request_id=? AND plan_digest=? AND lease_epoch=?'
+
+
+def run_search(db, scope, initial, config, data, fence, store_photo, expand=lambda used: []):
+    with db:
+        db.execute('BEGIN IMMEDIATE')
+        cards.initialize(db)
+        initialize_pipeline(db)
+        db.execute('''CREATE TABLE IF NOT EXISTS shein_direct_search_reads
+            (request_id TEXT, plan_digest TEXT, lease_epoch INTEGER, operation_id TEXT,
+             digest TEXT NOT NULL, query_index INTEGER NOT NULL, batch_index INTEGER NOT NULL,
+             observed_url TEXT NOT NULL, obs_json TEXT NOT NULL, screenshot_sha TEXT NOT NULL, observed_at TEXT NOT NULL, PRIMARY KEY(request_id,plan_digest,lease_epoch,operation_id))''')
+        for index, query in enumerate(initial):
+            cards.seal_query(db, scope, index, query, fence=fence)
+
+        def next_step():
+            known = shein_known_count(db, scope)
+            target = config['sales_known_target']
+            reason = end_reason(db, scope)
+            current = next_home_query(db, scope)
+            if not current and not reason and known < target:
+                used = [row[0] for row in db.execute('SELECT query FROM card_v3_queries'+WHERE+' ORDER BY query_index',scope)]
+                for i, term in enumerate(expand(used)[:min(3, 9-len(used))] if len(used)<9 else [],len(used)):
+                    cards.seal_query(db,scope,i,term,fence=fence)
+                current = next_home_query(db, scope)
+            if not reason and (known >= target or current is None):
+                freeze_queue(db,scope,plan_exhausted=current is None,fence=fence,homepage_only=True,
+                             platform='shein-us',threshold=config['min_sold'],sales_known_target=target)
+                reason = 'sales_target_reached' if known >= target else 'terms_exhausted'
+                record_end_reason(db,scope,reason,fence=fence)
+            if reason:
+                return dict(stage='detail',known_products=known,end_reason=reason)
+            index = current[0]
+            query, = db.execute('SELECT query FROM card_v3_queries'+WHERE+' AND query_index=?',(*scope,index)).fetchone()
+            batch, = db.execute('SELECT count(*) FROM card_v3_batches'+WHERE+' AND query_index=?',(*scope,index)).fetchone()
+            previous = db.execute('SELECT observed_url FROM shein_direct_search_reads'+WHERE+
+                                  ' AND query_index=? ORDER BY batch_index DESC LIMIT 1',(*scope,index)).fetchone()
+            operation = canonical_hash([*scope,index,batch])
+            return dict(stage='search',query=query,query_index=index,batch_index=batch,operation_id=operation,
+                        resume_url=previous[0].split('#')[0] if previous else None,
+                        fragment='#codex-search='+operation+'~'+quote(query,safe=''),known_products=known)
+
+        step = next_step()
+        if data:
+            op, obs, raw = data
+            sha = hashlib.sha256(raw).hexdigest()
+            digest = canonical_hash([obs,sha])
+            replay = db.execute('SELECT digest,query_index,batch_index FROM shein_direct_search_reads'+WHERE+' AND operation_id=?',(*scope,op)).fetchone()
+            if replay:
+                if replay[0] != digest or op != canonical_hash([*scope,replay[1],replay[2]]):
+                    raise ValueError('Search replay conflict')
+            elif step.get('operation_id') == op:
+                _save(db,scope,step,obs,raw,sha,fence,store_photo)
+                db.execute('INSERT INTO shein_direct_search_reads VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+                           (*scope,op,digest,step['query_index'],step['batch_index'],obs['page_url'],
+                            json.dumps(obs,ensure_ascii=False,sort_keys=True,allow_nan=False),sha,datetime.now(timezone.utc).isoformat()))
+                step = next_step()
+            else:
+                raise ValueError('Search operation expired')
+        if not fence(): raise ValueError('Search lease changed')
+        return step
+
+
+def _save(db,scope,step,obs,raw,sha,fence,store_photo):
+    url = urlsplit(obs['page_url'])
+    query = step['query']
+    path = re.fullmatch(r'/pdsearch/([^/]+)/?',url.path,re.I)
+    norm = lambda value: ' '.join(value.casefold().split())
+    if (url.scheme!='https' or url.netloc!='us.shein.com' or not path or
+            norm(unquote(path[1]))!=norm(query) or norm(obs['search_query'])!=norm(query)
+            or obs.get('operation_id')!=step['operation_id']):
+        raise ValueError('Search page does not match requested observation')
+    rows = obs['observations']
+    if not isinstance(rows,list) or len(rows)>100: raise ValueError('Invalid viewport')
+    rows = [dict(row) for row in rows]
+    with Image.open(io.BytesIO(raw)) as img:
+        w,h = img.size
+        if img.format!='JPEG' or min(w,h)<100 or w*h>30000000: raise ValueError('Invalid viewport image')
+        img.verify()
+    index,batch = step['query_index'],step['batch_index']
+    for row in rows:
+        x,y,bw,bh = row['bbox']
+        if (any(type(v) is not int for v in (x,y,bw,bh)) or min(x,y)<0 or min(bw,bh)<1
+                or x+bw>w or y+bh>h or type(row.get('is_ad')) is not bool or not row.get('title')):
+            raise ValueError('Invalid viewport card')
+        row['sales_status'] = 'known' if parse_sales(row.get('sales_text')) is not None else 'missing'
+    if not rows and (obs.get('end') is True or obs.get('no_results') is True):
+        store_photo(raw)
+    if rows:
+        cards.append_page_batch(db,scope,index,1,batch,rows,fence=fence,platform='shein-us')
+        db.execute('INSERT INTO card_v3_batch_evidence VALUES (?,?,?,?,?,?,?,?,?,?)',
+                   (*scope,index,1,batch,sha,store_photo(raw),w,h))
+    if obs.get('end') is True or obs.get('no_results') is True:
+        if not (batch or rows or obs.get('no_results') is True): raise ValueError('Unreadable search results')
+        if obs.get('no_results') and (rows or batch): raise ValueError('Conflicting empty page')
+        db.execute('INSERT INTO card_v3_pages VALUES (?,?,?,?,?,?)',(*scope,index,1,'home_complete'))
+        db.execute('INSERT INTO card_v3_page_evidence VALUES (?,?,?,?,?,?,?,?,?)',
+                   (*scope,index,1,url.geturl(),step['operation_id'][:32],'{"source":"direct_search"}',1))
+    elif not rows:
+        raise ValueError('No readable cards')

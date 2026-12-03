@@ -443,6 +443,24 @@ class LibraryCase(TransactionCase):
         self.assertEqual(row['company_id'], self.env.company.id)
         self.assertEqual(row['company_name'], self.env.company.name)
 
+    def test_full_collection_rollout_is_bound_only_to_new_shein_snapshots(self):
+        params = self.env['ir.config_parameter'].sudo()
+        key = 'meli_optimization.shein_codex_collection'
+        values = dict(source_sku='SKU', platform='shein-us', min_sold=500, min_reviews=20,
+                      min_rating=4.1, result_limit=5, image_mime='image/png',
+                      image_data='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGgAAACEAIHJde6SAAAAAElFTkSuQmCC')
+        params.set_param(key, '1')
+        pilot = self.ui.workbench_collection_create(values)['snapshot']
+        self.assertEqual(pilot['payload']['collection_mode'], 'shein-codex-v1')
+        self.assertEqual(pilot['payload']['detail_mode'], 'codex-v1')
+        self.assertEqual(pilot['payload']['collection_config']['visual_limit'], 15)
+        other = self.ui.workbench_collection_create(dict(values, platform='mercado-libre-mx'))['snapshot']
+        self.assertNotIn('collection_mode', other['payload'])
+        params.set_param(key, '0')
+        latest = self.ui.workbench_collection_create(values)['snapshot']
+        self.assertNotIn('collection_mode', latest['payload'])
+        self.assertEqual(self.env['meli.optimization.snapshot'].browse(pilot['id']).payload['collection_mode'], 'shein-codex-v1')
+
     def test_collection_without_garment_description_can_start(self):
         image = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGgAAACEAIHJde6SAAAAAElFTkSuQmCC'
         values = {'source_sku':'MLM123', 'image_data':image, 'image_mime':'image/png', 'platform':'mercado-libre-mx',

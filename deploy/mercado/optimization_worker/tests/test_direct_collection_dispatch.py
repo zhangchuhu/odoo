@@ -1,0 +1,61 @@
+import unittest
+from unittest.mock import Mock, patch
+
+from optimization_worker.interactive_dispatcher import research_prompt
+from optimization_worker.research_return_bridge import build_bridge
+
+
+class DirectDispatchTests(unittest.TestCase):
+    def setUp(self):
+        self.record = {'state': 'prepared', 'context': {'snapshot': {'payload': {
+            'collection_mode': 'shein-codex-v1',
+            'collection_config': {'strategy': 'shein-home-v1', 'platform': 'shein-us'}}}},
+            'collector_plan': {'plan': {'strategy': 'shein-home-v1'}}}
+
+    def test_search_and_gallery_prompts_drive_direct_reads(self):
+        self.assertIn('search_next', research_prompt(self.record))
+        gallery = research_prompt(dict(self.record, action='collect_candidate_images'))
+        self.assertIn('direct_gallery_manifest', gallery)
+        self.assertNotIn('连接当前任务', gallery)
+
+    def test_restored_plan_never_starts_native_supervisor(self):
+        store = Mock()
+        store.inspect.return_value = self.record
+        client = Mock(research_ledger_enabled=False)
+        with patch('optimization_worker.host_session.fence'), patch(
+                'optimization_worker.tab_receipt_factory.build_native_broker') as native:
+            bridge = build_bridge('8b4f7606-7811-4070-925d-d21cc78f13f0', client, store, 'journal')
+            bridge.close()
+            native.assert_not_called()
+
+    def test_direct_write_is_fenced_to_signed_current_scope(self):
+        from optimization_worker.domain import canonical_hash
+        request = '8b4f7606-7811-4070-925d-d21cc78f13f0'
+        claim = dict(company_id=2, snapshot_id=3, input_hash='input', lease_epoch=2)
+        binding = dict(company_id=2, snapshot_id=3, input_hash='input', request_id=request)
+        binding['digest'] = canonical_hash(binding)
+        self.record['collector_plan'] = binding
+        store = Mock()
+        store.inspect.return_value = self.record
+        with patch('optimization_worker.host_session.fence') as fence, patch(
+                'optimization_worker.host_session.worker_records',
+                return_value=[{'request_id': request, 'claim': claim}]):
+            bridge = build_bridge(request, Mock(research_ledger_enabled=False), store, 'journal')
+            bridge.write_guard()
+            fence.assert_called_with(unittest.mock.ANY, 'journal', request, expected_claim=claim)
+            binding['snapshot_id'] += 1
+            with self.assertRaisesRegex(ValueError, 'scope'):
+                bridge.write_guard()
+
+    def test_gallery_status_uses_committed_receipts_only(self):
+        record = dict(self.record, state='candidate_images_pending', collector_pending={
+            'result': {'candidates': [dict(platform='shein-us', item_id='123', url='page')]}})
+        store = Mock()
+        store.inspect.return_value = record
+        with patch('optimization_worker.tab_receipt_store.TabReceiptStore') as ledger:
+            bridge = build_bridge('8b4f7606-7811-4070-925d-d21cc78f13f0',
+                                  Mock(research_ledger_enabled=False), store, 'journal')
+            state = bridge.handlers['binding_status']({}, {})
+            self.assertEqual(state['gallery_step']['stage'], 'manifest')
+            self.assertFalse(state['anchor_required'])
+            ledger.assert_not_called()

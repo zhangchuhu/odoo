@@ -64,3 +64,13 @@ class DirectDetailTest(unittest.TestCase):
         second = dict(operation_id=retry['operation_id'],observation=dict(
             read_id=retry['navigation_attempt_id'],status='product_unavailable'))
         self.assertEqual(self.run_step(second)['product_id'],'456')
+
+    def test_visual_skip_still_uses_one_of_the_fifteen_places(self):
+        self.config['visual_limit'] = 1
+        self.run_step()
+        row = dict(identity='123', status='exclude', review_decision='threshold_met')
+        self.db.execute('INSERT INTO card_v3_details VALUES (?,?,?,?,?,?)', (*self.scope,0,'123',json.dumps(row)))
+        self.db.commit()
+        self.assertEqual(self.run_step()['stage'], 'finished')
+        from optimization_worker.card_sales_v3_pipeline import visual_budget
+        self.assertEqual(visual_budget(self.db, self.scope, {}, self.config), 0)

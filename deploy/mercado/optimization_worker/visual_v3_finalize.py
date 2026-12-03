@@ -38,7 +38,7 @@ def validate_shein_result_evidence(card,detail,observed,config):
         raise ValueError('SHEIN card or review qualification mismatch')
 
 
-def snapshot_evidence(db,key,photo_scope,plan,result,task_id):
+def snapshot_evidence(db,key,photo_scope,plan,result,task_id,*,direct=False):
     where=' WHERE request_id=? AND plan_digest=? AND lease_epoch=?'
     queries=[dict(index=i,query=q) for i,q in db.execute('SELECT query_index,query FROM card_v3_queries'+where+' ORDER BY query_index',key)]
     pages=[dict(query_index=i,page=p,status=s) for i,p,s in db.execute('SELECT query_index,page,status FROM card_v3_pages'+where+' ORDER BY query_index,page',key)]
@@ -48,6 +48,14 @@ def snapshot_evidence(db,key,photo_scope,plan,result,task_id):
     originals={i:json.loads(body) for i,body in db.execute('SELECT ordinal,body FROM card_v3_detail_observations'+where,key)}
     visual=[json.loads(body) for body, in db.execute('SELECT body FROM card_v3_visual_evidence'+where+' ORDER BY ordinal',key)]
     photos=[json.loads(body) for body, in db.execute('SELECT receipt FROM visual_verdicts WHERE scope=? ORDER BY ordinal',(photo_scope,))]
+    if direct:
+        for verdict in photos:
+            first = verdict['images'][0]
+            metadata = db.execute('SELECT metadata FROM visual_photos WHERE scope=? AND ordinal=? AND id=? AND sha=?',
+                (photo_scope,verdict['ordinal'],first['receipt'],first['sha256'])).fetchone()
+            if not metadata:
+                raise ValueError('Missing reviewed primary image')
+            verdict['selected_variant'] = json.loads(metadata[0])['variant']
     by_identity={row['identity']:originals[i] for i,row in enumerate(details) if i in originals}
     selected=result['candidates']+result['supplemental_candidates']
     selected_details=[]
@@ -58,9 +66,9 @@ def snapshot_evidence(db,key,photo_scope,plan,result,task_id):
                 v3_observations=dict(queries=queries,pages=pages,batches=batches,batch_evidence=batch_evidence,details=details,originals={str(k):v for k,v in originals.items()},visual=visual,photos=photos))
 
 
-def prepare_stage(db,key,photo_scope,plan,config,task_id,observed_at,verify_photo):
+def prepare_stage(db,key,photo_scope,plan,config,task_id,observed_at,verify_photo,*,direct=False):
     result=build_result(db,key,photo_scope,plan,config,observed_at,verify_photo)
-    evidence=snapshot_evidence(db,key,photo_scope,plan,result,task_id)
+    evidence=snapshot_evidence(db,key,photo_scope,plan,result,task_id,direct=direct)
     if len(json.dumps(evidence,ensure_ascii=False,allow_nan=False).encode())>5*1024*1024:raise ValueError('Evidence exceeds bound')
     return evidence
 

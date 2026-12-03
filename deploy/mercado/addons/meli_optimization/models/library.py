@@ -1077,6 +1077,7 @@ class CollectionWorkbench(models.Model):
             raise ValidationError('采集信息无效')
         config_keys = ('platform', 'min_sold', 'min_reviews', 'min_rating', 'result_limit')
         config = None
+        full_collection = False
         if any(key in values for key in config_keys):
             config = {key: values.get(key) for key in config_keys}
             platform = config['platform']
@@ -1096,10 +1097,13 @@ class CollectionWorkbench(models.Model):
                     or type(config['min_rating']) not in (int, float) or not math.isfinite(config['min_rating']) or not 0 <= config['min_rating'] <= 5
                     or type(config['result_limit']) is not int or config['result_limit'] < 1):
                 raise ValidationError('请提供商品 ID、原图及有效的平台和筛选条件')
+            full_collection = (config['platform'] == 'shein-us' and
+                               self.env['ir.config_parameter'].sudo().get_param(
+                                   'meli_optimization.shein_codex_collection', '0') == '1')
             if config['platform']=='mercado-libre-mx':
                 config.update(strategy='card-home-v4',initial_query_count=3,max_expansion_queries=6,
                               max_pages_per_query=1,sales_known_target=30,top_per_query=30,visual_limit=15)
-            elif values.get('strategy')=='shein-home-v1':
+            elif values.get('strategy')=='shein-home-v1' or (full_collection and not values.get('strategy')):
                 config.update(strategy='shein-home-v1',initial_query_count=3,max_expansion_queries=6,
                               max_pages_per_query=1,sales_known_target=30,top_per_query=30,visual_limit=15)
             elif values.get('strategy'):
@@ -1122,7 +1126,9 @@ class CollectionWorkbench(models.Model):
             snapshot_payload['source_provenance'] = source_provenance
         if config is not None:
             snapshot_payload['collection_config'] = config
-            if (config.get('strategy') == 'shein-home-v1' and self.env['ir.config_parameter'].sudo().get_param(
+            if full_collection:
+                snapshot_payload.update(collection_mode='shein-codex-v1', detail_mode='codex-v1')
+            elif (config.get('strategy') == 'shein-home-v1' and self.env['ir.config_parameter'].sudo().get_param(
                     'meli_optimization.shein_direct_detail', '0') == '1'):
                 snapshot_payload['detail_mode'] = 'codex-v1'
         if external_source is not None:
