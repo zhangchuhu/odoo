@@ -198,7 +198,7 @@ def direct_collection_prompt(action):
             '以 identity、photo（首图为 1）和原始 observation 调用 direct_visual_photo。'
             '通过 visual_candidate_status 获取图像引用和回执，实际观察后用 submit_visual_verdict 提交。'
             '关键结构遮挡时可补同规格第二张。仅明确本商品下架或核实无法读取当前原图时，'
-            '用 direct_visual_unavailable({identity,attempt_id}) 登记单件失败；每次实际尝试生成独立 UUID，'
+            '用 direct_visual_unavailable({identity,attempt_id}) 登记单件失败。若任务页仍显示正确商品、变体和读取按钮，按钮已返回“请核对选中规格并显示缩略图”，这次读取已执行但缺少本件原图，可登记一次并重试；辅助点击或滚动返回 noWindowsAvailable 后重新读取当前窗口，能核对相同商品并再次操作读取按钮即按该商品的真实读取结果处理。整台浏览器失联才报告 browser_unavailable。每次实际尝试生成独立 UUID，'
             '响应未知时沿用相同 UUID。再调用 detail_next，最多 15 件进入视觉。'
             'finished 时调用 submit_staged，传真实 UTC observed_at，Worker 从进度生成证据。')
     return instructions + '任务数据：\n' + json.dumps(action, ensure_ascii=False)
