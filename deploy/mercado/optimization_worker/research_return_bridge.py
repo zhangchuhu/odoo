@@ -565,6 +565,7 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
             db.execute('BEGIN IMMEDIATE');initialize(db);arm(db,request_id,task,stage,expected,browser,fence=lambda:(renew() or True),supersede=stage=='gallery')
         return {'stage':stage}
     def card_progress_report(c,current_record,item,card_state,queries,collection_stage,current_identity,snapshot=None):
+        from .direct_collection_mode import uses_continuous_search
         plan=item['plan']
         card_home=plan.get('strategy') in ('card-home-v4','shein-home-v1')
         saved_groups=(sum(card_state['progress']['completed_pages']) if card_home else
@@ -602,6 +603,8 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
                         progress['operator']=shein_operator_progress(db,scope,review.scope,current_record,
                             gallery['stage'] if gallery else (collection_stage or {}).get('stage',stage),
                             gallery['current'] if gallery else current_identity,connection)
+                        if uses_continuous_search(current_record):
+                            progress['queries']=len(progress['operator']['items'].get('search',{}))
                         if not gallery and not collection_stage:
                             effective_stage=progress['operator']['stage']
                             progress['stage']='visual' if effective_stage in ('detail','visual') else effective_stage

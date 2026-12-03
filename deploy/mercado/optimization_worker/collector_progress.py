@@ -689,6 +689,10 @@ def shein_operator_progress(db, key, visual_scope, record, stage, current, conne
         groups = db.execute("SELECT query_index FROM card_v3_pages" + where +
                             " AND page=1 AND status='home_complete'", key)
         items['search'] = {str(index+1): None for index, in groups}
+        if 'shein_term_runs' in tables:
+            captured = db.execute('SELECT DISTINCT query_index FROM shein_term_runs' + where +
+                                  ' AND confirmed > start_batch',key)
+            items['search'].update({str(index+1): None for index, in captured})
     confirmed = {}
     if 'shein_confirmations' in tables:
         for stage_name, identity, at in db.execute('SELECT stage,identity,confirmed_at FROM shein_confirmations'+where,key):

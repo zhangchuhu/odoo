@@ -99,6 +99,9 @@ class TermSearchTests(unittest.TestCase):
         final=self.run_term(self.packet(step,[[2]],'read_failure',first=1))
         self.assertNotIn('pending_term_id',final)
         self.assertEqual(self.db.execute('SELECT count(*) FROM card_v3_queue').fetchone(),(2,))
+        from optimization_worker.collector_progress import shein_operator_progress
+        progress = shein_operator_progress(self.db,('task','digest',1),'scope',{},'search','','active')
+        self.assertEqual(progress['items']['search'],{'1':None})
 
     def test_final_suffix_reclassifies_processed_provisional_candidate(self):
         import json
