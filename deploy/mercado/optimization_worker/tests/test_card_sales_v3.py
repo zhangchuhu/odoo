@@ -127,6 +127,22 @@ class CardSalesTests(unittest.TestCase):
         self.assertEqual(assess('mini', sleeve_length='short')['level'], 'reject')
         self.assertEqual(assess('mini', 'skirt-set-v2')['reason_codes'], ['skirt_length_mismatch'])
 
+    def test_current_skirt_set_ignores_both_lengths(self):
+        source = dict(category='womens_skirt_set', components='cropped top and skirt', length='midi',
+                      shoulders='covered', structure='two_piece', silhouette='straight', fit='fitted', sleeve_length='long')
+        labels = ['cropped top', 'midi skirt', 'lace']
+        def result(**changes):
+            return assess_visual(source, dict(source, **changes), labels, labels, labels, labels,
+                                 rules_version='skirt-set-v4')
+        baseline = result()
+        self.assertEqual((baseline['secondary_matches'], baseline['style_matches']), (1, 1))
+        self.assertFalse({'top_length', 'skirt_length'} & set(baseline['matches']))
+        for components in ('hip length top and skirt', 'top and skirt'):
+            for length in ('mini', None):
+                self.assertEqual(result(components=components, length=length), baseline)
+        self.assertEqual(result(sleeve_length='short')['level'], 'reject')
+        self.assertEqual(result(components='top and pants')['level'], 'reject')
+
     def test_no_features_cannot_be_invented_as_confirmed_similarity(self):
         source=dict(category='dress',components={'status':'not_applicable','value':None},length='long',shoulders=None,structure='one_piece',silhouette=None,fit=None,sleeve_length=None)
         candidate=dict(source,length=None)

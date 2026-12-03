@@ -5,8 +5,8 @@ from .visual_v2_rules import _value
 
 
 LEGACY_VERSION = 'skirt-set-v2'
-VERSION = 'skirt-set-v3'
-VERSIONS = (LEGACY_VERSION, VERSION)
+VERSION = 'skirt-set-v4'
+VERSIONS = (LEGACY_VERSION, 'skirt-set-v3', VERSION)
 CATEGORY = 'womens_skirt_set'
 COMPONENT_TYPES = (
     (r'\b(vest|waistcoat)\b', 'vest'),
@@ -71,10 +71,12 @@ def observed(profile):
                 silhouette=words(values['silhouette']) or None, fit=words(values['fit']) or None)
 
 
-def compare_skirt_set(source, candidate, source_secondary, candidate_secondary, source_style, candidate_style, *, compare_skirt_length):
+def compare_skirt_set(source, candidate, source_secondary, candidate_secondary, source_style, candidate_style, *, version):
     before, after = observed(source), observed(candidate)
-    if not compare_skirt_length:
+    if version != LEGACY_VERSION:
         del before['skirt_length']
+    if version == VERSION:
+        del before['top_length']
     required = ('category', 'components', 'piece_count', 'top_length', 'skirt_length', 'sleeve_length', 'structure')
     matches, differences, unknown = [], [], []
     for field, expected in before.items():
@@ -92,12 +94,16 @@ def compare_skirt_set(source, candidate, source_secondary, candidate_secondary, 
     primary = sum(field in matches for field in ('top_length','skirt_length','sleeve_length','shoulders','structure','silhouette','fit'))
     shared_secondary = set(source_secondary or ()) & set(candidate_secondary or ())
     shared_style = (set(source_style or ()) & set(candidate_style or ())) - {'modern','simple','all_occasions','everyday'}
-    if not compare_skirt_length:
-        def skirt_length_label(label):
+    if version != LEGACY_VERSION:
+        def excluded_length_label(label):
+            if version == VERSION and re.search(
+                    r'\b(crop(?:ped)?|longline|(?:waist|hip|regular|tunic) length|'
+                    r'(?:short|long) (?:top|blouse|shirt|sweater|pullover|tee)|top length)\b', words(label)):
+                return True
             return re.search(r'\b(mini|midi|maxi|above knee|mid calf|(?:knee|ankle|floor|calf) length|'
                              r'(?:short|long) skirt|skirt length)\b', words(label)) is not None
-        shared_secondary = {label for label in shared_secondary if not skirt_length_label(label)}
-        shared_style = {label for label in shared_style if not skirt_length_label(label)}
+        shared_secondary = {label for label in shared_secondary if not excluded_length_label(label)}
+        shared_style = {label for label in shared_style if not excluded_length_label(label)}
     secondary = len(shared_secondary)
     style = len(shared_style)
     level = ('reject' if reasons else 'review' if missing else 'highly_similar' if primary >= 3 and secondary
