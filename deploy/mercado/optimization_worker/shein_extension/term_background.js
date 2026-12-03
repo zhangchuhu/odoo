@@ -118,7 +118,7 @@
         s.stalls=added?0:s.stalls+1;
         s.bottom=at_end&&!added?s.bottom+1:0;
         if(batch.observation.no_results)s.reason='no_results';
-        else if(Object.values(s.products).filter(Boolean).length>=limits.target)s.reason='target';
+        else if(Object.keys(s.products).filter(id=>s.products[id] && !s.excluded?.[id]).length>=(s.remaining || limits.target))s.reason='target';
         else if(s.bottom>=limits.stalls){s.reason='end';batch.observation.end=true;}
         else if(!at_end && s.stalls>=limits.stalls)s.reason='no_progress';
         else if(Date.now()-s.last_added>=limits.idle)s.reason='timeout';
@@ -181,7 +181,7 @@
     if(s?.reason)return status(s);
     if(s && (s.tab!==tab.id || s.window!==tab.windowId || s.url!==tab.url))throw Error('window_unavailable');
     if(!s)s={id:b.id,query:b.query,offset:b.offset,count:b.offset,tab:tab.id,window:tab.windowId,url:tab.url,
-      products:{},stalls:0,bottom:0,last_added:Date.now(),reason:null};
+      products:{},excluded:Object.fromEntries(b.seen.map(id=>[id,true])),remaining:b.remaining,stalls:0,bottom:0,last_added:Date.now(),reason:null};
     const session=await sessionId();
     if(s.session && s.session!==session)throw Error('browser_session_changed_export_saved');
     s.session=session;s.paused=null;delete s.last_error;errors.delete(s.id);await save(s);active.add(s.id);

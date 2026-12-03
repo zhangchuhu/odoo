@@ -6,13 +6,15 @@ globalThis.SheinTerm = (() => {
     try {
       const url=new URL(raw);
       const path=/^\/pdsearch\/([^/]+)\/?$/i.exec(url.pathname);
-      const start=/^#codex-term=([a-f0-9]{64})~(.+)~(\d+)$/.exec(url.hash);
+      const start=/^#codex-term=([a-f0-9]{64})~([^~]+)~(\d+)(?:~remaining=(\d+)~seen=([0-9,]*))?$/.exec(url.hash);
       const ack=/^#codex-term-ack=([a-f0-9]{64})~(\d+)~(.+)$/.exec(url.hash);
       if(url.origin!=='https://us.shein.com' || !path || !(start||ack))return null;
       const query=decodeURIComponent(start?start[2]:ack[3]);
       const offset=Number(start?start[3]:ack[2]);
       if(!Number.isSafeInteger(offset) || normalize(decodeURIComponent(path[1]))!==normalize(query))return null;
-      return {id:(start||ack)[1],query,offset,ack:!!ack};
+      const remaining=start?.[4] ? Number(start[4]) : limits.target;
+      if(!Number.isSafeInteger(remaining)||remaining<1||remaining>limits.target)return null;
+      return {id:(start||ack)[1],query,offset,ack:!!ack,remaining,seen:start?.[5]?.split(',') || []};
     } catch {return null;}
   }
   function knownSales(text) {

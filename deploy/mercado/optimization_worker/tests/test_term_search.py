@@ -62,6 +62,7 @@ class TermSearchTests(unittest.TestCase):
         next_step = self.run_term(self.packet(step,[[1]],'target',first=1))
         self.assertEqual((next_step['query'],next_step['start_batch']),('strict',2))
         self.assertNotEqual(step['term_id'],next_step['term_id'])
+        self.assertTrue(next_step['fragment'].endswith('~remaining=1~seen=1'))
         result=self.run_term(self.packet(next_step,[],'read_failure'))
         self.assertEqual(result['stage'],'detail')
 

@@ -86,14 +86,14 @@ def shein_known_count(db,scope):
     return len(shein_known_ids(db,scope))
 
 
-def shein_known_ids(db,scope,*,before=None):
+def shein_known_ids(db,scope,*,before=None,batch=0):
     import json,re
     from .shein_home_sales import parse_sales
     grouped={}
     sql = 'SELECT body FROM card_v3_batches WHERE request_id=? AND plan_digest=? AND lease_epoch=?'
     if before is not None:
-        sql += ' AND query_index<?'
-    for body, in db.execute(sql,scope if before is None else (*scope,before)):
+        sql += ' AND (query_index<? OR (query_index=? AND batch_index<?))'
+    for body, in db.execute(sql,scope if before is None else (*scope,before,before,batch)):
         for card in json.loads(body):
             if card.get('sales_status') in ('missing','ambiguous','conflict'):continue
             text=card.get('sales_text');value=parse_sales(text)

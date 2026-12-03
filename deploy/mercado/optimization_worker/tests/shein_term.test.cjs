@@ -6,6 +6,8 @@ test('term fragment binds the operation, offset, site and decoded query',()=>{
   const url='https://us.shein.com/pdsearch/red%20dress/#codex-term='+id+'~red%20dress~4';
   assert.equal(binding(url).offset,4);
   assert.equal(binding(url).query,'red dress');
+  const continuation=binding(url+'~remaining=6~seen=11,22');
+  assert.deepEqual([continuation.remaining,continuation.seen],[6,['11','22']]);
   assert.equal(binding(url.replace('us.shein','evil.shein')),null);
   assert.equal(binding(url.replace('/red%20dress/','/red/')),null);
 });

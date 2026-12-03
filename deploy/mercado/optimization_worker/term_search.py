@@ -61,6 +61,11 @@ def run_term(db, scope, initial, config, data, fence, store_photo, *, tiers):
             step.update(protocol='continuous-v1',query=query,term_id=token,operation_id=token,start_batch=start,batch_index=position,
                         known_products=known,resume_url=last[1].split('#')[0] if last else None,
                         fragment='#codex-term='+token+'~'+quote(query,safe='').replace('~','%7E')+'~'+str(start))
+            if index or start:
+                already_known = shein_known_ids(db,scope,before=index,batch=start)
+                earlier_terms = shein_known_ids(db,scope,before=index)
+                remaining = max(1,config['sales_known_target']-len(already_known-earlier_terms))
+                step['fragment'] += '~remaining='+str(remaining)+'~seen='+','.join(sorted(already_known))
         if data is not None:
             if replay:
                 step['receipt'] = json.loads(replay[0])['receipt']
