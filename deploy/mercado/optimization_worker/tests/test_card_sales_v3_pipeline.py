@@ -13,6 +13,22 @@ class PipelineTest(unittest.TestCase):
             c=dict(product_id='MLM'+str(i),url='https://articulo.mercadolibre.com.mx/MLM'+str(i),query=q,rank=1,first_seen=i,sales_text='+%s vendidos'%(500-i*150))
             append_page_batch(self.db,self.scope,i,1,0,[c],fence=lambda:True)
             finish_page(self.db,self.scope,i,1,'end_of_results',fence=lambda:True)
+    def test_continuous_progress_requires_same_scope_candidate_evidence(self):
+        from optimization_worker.tiered_search import continuous_progress
+        self.db.execute('CREATE TABLE visual_photos (scope TEXT, sha TEXT)')
+        freeze_queue(self.db,self.scope,plan_exhausted=True,fence=lambda:True)
+        record_detail(self.db,self.scope,0,'MLM0','+500 vendidos',500,fence=lambda:True)
+        def read():
+            return continuous_progress(self.db,self.scope,'photo-scope',0,4)
+        self.assertEqual(read(), (0,1,0,9,7))
+        self.db.execute('UPDATE card_v3_queue SET lease_epoch=2')
+        with self.assertRaisesRegex(ValueError,'identity mismatch'):
+            read()
+        self.db.execute('UPDATE card_v3_queue SET lease_epoch=1')
+        self.db.execute('UPDATE card_v3_batches SET request_id="another"')
+        with self.assertRaisesRegex(ValueError,'require confirmed'):
+            read()
+
     def test_requires_plan_exhaustion_when_under_target_and_preserves_sorted_results(self):
         with self.assertRaises(ValueError):freeze_queue(self.db,self.scope,plan_exhausted=False,fence=lambda:True)
         self.assertEqual(freeze_queue(self.db,self.scope,plan_exhausted=True,fence=lambda:True),['MLM0','MLM1','MLM2'])

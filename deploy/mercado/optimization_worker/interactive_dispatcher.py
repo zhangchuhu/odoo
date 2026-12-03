@@ -539,6 +539,10 @@ def gallery_advanced(request, previous, current):
         return False
 
 
+class ContinuousSearchProgress(tuple):
+    """Counters verified against the current continuous-search ledger."""
+
+
 class DetailsBeforeThreeGroups(ValueError):
     code = 'details_before_three_groups'
 
@@ -664,7 +668,7 @@ class Dispatcher:
                 or any(type(n) is not int or n < 0 for n in value) or value[0] > (9 if value[3]>=8 else 6 if value[3] else 3)
                 or value[3]>14 or (5<=value[3]<8) or (value[3]>=8 and value[0]>value[3]-5)):
             raise ValueError('Invalid verified collection progress')
-        if value[1] and value[0] < 3:
+        if value[1] and value[0] < 3 and not isinstance(value, ContinuousSearchProgress):
             logging.getLogger(__name__).warning(
                 'research progress rejected request=%s reason=%s completed_groups=%d details=%d '
                 'photos=%d expansion_marker=%d durable_steps=%s',

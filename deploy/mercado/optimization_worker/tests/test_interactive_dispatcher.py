@@ -156,6 +156,18 @@ class DispatcherTests(unittest.TestCase):
             self.assertIn('reason=details_before_three_groups completed_groups=0 details=23 photos=15', logs.output[0])
             self.assertIn('durable_steps=46', logs.output[0])
 
+    def test_505_verified_first_term_can_handoff_to_gallery(self):
+        from optimization_worker.interactive_dispatcher import ContinuousSearchProgress
+        store = Store()
+        def child(*args, **kwargs):
+            store.action.update(state='candidate_images_pending', action='collect_candidate_images')
+            return subprocess.CompletedProcess([], 0)
+        progress = iter([0, ContinuousSearchProgress((0,23,15,9,46))])
+        with tempfile.TemporaryDirectory() as tmp:
+            dispatcher = Dispatcher(Path(tmp)/'dispatch.sqlite', store, runner=child,
+                                    progress_probe=lambda _: next(progress), host_probe=lambda: True)
+            self.assertEqual(dispatcher.tick(), 'progress')
+
     def test_card_v3_prompt_preserves_page_and_visual_limits(self):
         from optimization_worker.interactive_dispatcher import research_prompt
         prompt=research_prompt({'action':'browse_research','collector_plan':{'strategy':'card-visual-v3'}})

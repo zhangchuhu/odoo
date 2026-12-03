@@ -18,6 +18,31 @@ def active(db, scope):
                 and db.execute('SELECT 1 FROM shein_search_rounds'+WHERE,scope).fetchone())
 
 
+def continuous_progress(db, scope, photo_scope, groups, query_count):
+    """Read the counters and their current candidate membership in one transaction."""
+    from .interactive_dispatcher import ContinuousSearchProgress
+    def count(table):
+        return db.execute('SELECT count(*) FROM ' + table + WHERE, scope).fetchone()[0]
+    batches = count('card_v3_batches')
+    pages = count('card_v3_pages')
+    details = count('card_v3_details')
+    visual = count('card_v3_visual_evidence')
+    if details and not batches:
+        raise ValueError('Continuous details require confirmed search batches')
+    orphan = db.execute("""SELECT 1 FROM card_v3_details AS d LEFT JOIN card_v3_queue AS q
+        USING(request_id, plan_digest, lease_epoch, ordinal, product_id)
+        WHERE d.request_id=? AND d.plan_digest=? AND d.lease_epoch=? AND q.product_id IS NULL LIMIT 1""", scope).fetchone()
+    missing_detail = db.execute("""SELECT 1 FROM card_v3_visual_evidence AS v
+        LEFT JOIN card_v3_details AS d ON d.request_id=v.request_id AND d.plan_digest=v.plan_digest
+        AND d.lease_epoch=v.lease_epoch AND d.product_id=json_extract(v.body,'$.identity')
+        WHERE v.request_id=? AND v.plan_digest=? AND v.lease_epoch=? AND d.product_id IS NULL LIMIT 1""", scope).fetchone()
+    if orphan or missing_detail:
+        raise ValueError('Continuous progress candidate identity mismatch')
+    photos = db.execute('SELECT count(*) FROM visual_photos WHERE scope=? AND sha IS NOT NULL',
+                        (photo_scope,)).fetchone()[0]
+    return ContinuousSearchProgress((groups, details, photos, 5 + query_count, batches + pages + details + visual))
+
+
 def next_stage(db, scope, terms, config, known, fence, *, require_manifest=False, pending=None, reconcile=False):
     index, baseline = db.execute('SELECT query_index,baseline FROM shein_search_rounds'+WHERE+
                                  ' ORDER BY query_index DESC LIMIT 1',scope).fetchone()

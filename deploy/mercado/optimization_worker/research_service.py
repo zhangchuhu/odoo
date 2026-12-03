@@ -402,7 +402,8 @@ def main():
             from .tab_receipt_store import TabReceiptStore
             records=[r for r in worker_records(journal) if r.get('request_id') == request and not r.get('done')]
             if len(records) != 1: raise ValueError('Active lease required')
-            bound=store.inspect(request).get('collector_plan') or {}
+            record = store.inspect(request)
+            bound=record.get('collector_plan') or {}
             plan=bound.get('plan') or {}
             queries=plan.get('queries')
             if not isinstance(queries,list) or len(queries)!=3: return 0
@@ -421,6 +422,14 @@ def main():
                 else:
                     state=receipts.card_v3_state(*key,queries,lambda:(fence(client,journal,request) or True))
                     groups=receipts.resume_index(*key[:2],state['queries'],key[2],card_v3=True)
+                from .direct_collection_mode import uses_continuous_search
+                from .tiered_search import active, continuous_progress
+                if plan.get('strategy') == 'shein-home-v1' and uses_continuous_search(record):
+                    review = VisualCandidate(ledger,key,plan,None,c)
+                    with closing(review.open()) as db:
+                        db.execute('BEGIN')
+                        if active(db,key):
+                            return continuous_progress(db,key,review.scope,groups,len(state['queries']))
                 with closing(sqlite3.connect(str(ledger))) as db:
                     steps=sum(db.execute('SELECT count(*) FROM '+table+' WHERE request_id=? AND plan_digest=? AND lease_epoch=?',key).fetchone()[0]
                               for table in ('card_v3_batches','card_v3_pages','card_v3_details','card_v3_visual_evidence'))
