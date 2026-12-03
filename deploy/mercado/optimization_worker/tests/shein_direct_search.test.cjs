@@ -7,9 +7,9 @@ const path = require('node:path');
 const source = fs.readFileSync(path.join(__dirname, '../shein_extension/popup_entry.js'), 'utf8');
 const node = () => ({children:[], append(child){this.children.push(child)},replaceChildren(child){this.children=[child]}});
 
-async function openPopup({marked, switched=false}) {
+async function openPopup({marked, switched=false, end=false}) {
   const id = '8'.repeat(64);
-  const url = 'https://us.shein.com/pdsearch/dress/' + (marked ? '#codex-search='+id+'~dress' : '');
+  const url = 'https://us.shein.com/pdsearch/dress/' + (marked ? '#codex-search='+id+'~dress'+(end ? '~end':'') : '');
   const tab = {id:42, windowId:7, url};
   const state = {body:node(), downloads:[]};
   let queries=0;
@@ -34,8 +34,6 @@ async function openPopup({marked, switched=false}) {
 
 test('marked tab exports one complete operation scoped packet',async()=>{
   const state=await openPopup({marked:true});
-  const [button]=state.body.children[0].children;
-  await button.onclick();
   const packet=JSON.parse(await state.file.text());
   assert.equal(packet.operation,'search_save');
   assert.equal(packet.data.operation_id,'8'.repeat(64));
@@ -47,11 +45,15 @@ test('marked tab exports one complete operation scoped packet',async()=>{
 
 test('switching tab during a read prevents export',async()=>{
   const state=await openPopup({marked:true,switched:true});
-  await state.body.children[0].children[0].onclick();
   assert.equal(state.downloads.length,0);
 });
 
 test('ordinary extension actions retain the original collector',async()=>{
   const state=await openPopup({marked:false});
   assert.equal(state.redirect,'chrome-extension://test/collector.html');
+});
+
+test('explicit term end exports a final batch on toolbar activation',async()=>{
+  const state=await openPopup({marked:true,end:true});
+  assert.equal(JSON.parse(await state.file.text()).data.observation.end,true);
 });
