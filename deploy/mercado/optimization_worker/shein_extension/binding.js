@@ -196,25 +196,39 @@
   };
   globalThis.saveSheinHomeBatch=async(queryIndex,query,batchIndex,cards,prior=[])=>{
     if(!Number.isInteger(batchIndex) || batchIndex<0 || !Array.isArray(cards) || !cards.length || !Array.isArray(prior))return false;
+    let stage='home_receipt_unconfirmed';
     try {
-      if(!await globalThis.confirmSheinHomePage(queryIndex,query))return false;
+      if(!await globalThis.confirmSheinHomePage(queryIndex,query))throw Error(stage);
+      stage='home_tab_unavailable';
       const tab=await chrome.tabs.get(target),session=await sessionId();
       const verify=async()=>{
         const active=await chrome.tabs.query({active:true,windowId:tab.windowId}),current=await chrome.tabs.get(target);
-        if(active.length!==1 || active[0].id!==target || current.url!==tab.url)return false;
+        if(active.length!==1 || active[0].id!==target || current.url!==tab.url){stage='home_tab_unavailable';return false;}
         const observed=await chrome.tabs.sendMessage(target,{type:'SHEIN_COLLECTOR_EXTRACT_HOME_SEARCH',query,prior,limit:10000});
         if(observed?.error || observed?.page_url!==tab.url || observed?.search_query!==query || !Array.isArray(observed.observations))return false;
         const keys=['product_id','title','is_ad','sales_text','bbox','url','thumbnail_url','card_metrics'];
         return cards.every(card=>observed.observations.some(row=>keys.every(key=>JSON.stringify(row[key])===JSON.stringify(card[key]))));
       };
-      if(!await verify())return false;
-      const image=await chrome.tabs.captureVisibleTab(tab.windowId,{format:'jpeg',quality:50});
-      const match=/^data:image\/jpeg;base64,([A-Za-z0-9+/]+={0,2})$/.exec(image || '');
-      if(!match || match[1].length>=850000 || !await verify())return false;
+      stage='home_cards_changed';
+      if(!await verify())throw Error(stage);
+      stage='home_capture_failed';
+      let match;
+      for(const quality of [50,30]) {
+        const image=await chrome.tabs.captureVisibleTab(tab.windowId,{format:'jpeg',quality});
+        match=/^data:image\/jpeg;base64,([A-Za-z0-9+/]+={0,2})$/.exec(image || '');
+        if(!match)throw Error(stage);
+        if(match[1].length<850000)break;
+        if(quality===30){stage='home_capture_oversize';throw Error(stage);}
+        await new Promise(resolve=>setTimeout(resolve,650));
+      }
+      stage='home_cards_changed';
+      if(!await verify())throw Error(stage);
+      stage='home_batch_submit_unknown';
       const reply=await bounded(chrome.runtime.sendNativeMessage(HOST,{operation:'card_v3_batch',request_id:requestId,tab_id:target,
         window_id:tab.windowId,session_id:session,query_index:queryIndex,query,page:1,page_url:tab.url,batch_index:batchIndex,cards,screenshot:match[1]}),'cards_timeout');
-      return reply?.ok===true;
-    } catch (_) {return false;}
+      if(reply?.ok!==true){stage='home_batch_rejected';throw Error(stage);}
+      return true;
+    } catch (_) {throw Error(stage);}
   };
   globalThis.finishSheinHomePage=async(queryIndex,query,noResults=false)=>{
     try {

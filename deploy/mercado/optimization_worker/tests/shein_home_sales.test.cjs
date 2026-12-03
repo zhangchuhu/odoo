@@ -176,3 +176,21 @@ test('color selector needs a selected value even when size is known',()=>{
   assert.equal(read('Color: Blue',['Red']).unresolved,true);
   assert.deepEqual(read('Color: Blue',['Blue']),{variation:['Color: Blue','Size: M'],unresolved:false});
 });
+
+test('resume a partial second query after pre-submit cards change; keep committed batch index',async()=>{
+  const {collectHome}=require('../shein_extension/home_collector.js');
+  const prior=Array.from({length:58},(_,i)=>({product_id:String(i)}));
+  const calls=[];
+  const result=await collectHome({query:'skirt',queryIndex:1,prior,nextBatch:11,
+    send:async m=>m.type==='SHEIN_COLLECTOR_SCROLL'?{at_end:true}:{page_url:'search',search_query:'skirt',observations:[...prior,{product_id:'next'}]},
+    save:async (q,text,i)=>{calls.push(i);if(calls.length===1)throw Error('home_cards_changed');return true;},
+    finish:async()=>true,delay:async()=>{}});
+  assert.deepEqual(calls,[11,11]);assert.equal(result.nextBatch,12);assert.equal(result.cards.length,59);
+});
+test('ambiguous native write is reported without automatic replay',async()=>{
+  const {collectHome}=require('../shein_extension/home_collector.js');let calls=0;
+  await assert.rejects(collectHome({query:'skirt',queryIndex:1,prior:[],nextBatch:11,
+    send:async()=>({page_url:'search',search_query:'skirt',observations:[{product_id:'next'}]}),
+    save:async()=>{calls++;throw Error('home_batch_submit_unknown')},finish:async()=>true,delay:async()=>{}}),/home_batch_submit_unknown/);
+  assert.equal(calls,1);
+});
