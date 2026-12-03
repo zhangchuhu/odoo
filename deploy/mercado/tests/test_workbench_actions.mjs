@@ -763,3 +763,26 @@ test('returning to a batch after restoring a product detail reloads its screenin
     assert.equal(ui.screeningResult.batch_id, 79);
     assert.deepEqual(calls.at(-1), ['workbench_screening_results',[79,'','',0]]);
 });
+
+test('screening sales refresh uses linked cases and leaves frozen stock alone', async () => {
+    const ui = fixture(), calls = [];
+    Object.assign(ui.state, {
+        detail:null, section:'cases', batch:80,
+        data:{can_edit:true, rows:[{id:9}]},
+        screening:{batch_id:80, rows:[{case_id:314}, {case_id:314}, {case_id:false}]},
+    });
+    ui.rpc = async (method, args) => {
+        calls.push([method, args]);
+        if (method === 'workbench_prepare_metric_sync') return {failed:0, jobs:[
+            {ids:[314], source:'stock'}, {ids:[314], source:'orders', day:'2026-12-02'},
+        ]};
+    };
+    ui.load = async () => {};
+    await ui.syncListMetrics();
+    assert.deepEqual(calls, [
+        ['workbench_prepare_metric_sync', [[314]]],
+        ['workbench_sync_list_metric', [[314], 'orders', '2026-12-02']],
+    ]);
+    assert.equal(ui.screeningPrice({mxn:0}), '0.00');
+    assert.equal(ui.screeningPrice({}), '未同步');
+});

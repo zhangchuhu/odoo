@@ -76,10 +76,25 @@
                 </select>
                 <button class="mw-button primary" t-att-disabled="state.loading">查询</button>
               </form>
-              <div t-if="screen.rows.length" class="mw-table-wrap"><table class="mw-table">
-                <thead><tr><th>商品 ID</th><th>图片变体</th><th>筛选时可售库存</th><th>当次处理结果</th><th>优化记录</th></tr></thead>
+              <div t-if="state.data.can_edit &amp;&amp; screeningCaseIds.length" class="mw-actions">
+                <button class="mw-button" t-att-disabled="state.loading || state.priceBusy || state.metricBusy" t-on-click="syncPrices" t-esc="state.priceBusy ? state.priceProgress : '同步本页价格'"/>
+                <button class="mw-button" t-att-disabled="state.loading || state.priceBusy || state.metricBusy" t-on-click="syncListMetrics" t-esc="state.metricBusy ? state.metricProgress : '同步本页近7天销量'"/>
+              </div>
+              <div t-if="screen.rows.length" class="mw-table-scroll"><table class="mw-table">
+                <thead><tr><th>商品 ID</th><th>首图</th><th>图片变体</th><th>刊登价格（MXN）</th><th>近7天销量</th><th>筛选时可售库存</th><th>当次处理结果</th><th>优化记录</th></tr></thead>
                 <tbody><tr t-foreach="screen.rows" t-as="row" t-key="row.id">
-                  <td t-esc="row.item_id"/><td t-esc="row.variant || '整条商品'"/>
+                  <td t-esc="row.item_id"/>
+                  <td><img t-if="productImage(row.first_image)" class="mw-list-image" t-att-src="productImage(row.first_image)" alt="变体首图" loading="lazy" referrerpolicy="no-referrer"/><span t-else="">—</span></td>
+                  <td t-esc="row.variant || '整条商品'"/>
+                  <td t-att-title="row.listing_price.success_at ? '最近成功同步（UTC） ' + row.listing_price.success_at : ''">
+                    <t t-esc="screeningPrice(row.listing_price)"/>
+                    <small t-if="row.listing_price.reason &amp;&amp; row.listing_price.mxn !== undefined">上次成功价</small>
+                  </td>
+                  <td class="mw-list-metrics" t-att-title="row.weekly_sales.start ? row.weekly_sales.start + ' 至 ' + row.weekly_sales.end + ' · 站点时间，已付款件数' : ''">
+                    <b t-esc="row.weekly_sales.units ?? (row.weekly_sales.days_read ? '数据不全' : '未同步')"/>
+                    <small t-if="row.weekly_sales.units !== null &amp;&amp; row.weekly_sales.units !== undefined" t-esc="row.weekly_sales.sales_scope === 'variant' ? '变体' : '整条商品'"/>
+                    <small t-if="row.weekly_sales.unassigned">商品另有 <t t-esc="row.weekly_sales.unassigned"/> 件待归属</small>
+                  </td>
                   <td t-esc="row.stock === null ? '当次未保存' : row.stock + ' 件'"/>
                   <td t-esc="({created:'本批新建', existing:'已有优化记录', unresolved:'已有记录，归属待核对'})[row.disposition]"/>
                   <td><button t-if="row.case_id" class="mw-button" t-on-click="() => this.open(row.case_id)">打开优化记录 #<t t-esc="row.case_id"/></button><span t-else="">—</span></td>

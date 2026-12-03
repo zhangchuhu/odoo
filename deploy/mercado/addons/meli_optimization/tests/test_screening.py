@@ -33,8 +33,17 @@ class ScreeningCase(TransactionCase):
         self.assertEqual(one['matched'], 2)
         self.assertEqual(two['matched'], 0)
         self.assertEqual(two['unknown'], [])
-        a = self.ui.workbench_screening_results(one['batch_id'])
-        b = self.ui.workbench_screening_results(two['batch_id'], query='mlm1', disposition='existing')
+        with patch.object(type(self.ui), '_local_product_prices', return_value={
+                'listing': {'mxn': 399.5}, 'buyer': {'mxn': 499.5}}), patch.object(
+                type(self.ui), '_list_metrics', return_value={
+                    'units': 0, 'days_read': 7, 'sales_scope': 'variant', 'start': '2026-11-26', 'end': '2026-12-02'}):
+            a = self.ui.workbench_screening_results(one['batch_id'])
+            b = self.ui.workbench_screening_results(two['batch_id'], query='mlm1', disposition='existing')
+        self.assertEqual(b['rows'][0]['first_image']['url'], 'https://http2.mlstatic.com/a.jpg')
+        self.assertEqual(b['rows'][0]['listing_price']['mxn'], 399.5)
+        self.assertEqual(b['rows'][0]['weekly_sales']['units'], 0)
+        self.assertFalse(b['rows'][1]['first_image'])
+        self.assertEqual(b['rows'][1]['weekly_sales'], {})
         self.assertEqual(a['counts']['matched'], 2)
         self.assertEqual(b['counts']['existing'], 2)
         self.assertEqual(b['counts']['unresolved'], 1)

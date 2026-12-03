@@ -50,6 +50,28 @@ class ScreeningResults(models.Model):
 class ScreeningResultWorkbench(models.Model):
     _inherit = PREFIX + 'case'
 
+    def _screening_row_display(self, line, case):
+        info = dict(first_image=False, listing_price={}, weekly_sales={})
+        if not case:
+            return info
+        snapshot = self._wb_snapshot(case)
+        payload = snapshot.payload if snapshot else {}
+        if (payload.get('item_id') or payload.get('id')) != line.item_id:
+            return info
+        info['listing_price'] = self._local_product_prices(case, payload)['listing']
+        variant = payload.get('variant_scope') or {}
+        if sorted(variant.get('variant_ids') or []) != line.variant_ids:
+            return info
+        images = self._wb_source_images(case, snapshot)
+        pictures = payload.get('pictures') or []
+        first_picture = pictures[0] if pictures and isinstance(pictures[0], dict) else {}
+        url = first_picture.get('secure_url') or payload.get('thumbnail') or payload.get('image_url')
+        info['first_image'] = images[0] if images else {'url': url} if url else False
+        metrics = self._list_metrics(case, payload)
+        info['weekly_sales'] = {key: metrics[key] for key in
+                                ('units', 'days_read', 'unassigned', 'sales_scope', 'start', 'end') if key in metrics}
+        return info
+
     @api.model
     def workbench_screening_results(self, batch_id, query='', disposition='', page=0):
         self._authorize('worker')
@@ -87,7 +109,7 @@ class ScreeningResultWorkbench(models.Model):
             ('id', 'in', lines.mapped('case_id').ids), ('company_id', '=', batch.company_id.id),
             ('shop_id', '=', shop.id), ('collection', '=', False),
         ])
-        case_ids = set(visible_cases.ids)
+        cases_by_id = {case.id: case for case in visible_cases}
         diagnostics = screen._result_diagnostics()
         return {
             'batch_id': batch.id, 'batch_name': batch.name, 'shop_id': shop.id,
@@ -98,7 +120,8 @@ class ScreeningResultWorkbench(models.Model):
             'rows': [{
                 'id': line.id, 'item_id': line.item_id, 'variant': line.variant_label or '',
                 'stock': line.stock if line.stock_known else None, 'disposition': line.disposition,
-                'case_id': line.case_id.id if line.case_id.id in case_ids else False,
+                'case_id': line.case_id.id if line.case_id.id in cases_by_id else False,
+                **self._screening_row_display(line, cases_by_id.get(line.case_id.id)),
             } for line in lines],
             'diagnostics': [{key: entry.get(key) for key in ('item_id', 'reason', 'detail')} for entry in diagnostics],
             'total': line_model.search_count(domain), 'page': page, 'page_size': page_size,
