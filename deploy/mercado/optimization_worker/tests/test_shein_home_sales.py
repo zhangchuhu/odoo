@@ -193,6 +193,16 @@ class SheinHomeSalesTest(unittest.TestCase):
                                (second_token,reviewer.scope,0,2,json.dumps(meta),sha,file))
                 invalid['receipts'].append(second_token)
                 from optimization_worker.visual_candidate import InvalidCandidateVerdict
+                # #502 submitted the visual-v2 envelope to the SHEIN card-v3 handler.
+                from optimization_worker.research_bridge_protocol import handle_message
+                class ScopedBridge:
+                    request_id = 'replay-502'
+                    def call(self, request, operation, data):
+                        return reviewer.submit(data,store,lambda:True)
+                envelope = dict(invalid,candidate_primary=primary,critical_conflict=True)
+                raw = json.dumps(dict(operation='submit_visual_verdict',data=envelope)).encode()
+                self.assertEqual(json.loads(handle_message(ScopedBridge(),raw)),
+                                 {'accepted':False,'code':'visual_unexpected_critical_conflict'})
                 for nested,reason in (({'status':'missing'},'Invalid visual observation status'), (42,'Invalid visual observation')):
                     invalid['candidate_primary']=dict(primary,fit=nested)
                     with self.assertRaises(InvalidCandidateVerdict) as rejected:

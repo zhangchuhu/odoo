@@ -19,6 +19,7 @@ _VISUAL_REJECTIONS={
     'Candidate detail differs from confirmed observation':'visual_detail_changed',
     'Candidate page evidence differs':'visual_detail_changed',
     'Visual page verification required':'visual_page_unverified',
+    'Unexpected critical_conflict in SHEIN card-v3 verdict':'visual_unexpected_critical_conflict',
     'Invalid card-v3 verdict':'visual_invalid_input',
     'No pending candidate':'visual_not_pending',
 }

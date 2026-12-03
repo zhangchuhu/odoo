@@ -443,6 +443,10 @@ class VisualCandidate:
         design=self.plan.get('design_profile')
         validate_design_profile(design,self.plan['category'])
         fields={'submission_id','receipts','candidate_primary','secondary','styles','occasions','features'}
+        if (self.plan.get('strategy') == 'shein-home-v1' and isinstance(data,dict)
+                and set(data) == fields | {'critical_conflict'}):
+            # A different protocol's envelope can be corrected before page recovery.
+            raise ValueError('Unexpected critical_conflict in SHEIN card-v3 verdict')
         if (not isinstance(data,dict) or set(data)!=fields or not isinstance(data['submission_id'],str)
                 or not re.fullmatch(r'[A-Za-z0-9_-]{12,80}',data['submission_id'])
                 or not isinstance(data['receipts'],list) or not 1<=len(data['receipts'])<=(2 if self.primary_policy() else 8)
