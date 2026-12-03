@@ -182,6 +182,11 @@ class OperationsWorkbench(models.Model):
                 'failed': len(tasks.filtered(lambda t: t.state == 'failed'))})
         collection_batches = self.search([('collection', '=', True)]).mapped('batch_id').ids
         batches = self.env[PREFIX + 'batch'].search([('id', 'not in', collection_batches)], order='id desc')
+        screenings = self.env[PREFIX + 'screening'].search([
+            ('batch_id', 'in', batches.ids), ('company_id', '=', self.env.company.id),
+        ])
+        readable_shops = screenings.mapped('shop_id').filtered(lambda shop: shop.has_access('read'))
+        screening_batch_ids = screenings.filtered(lambda screen: screen.shop_id in readable_shops).mapped('batch_id').ids
         task_model = self.env[PREFIX + 'task']
         proposals = self.env[PREFIX + 'proposal'].search([])
         confirmed = self.env[PREFIX + 'confirmation'].search([]).mapped('proposal_id')
@@ -195,6 +200,7 @@ class OperationsWorkbench(models.Model):
                 'failed': task_model.search_count([('state', '=', 'failed')]),
                 'pending': len(proposals - confirmed)},
             'batches': batches.read(['name']),
+            'screening_batch_ids': screening_batch_ids,
             'shops': sorted({str(r['product'].get('shop')) for r in rows if r['product'].get('shop')}),
             'company': self.env.company.display_name,
             'can_edit': self.env.su or self.env.user.has_group('meli_optimization.group_editor'),

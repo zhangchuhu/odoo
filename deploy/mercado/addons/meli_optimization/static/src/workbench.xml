@@ -16,7 +16,7 @@
       <div t-if="state.error" class="mw-error" role="alert"><strong>操作未完成</strong> <t t-esc="state.error"/><button t-on-click="refresh">重试</button></div>
       <div t-if="state.loading" class="mw-loading" role="status">正在加载业务数据…</div>
       <t t-if="state.data">
-      <div class="mw-heading"><div><div class="mw-eyebrow">运营管理 / <t t-esc="state.detail ? (state.detail.collection ? '独立采集详情' : '商品详情') : ({collections:'独立爆款采集',library:'公司图片库'})[state.section] || labels[state.section]"/></div><h1 t-esc="state.detail ? state.detail.name : ({collections:'独立爆款采集',library:'公司图片库'})[state.section] || '商品链接优化'"/><p>以商品快照为依据，研究、选择并确认每一次变更。</p></div><div class="mw-actions"><button t-if="state.detail" class="mw-button" t-on-click="back">返回列表</button><button t-if="state.data.can_edit and !['collections','library'].includes(state.section)" class="mw-button primary" t-on-click="createForm" t-att-disabled="state.loading">＋ 新建优化</button></div></div>
+      <div class="mw-heading"><div><div class="mw-eyebrow">运营管理 / <t t-esc="state.detail ? (state.detail.collection ? '独立采集详情' : '商品详情') : ({collections:'独立爆款采集',library:'公司图片库'})[state.section] || labels[state.section]"/></div><h1 t-esc="state.detail ? state.detail.name : ({collections:'独立爆款采集',library:'公司图片库'})[state.section] || '商品链接优化'"/><p>以商品快照为依据，研究、选择并确认每一次变更。</p></div><div class="mw-actions"><button t-if="state.detail" class="mw-button" t-on-click="backToList">返回列表</button><button t-if="state.data.can_edit and !['collections','library'].includes(state.section)" class="mw-button primary" t-on-click="createForm" t-att-disabled="state.loading">＋ 新建优化</button></div></div>
       <div t-if="!state.detail and ['cases','batches'].includes(state.section)" class="mw-stats"><t t-foreach="Object.keys(labels)" t-as="key" t-key="key"><div class="mw-card mw-stat"><span t-esc="labels[key]"/><strong t-esc="state.data.counts[key]"/><small>当前授权公司范围</small></div></t></div>
       <section t-if="!state.detail and state.section === 'collections'" class="mw-card mw-collections">
         <div class="mw-card-heading"><div><h2>独立采集任务</h2><span>按源商品查找采集记录</span></div><button t-if="state.data.can_edit" class="mw-button primary" t-on-click="collectionForm">＋ 新建独立采集</button></div>
@@ -48,8 +48,58 @@
         </tr></tbody></table></div><div class="mw-actions mw-library-pages"><button class="mw-button" t-on-click="() => this.libraryPageBy(-1)" t-att-disabled="state.loading || state.libraryPage === 0">上一页</button><span>第 <t t-esc="state.libraryPage + 1"/> 页</span><button class="mw-button" t-on-click="() => this.libraryPageBy(1)" t-att-disabled="state.loading || (state.libraryPage + 1) * state.libraryPageSize >= state.libraryTotal">下一页</button></div><div t-if="!filteredLibrary.length" class="mw-empty">暂无符合条件的图库记录。</div>
       </section>
       <t t-if="!state.detail and ['cases','batches'].includes(state.section)">
-        <section class="mw-card"><div class="mw-card-heading"><h2 t-esc="state.section === 'batches' ? '优化批次' : '商品流程'"/><span>共 <t t-esc="state.section === 'batches' ? state.data.batches.length : state.data.total"/> 条</span></div>
+        <section class="mw-card">
+        <div class="mw-card-heading">
+          <h2 t-esc="state.section === 'batches' ? '优化批次' : screeningResult &amp;&amp; !state.screeningShowCases ? '筛选结果' : '商品流程'"/>
+          <span t-if="!screeningResult || state.screeningShowCases">共 <t t-esc="state.section === 'batches' ? state.data.batches.length : state.data.total"/> 条</span>
+        </div>
+        <div t-if="state.section === 'cases' &amp;&amp; screeningResult" class="mw-actions">
+          <button class="mw-button" t-on-click="() => this.navigate('batches')">返回优化批次</button>
+          <button class="mw-button" t-att-disabled="state.loading" t-att-aria-pressed="!state.screeningShowCases" t-on-click="() => state.screeningShowCases = false">筛选结果</button>
+          <button class="mw-button" t-att-disabled="state.loading" t-att-aria-pressed="state.screeningShowCases" t-on-click="() => state.screeningShowCases = true">本批新建记录</button>
+        </div>
         <t t-if="state.section === 'batches'"><div t-if="!state.data.batches.length" class="mw-empty">暂无批次。新建优化时可创建首个批次。</div><button class="mw-batch" t-foreach="state.data.batches" t-as="batch" t-key="batch.id" t-on-click="() => this.openBatch(batch.id)"><i class="fa fa-folder-open-o"/><strong t-esc="batch.name"/><span>查看商品 →</span></button></t>
+        <t t-elif="screeningResult &amp;&amp; !state.screeningShowCases">
+          <t t-set="screen" t-value="screeningResult"/>
+          <div class="mw-screening-results">
+            <h3>批次 #<t t-esc="screen.batch_id"/> · 店铺 <t t-esc="screen.shop_id"/> · <t t-esc="screen.criteria.site_id"/></h3>
+            <p class="mw-note">库存至少 <t t-esc="screen.criteria.stock_min"/> 件 · 销量 <t t-esc="screen.criteria.sales_max === undefined ? '不限' : '最多 ' + screen.criteria.sales_max + ' 件'"/> · 观测于 <t t-esc="screeningTime(screen.observed_at)"/>（北京时间）</p>
+            <p t-if="screen.criteria.start" class="mw-note">订单统计 <t t-esc="screen.criteria.start"/> 至 <t t-esc="screen.criteria.end"/>（结束时间不含）</p>
+            <p t-if="screen.criteria.require_all_skus_in_stock" class="mw-note">要求每个已列出的尺码 SKU 有库存</p>
+            <p t-if="!screen.available" class="mw-note">此历史批次尚无筛选清单。可查看本批新建记录。</p>
+            <t t-else="">
+              <p class="mw-note">命中 <t t-esc="screen.counts.matched"/> 个 · 本批新建 <t t-esc="screen.counts.created"/> 条 · 已有优化记录 <t t-esc="screen.counts.existing"/> 个<t t-if="screen.counts.unresolved">（<t t-esc="screen.counts.unresolved"/> 个归属待核对）</t></p>
+              <form class="mw-filters" t-on-submit.prevent="filterScreening">
+                <input aria-label="搜索筛选结果商品 ID" placeholder="搜索商品 ID" t-model="state.screeningQuery"/>
+                <select aria-label="筛选结果处理状态" t-model="state.screeningDisposition">
+                  <option value="">全部命中</option><option value="created">本批新建</option><option value="existing">已有优化记录</option>
+                </select>
+                <button class="mw-button primary" t-att-disabled="state.loading">查询</button>
+              </form>
+              <div t-if="screen.rows.length" class="mw-table-wrap"><table class="mw-table">
+                <thead><tr><th>商品 ID</th><th>图片变体</th><th>筛选时可售库存</th><th>当次处理结果</th><th>优化记录</th></tr></thead>
+                <tbody><tr t-foreach="screen.rows" t-as="row" t-key="row.id">
+                  <td t-esc="row.item_id"/><td t-esc="row.variant || '整条商品'"/>
+                  <td t-esc="row.stock === null ? '当次未保存' : row.stock + ' 件'"/>
+                  <td t-esc="({created:'本批新建', existing:'已有优化记录', unresolved:'已有记录，归属待核对'})[row.disposition]"/>
+                  <td><button t-if="row.case_id" class="mw-button" t-on-click="() => this.open(row.case_id)">打开优化记录 #<t t-esc="row.case_id"/></button><span t-else="">—</span></td>
+                </tr></tbody>
+              </table></div>
+              <div t-else="" class="mw-empty">没有符合当前筛选条件的记录。</div>
+              <div t-if="screen.page || screen.total > screen.page_size" class="mw-actions">
+                <button class="mw-button" t-att-disabled="state.loading || !screen.page" t-on-click="() => this.pageScreening(-1)">上一页</button>
+                <span>第 <t t-esc="screen.page + 1"/> 页 · 共 <t t-esc="screen.total"/> 条</span>
+                <button class="mw-button" t-att-disabled="state.loading || (screen.page + 1) * screen.page_size >= screen.total" t-on-click="() => this.pageScreening(1)">下一页</button>
+              </div>
+            </t>
+            <details t-if="screen.diagnostics.length" class="mw-screening-diagnostics">
+              <summary>筛选诊断（<t t-esc="screen.counts.diagnostics"/>）</summary>
+              <ul><li t-foreach="screen.diagnostics" t-as="entry" t-key="entry_index">
+                <strong t-esc="entry.item_id"/> · <t t-esc="screeningDiagnosticLabel(entry.reason)"/><t t-if="entry.detail"> · <t t-esc="entry.detail"/></t>
+              </li></ul>
+            </details>
+          </div>
+        </t>
         <t t-else="">
         <form class="mw-filters" t-on-submit.prevent="filter"><input aria-label="搜索商品 ID 或原标题" placeholder="搜索商品 ID / 原标题" t-model="state.query"/><select aria-label="批次筛选" t-model.number="state.batch"><option value="">全部批次</option><option t-foreach="state.data.batches" t-as="batch" t-key="batch.id" t-att-value="batch.id" t-esc="batch.name"/></select><input aria-label="店铺筛选" placeholder="店铺名称（精确）" t-model="state.shop"/><input aria-label="站点筛选" placeholder="站点，如 MLM" t-model="state.site"/><select aria-label="任务状态筛选" t-model="state.status"><option value="">全部任务状态</option><option t-foreach="['queued','running','waiting','failed','succeeded','cancelled']" t-as="status" t-key="status" t-att-value="status" t-esc="label(status)"/></select><button class="mw-button primary" t-att-disabled="state.loading">查询</button></form>
         <button t-if="state.data.can_edit" class="mw-button" t-att-disabled="state.loading || state.priceBusy || !state.data.rows.length" t-on-click="syncPrices"><t t-esc="state.priceBusy ? state.priceProgress : '同步本页价格'"/></button>

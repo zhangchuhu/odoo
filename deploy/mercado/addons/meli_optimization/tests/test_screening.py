@@ -6,6 +6,93 @@ from odoo.exceptions import AccessError, ValidationError
 
 @tagged('post_install', '-at_install')
 class ScreeningCase(TransactionCase):
+    def test_result_list_reuses_exact_variant_and_freezes_each_observation(self):
+        criteria = dict(site_id='MLM', timezone='America/Mexico_City', stock_min=36)
+        products, _, source = self.collected()
+        groups = [
+            dict(key='pink', label='Pink', variant_ids=['11'], site_variant_ids=['101'], stock=36,
+                 picture_ids=['p1'], picture_urls=['https://http2.mlstatic.com/a.jpg'], sizes=['S']),
+            dict(key='black', label='Black', variant_ids=['12'], site_variant_ids=['102'], stock=41,
+                 picture_ids=['p2'], picture_urls=['https://http2.mlstatic.com/b.jpg'], sizes=['S']),
+            dict(key='blue', label='Blue', variant_ids=['13'], site_variant_ids=['103'], stock=35,
+                 picture_ids=['p3'], picture_urls=['https://http2.mlstatic.com/c.jpg'], sizes=['S']),
+        ]
+        products[0].update(available_quantity=112,
+                           variations=[{'id': 101, 'available_quantity': 36}, {'id': 102, 'available_quantity': 41},
+                                       {'id': 103, 'available_quantity': 35}],
+                           _verified_parent_id='CBT1', _verified_variant_groups=groups)
+        source.update(orders_complete=False, variant_groups_checked=True)
+        first, second = [self.ui.screening_preview(self.shop.id, key, criteria)
+                         for key in ('first-list', 'second-list')]
+        with patch.object(type(self.ui), '_screen_collect', return_value=(products, [], source)):
+            one = self.ui.screening_execute(first['id'], first['digest'])
+            groups[0]['stock'] = 45
+            groups[1]['variant_ids'] = ['12', '14']
+            two = self.ui.screening_execute(second['id'], second['digest'])
+            self.assertEqual(two, self.ui.screening_execute(second['id'], second['digest']))
+        self.assertEqual(one['matched'], 2)
+        self.assertEqual(two['matched'], 0)
+        self.assertEqual(two['unknown'], [])
+        a = self.ui.workbench_screening_results(one['batch_id'])
+        b = self.ui.workbench_screening_results(two['batch_id'], query='mlm1', disposition='existing')
+        self.assertEqual(a['counts']['matched'], 2)
+        self.assertEqual(b['counts']['existing'], 2)
+        self.assertEqual(b['counts']['unresolved'], 1)
+        self.assertEqual(len(b['rows']), 2)
+        self.assertFalse(b['rows'][1]['case_id'])
+        self.assertEqual(b['rows'][0]['case_id'], one['case_ids'][0])
+        self.assertEqual(b['rows'][0]['stock'], 45)
+        self.assertEqual(a['rows'][0]['stock'], 36)
+        original = self.ui.browse(one['case_ids'][0])
+        self.assertEqual(original.batch_id.id, one['batch_id'])
+        self.assertFalse(self.ui.bestseller_batch_details(two['batch_id'])['items'])
+
+    def test_legacy_result_list_backfill_preserves_missing_evidence_and_is_idempotent(self):
+        preview = self.preview()
+        with patch.object(type(self.ui), '_screen_collect', self.collected):
+            result = self.ui.screening_execute(preview['id'], preview['digest'])
+        screen = self.env['meli.optimization.screening'].browse(preview['id'])
+        self.env.cr.execute('DELETE FROM meli_optimization_screening_line WHERE screening_id=%s', [screen.id])
+        self.env.invalidate_all()
+        screen._set({'result_list_state': False, 'outcome': dict(result, unknown=[
+            {'item_id': 'MLM2', 'reason': 'variant_already_exists', 'detail': 'Pink'},
+            {'item_id': 'MLM3', 'reason': 'variant_identity_unverified', 'detail': 'No evidence'},
+        ])})
+        count = self.ui.search_count([])
+        model = self.env['meli.optimization.case'].sudo()
+        dry = model._backfill_screening_results(result['batch_id'])
+        self.assertEqual(dry['matched'], 2)
+        self.assertFalse(self.ui.workbench_screening_results(result['batch_id'])['available'])
+        model._backfill_screening_results(result['batch_id'], apply=True)
+        model._backfill_screening_results(result['batch_id'], apply=True)
+        data = self.ui.workbench_screening_results(result['batch_id'])
+        self.assertEqual(data['counts'], dict(matched=2, created=1, existing=1, unresolved=1, diagnostics=1))
+        self.assertEqual(data['rows'][0]['stock'], 20)
+        self.assertIsNone(data['rows'][1]['stock'])
+        self.assertFalse(data['rows'][1]['case_id'])
+        self.assertEqual(self.ui.search_count([]), count)
+
+    def test_result_list_respects_company_scope_and_keeps_manual_batches(self):
+        manual = self.env['meli.optimization.batch'].create({'name': 'Manual batch'})
+        self.assertFalse(self.ui.workbench_screening_results(manual.id))
+        preview = self.preview()
+        with patch.object(type(self.ui), '_screen_collect', self.collected):
+            result = self.ui.screening_execute(preview['id'], preview['digest'])
+        with self.assertRaises(AccessError):
+            self.ui._backfill_screening_results(result['batch_id'], apply=True)
+        worker = self.env['res.users'].create({
+            'name': 'Screening workbench reader', 'login': 'screening-workbench-reader',
+            'group_ids': [(6, 0, [self.env.ref('meli_optimization.group_worker').id])],
+        })
+        reader = self.ui.with_user(worker)
+        overview = reader.workbench_overview(batch_id=result['batch_id'])
+        self.assertEqual(overview['total'], 1)
+        self.assertNotIn(result['batch_id'], overview['screening_batch_ids'])
+        other = self.env['res.company'].create({'name': 'Other screening company'})
+        self.ui.env.user.sudo().write({'company_ids': [(4, other.id)]})
+        with self.assertRaises(AccessError):
+            self.ui.with_company(other).workbench_screening_results(result['batch_id'])
+
     def test_inventory_only_applies_threshold_to_each_variant_group(self):
         criteria = dict(site_id='MLM', timezone='America/Mexico_City', stock_min=51)
         preview = self.ui.screening_preview(self.shop.id, 'stock-only', criteria)

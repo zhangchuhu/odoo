@@ -5,6 +5,7 @@ from . import workbench
 from . import library
 
 from . import screening
+from . import screening_results
 from . import host_health
 
 from . import collection_start

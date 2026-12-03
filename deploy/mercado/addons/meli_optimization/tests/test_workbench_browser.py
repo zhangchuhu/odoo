@@ -10,6 +10,66 @@ from ..domain import canonical_hash
 class WorkbenchBrowserCase(HttpCase):
     browser_size = '1440x1000'
 
+    def test_screening_batch_shows_saved_results_and_opens_original_record(self):
+        self.env.ref('base.user_admin').write({'group_ids': [
+            (4, self.env.ref(group).id) for group in (
+                'meli_optimization.group_editor', 'meli_bff.group_reader',
+                'meli_oerp.group_mercadolibre_manager',
+            )
+        ]})
+        shop = self.env['meli.independent.store'].create({
+            'name': 'Screen list browser shop', 'seller_id': '8', 'marketplace_seller_id': '9', 'site': 'MLM',
+        })
+        ui = self.env['meli.optimization.case']
+        original = ui.workbench_create({'shop': 'Original shop', 'item_id': 'MLM1', 'title': 'Original optimization'})
+        ui.browse(original['id'])._set({'shop_id': shop.id})
+        batch = self.env['meli.optimization.batch'].create({'name': 'Frozen browser screening'})
+        screen = self.env['meli.optimization.screening']._append({
+            'shop_id': shop.id, 'seller_id': '9', 'company_id': shop.company_id.id, 'batch_id': batch.id,
+            'request_key': 'browser-screen-test', 'digest': 'browser-screen-test',
+            'criteria': {'stock_min': 36, 'site_id': 'MLM', 'timezone': 'America/Mexico_City'},
+            'outcome': {'batch_id': batch.id, 'observed_at': '2026-12-03T05:00:22+00:00', 'unknown': []},
+        })
+        from ..models.screening import result_line
+        screen._save_result_list([
+            result_line('MLM1', {'label': 'Pink', 'variant_ids': ['11']}, 42, 'existing', original['id']),
+            result_line('MLM2', {'label': 'Black', 'variant_ids': []}, None, 'unresolved', historical_position=0),
+        ], 'backfilled')
+        action = self.env.ref('meli_optimization.workbench_action').id
+        spawn = ChromeBrowser._spawn_chrome
+
+        def fixed(browser, cmd):
+            Path(browser.user_data_dir, 'DevToolsActivePort').write_text('55441\n/devtools/browser\n')
+            return spawn(browser, cmd)
+
+        with patch.object(ChromeBrowser, 'remote_debugging_port', 55441), patch.object(ChromeBrowser, '_spawn_chrome', fixed):
+            self.browser_js('/odoo/action-%s' % action, """
+              (async () => {
+                const wait = async find => {
+                  for (let i = 0; i < 100; i++) {
+                    const found = find();
+                    if (found) return found;
+                    await new Promise(resolve => setTimeout(resolve, 100));
+                  }
+                  throw Error('screening batch view timed out');
+                };
+                const button = text => [...document.querySelectorAll('.meli-workbench button')]
+                  .find(el => el.textContent.includes(text) && !el.disabled);
+                (await wait(() => button('优化批次'))).click();
+                (await wait(() => button('Frozen browser screening'))).click();
+                const panel = await wait(() => document.querySelector('.mw-screening-results'));
+                if (!panel.textContent.includes('42 件') || !panel.textContent.includes('当次未保存')) {
+                  throw Error('frozen observations did not render');
+                }
+                (await wait(() => button('本批新建记录'))).click();
+                await wait(() => !document.querySelector('.mw-screening-results'));
+                (await wait(() => button('筛选结果'))).click();
+                (await wait(() => button('打开优化记录 #'))).click();
+                await wait(() => document.querySelector('h1')?.textContent.includes('Original optimization'));
+                console.log('test successful');
+              })().catch(error => console.error(error));
+            """, login='admin', timeout=60)
+
     def test_collection_from_existing_product_starts_with_owned_image(self):
         import base64, hashlib
         admin=self.env.ref('base.user_admin')

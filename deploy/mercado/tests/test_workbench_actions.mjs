@@ -726,3 +726,40 @@ test('title tab reports only the latest current snapshot keyword obstruction', (
     ui.state.detail.tasks[0].status_detail={code:'title_flow_blocked',message:'类目查询失败，请重试一键标题优化'};
     assert.match(ui.titleFlowNotice,/类目查询失败/);
 });
+
+test('opening a screening batch defaults to its frozen list and applies its own filters', async () => {
+    const ui = fixture(), calls = [];
+    ui.navigationVersion = 1;
+    ui.state = {...ui.state, query:'old product query', screeningShowCases:true, screeningQuery:'stale', screeningDisposition:'created', screeningPage:3};
+    ui.rpc = async (method, args) => {
+        calls.push([method, args]);
+        if (method === 'workbench_overview') return {screening_batch_ids:[79]};
+        return {batch_id: args[0]};
+    };
+    await ui.openBatch(79);
+    assert.equal(ui.screeningResult.batch_id, 79);
+    assert.equal(ui.state.screeningShowCases, false);
+    assert.equal(ui.state.query, '');
+    assert.deepEqual(calls.at(-1), ['workbench_screening_results',[79,'','',0]]);
+    ui.state.screeningQuery='MLM1';
+    ui.state.screeningDisposition='existing';
+    await ui.filterScreening();
+    assert.deepEqual(calls.at(-1), ['workbench_screening_results',[79,'MLM1','existing',0]]);
+    await ui.openBatch(42);
+    assert.equal(ui.screeningResult, null);
+    assert.equal(calls.at(-1)[0], 'workbench_overview');
+});
+
+test('returning to a batch after restoring a product detail reloads its screening results', async () => {
+    const ui = fixture(), calls = [];
+    ui.navigationVersion = 1;
+    Object.assign(ui.state, {section:'cases', batch:79, screeningQuery:'', screeningDisposition:'', screeningPage:0});
+    ui.rpc = async (method, args) => {
+        calls.push([method, args]);
+        return method === 'workbench_overview' ? {screening_batch_ids:[79]} : {batch_id:79};
+    };
+    await ui.backToList();
+    assert.equal(ui.state.detail, null);
+    assert.equal(ui.screeningResult.batch_id, 79);
+    assert.deepEqual(calls.at(-1), ['workbench_screening_results',[79,'','',0]]);
+});

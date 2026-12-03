@@ -20,6 +20,28 @@ from ..domain.variant_groups import traditional_groups, bind_site_variations
 _logger = logging.getLogger(__name__)
 
 
+def result_line(item_id, variant, stock, disposition, case_id=False, *, historical_position=None):
+    members = sorted(variant['variant_ids']) if variant else []
+    identity = [item_id, members] if historical_position is None else ['legacy', historical_position]
+    return {
+        'line_key': bounded(identity),
+        'item_id': item_id,
+        'variant_label': variant['label'] if variant else '',
+        'variant_ids': members,
+        'stock': stock if type(stock) is int else 0,
+        'stock_known': type(stock) is int,
+        'disposition': disposition,
+        'case_id': case_id,
+    }
+
+
+def result_counts(dispositions, diagnostics):
+    created = dispositions.count('created')
+    unresolved = dispositions.count('unresolved')
+    return dict(matched=len(dispositions), created=created, existing=len(dispositions) - created,
+                unresolved=unresolved, diagnostics=diagnostics)
+
+
 class Screening(models.Model):
     _name = PREFIX + 'screening'
     _inherit = PREFIX + 'protected'
@@ -274,6 +296,7 @@ class ScreeningWorkbench(models.Model):
             scoped = self.with_company(shop.company_id)
             batch = self.env[PREFIX + 'batch'].with_company(shop.company_id).create({'name': f'自动筛选 · {shop.name} · {row.request_key}'})
             cases = []
+            lines = []
             for product in result['matches']:
                 scope=product.get('_variant_scope')
                 if scope:
@@ -282,8 +305,13 @@ class ScreeningWorkbench(models.Model):
                         ON CONFLICT (target_key) DO UPDATE SET version=meli_optimization_variant_creation_fence.version+1''',[fence])
                     existing=scoped.sudo().search([('company_id','=',shop.company_id.id),('shop_id','=',shop.id),('variant_item_id','=',product['id'])])
                     members=set(scope['variant_ids'])
-                    if existing.filtered(lambda c:bool(members.intersection(set(c.variant_members or []))) or (not members and c.variant_members==[])):
-                        result['unknown'].append({'item_id':product['id'],'reason':'variant_already_exists','detail':scope['label']})
+                    overlaps = existing.filtered(lambda c: bool(members.intersection(c.variant_members or []))
+                                                 or (not members and c.variant_members == []))
+                    if overlaps:
+                        exact = len(overlaps) == 1 and set(overlaps.variant_members or []) == members
+                        lines.append(result_line(product['id'], scope, product['available_quantity'],
+                                                 'existing' if exact else 'unresolved',
+                                                 overlaps.id if exact else False))
                         continue
                 case = scoped.create({'name': product['id'] + (' · '+scope['label'] if scope else '') + ' · ' + str(product.get('title') or ''), 'batch_id': batch.id, 'shop_id': shop.id})
                 if scope:
@@ -326,7 +354,9 @@ class ScreeningWorkbench(models.Model):
                     },
                 })
                 cases.append(case.id)
-            outcome = dict(preview_id=row.id, batch_id=batch.id, case_ids=cases, matched=len(cases), unknown=result['unknown'], evaluated=result['evaluated'], source=source, observed_at=observed_at, committed_at=committed_at)
+                lines.append(result_line(product['id'], scope, product.get('available_quantity'), 'created', case.id))
+            row._save_result_list(lines, 'saved')
+            outcome = dict(preview_id=row.id, batch_id=batch.id, case_ids=cases, matched=len(cases), result_list_counts=result_counts([line['disposition'] for line in lines], len(result['unknown'])), unknown=result['unknown'], evaluated=result['evaluated'], source=source, observed_at=observed_at, committed_at=committed_at)
             bounded(outcome)
             row._set({'batch_id': batch.id, 'outcome': outcome})
             return outcome

@@ -26,7 +26,8 @@ export class OptimizationWorkbench extends Component {
         this.initialScrollTop = initialLocation.scrollTop;
         this.locationReady = false;
         this.state = useState({ loading: false, priceBusy: false, priceProgress: '', metricBusy: false, metricProgress: '', effects: null, effectError: '', effectDraft: {date:'', type:'price', note:''}, effectScope:'listing', error: '', data: null, detail: null, tab: 'snapshot', query: '', page: 0,
-            batch: '', status: '', shop: '', site: '', section: 'cases', modal: '', form: {}, variantShops: [], variantForm: {}, variantPreview: null, variantSelection: [], variantResults: null, taskType: 'product.facts',
+            batch: '', status: '', shop: '', site: '', section: 'cases',
+            screening: null, screeningShowCases: false, screeningQuery: '', screeningDisposition: '', screeningPage: 0, modal: '', form: {}, variantShops: [], variantForm: {}, variantPreview: null, variantSelection: [], variantResults: null, taskType: 'product.facts',
             taskValues: {}, selections: {}, imagePlanSelections: {}, preview: null, imagePublishPreview: null, imagePublishVariant: '', imagePublishSkuConfirmed: false, imageDecision: null, collections: [], collectionStartStatus: null, collectionFilters: {query:'',platform:''}, collectionApplied: {}, library: [], librarySelection: null, libraryContext: null, libraryIndices: [], garmentArtifact: '', garmentUploadBusy: false, libraryQuery: '', librarySite: '', libraryFilters: {query:'', platform:'', dateFrom:'', dateTo:''}, libraryApplied: {}, libraryPage: 0, libraryPageSize: 50, libraryTotal: 0, libraryResults: [] });
         Object.assign(this.state, initialList);
         try { const saved = JSON.parse(sessionStorage.getItem(this.imagePlanKey) || '{}'); if (saved && typeof saved === 'object' && !Array.isArray(saved)) this.state.imagePlanSelections = saved; } catch {}
@@ -458,7 +459,8 @@ export class OptimizationWorkbench extends Component {
     }
     loadScope() {
         return JSON.stringify([this.navigationVersion, this.state.query, this.state.page, this.state.batch,
-            this.state.status, this.state.shop, this.state.site, this.state.section, this.state.detail?.id || false]);
+            this.state.status, this.state.shop, this.state.site, this.state.section, this.state.detail?.id || false,
+            this.state.screeningShowCases, this.state.screeningQuery, this.state.screeningDisposition, this.state.screeningPage]);
     }
     async load() {
         const scope = this.loadScope();
@@ -468,11 +470,16 @@ export class OptimizationWorkbench extends Component {
         try {
             const data = await this.rpc('workbench_overview', [this.state.query,this.state.page,this.state.batch || false,this.state.status,this.state.shop,this.state.site]);
             if (!current()) return;
+            const batch = Number(this.state.batch);
+            const screening = section === 'cases' && !detailId && data.screening_batch_ids?.includes(batch)
+                ? await this.rpc('workbench_screening_results', [batch, this.state.screeningQuery, this.state.screeningDisposition, this.state.screeningPage])
+                : null;
             const collections = section === 'collections' ? await this.rpc('workbench_collections', []) : null;
             const library = section === 'library' ? await this.rpc('workbench_library',['','',this.state.libraryApplied,this.state.libraryPage*this.state.libraryPageSize]) : null;
             const detail = detailId ? await this.rpc('workbench_detail',[detailId]) : null;
             if (!current()) return;
             this.state.data = data;
+            if (!detailId) this.state.screening = screening || null;
             if (collections) this.state.collections = collections;
             if (library) { this.state.libraryResults = library.rows; this.state.libraryTotal = library.total; this.state.libraryPageSize = library.limit; }
             if (detail) {
@@ -491,13 +498,49 @@ export class OptimizationWorkbench extends Component {
         return this.perform(() => this.load());
     }
     async filter() { this.state.page = 0; return this.refresh(); }
+    get screeningResult() {
+        const result = this.state.screening;
+        return result?.batch_id === Number(this.state.batch) ? result : null;
+    }
+    screeningTime(value) {
+        if (!value) return '当次未保存';
+        return new Intl.DateTimeFormat('zh-CN', {
+            dateStyle:'short', timeStyle:'medium', timeZone:'Asia/Shanghai', hour12:false,
+        }).format(new Date(value));
+    }
+    screeningDiagnosticLabel(reason) {
+        return ({
+            variant_identity_unverified:'变体身份无法核实', variant_stock_unknown:'变体库存缺失',
+            variant_size_unknown:'变体尺码无法核实',
+        })[reason] || '筛选证据待核实';
+    }
+    filterScreening() {
+        this.state.screeningPage = 0;
+        return this.refresh();
+    }
+    pageScreening(delta) {
+        this.state.screeningPage += delta;
+        return this.refresh();
+    }
     openBatch(batchId) {
         this.back();
         this.state.batch = Number(batchId);
         this.state.section = 'cases';
+        this.state.query = '';
+        this.state.shop = '';
+        this.state.site = '';
+        this.state.status = '';
+        this.state.screeningShowCases = false;
+        this.state.screeningQuery = '';
+        this.state.screeningDisposition = '';
+        this.state.screeningPage = 0;
         return this.filter();
     }
     back() { this.navigationVersion++; this.state.detail=null; this.state.preview=null; this.state.modal=''; }
+    backToList() {
+        this.back();
+        if (this.state.section === 'cases' && this.state.batch && !this.screeningResult) return this.refresh();
+    }
     async open(id) {
         if (this.state.loading) return;
         const version = ++this.navigationVersion;
