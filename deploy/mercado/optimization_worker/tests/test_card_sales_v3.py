@@ -110,6 +110,23 @@ class CardSalesTests(unittest.TestCase):
         self.assertEqual(wrong_set['level'], 'reject')
         self.assertIn('components_mismatch', wrong_set['reason_codes'])
 
+    def test_skirt_length_has_no_effect_on_new_skirt_set_verdict_or_ranking(self):
+        source = dict(category='womens_skirt_set', components='cropped top and skirt', length='midi',
+                      shoulders='covered', structure='two_piece', silhouette='straight', fit='fitted', sleeve_length='long')
+        def assess(length, version='skirt-set-v3', **changes):
+            return assess_visual(source, dict(source, length=length, **changes), ['lace'], ['lace'], [], [],
+                                 strict=True, rules_version=version)
+        expected = assess('midi')
+        self.assertEqual(expected['level'], 'highly_similar')
+        self.assertNotIn('skirt_length', expected['matches'])
+        labels = ['midi skirt', 'ankle-length']
+        result = assess_visual(source, source, labels, labels, labels, labels, rules_version='skirt-set-v3')
+        self.assertEqual((result['secondary_matches'], result['style_matches']), (0, 0))
+        for length in ('mini', 'maxi', None):
+            self.assertEqual(assess(length), expected)
+        self.assertEqual(assess('mini', sleeve_length='short')['level'], 'reject')
+        self.assertEqual(assess('mini', 'skirt-set-v2')['reason_codes'], ['skirt_length_mismatch'])
+
     def test_no_features_cannot_be_invented_as_confirmed_similarity(self):
         source=dict(category='dress',components={'status':'not_applicable','value':None},length='long',shoulders=None,structure='one_piece',silhouette=None,fit=None,sleeve_length=None)
         candidate=dict(source,length=None)

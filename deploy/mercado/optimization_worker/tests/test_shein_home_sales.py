@@ -395,4 +395,4 @@ class SheinHomeSalesTest(unittest.TestCase):
             self.assertFalse(_valid_plan_input(dict(plan,queries=[*reversed(plan['queries'][:2]),plan['queries'][2]])))
             digest=bind_plan(store,request,claim,plan)
             self.assertEqual(bind_plan(store,request,claim,plan),digest)
-            self.assertEqual(store.inspect(request)['collector_plan']['plan']['visual_rules_version'],'skirt-set-v2')
+            self.assertEqual(store.inspect(request)['collector_plan']['plan']['visual_rules_version'],'skirt-set-v3')

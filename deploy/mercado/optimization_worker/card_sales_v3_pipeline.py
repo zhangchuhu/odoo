@@ -196,7 +196,7 @@ def record_visual_observation(db,scope,ordinal,identity,source,candidate,source_
 
 def visual_budget(db, scope, plan, config):
     """Continue after the initial pass only while the formal target is unmet."""
-    from .skirt_set_visual import VERSION
+    from .skirt_set_visual import VERSIONS
     base = config.get('visual_limit', 30)
     from .tiered_search import active
     if active(db,scope):
@@ -207,7 +207,7 @@ def visual_budget(db, scope, plan, config):
             WHERE request_id=? AND plan_digest=? AND lease_epoch=? AND json_extract(body,'$.status')='exclude'
             AND json_extract(body,'$.review_decision') IN ('threshold_met','supplemental')""", scope).fetchone()
         return max(0, base - skipped)
-    if plan.get('visual_rules_version') != VERSION:
+    if plan.get('visual_rules_version') not in VERSIONS:
         return base
     where = ' WHERE request_id=? AND plan_digest=? AND lease_epoch=?'
     details = {pid: json.loads(raw)['status'] for pid, raw in

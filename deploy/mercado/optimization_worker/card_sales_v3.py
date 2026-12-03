@@ -94,10 +94,10 @@ def assess_visual(source, candidate, source_secondary, candidate_secondary, sour
     if not isinstance(source,dict) or not isinstance(candidate,dict) or set(source)!=set(fields) or set(candidate)!=set(fields):
         raise ValueError('Complete visual attributes required')
     compare_primary(source,candidate)  # Reuse bounded attribute/type validation.
-    if rules_version == 'skirt-set-v2':
-        from .skirt_set_visual import compare_skirt_set
+    from .skirt_set_visual import LEGACY_VERSION, VERSIONS, compare_skirt_set
+    if rules_version in VERSIONS:
         return compare_skirt_set(source, candidate, source_secondary, candidate_secondary,
-                                 source_style, candidate_style)
+                                 source_style, candidate_style, compare_skirt_length=rules_version == LEGACY_VERSION)
     if rules_version is not None:
         raise ValueError('Unsupported visual rules version')
 
