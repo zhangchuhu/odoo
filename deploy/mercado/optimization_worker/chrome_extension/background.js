@@ -52,7 +52,12 @@ async function registerOnce(request) {
    let session;try{session=await sessionId()}catch(_){await CollectorTrace.append('window_register','session_failed');return {error:'session_unavailable'}}
    await CollectorTrace.append('window_register','session_ok');
    await CollectorTrace.append('window_register','window_started');
-   let window;try{window=await DedicatedWindow.ensureWindow(chrome,()=>[...crypto.getRandomValues(new Uint8Array(16))].map(x=>x.toString(16).padStart(2,'0')).join(''))}catch(error){await CollectorTrace.append('window_register',error?.message==='ambiguous dedicated window'?'window_ambiguous':error?.message==='window marker unavailable'?'marker_unavailable':'window_failed');return {error:'window_prepare_failed'}}
+   let window;try{window=await DedicatedWindow.ensureWindow(chrome,()=>[...crypto.getRandomValues(new Uint8Array(16))].map(x=>x.toString(16).padStart(2,'0')).join(''))}catch(error){
+     if (['anchor_control_not_ready','anchor_control_missing','anchor_pinned_missing','anchor_both_missing'].includes(error?.code)) {
+       await CollectorTrace.append('window_register',error.code);
+       return {error:error.code};
+     }
+     await CollectorTrace.append('window_register',error?.message==='ambiguous dedicated window'?'window_ambiguous':error?.message==='window marker unavailable'?'marker_unavailable':'window_failed');return {error:'window_prepare_failed'}}
    await CollectorTrace.append('window_register','window_ok');
    const scoped={request_id:request,window_id:window.windowId,tab_id:window.tabId,session_id:session};
    if(anchorReconnect?.identity?.request_id===request && !anchorReconnect.stopped && anchorGuard?.alive()){
