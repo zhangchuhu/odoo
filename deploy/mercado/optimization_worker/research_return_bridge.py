@@ -88,6 +88,13 @@ def next_gallery_step(record):
         target = {'identity': identity, 'detail_url': candidate['url']}
         manifest = manifests.get(identity)
         if manifest is None:
+            payload = record.get('context', {}).get('snapshot', {}).get('payload', {})
+            if payload.get('collection_mode') == 'card-only-v1' and candidate.get('raw_url'):
+                from .collector_import import _identity
+                pid, canonical = _identity(candidate['raw_url'], candidate['platform'])
+                if pid != candidate['item_id'] or canonical != candidate['url']:
+                    raise ValueError('Card link does not identify the gallery candidate')
+                target['detail_url'] = candidate['raw_url']
             return dict(target, stage='manifest')
         for order, source in enumerate(manifest['images']):
             upload = uploads.get(f'{identity}:{order}')
