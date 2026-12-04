@@ -95,13 +95,31 @@ class CardOnlyTests(unittest.TestCase):
         with patch('optimization_worker.collector_cli.validate_source'):
             saved=review.submit(verdict,store,lambda:True)
             self.assertEqual(review.submit(verdict,store,lambda:True),saved)
-        result=build_result(db,key,review.scope,plan,config,'2026-12-04T00:00:00Z',lambda name,sha:raw,primary_ordinal=0)
-        self.assertEqual(result['candidates'][0]['item_id'],rows[1]['product_id'])
+        with patch('optimization_worker.gallery_download.fetch_verified_source',return_value=raw), patch('optimization_worker.collector_cli.validate_source'):
+            for index in range(1,15):
+                self.assertEqual(advance()['stage'],'visual')
+                review.stage_card_photo(store,lambda:True)
+                current=review.status(store,folder.name)['images'][0]
+                review.submit(dict(verdict,submission_id=f'card-photo-test-{index}',receipts=[current['receipt']]),store,lambda:True)
+        final=advance()
+        self.assertEqual((final['stage'],final['end_reason']),('finished','visual_limit_reached'))
+        self.assertEqual(advance(packet)['stage'],'finished')
+        result=build_result(db,key,review.scope,plan,config,'2026-12-04T00:00:00Z',lambda name,sha:raw)
+        self.assertEqual(len(result['candidates']),15)
+        self.assertEqual({item['item_id'] for item in result['candidates']},{item['product_id'] for item in rows[1:16]})
         photo=snapshot_evidence(db,key,review.scope,plan,result,'rec-test',direct=True)['v3_observations']['photos'][0]
         self.assertEqual(photo['primary_image_kind'],'card_thumbnail')
-        self.assertEqual(progress(db,key,config),dict(seen=30,numeric_passed=30,visual_reviewed=1,visual_passed=1))
+        self.assertEqual(progress(db,key,config),dict(seen=30,numeric_passed=30,visual_reviewed=15,visual_passed=15))
         self.assertIsNone(photo['selected_variant'])
         self.assertEqual(result['candidates'][0]['price_source'],'search_card')
+
+    def test_accented_mercado_search_and_sales_groups(self):
+        from optimization_worker.direct_search import search_page_matches
+        from optimization_worker.card_only import sales_parser
+        url='https://listado.mercadolibre.com.mx/pantalon-largo'
+        self.assertTrue(search_page_matches(url,'pantalón largo','pantalón largo','mercado-libre-mx'))
+        self.assertFalse(search_page_matches(url+'_Desde_51','pantalón largo','pantalón largo','mercado-libre-mx'))
+        self.assertEqual(sales_parser('mercado-libre-mx')('+1,200 vendidos'),1200)
 
     def test_mercado(self):
         self.exercise('mercado-libre-mx')

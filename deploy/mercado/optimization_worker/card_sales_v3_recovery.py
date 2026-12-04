@@ -81,7 +81,6 @@ def validate_source_receipts(db,scope,*,verify_photo=None,homepage_only=False,pl
 
 def validate_direct_reads(db, scope, verify_photo, platform='shein-us'):
     """Check every saved viewport and term boundary against its original read."""
-    from urllib.parse import unquote, urlsplit
     from .domain import canonical_hash
     from .card_only import sales_parser
     from .direct_search import WHERE, search_page_matches

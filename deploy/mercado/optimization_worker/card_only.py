@@ -8,11 +8,19 @@ from .gallery_download import supported_url
 WHERE = ' WHERE request_id=? AND plan_digest=? AND lease_epoch=?'
 
 
+def mercado_sales_label(text):
+    # Mexican listings use both comma and period thousands grouping.
+    if isinstance(text,str):
+        return re.sub(r'(?<=\d),(?=\d{3}(?:,|\s))','.',text)
+    return text
+
+
 def sales_parser(platform):
     if platform == 'shein-us':
         from .shein_home_sales import parse_sales
     else:
         from .card_sales_v3 import parse_sales
+        return lambda text: parse_sales(mercado_sales_label(text))
     return parse_sales
 
 
@@ -74,7 +82,7 @@ def known_ids(db, scope, config, *, before=None, batch=0):
     for index,pos,raw in db.execute('SELECT query_index,batch_index,body FROM card_v3_batches'+WHERE,scope):
         if before is None or (index,pos)<(before,batch):
             for card in json.loads(raw):
-                observed.setdefault(card['product_id'],[]).append(card['sales_text'])
+                observed.setdefault(card['product_id'],[]).append(mercado_sales_label(card['sales_text']))
     return {pid for pid,labels in observed.items() if resolve_sales(labels)['status']=='known'}
 
 

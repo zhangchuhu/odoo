@@ -3,6 +3,7 @@ import hashlib
 import io
 import json
 import re
+import unicodedata
 from datetime import datetime, timezone
 from urllib.parse import quote, unquote, urlsplit
 
@@ -96,7 +97,11 @@ def search_page_matches(page_url, visible, query, platform):
     matches = url.netloc=='us.shein.com' and path and norm(unquote(path[1]))==norm(query)
     if platform=='mercado-libre-mx':
         slug = unquote(url.path.strip('/')).split('_')[0].replace('-', ' ')
-        matches = url.netloc=='listado.mercadolibre.com.mx' and norm(slug)==norm(query.replace('-', ' '))
+        def slug_key(text):
+            return ''.join(ch for ch in unicodedata.normalize('NFD',norm(text)) if not unicodedata.combining(ch))
+        later_page=re.search(r'_Desde_(\d+)',url.path,re.I)
+        matches = (url.netloc=='listado.mercadolibre.com.mx' and slug_key(slug)==slug_key(query.replace('-', ' '))
+                   and not (later_page and int(later_page[1])>1))
     return url.scheme=='https' and matches and norm(visible)==norm(query)
 
 
