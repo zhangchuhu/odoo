@@ -69,15 +69,33 @@ def _verified_item(get, shop, item_id):
 def collect_title_preview(get, shop, result, before):
     item = _verified_item(get, shop, result['item_id'])
     result.update(current_title=item['title'], parent_id=item['cbt_item_id'], sold_quantity=item.get('sold_quantity'))
-    tags = item.get('tags')
-    if (not isinstance(tags, list) or any(not isinstance(t, str) for t in tags)
-            or 'user_product_listing' in tags or item.get('family_name')
-            or item.get('catalog_listing') is not False):
-        raise ValueError('仅支持已确认的传统非目录刊登')
-    result['model'] = 'traditional'
     scope = _variation_scope(item.get('variations'))
     colors = sorted(set(filter(None, scope.values())))
     result.update(variation_scope=scope, variation_count=len(scope), colors=colors)
+    desired = result['desired_title']
+    if item['title'] == desired:
+        result.update(status='already_current', reason='平台已是所选标题')
+        return
+    if item['title'] != before:
+        result.update(status='conflict', reason='平台标题已变化，请刷新商品快照')
+        return
+    sold = item.get('sold_quantity')
+    if type(sold) is not int or sold < 0:
+        raise ValueError('平台销量无法确认，需核对后再发布')
+    if sold:
+        raise ValueError('平台销量为 %d，只有零销量刊登可修改标题' % sold)
+    if item.get('status') != 'active':
+        raise ValueError('刊登未处于 active 状态，无法更新标题')
+    tags = item.get('tags')
+    if not isinstance(tags, list) or any(not isinstance(tag, str) for tag in tags):
+        raise ValueError('无法确认刊登模型')
+    classic_variations = ('catalog_listing' not in item and 'cbt_item' in tags and bool(scope)
+                          and 'catalog_product_id' in item and item['catalog_product_id'] is None)
+    if (set(tags).intersection({'user_product_listing', 'catalog_listing'}) or item.get('family_name')
+            or item.get('user_product_id') or item.get('catalog_product_id')
+            or (item.get('catalog_listing') is not False and not classic_variations)):
+        raise ValueError('仅支持已确认的传统非目录刊登')
+    result['model'] = 'traditional'
     category = item.get('category_id')
     if not isinstance(category, str) or not re.fullmatch(r'MLM[0-9]+', category):
         raise ValueError('无法确认站点类目')
@@ -87,18 +105,9 @@ def collect_title_preview(get, shop, result, before):
     if data.get('id') != category or type(limit) is not int or limit <= 0:
         raise ValueError('无法确认类目标题长度上限')
     result.update(category_id=category, max_title_length=limit)
-    desired = result['desired_title']
     if (not isinstance(desired, str) or not desired.strip() or len(desired) > limit
             or desired.strip() != desired or not desired.isprintable()):
         raise ValueError('候选标题为空、包含无效字符或超过类目长度上限')
-    if item['title'] == desired:
-        result.update(status='already_current', reason='平台已是所选标题')
-        return
-    if item['title'] != before:
-        result.update(status='conflict', reason='平台标题已变化，请刷新商品快照')
-        return
-    if item.get('status') != 'active' or type(item.get('sold_quantity')) is not int or item['sold_quantity'] != 0:
-        raise ValueError('仅可更新状态为 active 且平台销量确认为零的刊登')
     if any('sold_quantity' in row and (type(row['sold_quantity']) is not int or row['sold_quantity'] != 0)
            for row in item['variations']):
         raise ValueError('规格销量与商品零销量不一致')
@@ -107,6 +116,35 @@ def collect_title_preview(get, shop, result, before):
                             or any(_words(color) and _words(color) <= words for color in colors)):
         raise ValueError('标题将作用于所有颜色，请选择不含具体颜色的候选')
     result.update(status='ready', reason='已核对站点商品、销量和标题范围')
+
+
+# Platform error bodies may contain arbitrary user data. Persist only recognized identifiers.
+_ERROR_CODES = frozenset({'forbidden', 'unauthorized', 'not_authorized', 'access_denied', 'access_forbidden',
+                          'forbidden_error', 'policy_exception', 'invalid_token', 'invalid_grant', 'invalid_scope',
+                          'insufficient_scope', 'validation_error', 'bad_request', 'not_found', 'too_many_requests'})
+
+
+class TitlePlatformResponseError(ValueError):
+    def __init__(self, response, operation):
+        self.http_status = response.status
+        self.platform_error_code = None
+        try:
+            body = response.peek_json()
+            code = body.get('error') if isinstance(body, dict) else None
+            if isinstance(code, str) and code.lower() in _ERROR_CODES:
+                self.platform_error_code = code.lower()
+        except (PlatformError, ValueError, OSError):
+            pass
+        if response.status == 401:
+            action = '请重新连接该店铺的 OAuth 授权后再核验'
+        elif response.status == 403:
+            action = '请核对店铺 OAuth 授权账号和应用的商品%s权限' % operation
+        else:
+            action = '平台%s请求未成功' % operation
+        details = 'HTTP %d' % response.status
+        if self.platform_error_code:
+            details += ', ' + self.platform_error_code
+        super().__init__('%s (%s)' % (action, details))
 
 
 def send_title(shop, item_id, desired):
@@ -121,7 +159,9 @@ def send_title(shop, item_id, desired):
         if 200 <= status < 300:
             return dict(status='accepted', http_status=status, reason='平台已接收，需回读核验')
         if 400 <= status < 500 and status != 408:
-            return dict(status='rejected', http_status=status, reason='平台拒绝标题更新 (HTTP %d)' % status)
+            error = TitlePlatformResponseError(response, '写入')
+            return dict(status='rejected', http_status=status, reason=str(error),
+                        platform_error_code=error.platform_error_code)
         return dict(status='ambiguous', http_status=status, reason='平台结果未确认 (HTTP %d)' % status)
     finally:
         response.close()
@@ -134,7 +174,7 @@ class TitleGateway(models.Model):
         response = transport.send('GET', path, token=shop._token(), timeout=15)
         try:
             if response.status != 200:
-                raise ValueError('平台数据读取失败 (HTTP %d)' % response.status)
+                raise TitlePlatformResponseError(response, '读取')
             return response.json()
         finally:
             response.close()
@@ -161,6 +201,9 @@ class TitleGateway(models.Model):
             result.update(shop_id=shop.id, shop_name=shop.name, seller_id=shop.seller_id,
                           marketplace_seller_id=shop.marketplace_seller_id, logistic_type=shop.logistic_type)
             collect_title_preview(lambda path: self._title_publish_get(shop, path), shop, result, data['before_value'])
+        except TitlePlatformResponseError as exc:
+            result.update(status='blocked', reason=str(exc), http_status=exc.http_status,
+                          platform_error_code=exc.platform_error_code)
         except (ValueError, ValidationError) as exc:
             result.update(status='blocked', reason=str(exc))
         except PlatformError:

@@ -54,6 +54,42 @@ class TitleGatewayTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.preview()
 
+    def test_cbt_variations_without_catalog_flag(self):
+        del self.item['catalog_listing']
+        self.item.update(tags=['cbt_item'], catalog_product_id=None, variations=[
+            dict(id=i, attribute_combinations=[dict(id='COLOR', value_name=color)])
+            for i, color in enumerate(('Negro', 'Negro', 'Rojo', 'Rojo', 'Rojo'), 1)])
+        self.assertEqual(self.preview()['status'], 'ready')
+        for change in (dict(variations=[]), dict(tags=[]), dict(user_product_id='MLMU3'),
+                       dict(catalog_product_id='MLM4'), dict(tags=['cbt_item', 'catalog_listing'])):
+            with self.subTest(change=change), patch.dict(self.item, change), self.assertRaises(ValueError):
+                self.preview()
+        self.item['sold_quantity'] = 9
+        del self.data['/categories/MLM9']
+        result = dict(item_id='MLM1', desired_title='Otro')
+        with self.assertRaisesRegex(ValueError, '9'):
+            gateway.collect_title_preview(self.data.__getitem__, self.shop, result, 'Anterior')
+        self.assertEqual(result['variation_count'], 5)
+        self.assertEqual(result['colors'], ['Negro', 'Rojo'])
+        self.assertEqual(self.preview('Anterior')['status'], 'already_current')
+        self.item['title'] = 'Editado'
+        self.assertEqual(self.preview()['status'], 'conflict')
+
+    def test_oauth_errors_are_actionable_and_sanitized(self):
+        with patch.object(gateway.transport, 'send') as send:
+            response = send.return_value
+            for status in (401, 403):
+                response.status = status
+                response.peek_json.return_value = {'error': 'forbidden', 'message': 'secret payload'}
+                outcome = gateway.send_title(self.shop, 'MLM1', 'Nuevo')
+                self.assertEqual(outcome['platform_error_code'], 'forbidden')
+                self.assertIn('OAuth', outcome['reason'])
+                self.assertNotIn('secret', outcome['reason'])
+                with self.assertRaisesRegex(ValueError, 'OAuth'):
+                    gateway.TitleGateway._title_publish_get(Mock(), self.shop, '/users/me')
+            response.peek_json.return_value = {'error': 'secret payload'}
+            self.assertIsNone(gateway.send_title(self.shop, 'MLM1', 'Nuevo')['platform_error_code'])
+
     def test_transport_only_writes_title(self):
         with patch.object(gateway.transport, 'send') as send:
             send.return_value.status = 200
