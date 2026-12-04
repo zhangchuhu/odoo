@@ -102,7 +102,7 @@ function readVisibleGallery(platform, doc, isVisible, {includeVideo = false} = {
     galleryError('gallery_source_untrusted', '当前可见图片没有可核验的平台 HTTPS 原图地址');
   }
   const selectors = mercado
-    ? '.ui-pdp-variations [aria-checked="true"], .ui-pdp-variations [aria-pressed="true"], .ui-pdp-variations__selected'
+    ? '.ui-pdp-variations [aria-checked="true"], .ui-pdp-variations [aria-pressed="true"], .ui-pdp-variations__selected, .ui-pdp-outside_variations__thumbnails__item--SELECTED[aria-label]'
     : '.product-intro__color [aria-checked="true"], .product-intro__size [aria-checked="true"], .product-intro__color-title, .product-intro__color-block_active';
   const variation = [...doc.querySelectorAll(selectors)].filter(isVisible).map(el => [el.getAttribute('aria-label'), el.getAttribute('title'), el.innerText].filter(Boolean).join(' ').trim());
   const result={rows, variation, ...(includeVideo ? {kind:video ? 'video' : 'photo'} : {}), sourceArea:viewer ? 'viewer' : 'gallery', slidePosition, slideTotal,

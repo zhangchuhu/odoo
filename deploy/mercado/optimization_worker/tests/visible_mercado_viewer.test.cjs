@@ -25,3 +25,10 @@ test('Mercado opened viewer rejects a video, an ambiguous transitioning slide an
   assert.throws(()=>read(fixture({unsettled:true})),/gallery_viewer_unsettled/);
   assert.throws(()=>read(fixture({src:'https://other.invalid/not-product.webp'})),/gallery_source_untrusted/);
 });
+
+test('Mercado visible selected color button is part of the observed variant',()=>{
+  const d=fixture(), query=d.querySelectorAll;
+  const selected={visible:true,getAttribute:k=>k==='aria-label'?'Botón 2 de 3, Seleccionado, Negro':null};
+  d.querySelectorAll=q=>q.includes('.ui-pdp-outside_variations__thumbnails__item--SELECTED[aria-label]') ? [selected] : query(q);
+  assert.deepEqual(read(d).variation,['Botón 2 de 3, Seleccionado, Negro']);
+});
