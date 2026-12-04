@@ -33,3 +33,27 @@ test('visual preview keeps the loaded thumbnail when size selection scrolls it o
   assert.equal(collect(id,url,page,[],{},true).photos[0].thumbnail,a);
   assert.throws(()=>readVisibleGallery('shein-us',doc,()=>false,false,()=>true),/gallery_not_visible/);
 });
+
+test('size-only product group proves the common color only when every displayed photo matches in order',()=>{
+ const {singleGalleryColor}=require('../shein_extension/gallery_visible.js');
+ const first='https://img.ltwebstatic.com/images/a_thumbnail_900x.webp',second='https://img.ltwebstatic.com/images/b_thumbnail_900x.webp';
+ const thumbs=[first,second].map(url=>url.replace('_900x.webp','_220x293.jpg'));
+ const group={color:'White',variesBy:['https://schema.org/size'],image:[first,second],
+   hasVariant:[{'@type':'Product',size:'XS'},{'@type':'Product',size:'M'}]};
+ assert.equal(singleGalleryColor(group,thumbs),'White');
+ assert.equal(singleGalleryColor(group,thumbs.toReversed()),null);
+ assert.equal(singleGalleryColor({...group,variesBy:['https://schema.org/color']},thumbs),null);
+ assert.equal(singleGalleryColor({...group,hasVariant:[{'@type':'Product',size:'M',color:'Blue'}]},thumbs),null);
+});
+
+test('full gallery reads the rendered selected color heading below the viewport',()=>{
+ const {readVisibleGallery}=require('../shein_extension/gallery_visible.js');
+ const img={complete:true,currentSrc:a,naturalWidth:900,naturalHeight:1200,closest:()=>null,getBoundingClientRect:()=>({width:600,height:800})};
+ const gallery={contains:()=>false,querySelectorAll:()=>[img]};
+ const heading={querySelector:sel=>({textContent:sel==='.title'?'Color:':'Black'})};
+ const thumbs={querySelectorAll:()=>[{querySelector:s=>s==='img'?img:null}]};
+ const doc={querySelectorAll:sel=>sel.includes('section.main-picture')?[gallery]:sel==='ul.one-picture__thumbs'?[thumbs]:sel==='.main-sales-attr__header h2.color-block'?[heading]:[]};
+ const view=readVisibleGallery('shein-us',doc,el=>el!==heading,false,()=>true);
+ assert.deepEqual(view.variation,['Color: Black']);
+ assert.deepEqual(view.photoOrder,[a]);
+});

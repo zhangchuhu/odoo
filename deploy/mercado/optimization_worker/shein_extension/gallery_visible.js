@@ -37,12 +37,10 @@ function sheinPhotoOrder(doc, isVisible, limit=Infinity) {
   return urls.length ? urls : null;
 }
 
-function sheinProductLevel(doc) {
+function sheinProductGroup(doc) {
   // Only an explicit variant enumeration for this exact product establishes product scope.
   const page = doc.location?.href;
   if (!page) return false;
-  const controls = doc.querySelectorAll('.product-intro__color,.product-intro__size,[data-testid="color-selector"],[data-testid="size-selector"]');
-  if (controls.length) return false;
   const groups = [];
   for (const script of doc.querySelectorAll('script[type="application/ld+json"]')) {
     try {
@@ -54,7 +52,22 @@ function sheinProductLevel(doc) {
       }
     } catch (_) {}
   }
-  return groups.length === 1 && Array.isArray(groups[0].hasVariant) && groups[0].hasVariant.length === 0;
+  return groups.length===1 ? groups[0] : null;
+}
+
+function singleGalleryColor(group,order) {
+  if (!group || typeof group.color!=='string' || !group.color.trim() ||
+      !Array.isArray(group.variesBy) || group.variesBy.length!==1 ||
+      group.variesBy[0]!=='https://schema.org/size' || !Array.isArray(group.hasVariant) || !group.hasVariant.length ||
+      !group.hasVariant.every(v=>v?.['@type']==='Product' && v.size && (!v.color || v.color===group.color))) return null;
+  if (!Array.isArray(group.image) || !order?.length || order.length!==group.image.length)return null;
+  function asset(raw) {
+    const url=new URL(raw);
+    if (url.protocol!=='https:' || url.port || url.username || url.password || !/(^|\.)(ltwebstatic|sheincdn)\.com$/i.test(url.hostname))throw Error();
+    return url.origin+url.pathname.replace(/_thumbnail_\d+(?:x\d*)?(?=\.[a-z0-9]+$)/i,'').replace(/\.(webp|jpe?g|png)$/i,'');
+  }
+  try{return order.every((v,i)=>asset(v)===asset(group.image[i])) ? group.color.trim() : null;}
+  catch{return null;}
 }
 
 function sheinSelectedVariant(doc,isVisible) {
@@ -150,19 +163,26 @@ function readVisibleGallery(platform, doc, isVisible, visualOnly=false, isRender
     if (!large) galleryError('gallery_thumbnail_only', '当前只能确认较小的预览图，请显示放大图库中的原图');
     galleryError('gallery_source_untrusted', '当前可见图片没有可核验的平台 HTTPS 原图地址');
   }
-  const selected=mercado ? null : sheinSelectedVariant(doc,galleryVisible);
+  const selected=mercado ? null : sheinSelectedVariant(doc,isRendered);
   const variation=selected ? selected.variation : [...doc.querySelectorAll(
     '.ui-pdp-variations [aria-checked="true"], .ui-pdp-variations [aria-pressed="true"], .ui-pdp-variations__selected'
   )].filter(isVisible).map(el=>[el.getAttribute('aria-label'),el.getAttribute('title'),el.innerText].filter(Boolean).join(' ').trim());
   const result={rows, variation, sourceArea:viewer ? 'viewer' : 'gallery', slidePosition, slideTotal,
     photoTotal:mercado ? galleryPhotoCount(gallery,isVisible) : null};
   if(selected?.unresolved)result.variantUnverified=true;
-  if(!mercado && !selected.unresolved && !variation.length && sheinProductLevel(doc)) result.productLevel=true;
-  if(!mercado) {const photoOrder=sheinPhotoOrder(doc,galleryVisible);if(photoOrder)result.photoOrder=photoOrder;
+  if(!mercado) {const photoOrder=sheinPhotoOrder(doc,isRendered);if(photoOrder)result.photoOrder=photoOrder;
     else {
-      const first=sheinPhotoOrder(doc,galleryVisible,1);
-      if(first){result.firstThumbnail=first[0];if(visualOnly)result.photoOrder=sheinPhotoOrder(doc,galleryVisible,2) || first;}
+      const first=sheinPhotoOrder(doc,isRendered,1);
+      if(first){result.firstThumbnail=first[0];if(visualOnly)result.photoOrder=sheinPhotoOrder(doc,isRendered,2) || first;}
     }}
+  if (!mercado && !selected.unresolved && !variation.length) {
+    const group=sheinProductGroup(doc);
+    const color=singleGalleryColor(group,result.photoOrder);
+    if(color)result.variation=['Color: '+color];
+    else if(group && Array.isArray(group.hasVariant) && !group.hasVariant.length &&
+        !doc.querySelectorAll('.product-intro__color,.product-intro__size,[data-testid="color-selector"],[data-testid="size-selector"]').length)
+      result.productLevel=true;
+  }
   return result;
 }
-if (typeof module !== 'undefined') module.exports = {readVisibleGallery,sheinSelectedVariant};
+if (typeof module !== 'undefined') module.exports = {readVisibleGallery,sheinSelectedVariant,singleGalleryColor};
