@@ -33,10 +33,16 @@ def _unique(pairs):
     return out
 
 
-def _valid_plan_input(data):
+def _valid_plan_input(data, *, bound=False):
     """Validate only caller-controlled syntax, before any fenced operation."""
     from .collector_import import _CATEGORIES, disallowed_term
     from .visual_profile import matches_plan_queries, validate_profile
+    if bound and isinstance(data,dict) and 'visual_rules_version' in data:
+        from .skirt_set_visual import CATEGORY, VERSIONS
+        if (data['visual_rules_version'] not in VERSIONS or data.get('category')!=CATEGORY
+                or data.get('strategy') not in ('card-home-v4','shein-home-v1')):
+            return False
+        data={key:value for key,value in data.items() if key!='visual_rules_version'}
     required={'platform','queries','category','result_limit','source_artifact_id','viewed_source_sha256'}
     if set(data) not in (required,required | {'visual_profile'},required | {'visual_profile','strategy'},required | {'visual_profile','strategy','design_profile'}): return False
     if 'strategy' in data and not ((data['strategy'] in ('staged-v1','visual-v2','card-visual-v3','card-home-v4') and data.get('platform')=='mercado-libre-mx') or (data['strategy']=='shein-home-v1' and data.get('platform')=='shein-us')): return False
