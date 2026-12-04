@@ -1,6 +1,7 @@
 import unittest
 from unittest.mock import Mock, patch
 
+from odoo.exceptions import UserError
 from odoo.addons.meli_optimization.models import title_gateway as gateway
 
 
@@ -89,6 +90,41 @@ class TitleGatewayTest(unittest.TestCase):
                     gateway.TitleGateway._title_publish_get(Mock(), self.shop, '/users/me')
             response.peek_json.return_value = {'error': 'secret payload'}
             self.assertIsNone(gateway.send_title(self.shop, 'MLM1', 'Nuevo')['platform_error_code'])
+
+    def test_reader_only_preflight_cannot_be_queued(self):
+        case = Mock(id=5, revision=1)
+        proposal = Mock(id=4, case_id=case, input_revision=1, payload=dict(
+            action='title', snapshot_id=3, scope='MLM1', before_value='Anterior', desired_value='Nuevo'))
+        case._wb_snapshot.return_value = Mock(id=3, payload=dict(item_id='MLM1', site_id='MLM', title='Anterior'))
+        self.shop.company_id = case.company_id
+        case._gallery_shop.return_value = self.shop
+        case._title_publish_get.side_effect = lambda shop, path: self.data[path]
+        case._title_publish_shop.side_effect = gateway.PlatformError(403, 'Insufficient BFF permission')
+        preview = gateway.TitleGateway._title_publish_preview_data(case, proposal)
+        self.assertEqual(preview['status'], 'blocked')
+        self.assertIn('写入权限', preview['reason'])
+        self.assertEqual(preview['current_title'], 'Anterior')
+        self.assertEqual(case._title_publish_shop.call_args.args[1], 'PUT')
+        case._title_publish_get.side_effect = UserError('secret OAuth detail')
+        preview = gateway.TitleGateway._title_publish_preview_data(case, proposal)
+        self.assertEqual(preview['status'], 'blocked')
+        self.assertIn('OAuth', preview['reason'])
+        self.assertNotIn('secret', preview['reason'])
+
+    def test_revoked_writer_and_token_are_rejected_before_put(self):
+        case = Mock()
+        preview = dict(status='ready', item_id='MLM1', desired_title='Nuevo')
+        with patch.object(gateway.transport, 'send') as send:
+            case._title_publish_shop.side_effect = gateway.PlatformError(403, 'Insufficient BFF permission')
+            self.assertEqual(gateway.TitleGateway._title_publish_write(case, preview)['status'], 'rejected')
+            case._title_publish_shop.side_effect = None
+            case._title_publish_shop.return_value = self.shop
+            self.shop._token.side_effect = UserError('secret OAuth detail')
+            outcome = gateway.TitleGateway._title_publish_write(case, preview)
+            self.assertEqual(outcome['status'], 'rejected')
+            self.assertIn('OAuth', outcome['reason'])
+            self.assertNotIn('secret', outcome['reason'])
+            send.assert_not_called()
 
     def test_transport_only_writes_title(self):
         with patch.object(gateway.transport, 'send') as send:

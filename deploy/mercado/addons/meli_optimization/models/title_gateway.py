@@ -4,7 +4,7 @@ import re
 import unicodedata
 
 from odoo import models
-from odoo.exceptions import ValidationError
+from odoo.exceptions import UserError, ValidationError
 from odoo.addons.meli_bff.protocol import Operation
 from odoo.addons.meli_bff.service import authorize
 from odoo.addons.meli_platform_adapter import transport
@@ -147,8 +147,15 @@ class TitlePlatformResponseError(ValueError):
         super().__init__('%s (%s)' % (action, details))
 
 
+_WRITE_AUTH_REASON = '请核对当前用户的店铺访问范围和平台商品写入权限'
+_TOKEN_REASON = '无法获取店铺令牌，请核对 OAuth 授权并重新连接店铺'
+
+
 def send_title(shop, item_id, desired):
-    token = shop._token()
+    try:
+        token = shop._token()
+    except (PlatformError, UserError, OSError):
+        return dict(status='rejected', http_status=None, reason=_TOKEN_REASON)
     try:
         response = transport.send('PUT', '/global/items/' + item_id, token=token, timeout=30,
                                   content_type='application/json', body=json.dumps({'title': desired}).encode())
@@ -206,8 +213,15 @@ class TitleGateway(models.Model):
                           platform_error_code=exc.platform_error_code)
         except (ValueError, ValidationError) as exc:
             result.update(status='blocked', reason=str(exc))
+        except UserError:
+            result.update(status='blocked', reason=_TOKEN_REASON)
         except PlatformError:
             result.update(status='blocked', reason='平台读取失败，请重新核验授权和商品状态')
+        if result['status'] == 'ready':
+            try:
+                self._title_publish_shop(result, 'PUT')
+            except (PlatformError, UserError, ValueError):
+                result.update(status='blocked', reason=_WRITE_AUTH_REASON)
         return result
 
     def _title_publish_shop(self, preview, method):
@@ -223,7 +237,10 @@ class TitleGateway(models.Model):
     def _title_publish_write(self, preview):
         if preview['status'] != 'ready':
             raise ValueError('当前预检不允许发布')
-        shop = self._title_publish_shop(preview, 'PUT')
+        try:
+            shop = self._title_publish_shop(preview, 'PUT')
+        except (PlatformError, UserError, ValueError):
+            return dict(status='rejected', http_status=None, reason=_WRITE_AUTH_REASON)
         return send_title(shop, preview['item_id'], preview['desired_title'])
 
     def _title_publish_readback(self, preview):
