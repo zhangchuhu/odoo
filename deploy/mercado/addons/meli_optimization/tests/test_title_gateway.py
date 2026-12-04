@@ -1,0 +1,69 @@
+import unittest
+from unittest.mock import Mock, patch
+
+from odoo.addons.meli_optimization.models import title_gateway as gateway
+
+
+class TitleGatewayTest(unittest.TestCase):
+    def setUp(self):
+        self.item = dict(id='MLM1', site_id='MLM', seller_id=2, cbt_item_id='CBT1',
+                         title='Anterior', status='active', sold_quantity=0, category_id='MLM9',
+                         tags=[], catalog_listing=False, variations=[])
+        self.shop = Mock(site='MLM', seller_id='1', marketplace_seller_id='2', logistic_type='remote')
+        self.data = {'/users/me': {'id': 1}, '/marketplace/users/1': {'user_id': 1,
+                     'marketplaces': [dict(site_id='MLM', user_id=2, logistic_type='remote')]},
+                     '/marketplace/items/MLM1': self.item,
+                     '/categories/MLM9': dict(id='MLM9', settings=dict(max_title_length=60))}
+
+    def preview(self, desired='Vestido para mujer'):
+        result = dict(item_id='MLM1', desired_title=desired)
+        gateway.collect_title_preview(self.data.__getitem__, self.shop, result, 'Anterior')
+        return result
+
+    def test_verified_unsold_item(self):
+        self.assertEqual(self.preview()['status'], 'ready')
+        self.assertEqual(self.preview('Anterior')['status'], 'already_current')
+        self.item['title'] = 'Otro'
+        self.assertEqual(self.preview()['status'], 'conflict')
+
+    def test_unknown_sold_or_unsupported_listing(self):
+        for key, value in [('sold_quantity', None), ('sold_quantity', False), ('sold_quantity', 1),
+                           ('tags', ['user_product_listing']), ('catalog_listing', True),
+                           ('status', 'paused'), ('seller_id', 3), ('variations', None)]:
+            with self.subTest(key=key, value=value), patch.dict(self.item, {key: value}):
+                with self.assertRaises(ValueError):
+                    self.preview()
+
+    def test_shared_colours(self):
+        self.item['variations'] = [dict(id=i, attribute_combinations=[dict(id='COLOR', value_name=color)])
+                                   for i, color in enumerate(('Azul', 'Negro'), 1)]
+        self.assertEqual(self.preview()['colors'], ['Azul', 'Negro'])
+        with self.assertRaises(ValueError):
+            self.preview('Vestido negro')
+
+    def test_candidate_length_and_complete_store_mapping(self):
+        with self.assertRaises(ValueError):
+            self.preview('a' * 61)
+        self.data['/marketplace/users/1']['marketplaces'].append(dict(site_id='MLM', user_id=2, logistic_type='remote'))
+        with self.assertRaises(ValueError):
+            self.preview()
+
+    def test_positive_variation_sales_override_inconsistent_total(self):
+        self.item['variations'] = [dict(id=9, sold_quantity=1,
+                                   attribute_combinations=[dict(id='SIZE', value_name='M')])]
+        with self.assertRaises(ValueError):
+            self.preview()
+
+    def test_transport_only_writes_title(self):
+        with patch.object(gateway.transport, 'send') as send:
+            send.return_value.status = 200
+            result = gateway.send_title(self.shop, 'MLM1', 'Vestido')
+            self.assertEqual(result['status'], 'accepted')
+            self.assertEqual(send.call_args.args, ('PUT', '/global/items/MLM1'))
+            self.assertEqual(gateway.json.loads(send.call_args.kwargs['body']), {'title': 'Vestido'})
+            send.return_value.status = 503
+            self.assertEqual(gateway.send_title(self.shop, 'MLM1', 'Vestido')['status'], 'ambiguous')
+            send.return_value.status = 403
+            self.assertEqual(gateway.send_title(self.shop, 'MLM1', 'Vestido')['status'], 'rejected')
+            send.side_effect = TimeoutError()
+            self.assertEqual(gateway.send_title(self.shop, 'MLM1', 'Vestido')['status'], 'ambiguous')
