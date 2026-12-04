@@ -34,6 +34,12 @@ def recover_candidate(store, request, claim, identity, client, fence):
     step = next_gallery_step(record) or {}
     if step.get('identity') != identity or step['stage'] not in ('manifest', 'image', 'import', 'reconcile_import'):
         return None
+    payload = record.get('context', {}).get('snapshot', {}).get('payload', {})
+    card_only = payload.get('collection_mode') == 'card-only-v1'
+    manifest = pending.get('gallery_manifests', {}).get(identity) or {}
+    if card_only and not manifest.get('gallery_evidence'):
+        # The current reviewed card must be bound to an observed variant before reusing any gallery.
+        return None
     primary = record.get('primary_imports', {}).get(identity, {})
     variant = None
     if claim.get('shein_collection_policy') == 'primary-v1':
@@ -48,6 +54,8 @@ def recover_candidate(store, request, claim, identity, client, fence):
     saved = lookup(claim, request, identity, variant)
     if saved is not None and saved != ARCHIVE_CONFLICT:
         validate_recovery(saved, identity, primary if variant is not None else None)
+        if card_only and saved['receipt'].get('gallery_evidence_sha256') != canonical_hash(manifest['gallery_evidence']):
+            saved = ARCHIVE_CONFLICT
     fence()
     with store._db() as db:
         current = store._get(db, request)
@@ -69,7 +77,7 @@ def recover_candidate(store, request, claim, identity, client, fence):
         else:
             now.setdefault('gallery_recoveries', {})[identity] = dict(
                 original=saved, attempt=prior, attempted_candidate=attempted_candidate,
-                attempted_manifest=now.get('gallery_manifests', {}).get(identity))
+                attempted_manifest=now.get('gallery_manifests', {}).get(identity), keep_current_card=card_only)
             receipt = saved['receipt']
             now.setdefault('candidate_imports', {})[identity] = dict(
                 state='confirmed', receipt=receipt, library_id=receipt['library_id'], digest=receipt['payload_hash'])
@@ -129,7 +137,7 @@ def apply_recoveries(result, pending):
             mapping[proof['id']] = key
         for item in [original, *original['images']]:
             item['evidence_ids'] = [mapping[key] for key in item['evidence_ids']]
-        if original.get('sales_tier') != row.get('sales_tier'):
+        if recovery.get('keep_current_card') or original.get('sales_tier') != row.get('sales_tier'):
             # The current collection's observations determine membership in its result tier.
             # Only the gallery and its image evidence come from the prior import.
             row.update(images=original['images'], gallery_image_urls=original['gallery_image_urls'])

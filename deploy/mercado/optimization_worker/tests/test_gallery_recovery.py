@@ -78,6 +78,31 @@ class GalleryRecoveryTest(unittest.TestCase):
         self.assertEqual(proofs[row['images'][0]['evidence_ids'][0]], 'old-proof')
         self.assertEqual(row['images'][0]['artifact_id'], '21')
 
+    def test_card_only_recovery_requires_current_gallery_and_preserves_current_metrics(self):
+        self.record['context'] = {'snapshot': {'payload': {'collection_mode': 'card-only-v1'}}}
+        self.candidate.update(sales_tier='threshold_met', sold_lower_bound=750)
+        self.original['candidate'].update(sales_tier='threshold_met', sold_lower_bound=500)
+        self.save()
+        self.assertIsNone(self.recover())
+        self.client.recover_research_candidate.assert_not_called()
+
+        proof = {'variant': 'black', 'photos': [{'source': self.img['source']}]}
+        self.pending['gallery_manifests'] = {self.identity: {'images': [self.img['source']], 'gallery_evidence': proof}}
+        self.save()
+        self.original['receipt']['gallery_evidence_sha256'] = canonical_hash(dict(proof, variant='blue'))
+        self.assertEqual(self.recover(), {'state': 'conflict', 'reason': 'archive_unverified'})
+        self.assertEqual(gallery_progress(self.store.inspect('current'))['completed'], 0)
+
+        self.save()
+        self.original['receipt']['gallery_evidence_sha256'] = canonical_hash(proof)
+        self.assertEqual(self.recover(), self.original['receipt'])
+        finish(self.store, 'current', self.claim, lambda: None, require_manifest=True, client=self.client)
+        result = self.store.inspect('current')['result']
+        row, = result['candidates']
+        self.assertEqual(row['sold_lower_bound'], 750)
+        self.assertEqual(row['images'][0]['artifact_id'], '21')
+        self.assertEqual(row['evidence_ids'], ['collector'])
+
     def test_timeout_retries_and_miss_cached_per_epoch(self):
         self.save()
         self.client.recover_research_candidate.side_effect = [TimeoutError(), None, self.original]

@@ -266,6 +266,9 @@ def bind_gallery_v2(store,request_id,claim,event,fence_request):
                 raise ValueError('Original evidence required')
             manifest=_native_manifest(candidate,platform,event['detail_url'],event['manifest'])
             proof=validate_gallery_evidence(event['gallery_evidence'],platform,event['identity'],manifest['images'])
+            if record.get('context', {}).get('snapshot', {}).get('payload', {}).get('collection_mode') == 'card-only-v1':
+                from .direct_gallery import verify_reviewed_gallery
+                verify_reviewed_gallery(record, event)
             from .primary_candidate import enabled
             if enabled(claim,binding.get('plan',{})) and record['primary_imports'][event['identity']]['state']=='confirmed':
                 from .domain import normalize_shein_variant
@@ -485,6 +488,11 @@ def finish(store, request_id, claim, fence_request, *, require_manifest=False, c
             if recovery:
                 from .gallery_recovery import validate_recovery
                 validate_recovery(recovery['original'], identity, r.get('primary_imports', {}).get(identity))
+                if r.get('context', {}).get('snapshot', {}).get('payload', {}).get('collection_mode') == 'card-only-v1':
+                    proof = (manifest or {}).get('gallery_evidence')
+                    if not proof or recovery['original']['receipt'].get('gallery_evidence_sha256') != canonical_hash(proof):
+                        raise ValueError('Recovered gallery differs from the current variant')
+                    recovery['keep_current_card'] = True
                 if imported.get('receipt') != recovery['original']['receipt']:
                     raise ValueError('Recovered import receipt changed')
                 continue
