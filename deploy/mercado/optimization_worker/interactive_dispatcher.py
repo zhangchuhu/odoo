@@ -165,7 +165,7 @@ def direct_collection_prompt(action):
     if payload.get('collection_mode') == 'card-only-v1':
         platform = payload['collection_config']['platform']
         instructions = (
-            f'采集平台 {platform}，按 {bridge} 的 card-only-v1 小节执行。使用当前已核对的搜索结果标签。'
+            f'采集平台 {platform}，按 {bridge} 的 card-only-v1 小节执行。首次操作请自行新开目标站点标签并在该标签实际搜索；已有多个同名结果页时一律新开，不需运营选择。后续只使用本轮已核对的标签。'
             '先读取参考图和平台真实联想词、封存并提交计划。按 search_next 返回的搜索词、fragment 和批次协议操作。'
             '视觉阶段仅调用 visual_candidate_status 取得当前卡片图片，查看文件并调用 submit_visual_verdict。'
             '缺图、模糊、串图或指定颜色不能核实，调用 direct_visual_unavailable({identity,attempt_id}) 跳过；确认清晰后才判断款式。'
