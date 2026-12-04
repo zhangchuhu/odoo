@@ -177,7 +177,7 @@ def isolate_prepared_research(store, request, diagnostic=None):
                     or signed.get('case_id') != snapshot.get('case_id')
                     or signed.get('snapshot_id') != snapshot.get('snapshot_id')
                     or signed.get('input_hash') != canonical_hash(record['payload'])
-                    or not _valid_plan_input(signed.get('plan',{}))): return False
+                    or not _valid_plan_input(signed.get('plan',{}),bound=True)): return False
             except (KeyError,TypeError,ValueError): return False
         record.update(state='unknown',reason='unknown',resume_state='prepared')
         if diagnostic:
