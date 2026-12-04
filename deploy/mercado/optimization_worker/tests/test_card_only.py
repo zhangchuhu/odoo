@@ -10,7 +10,7 @@ import unittest
 from PIL import Image
 
 from optimization_worker.term_search import run_term
-from optimization_worker.card_only import evidence
+from optimization_worker.card_only import evidence, progress
 from optimization_worker.shein_navigation_failure import record
 
 
@@ -89,6 +89,7 @@ class CardOnlyTests(unittest.TestCase):
         self.assertEqual(result['candidates'][0]['item_id'],rows[1]['product_id'])
         photo=snapshot_evidence(db,key,review.scope,plan,result,'rec-test',direct=True)['v3_observations']['photos'][0]
         self.assertEqual(photo['primary_image_kind'],'card_thumbnail')
+        self.assertEqual(progress(db,key,config),dict(seen=30,numeric_passed=30,visual_reviewed=1,visual_passed=1))
         self.assertIsNone(photo['selected_variant'])
         self.assertEqual(result['candidates'][0]['price_source'],'search_card')
 

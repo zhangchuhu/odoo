@@ -52,7 +52,7 @@ def _valid_plan_input(data):
         try: profile=validate_profile(data['visual_profile'],data['platform'])
         except (TypeError,ValueError,KeyError): return False
         if (profile != data['visual_profile'] or profile['category_code'] != data['category']
-                or not matches_plan_queries(profile, data.get('strategy'), queries)): return False
+                or (data.get('strategy')!='card-home-v4' and not matches_plan_queries(profile, data.get('strategy'), queries))): return False
     if data.get('strategy') in ('visual-v2','card-visual-v3','card-home-v4','shein-home-v1'):
         from .visual_v2_rules import validate_design_profile
         try: validate_design_profile(data['design_profile'],data['category'])

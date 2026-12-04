@@ -27,7 +27,7 @@ def card_price(text, platform):
     return dict(currency=currency,amount=match[1].replace(',','')+(match[2] or ''),source='search_card')
 
 
-def evidence(card, config):
+def qualifying_metrics(card, config):
     platform = config['platform']
     sold = sales_parser(platform)(card.get('sales_text'))
     metrics = card.get('card_metrics') or {}
@@ -40,12 +40,21 @@ def evidence(card, config):
     count = _number(reviews) if isinstance(reviews,str) and re.fullmatch(r'\s*[\d,.]+\s*[kK]?\s*\+?\s*', reviews) else None
     if not count:
         reviews = None
-    if (sold is None or sold < config['min_sold'] or not supported_url(card.get('thumbnail_url'), platform)
+    if (sold is None or sold < config['min_sold']
             or (platform == 'shein-us' and (not count or count[0] < config['min_reviews']))
             or (platform == 'mercado-libre-mx' and (rating is None or float(rating.replace(',', '.')) < config['min_rating']))):
         return None
+    return sold,reviews,rating
+
+
+def evidence(card, config):
+    platform = config['platform']
+    metrics = qualifying_metrics(card,config)
+    if not metrics or not supported_url(card.get('thumbnail_url'),platform):
+        return None
+    sold,reviews,rating = metrics
     pid = card['product_id']
-    price = card_price(metrics.get('price_display'),platform)
+    price = card_price(card['card_metrics'].get('price_display'),platform)
     observed = dict(identity=platform+':'+pid, detail_url=card['url'], product_id=pid, title=card['title'],
                     status='rejected', reason='metric_missing_or_ambiguous', category=None, visual_category_code=None,
                     sold_display=card['sales_text'], reviews_display=reviews, rating_display=rating, match_level=None,
@@ -102,3 +111,16 @@ def next_round(db, scope, terms, config, index, known, fence):
         return dict(stage='finished',known_products=known,end_reason=reason)
     db.execute('INSERT INTO shein_search_rounds VALUES (?,?,?,?,?)',(*scope,index+1,known))
     return dict(stage='search',query_index=index+1)
+
+def progress(db, scope, config):
+    """Count products at each filter, including numeric passes outside the review budget."""
+    seen, passed = set(), set()
+    for raw, in db.execute('SELECT body FROM card_v3_batches'+WHERE,scope):
+        for card in json.loads(raw):
+            pid = card['product_id']
+            seen.add(pid)
+            if qualifying_metrics(card,config):
+                passed.add(pid)
+    reviewed = [json.loads(raw)['level'] for raw, in db.execute('SELECT body FROM card_v3_visual'+WHERE,scope)]
+    return dict(seen=len(seen),numeric_passed=len(passed),visual_reviewed=len(reviewed),
+                visual_passed=sum(level in ('highly_similar','competitor','broad_competitor') for level in reviewed))
