@@ -20,4 +20,9 @@
     <field name="model_id" ref="model_meli_optimization_product_price"/>
     <field name="domain_force">[('company_id', 'in', company_ids)]</field>
 </record>
+<record id="rule_title_publication" model="ir.rule">
+    <field name="name">Optimization company: title publication</field>
+    <field name="model_id" ref="model_meli_optimization_title_publication"/>
+    <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+</record>
 </odoo>
