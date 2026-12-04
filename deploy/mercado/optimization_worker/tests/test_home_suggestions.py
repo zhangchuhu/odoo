@@ -101,3 +101,11 @@ class TieredQueries(unittest.TestCase):
         rows=tiered_shein_queries([dict(text='skirt set women elegant',observed_text='skirt set',position=1,source='platform_suggestion')],profile)
         self.assertEqual([r['added_attributes'] for r in rows],[['long sleeve','midi'],['long sleeve'],['midi'],[]])
         self.assertTrue(all(r['observed_text']=='skirt set' for r in rows))
+
+    def test_mercado_uses_confirmed_spanish_sleeve_term(self):
+        from optimization_worker.home_suggestions import tiered_shein_queries
+        profile=dict(query_language='es-MX',category_code='womens_dress',category='vestido',subtype='vestido',
+                     style=['elegante'],selling_point_codes=['long_sleeve','midi_length'],query_seeds=['vestido'])
+        rows=tiered_shein_queries([dict(text='vestido mujer elegante',observed_text='vestido')],profile)
+        self.assertEqual([row['added_attributes'] for row in rows],
+                         [['manga larga','midi'],['manga larga'],['midi'],[]])

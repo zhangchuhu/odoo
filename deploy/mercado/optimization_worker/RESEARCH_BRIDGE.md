@@ -1,12 +1,18 @@
 # Request-bound local research bridge
 
+## Dual-platform card-only-v1 snapshots
+
+Start on the selected platform's verified search results tab. Use the source reference, real search suggestions and sealed plan as below. Follow the Worker term, URL fragment, continuous-v1 popup controls and exact exported packet filename. Reconcile an interrupted export against that term's last confirmed batch. Do not register a dedicated browser window for this mode. Search actions and receipt checks follow the continuous-search section below using the current platform's extension.
+
+At the visual step stay on search results. Use visual_candidate_status to inspect the bound card thumbnail and submit_visual_verdict with its receipt. Never open a product page to complete a card. Evaluate style, excluding top and skirt length as rejection reasons. Follow search_next until finished, then submit_staged. Only the gallery stage opens detail pages. Verify the current product and variant, set #codex-gallery=<product ID>, use the gallery reader; only fully matched ordered originals can go into direct_gallery_manifest. Follow direct_gallery_image and each product import receipt, then finish. A browser-wide outage or verification is a resumable pause.
+
 ## SHEIN snapshots with `collection_mode=shein-codex-v1`
 
 The workbench starts a Codex session for the new snapshot. Use these steps for its browser and return operations. The homepage suggestion and design-profile schemas below still apply. The interactive dispatcher supplies the request-scoped socket and private temporary directory.
 
 ### Continuous search snapshots (search_mode=continuous-v1)
 
-Use this section in place of legacy step 2 below. The Worker version selects the search mode from the immutable snapshot. Call `search_next`, submit its query in the task tab and apply the exact returned fragment to the observed results URL. Verify step.protocol is continuous-v1 and the popup status reports that same protocol. Open the SHEIN extension and confirm the **开始连续采集** control (extension 0.3.0). Click **开始连续采集** once for the term; the extension continues when the popup closes. A missing control is a version/activation issue. Recheck the query, fragment and loaded extension before collecting.
+Use this section in place of legacy step 2 below. The Worker version selects the search mode from the immutable snapshot. Call `search_next`, submit its query in the task tab and apply the exact returned fragment to the observed results URL. Verify step.protocol is continuous-v1 and the popup status reports that same protocol. Open the SHEIN extension and confirm the **开始连续采集** control (extension 0.3.0 or newer). Click **开始连续采集** once for the term; the extension continues when the popup closes. A missing control is a version/activation issue. Recheck the query, fragment and loaded extension before collecting.
 
 The extension records each viewport before scrolling. Wait for its terminal status, or reopen the same popup and use **刷新状态**. When an interrupted run has a durable prefix, use **导出已保存批次**. If the original tab closed or the browser session restarted, open the same validated results URL and term fragment. Use **原标签已关闭，结束并补交** to export an existing durable record, including a known empty prefix. A verification pause must first be resolved. Follow the exact export filenames from the extension or Chrome download history. Normal filename: `shein-term-<term_id>-<first_batch>.json`. Send each file unchanged, in order, by redirecting it into `optimization_worker.research_bridge_socket`. The packet operation is `search_term_save`. On lost response resend the identical file; on a missing shard re-export for the same term. Never list the Downloads directory or synthesize a terminal packet. If the popup shows a verification or login barrier preserve the term and report the actual barrier.
 

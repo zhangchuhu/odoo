@@ -586,6 +586,17 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
             progress['search_terms']=[{'text':row['text'],'source':row['source']} for row in selected]
             sources = {row['text']: row['source'] for row in (current_record.get('suggestion_selection') or {}).get('search_tiers',[])}
             progress['search_terms'] += [{'text':term,'source':sources.get(term,'platform_suggestion')} for term in queries[3:]]
+            if current_record.get('context', {}).get('snapshot', {}).get('payload', {}).get('collection_mode') == 'card-only-v1':
+                from contextlib import closing, nullcontext
+                import sqlite3
+                from .card_only import progress as card_filter_progress
+                from .collector_cli import task_config
+                config = task_config(current_record['context']['snapshot'], plan)
+                reader = nullcontext(snapshot) if snapshot is not None else closing(sqlite3.connect(ledger_path.resolve().as_uri()+'?mode=ro',uri=True))
+                with reader as db:
+                    if snapshot is None:
+                        db.execute('BEGIN')
+                    progress['card_filter'] = card_filter_progress(db,(request_id,item['digest'],c['lease_epoch']),config)
             gallery=gallery_progress(current_record)
             if gallery is not None: progress['gallery']=gallery
             if plan['strategy']=='shein-home-v1':
@@ -629,8 +640,9 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
         record=store.inspect(request_id)
         binding=record.get('collector_plan') or {}
         plan=binding.get('plan') or {}
-        if (plan.get('strategy')!='shein-home-v1' or record.get('retired')
-                or record.get('state') not in ('prepared','candidate_images_pending')):
+        card_only = record.get('context', {}).get('snapshot', {}).get('payload', {}).get('collection_mode') == 'card-only-v1'
+        if ((plan.get('strategy')!='shein-home-v1' and not card_only) or not binding.get('digest')
+                or record.get('retired') or record.get('state') not in ('prepared','candidate_images_pending')):
             return
         c=claim()
         scope=(request_id,binding['digest'],c['lease_epoch'])
@@ -639,7 +651,7 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
             queries=[q for q, in db.execute('SELECT query FROM card_v3_queries WHERE request_id=? AND plan_digest=? AND lease_epoch=? ORDER BY query_index',scope)]
             if queries[:3]!=plan['queries']:
                 return
-            counts=checkpoint_counts(db,scope,homepage_only=True,platform='shein-us',threshold=binding['collection_config']['min_sold'])
+            counts=checkpoint_counts(db,scope,homepage_only=True,platform=plan['platform'] if card_only else 'shein-us',threshold=binding['collection_config']['min_sold'])
             from .home_collection_policy import end_reason
             state={'progress':counts,'end_reason':end_reason(db,scope)}
             report=card_progress_report(c,record,binding,state,queries,None,'',snapshot=db)
@@ -973,7 +985,7 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
             manifest=record['collector_pending']['gallery_manifests'][step['identity']]
             raw=review.reuse_first_photo(store,step['identity'],step['source'],manifest['variant'])
         if raw is None:
-            raw=fetch_verified_source(step['source'],'shein-us')
+            raw=fetch_verified_source(step['source'],binding['plan']['platform'])
         with tempfile.TemporaryDirectory(prefix='direct-gallery-') as directory:
             path=Path(directory)/'original'
             path.write_bytes(raw)

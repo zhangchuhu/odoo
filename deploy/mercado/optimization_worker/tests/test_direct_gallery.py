@@ -79,3 +79,31 @@ class DirectGalleryTests(unittest.TestCase):
         red=dict(self.obs,variant=self.obs['variant'].replace('Black','Red'))
         with self.assertRaisesRegex(ValueError,'reviewed variant'):
             verify_reviewed_gallery(record,gallery_event(self.pid,red))
+
+class MercadoCardGallery(unittest.TestCase):
+    def test_card_thumbnail_and_selected_variation_match_the_same_gallery(self):
+        from optimization_worker.direct_gallery import verify_reviewed_gallery
+        identity = 'mercado-libre-mx:MLM123'
+        url = 'https://articulo.mercadolibre.com.mx/MLM-123-dress'
+        thumb = 'https://http2.mlstatic.com/D_123-I.webp'
+        full = 'https://http2.mlstatic.com/D_123-O.jpg'
+        variant = [url, [['searchVariation','321']], ['Verde']]
+        observed = dict(identity=identity, detail_url=url, variant=json.dumps(variant),
+                        photos=[dict(order=0, thumbnail=thumb, source=full)])
+        record = dict(context={'snapshot':{'payload':{'collection_mode':'card-only-v1',
+                      'collection_config':{'platform':'mercado-libre-mx'}}}},
+                      collector_evidence={'v3_observations':{'photos':[dict(identity=identity,
+                          status='qualified',images=[{'source':thumb}])]}},
+                      collector_pending={'result':{'candidates':[dict(platform='mercado-libre-mx',
+                          item_id='MLM123',raw_url=url+'?searchVariation=321')]}})
+        verify_reviewed_gallery(record, gallery_event(identity, observed))
+        variant[1][0][1]='999'
+        with self.assertRaisesRegex(ValueError,'selection'):
+            verify_reviewed_gallery(record, gallery_event(identity, dict(observed,variant=json.dumps(variant))))
+
+    def test_product_level_review_can_enter_manifest_without_selected_sku(self):
+        from optimization_worker.direct_gallery import reviewed_target
+        row = dict(identity='mercado-libre-mx:MLM123', status='qualified',
+                   primary_image_kind='card_thumbnail',images=[{'source':'https://http2.mlstatic.com/D_123-I.webp'}])
+        self.assertEqual(reviewed_target({'collector_evidence':{'v3_observations':{'photos':[row]}}},row['identity']),
+                         (None,row['images'][0]['source']))

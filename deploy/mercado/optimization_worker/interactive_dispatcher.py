@@ -161,6 +161,21 @@ def gallery_prompt(action):
 
 def direct_collection_prompt(action):
     bridge = Path(__file__).with_name('RESEARCH_BRIDGE.md')
+    payload = action.get('context', {}).get('snapshot', {}).get('payload', {})
+    if payload.get('collection_mode') == 'card-only-v1':
+        platform = payload['collection_config']['platform']
+        instructions = (
+            f'采集平台 {platform}，按 {bridge} 的 card-only-v1 小节执行。使用当前已核对的搜索结果标签。'
+            '先读取参考图和平台真实联想词、封存并提交计划。按 search_next 返回的搜索词、fragment 和批次协议操作。'
+            '视觉阶段仅调用 visual_candidate_status 取得当前卡片图片，查看文件并调用 submit_visual_verdict。'
+            '缺图、模糊、串图或指定颜色不能核实，调用 direct_visual_unavailable({identity,attempt_id}) 跳过；确认清晰后才判断款式。'
+            '不得为筛选打开详情、补查销量评论或查看图库。上衣长度、裙长不得作为淘汰依据。'
+            'finished 后 submit_staged。图库阶段按 binding_status.gallery_step 逐件打开详情，核对商品与变体，'
+            '读取有序原图并用 direct_gallery_manifest / direct_gallery_image 提交；以回执继续。'
+            '任务级验证或登录中断时保留进度并报告。仅使用受控桥 '
+            + shlex.quote(sys.executable) + ' -m optimization_worker.research_bridge_socket --socket "$OPTIMIZATION_RETURN_SOCKET"。'
+        )
+        return instructions + '任务数据：\n' + json.dumps(action, ensure_ascii=False)
     instructions = (
         '使用 Chrome 的当前任务标签执行 SHEIN US 采集。第一次打开一个新任务标签或恢复已确认的标签。'
         '优先直接访问原生 Chrome；全局窗口枚举失败时仍可用已确认的标签或新标签。'

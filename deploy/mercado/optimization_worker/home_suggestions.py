@@ -168,8 +168,9 @@ def verify_sealed_queries(selected,ranked,fallback):
 def tiered_shein_queries(ranked, profile):
     """Keep observed wording intact; only append attributes confirmed by the source."""
     codes = set(profile.get('selling_point_codes', []))
-    sleeves = [s for c,s in [('long_sleeve','long sleeve'),('short_sleeve','short sleeve'),
-                              ('sleeveless','sleeveless')] if c in codes]
+    spanish = profile.get('query_language') == 'es-MX'
+    sleeve_words = ('manga larga', 'manga corta', 'sin mangas') if spanish else ('long sleeve', 'short sleeve', 'sleeveless')
+    sleeves = [word for code, word in zip(('long_sleeve', 'short_sleeve', 'sleeveless'), sleeve_words) if code in codes]
     lengths = [s for c,s in [('midi_length','midi'),('mini_length','mini'),('maxi_length','maxi')] if c in codes]
     sleeve = sleeves[0] if len(sleeves)==1 else None
     length = lengths[0] if len(lengths)==1 else None
@@ -196,7 +197,7 @@ def tiered_shein_queries(ranked, profile):
         constraints = {f for f in fields if f}
         for base in bases:
             words = _normalized(base['text'])
-            fixed = set(re.findall(r'\b(?:long sleeve|short sleeve|sleeveless|mini|midi|maxi)\b',words))
+            fixed = {word for word in (*sleeve_words, 'mini', 'midi', 'maxi') if f' {word} ' in f' {words} '}
             if fixed <= constraints and add(base, fields):
                 break
     for base in bases:

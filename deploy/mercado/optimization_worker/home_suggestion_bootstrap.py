@@ -108,7 +108,7 @@ def seal_suggestion_plan(store,request_id,claim,db,profile,*,fence):
             # Search the source-specific terms before the category anchor.
             selected = selected[1:] + selected[:1]
         tiers = None
-        if platform=='shein-us' and is_direct_collection(record):
+        if is_direct_collection(record):
             from .home_suggestions import tiered_shein_queries
             tiers = tiered_shein_queries(ranked, checked)
             if len(tiers) >= 3:

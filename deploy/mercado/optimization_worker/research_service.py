@@ -424,7 +424,7 @@ def main():
                     groups=receipts.resume_index(*key[:2],state['queries'],key[2],card_v3=True)
                 from .direct_collection_mode import uses_continuous_search
                 from .tiered_search import active, continuous_progress
-                if plan.get('strategy') == 'shein-home-v1' and uses_continuous_search(record):
+                if plan.get('strategy') in ('shein-home-v1','card-home-v4') and uses_continuous_search(record):
                     review = VisualCandidate(ledger,key,plan,None,c)
                     with closing(review.open()) as db:
                         db.execute('BEGIN')

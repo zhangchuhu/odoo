@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 from pathlib import Path
+from urllib.parse import parse_qsl, urlsplit
 import secrets
 from PIL import Image
 
@@ -17,10 +18,22 @@ from .gallery_download import fetch_verified_source
 def gallery_event(identity, observed, photo=None):
     if not isinstance(observed, dict) or set(observed) != {'identity','detail_url','photos','variant'}:
         raise ValueError('Invalid gallery observation')
-    pid, _ = _identity(observed['detail_url'], 'shein-us')
-    if observed['identity'] != identity or identity != 'shein-us:' + pid:
+    platform = identity.split(':', 1)[0]
+    if platform not in ('shein-us', 'mercado-libre-mx'):
+        raise ValueError('Unknown gallery platform')
+    pid, _ = _identity(observed['detail_url'], platform)
+    if observed['identity'] != identity or identity != platform + ':' + pid:
         raise ValueError('Observation belongs to a different product')
-    normalize_shein_variant(observed['variant'], pid)
+    if platform == 'shein-us':
+        normalize_shein_variant(observed['variant'], pid)
+    else:
+        variant = json.loads(observed['variant'])
+        if (not isinstance(variant, list) or len(variant) != 3
+                or _identity(variant[0], platform)[0] != pid
+                or not isinstance(variant[1], list) or not isinstance(variant[2], list)
+                or any(not isinstance(pair, list) or len(pair) != 2 or not all(isinstance(v, str) and v.strip() for v in pair) for pair in variant[1])
+                or any(not isinstance(value, str) for value in variant[2])):
+            raise ValueError('Invalid Mercado gallery selection')
     rows = observed['photos']
     if not isinstance(rows, list) or not 1 <= len(rows) <= 100:
         raise ValueError('Invalid gallery length')
@@ -29,8 +42,8 @@ def gallery_event(identity, observed, photo=None):
             raise ValueError('Invalid visual position')
         rows = [dict(row, source=row['source'] or row['thumbnail']) for row in rows[:photo]]
     images = [row['source'] for row in rows]
-    proof = validate_gallery_evidence(dict(version='gallery_evidence_v2', platform='shein-us',
-        identity=identity, variant=observed['variant'], photos=rows), 'shein-us', identity, images)
+    proof = validate_gallery_evidence(dict(version='gallery_evidence_v2', platform=platform,
+        identity=identity, variant=observed['variant'], photos=rows), platform, identity, images)
     return dict(identity=identity,detail_url=observed['detail_url'],
                 manifest=dict(detail_url=observed['detail_url'],images=images),gallery_evidence=proof)
 
@@ -38,13 +51,42 @@ def gallery_event(identity, observed, photo=None):
 def reviewed_target(record, identity):
     verdicts = record.get('collector_evidence',{}).get('v3_observations',{}).get('photos',[])
     selected = [row for row in verdicts if row.get('identity')==identity and row.get('status')=='qualified']
-    if len(selected)!=1 or not selected[0].get('selected_variant') or not selected[0].get('images'):
+    if (len(selected)!=1 or not selected[0].get('images') or
+            (not selected[0].get('selected_variant') and selected[0].get('primary_image_kind') != 'card_thumbnail')):
         raise ValueError('The original visual selection is unavailable')
-    return selected[0]['selected_variant'], selected[0]['images'][0]['source']
+    return selected[0].get('selected_variant'), selected[0]['images'][0]['source']
 
 
 def verify_reviewed_gallery(record, event):
     identity = event['identity']
+    payload = record.get('context', {}).get('snapshot', {}).get('payload', {})
+    if payload.get('collection_mode') == 'card-only-v1':
+        platform = payload['collection_config']['platform']
+        if event['gallery_evidence']['platform'] != platform:
+            raise ValueError('Gallery platform differs from the task')
+        matches = [row for row in record['collector_evidence']['v3_observations']['photos']
+                   if row.get('identity') == identity and row.get('status') == 'qualified']
+        if len(matches) != 1 or not matches[0].get('images'):
+            raise ValueError('Missing reviewed card image')
+        candidate = next((row for row in record['collector_pending']['result']['candidates']
+                          if row.get('item_id') == identity.split(':', 1)[1] and row.get('platform') == platform), None)
+        if candidate is None:
+            raise ValueError('Reviewed candidate missing from the active result')
+        variant = json.loads(event['gallery_evidence']['variant'])
+        explicit = matches[0].get('selected_variant')
+        if explicit and explicit != event['gallery_evidence']['variant']:
+            raise ValueError('Current selection differs from the reviewed variant')
+        selected_params = {(k.casefold(), v) for k, v in variant[1]}
+        selectors = {'sku', 'skucode', 'sku_code', 'skuid', 'sku_id', 'searchvariation',
+                     'variation', 'variationid','variation_id','color','colorid','color_id','size','sizeid','size_id'}
+        card_params = {(k.casefold(), v) for k, v in parse_qsl(urlsplit(candidate.get('raw_url') or '').query)
+                       if k.casefold() in selectors}
+        if not card_params.issubset(selected_params):
+            raise ValueError('Current gallery selection differs from the card link')
+        key = gallery_image_identity(matches[0]['images'][0]['source'], platform)
+        if not any(gallery_image_identity(url, platform) == key for url in event['manifest']['images']):
+            raise ValueError('Selected gallery does not contain the reviewed card image')
+        return
     variant, source = reviewed_target(record, identity)
     normalize = lambda value: normalize_shein_variant(value, identity.split(':')[1])
     first = event['manifest']['images'][0]
