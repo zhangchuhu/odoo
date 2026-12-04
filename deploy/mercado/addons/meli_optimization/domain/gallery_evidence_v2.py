@@ -15,7 +15,7 @@ def gallery_image_identity(url, platform):
     path=parsed.path
     if platform=='shein-us':
         path=re.sub(r'_thumbnail_\d+(?:x\d*)?(?=\.[a-z0-9]+$)','',path,flags=re.I)
-        path=re.sub(r'\.(?:webp|jpe?g|png)$','',path,flags=re.I)
+        path=re.sub(r'\.(?:avif|webp|jpe?g|png)$','',path,flags=re.I)
     else:
         # Mercado serves one photograph under different card, thumbnail and viewer filenames.
         asset = re.fullmatch(

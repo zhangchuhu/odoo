@@ -16,6 +16,13 @@ class GalleryEvidenceV2Tests(unittest.TestCase):
         bad={**evidence,'photos':[dict(evidence['photos'][0],thumbnail=evidence['photos'][1]['thumbnail']),evidence['photos'][1]]}
         with self.assertRaises(ValueError):validate_gallery_evidence(bad,'shein-us','shein-us:123',images)
 
+    def test_shein_avif_card_rendition_binds_only_to_the_same_original(self):
+        from optimization_worker.domain import gallery_image_identity
+        base='https://img.ltwebstatic.com/v4/j/spmp/2026/10/08/30/17914679092f4bb077cf52291e25c2bc1d56256bd0'
+        card=gallery_image_identity(base+'_thumbnail_405x.avif','shein-us')
+        self.assertEqual(card,gallery_image_identity(base+'.webp','shein-us'))
+        self.assertNotEqual(card,gallery_image_identity(base[:-1]+'1.webp','shein-us'))
+
     def test_mercado_card_and_viewer_renditions_match_only_the_same_asset(self):
         cdn = 'https://http2.mlstatic.com/'
         asset = '843998-MLM94132912084_102025'
