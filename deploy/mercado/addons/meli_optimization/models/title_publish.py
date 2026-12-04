@@ -199,6 +199,8 @@ class TitlePublishWorkbench(models.Model):
         if not row or row.case_id.id != case.id:
             raise ValidationError('标题发布任务无效')
         row._lock()
+        if row.state == 'sending' and row.next_check and row.next_check > fields.Datetime.now():
+            return row._view()
         if row.state in ('sending', 'pending'):
             row.with_user(self.env.user)._reconcile(case)
         return row._view()
@@ -208,7 +210,11 @@ class TitlePublishWorkbench(models.Model):
         data = super().workbench_detail(case_id)
         rows = self.env[MODEL].sudo().search([('case_id', '=', data['id'])], order='id desc')
         data['title_publications'] = [row._view() for row in rows]
-        latest = rows.filtered('readback_at').sorted(key=lambda r: (r.readback_at, r.id), reverse=True)[:1]
+        snapshot = (data.get('snapshot') or {}).get('payload') or {}
+        current_rows = rows.filtered(lambda r: r.readback_at and r.preview.get('item_id') == snapshot.get('item_id')
+                                     and (not data.get('shop_id') or r.preview.get('shop_id') == data['shop_id'])
+                                     and (not snapshot.get('site_id') or r.preview.get('site_id') == snapshot['site_id']))
+        latest = current_rows.sorted(key=lambda r: (r.readback_at, r.id), reverse=True)[:1]
         data['latest_title_readback'] = latest._view() if latest else False
         data['current_title'] = latest.readback_title if latest else None
         return data
