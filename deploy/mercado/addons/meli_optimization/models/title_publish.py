@@ -110,6 +110,7 @@ class TitlePublication(models.Model):
     @api.model
     def _cron_process(self):
         for _ in range(20):
+            self.flush_model(['state', 'next_check'])
             self.env.cr.execute("""
                 SELECT id FROM meli_optimization_title_publication
                 WHERE state = 'queued' OR (state IN ('sending','pending') AND next_check <= %s)
@@ -166,7 +167,11 @@ class TitlePublishWorkbench(models.Model):
         case = self._wb_case(case_id, True)
         proposal = case._title_proposal(proposal_id, digest)
         data = dict(case._title_publish_preview_data(proposal))
-        data['preview_digest'] = canonical_hash([case.id, proposal.id, digest, data])
+        # A fresh operator preview after a definite rejection authorizes a new attempt.
+        # Replaying the original RPC still resolves to its original publication.
+        previous = self.env[MODEL].sudo().search([
+            ('proposal_id', '=', proposal.id), ('state', '=', 'failed')], order='id desc', limit=1)
+        data['preview_digest'] = canonical_hash([case.id, proposal.id, digest, previous.id or None, data])
         return data
 
     @api.model

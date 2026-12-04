@@ -1,5 +1,6 @@
 from unittest.mock import patch
 
+from odoo import fields
 from odoo.tests import TransactionCase, tagged
 from odoo.exceptions import ValidationError
 
@@ -66,7 +67,7 @@ class TitlePublicationTest(TransactionCase):
                 self.assertEqual(boundaries, ['sending'])
                 raise TimeoutError()
 
-            with patch.object(type(self.env.cr), 'commit', lambda cr: boundaries.append(row.state)), \
+            with patch.object(self.env.cr, 'commit', lambda: boundaries.append(row.state)), \
                  patch.object(type(self.case), '_title_publish_write', dispatch):
                 row._process_queued()
             self.assertEqual(row.state, 'pending')
@@ -78,3 +79,57 @@ class TitlePublicationTest(TransactionCase):
             self.assertFalse(row.next_check)
             self.assertEqual(row.state, 'pending')
             write.assert_not_called()
+
+    def _start_job(self):
+        preview = self.ui.workbench_title_publish_preview(*self.args)
+        job = self.ui.workbench_title_publish_start(*self.args, preview['preview_digest'])
+        return preview, self.env['meli.optimization.title.publication'].browse(job['id'])
+
+    def test_cron_publishes_after_delayed_read(self):
+        self.ui.workbench_confirm(*self.args)
+        with patch.object(type(self.case), '_title_publish_preview_data', return_value=self.remote), \
+             patch.object(type(self.case), '_title_publish_write', return_value=dict(status='accepted', reason='OK')) as write, \
+             patch.object(type(self.case), '_title_publish_readback', return_value='Candidate 0') as read, \
+             patch.object(self.env.cr, 'commit', self.env.flush_all):
+            _, row = self._start_job()
+            row._cron_process()
+            self.assertEqual(row.state, 'pending')
+            read.assert_not_called()
+            row._set({'next_check': fields.Datetime.now()})
+            row._cron_process()
+            self.assertEqual(row.state, 'published')
+            detail = self.ui.workbench_detail(self.case.id)
+            self.assertEqual(detail['current_title'], 'Candidate 0')
+            self.assertEqual(detail['snapshot']['payload']['title'], 'Old')
+            write.assert_called_once()
+            read.assert_called_once()
+
+    def test_platform_drift_fails_before_put(self):
+        self.ui.workbench_confirm(*self.args)
+        with patch.object(type(self.case), '_title_publish_preview_data', return_value=self.remote), \
+             patch.object(type(self.case), '_title_publish_write') as write, \
+             patch.object(self.env.cr, 'commit', self.env.flush_all):
+            _, row = self._start_job()
+            self.remote.update(status='conflict', current_title='Edited externally')
+            row._cron_process()
+            self.assertEqual(row.state, 'conflict')
+            write.assert_not_called()
+
+    def test_definite_rejection_requires_fresh_operator_preview(self):
+        self.ui.workbench_confirm(*self.args)
+        with patch.object(type(self.case), '_title_publish_preview_data', return_value=self.remote), \
+             patch.object(type(self.case), '_title_publish_write', side_effect=[
+                 dict(status='rejected', reason='HTTP 403'), dict(status='accepted', reason='OK')]) as write, \
+             patch.object(self.env.cr, 'commit', self.env.flush_all):
+            preview, row = self._start_job()
+            row._cron_process()
+            self.assertEqual((row.state, row.reason), ('failed', 'HTTP 403'))
+            row._cron_process()
+            write.assert_called_once()
+            replay = self.ui.workbench_title_publish_start(*self.args, preview['preview_digest'])
+            self.assertEqual(replay['id'], row.id)
+            fresh, second = self._start_job()
+            self.assertNotEqual(fresh['preview_digest'], preview['preview_digest'])
+            self.assertNotEqual(second.id, row.id)
+            second._cron_process()
+            self.assertEqual((row.state, second.state, write.call_count), ('failed', 'pending', 2))
