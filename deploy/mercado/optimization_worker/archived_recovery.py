@@ -151,7 +151,9 @@ def _recover_archived(journal, store, client, request_id, on_verified=None):
         review=VisualCandidate(ledger_path,key,params,config,claim)
         with closing(sqlite3.connect(ledger_path)) as db:
             verified=build_result(db,key,review.scope,params,config,observed,lambda filename,sha:review.photo(store.files,filename,sha))
-            if snapshot_evidence(db,key,review.scope,params,verified,plan['collector_id'])!=pending['data']:
+            from .direct_collection_mode import is_direct_collection
+            if snapshot_evidence(db,key,review.scope,params,verified,plan['collector_id'],
+                                 direct=is_direct_collection(current))!=pending['data']:
                 raise ValueError('Original card evidence changed')
     elif params.get('strategy') == 'visual-v2':
         from .visual_candidate import VisualCandidate
