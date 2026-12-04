@@ -81,6 +81,16 @@ class TermSearchTests(unittest.TestCase):
         self.assertEqual(cards[0]['bbox'],[100,100,20,20])
         self.assertEqual(row['bbox'],[100,100,20,21])
 
+    def test_operator_stage_between_card_only_terms_requires_final_receipt(self):
+        from optimization_worker.collector_progress import shein_operator_progress
+        self.config.update(platform='shein-us',card_only=True,min_reviews=20,min_rating=0)
+        step=self.run_term()
+        for index in range(len(self.terms)):
+            step=self.run_term(self.packet(step,[],'no_progress'))
+            report=shein_operator_progress(self.db,('task','digest',1),'scope',{},'search','','browser')
+            expected='search' if index+1<len(self.terms) else 'finished'
+            self.assertEqual((step['stage'],report['stage']),(expected,expected))
+
     def test_zero_manifest_advances_without_photo_or_fake_end(self):
         step=self.run_term()
         for query in self.terms:

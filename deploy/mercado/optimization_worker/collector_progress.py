@@ -744,7 +744,10 @@ def shein_operator_progress(db, key, visual_scope, record, stage, current, conne
             elif len(eligible)<visual_budget(db, key, plan, config) and len(details)<len(queue):
                 stage,current='detail','shein-us:'+queue[len(details)][1]
             else:
-                stage='finished'
+                from .home_collection_policy import end_reason
+                from .tiered_search import active
+                if not active(db,key) or end_reason(db,key):
+                    stage='finished'
     for identity, delivery in (record.get('primary_imports') or {}).items():
         if delivery.get('state') == 'skipped':
             items['skipped'].setdefault(identity, None)
