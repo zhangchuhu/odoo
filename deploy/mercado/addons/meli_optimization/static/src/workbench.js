@@ -1105,6 +1105,55 @@ export class OptimizationWorkbench extends Component {
             if (draft) this.preview(draft);
         }, '已基于同步后的图库创建待确认方案');
     }
+    titlePublicationLabel(state) {
+        return ({ready:'可发布', already_current:'平台标题已一致', blocked:'无法发布',
+            conflict:'标题冲突', queued:'排队中', sending:'正在提交', pending:'待回读核对',
+            published:'已发布并核验', failed:'发布失败'})[state] || state;
+    }
+    proposalStatus(proposal) {
+        if (!proposal.current) return '输入已失效';
+        if (!proposal.confirmed) return '待确认';
+        if (proposal.payload.action === 'title') {
+            const latest = this.state.detail.title_publications?.find(job => job.proposal_id === proposal.id);
+            if (latest) return this.titlePublicationLabel(latest.state);
+        }
+        return '已确认';
+    }
+    async previewTitlePublish(proposal) {
+        const context = {version:this.navigationVersion, case_id:this.state.detail.id, revision:this.state.detail.revision};
+        await this.perform(async () => {
+            const preview = await this.rpc('workbench_title_publish_preview', [context.case_id, proposal.id, proposal.digest]);
+            if (!this.contextMatches(context)) return;
+            this.state.titlePublishPreview = {...preview, context, proposal_id:proposal.id, proposal_digest:proposal.digest};
+            this.state.titlePublishConfirmed = false;
+            this.state.modal = 'title-publish-preview';
+        });
+    }
+    async startTitlePublish() {
+        const preview = this.state.titlePublishPreview;
+        if (preview?.status === 'ready' && this.state.titlePublishConfirmed) await this.submitTitlePreview(preview);
+    }
+    async recordMatchingTitle() {
+        const preview = this.state.titlePublishPreview;
+        if (preview?.status === 'already_current') await this.submitTitlePreview(preview);
+    }
+    async submitTitlePreview(preview) {
+        if (this.state.modal !== 'title-publish-preview' || !preview.preview_digest || !this.contextMatches(preview.context)) return;
+        await this.perform(async () => {
+            await this.rpc('workbench_title_publish_start', [preview.context.case_id, preview.proposal_id,
+                preview.proposal_digest, preview.preview_digest]);
+            if (!this.contextMatches(preview.context)) return;
+            this.state.modal = '';
+            await this.load();
+        });
+    }
+    async reconcileTitlePublication(job) {
+        const context = {version:this.navigationVersion, case_id:this.state.detail.id, revision:this.state.detail.revision};
+        await this.perform(async () => {
+            await this.rpc('workbench_title_publish_reconcile', [context.case_id, job.id]);
+            if (this.contextMatches(context)) await this.load();
+        });
+    }
     async previewImagePublish(proposal, variantId=null, imageIndices=null) {
         const context={version:this.navigationVersion,case_id:this.state.detail.id,revision:this.state.detail.revision};
         await this.perform(async () => {

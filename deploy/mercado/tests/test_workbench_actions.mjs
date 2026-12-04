@@ -786,3 +786,45 @@ test('screening sales refresh uses linked cases and leaves frozen stock alone', 
     assert.equal(ui.screeningPrice({mxn:0}), '0.00');
     assert.equal(ui.screeningPrice({}), '未同步');
 });
+
+test('title publish requires a ready preview, explicit confirmation and matching context', async () => {
+    for (const status of ['ready', 'already_current', 'blocked', 'conflict']) {
+        const ui = fixture(), calls = [];
+        ui.load = async () => {};
+        ui.rpc = async (method, args) => {
+            calls.push([method, args]);
+            return {status, preview_digest: 'live'};
+        };
+        await ui.previewTitlePublish({id: 9, digest: 'saved'});
+        await ui.startTitlePublish();
+        assert.deepEqual(calls, [['workbench_title_publish_preview', [1, 9, 'saved']]]);
+        ui.state.titlePublishConfirmed = true;
+        ui.state.detail.revision++;
+        await ui.startTitlePublish();
+        assert.equal(calls.length, 1);
+        ui.state.detail.revision--;
+        await ui.startTitlePublish();
+        if (status === 'ready') assert.deepEqual(calls[1], ['workbench_title_publish_start', [1, 9, 'saved', 'live']]);
+        else assert.equal(calls.length, 1);
+    }
+});
+test('title reconciliation only requests a readback for the selected publication', async () => {
+    const ui = fixture(), calls = [];
+    ui.load = async () => {};
+    ui.rpc = async (...args) => { calls.push(args); return {state:'published'}; };
+    await ui.reconcileTitlePublication({id: 42});
+    assert.deepEqual(calls, [['workbench_title_publish_reconcile', [1, 42]]]);
+});
+
+test('recording an already matching title uses its preview digest and never requests a dispatch', async () => {
+    const ui = fixture(), calls = [];
+    ui.load = async () => {};
+    ui.rpc = async (...args) => {
+        calls.push(args);
+        return {status:'already_current', preview_digest:'matched'};
+    };
+    await ui.previewTitlePublish({id:11, digest:'confirmed'});
+    await ui.recordMatchingTitle();
+    assert.deepEqual(calls[1], ['workbench_title_publish_start',[1,11,'confirmed','matched']]);
+    assert.equal(calls.length, 2);
+});
