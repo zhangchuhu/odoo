@@ -165,13 +165,17 @@ def direct_collection_prompt(action):
     if payload.get('collection_mode') == 'card-only-v1':
         platform = payload['collection_config']['platform']
         instructions = (
-            f'采集平台 {platform}，按 {bridge} 的 card-only-v1 小节执行。首次操作请自行新开目标站点标签并在该标签实际搜索；已有多个同名结果页时一律新开，不需运营选择。后续只使用本轮已核对的标签。'
+            f'采集平台 {platform}，按 {bridge} 的 card-only-v1 小节执行。首先读取 binding_status。已有 gallery_step 时直接从该步恢复。仅在首次搜索时自行新开目标站点标签并在该标签实际搜索；已有多个同名结果页时一律新开，不需运营选择。后续只使用本轮已核对的标签。'
             '先读取参考图和平台真实联想词、封存并提交计划。按 search_next 返回的搜索词、fragment 和批次协议操作。'
             '视觉阶段仅调用 visual_candidate_status 取得当前卡片图片，查看文件并调用 submit_visual_verdict。'
             '若图片清晰但品类或款式不符，提交视觉不匹配并计入15次判断；不可因为款式不符而报缺图。仅缺图、模糊、串图或任务明确指定的颜色不能核实，调用 direct_visual_unavailable({identity,attempt_id}) 跳过；确认清晰后才判断款式。'
             '不得为筛选打开详情、补查销量评论或查看图库。上衣长度、裙长不得作为淘汰依据。'
             'finished 后 submit_staged。图库阶段按 binding_status.gallery_step 逐件打开详情，核对商品与变体，'
             '读取有序原图并用 direct_gallery_manifest / direct_gallery_image 提交；以回执继续。'
+            'Mercado 遇到 +N 折叠图时打开照片查看器后点击“读取当前图库”，等待它逐项核对并排除视频。'
+            '若商品自身图库确实无法读取或排序，调用 candidate_failure，传当前 identity、stage=gallery、'
+            'code=gallery_not_available。收到 retry 或 skip 后结束本次调用，宿主将调度下一步。'
+            '遇到 import 或 reconcile_import 交给宿主逐件入库；finish 时调用 finish 并确认回执。'
             '任务级验证或登录中断时保留进度并报告。仅使用受控桥 '
             + shlex.quote(sys.executable) + ' -m optimization_worker.research_bridge_socket --socket "$OPTIMIZATION_RETURN_SOCKET"。'
         )
