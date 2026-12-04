@@ -11,8 +11,11 @@ globalThis.MercadoTerm = (() => {
       if(url.origin!=='https://listado.mercadolibre.com.mx' || !path || !(start||ack))return null;
       const query=decodeURIComponent(start?start[2]:ack[3]);
       const offset=Number(start?start[3]:ack[2]);
+      const pageOffset=/_Desde_(\d+)/i.exec(url.pathname);
+      if(pageOffset && Number(pageOffset[1])>1)return null;
+      const foldSlug=value=>normalize(value).normalize('NFD').replace(/\p{M}/gu,'');
       const slug=decodeURIComponent(url.pathname.slice(1)).split('_')[0].replaceAll('-', ' ').replace(/\/$/,'');
-      if(!Number.isSafeInteger(offset) || !query.trim() || normalize(slug)!==normalize(query.replaceAll('-', ' ')))return null;
+      if(!Number.isSafeInteger(offset) || !query.trim() || foldSlug(slug)!==foldSlug(query.replaceAll('-', ' ')))return null;
       const remaining=start?.[4] ? Number(start[4]) : limits.target;
       if(!Number.isSafeInteger(remaining)||remaining<1||remaining>limits.target)return null;
       return {id:(start||ack)[1],query,offset,ack:!!ack,remaining,seen:start?.[5]?.split(',') || []};

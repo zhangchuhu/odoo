@@ -160,11 +160,19 @@
         .map(el => pattern.exec(visibleText(el))?.[1]).filter(Boolean));
       return values.size === 1 ? [...values][0] : null;
     };
+    const amounts=new Set();
+    for (const el of card.querySelectorAll('.poly-price__current .andes-money-amount, .ui-search-price__second-line .andes-money-amount')) {
+      if (!isVisible(el)) continue;
+      const label=/^(\d+) pesos? mexicanos?(?: con (\d{1,2}) centavos?)?$/i.exec(el.getAttribute('aria-label') || '');
+      if (label) amounts.add('$'+label[1]+(label[2]?'.'+label[2].padStart(2,'0'):''));
+      else if (/^\$\s*(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?$/.test(visibleText(el)))
+        amounts.add(visibleText(el).replace(/\s+/g,''));
+    }
     const pairedRating = unique('span, p, div', /^([0-5](?:[.,]\d{1,2})?)\s*[|｜]\s*\+?\s*[\d.,]+\s*(?:mil\s*)?vendidos?$/i);
     return {
       rating_display:unique('.poly-reviews__rating, .ui-search-reviews__rating-number', /^([0-5](?:[.,]\d{1,2})?)$/) || pairedRating,
       reviews_display:unique('.poly-reviews__total, .ui-search-reviews__amount', /^\(?([\d.,]+)\)?$/),
-      price_display:unique('.poly-price__current .andes-money-amount, .ui-search-price__second-line .andes-money-amount', /^(\$[\s\d.,]+)$/),
+      price_display:amounts.size===1 ? [...amounts][0] : null,
     };
   }
 
@@ -208,7 +216,8 @@
       if (term && cardIds.size !== 1) continue;
       if (cardIds.size === 1 && observedIds.has([...cardIds][0])) continue;
       const link = [...card.querySelectorAll('a[href*="MLM"]')].find(isVisible);
-      const image = [...card.querySelectorAll("img")].find(isVisible);
+      const productImage = term && card.querySelector('img.poly-component__picture, img.ui-search-result-image__element');
+      const image = productImage ? (isVisible(productImage) ? productImage : null) : [...card.querySelectorAll("img")].find(isVisible);
       if (term && (!link || !image)) continue;
       if (!link || !image) {
         const pendingLink = [...card.querySelectorAll('a[href*="MLM"]')].some((element) => element.getBoundingClientRect().top >= innerHeight);
@@ -227,9 +236,10 @@
       const url = link.href;
       const productId = canonicalProductId(url);
       const explicit = productId;
-      const title = cardTitle(card, link, image);
+      const title = cardTitle(card, link, image) || (term && (link.title || image.alt || '').trim());
       const bbox = normalizeBox(card.getBoundingClientRect(), viewport);
       if (!title || !productId || !bbox) {
+        if (term) continue;
         const titles = [...card.querySelectorAll('[class*="title" i], [data-title], h2, h3')];
         const tr = titles[0]?.getBoundingClientRect();
         let path = ''; try { const u = new URL(url); path = `${u.hostname}${u.pathname}`.slice(0, 160); } catch (_) {}

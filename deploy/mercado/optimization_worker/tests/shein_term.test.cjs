@@ -164,6 +164,8 @@ test('Mercado term binds a results tab and preserves MLM and MLMU exclusions',()
   const url='https://listado.mercadolibre.com.mx/falda-roja#codex-term='+id+'~falda%20roja~0~remaining=4~seen=MLM123,MLMU456';
   assert.deepEqual(api.binding(url).seen,['MLM123','MLMU456']);
   assert.equal(api.binding(url.replace('falda-roja','vestido')),null);
+  assert.equal(api.binding(url.replace('falda-roja','falda-roja_Desde_51')),null);
+  assert.equal(api.binding(url.replace('falda-roja','pantalon').replace('falda%20roja','pantal%C3%B3n')).query,'pantalón');
   assert.equal(api.binding(url.replace('listado.','articulo.')),null);
   assert.equal(api.knownSales('+1000 vendidos'),true);
 });

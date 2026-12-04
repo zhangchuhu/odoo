@@ -108,8 +108,8 @@
     return null;
   }
 
-  function candidateCards() {
-    const selectors = [
+  function candidateCards(homeSales = false) {
+    const selectors = homeSales ? ['.bs-product-card.product-list__item'] : [
       "[data-goods-id]", "[data-product-id]", ".S-product-item", ".product-card",
       '[class*="product-card" i]', '[class*="product-item" i]',
     ];
@@ -163,7 +163,7 @@
     }
     const viewport = {width: innerWidth, height: innerHeight, scale: devicePixelRatio || 1};
     const visible = [];
-    for (const card of candidateCards()) {
+    for (const card of candidateCards(homeSales)) {
       if (homeSales && (!card.matches('.bs-product-card.product-list__item') ||
           !card.parentElement?.matches('.product-list') || !card.parentElement.closest('.product-list-v2__section'))) continue;
       if (homeSales) {
@@ -171,12 +171,18 @@
         if (badges.length && !badges.some(isVisible)) continue;
       }
       const link = [...card.querySelectorAll('a[href*="-p-"][href*=".html"]')].find(isVisible);
-      const image = [...card.querySelectorAll("img")].find(isVisible);
+      const productImage = homeSales && card.querySelectorAll('img.crop-image-container__img, .product-card__main-image img, img.product-card__main-image')[0];
+      const image = productImage ? (isVisible(productImage) ? productImage : null) : [...card.querySelectorAll("img")].find(isVisible);
       if (!link || !image) continue;
+      if (homeSales) {
+        const identities = new Set([...card.querySelectorAll('a[href*="-p-"][href*=".html"]')]
+          .map(anchor=>canonicalProductId(anchor.href)).filter(Boolean));
+        if (identities.size !== 1) continue;
+      }
       const url = link.href;
       const productId = canonicalProductId(url);
       const explicit = card.getAttribute("data-goods-id") || card.getAttribute("data-product-id") || productId;
-      const title = cardTitle(card, link, image);
+      const title = cardTitle(card, link, image) || (homeSales && (link.title || image.alt || '').trim());
       const bbox = normalizeBox(card.getBoundingClientRect(), viewport);
       if (!title || !productId || !bbox) continue;
       try {

@@ -15,7 +15,7 @@
         if(action==='status'){
           const compatible=result?.protocol==='continuous-v1';
           for(const b of panel.querySelectorAll('button'))if(b.id!=='statusTerm')b.disabled=!compatible;
-          if(!compatible){status.textContent='扩展后台版本不匹配，请重新加载 SHEIN 采集扩展 0.3.0。';return;}
+          if(!compatible){status.textContent='扩展后台版本不匹配，请重新加载 SHEIN 采集扩展。';return;}
         }
         status.textContent=JSON.stringify(result);
       }catch(e){status.textContent=e.message;}
