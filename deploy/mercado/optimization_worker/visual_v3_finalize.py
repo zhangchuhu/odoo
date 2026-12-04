@@ -96,9 +96,10 @@ def build_result(db,key,photo_scope,plan,config,observed_at,verify_photo,*,prima
                     or box[2]<=0 or box[3]<=0 or box[0]+box[2]>width or box[1]+box[3]>height):raise ValueError('Search card screenshot bounds invalid')
     from .card_sales_v3_pipeline import visual_budget
     limit = visual_budget(db, key, plan, config)
-    selected=selection(db,key,config['result_limit'],save_all=plan.get('strategy')=='shein-home-v1',
-                       primary_ordinal=primary_ordinal,visual_limit=limit,rules_version=plan.get('visual_rules_version'))
     details=[json.loads(row[0]) for row in db.execute('SELECT body FROM card_v3_details WHERE request_id=? AND plan_digest=? AND lease_epoch=? ORDER BY ordinal',key)]
+    save_all=plan.get('strategy')=='shein-home-v1' or any(row.get('card_only') for row in details)
+    selected=selection(db,key,config['result_limit'],save_all=save_all,
+                       primary_ordinal=primary_ordinal,visual_limit=limit,rules_version=plan.get('visual_rules_version'))
     eligible=[row for row in details if row['status']!='exclude']
     source=db.execute('SELECT body FROM card_v3_visual_source WHERE request_id=? AND plan_digest=? AND lease_epoch=?',key).fetchone()
     design=plan['design_profile']
