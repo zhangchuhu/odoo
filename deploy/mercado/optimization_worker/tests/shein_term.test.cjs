@@ -158,3 +158,12 @@ test('recover a known zero-batch cache only after the original tab disappeared',
   assert.equal(result.reason,'read_failure');assert.equal(result.exported,true);
   assert.equal([...files.values()][0].data.final_count,0);
 });
+
+test('Mercado term binds a results tab and preserves MLM and MLMU exclusions',()=>{
+  const api=require('../chrome_extension/term_collection.js');
+  const url='https://listado.mercadolibre.com.mx/falda-roja#codex-term='+id+'~falda%20roja~0~remaining=4~seen=MLM123,MLMU456';
+  assert.deepEqual(api.binding(url).seen,['MLM123','MLMU456']);
+  assert.equal(api.binding(url.replace('falda-roja','vestido')),null);
+  assert.equal(api.binding(url.replace('listado.','articulo.')),null);
+  assert.equal(api.knownSales('+1000 vendidos'),true);
+});

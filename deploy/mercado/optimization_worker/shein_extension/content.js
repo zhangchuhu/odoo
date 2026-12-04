@@ -188,6 +188,7 @@
           product_id: explicit,
           thumbnail_url: image.currentSrc || image.src || null,
           bbox,
+          ...(homeSales ? {thumbnail_bbox:normalizeBox(image.getBoundingClientRect(),viewport)} : {}),
           ...(homeSales ? {sales_text: SheinHomeSales.cardSales(card, isVisible), card_metrics: SheinHomeSales.cardMetrics(card,isVisible)} : {}),
         });
       } catch (error) {

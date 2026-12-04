@@ -1,4 +1,5 @@
 'use strict';
+importScripts('term_collection.js','term_background.js');
 importScripts('native_guard.js', 'collector_popup.js');
 chrome.runtime.onMessage.addListener(NativeGuard.onMessage);
 importScripts('collector-trace.js');

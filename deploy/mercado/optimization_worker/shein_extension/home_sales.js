@@ -13,12 +13,14 @@
 
   function cardMetrics(card,isVisible) {
     const nodes = [...card.querySelectorAll('[class*="review" i], [class*="rating" i]')].filter(isVisible);
-    const labels = [...new Set(nodes.map(node => (node.innerText || '').trim()).filter(text => text && text.length<=120))];
+    const labels = [...new Set(nodes.flatMap(node => [node.innerText, node.getAttribute?.('aria-label')].filter(Boolean).map(text=>text.trim())).filter(text => text && text.length<=120))];
     const one = regex => {
       const matches = labels.flatMap(text => [...text.matchAll(regex)].map(match => match[1]));
       return matches.length && new Set(matches).size===1 ? matches[0] : null;
     };
-    return {reviews_display:one(/(?:^|[^\w.,])((?:\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)k?\+?)\s+reviews?\b/gi),
+    const prices = [...new Set([...card.querySelectorAll('.normal-price-ctn__sale-price, .product-card__price, .product-card__bottom-wrapper-price')]
+      .filter(isVisible).map(node=>(node.innerText || '').trim()).filter(value=>/^\$[\d,.]+$/.test(value)))];
+    return {price_display:prices.length===1 ? prices[0] : null,reviews_display:one(/(?:^|[^\w.,])((?:\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)k?\+?)\s+reviews?\b/gi) || one(/^\(\s*((?:\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)k?\+?)\s*\)$/gi),
       rating_display:one(/\b(?:average rating|rating)\s*:?\s*([0-5](?:\.\d{1,2})?)(?![\d.])/gi),labels};
   }
 

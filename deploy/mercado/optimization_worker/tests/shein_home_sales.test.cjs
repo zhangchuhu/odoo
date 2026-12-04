@@ -214,3 +214,16 @@ test('SHEIN current color heading reads only its value, excluding adjacent Large
   const doc={querySelectorAll:sel=>sel==='.main-sales-attr__header h2.color-block'?[heading]:[]};
   assert.deepEqual(sheinSelectedVariant(doc,()=>true),{variation:['Color: Black'],unresolved:false});
 });
+
+test('review badges remain bound to the individual card in a four-card viewport',()=>{
+  const {cardMetrics,cardSales}=require('../shein_extension/home_sales.js');
+  const rows=[['(100+)','200+ sold'],[null,'900+ sold'],['(1000+)','600+ sold'],[null,'1.4k+ sold']];
+  const records=rows.map(([review,sales])=>{
+    const card={querySelectorAll:selector=>{
+      const text=selector.includes('sales-label')?sales:selector.includes('review')?review:null;
+      return text?[{innerText:text}]:[];
+    }};
+    return [cardMetrics(card,()=>true).reviews_display,cardSales(card,()=>true)];
+  });
+  assert.deepEqual(records,[['100+','200+ sold'],[null,'900+ sold'],['1000+','600+ sold'],[null,'1.4k+ sold']]);
+});

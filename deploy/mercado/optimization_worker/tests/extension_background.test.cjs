@@ -10,7 +10,7 @@ function startWorker(challenge) {
   const session = {};
   let tabCreated;
   const chrome = {
-    tabs: {onCreated: {addListener(handler) { tabCreated = handler; }}},
+    tabs: {onActivated:{addListener() {}}, onUpdated:{addListener() {}}, onCreated: {addListener(handler) { tabCreated = handler; }}},
     runtime: {
       onMessage: {addListener() {}},
       onMessageExternal: {addListener() {}},

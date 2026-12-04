@@ -55,6 +55,11 @@ test('card sales reads only an unambiguous visible product-sales label', () => {
   const node=(text,seller=false)=>({innerText:text,textContent:text,children:[],closest:()=>seller?{}:null,
     getBoundingClientRect:()=>({width:10,height:10,bottom:10,right:10,top:0,left:0})});
   const extract=context.__MERCADO_COLLECTOR_TEST__.cardSales;
+  for (const rating of ['4.2','4.7','4.3','4.8','4,2']) {
+    const card={querySelectorAll:sel=>sel==='span, p, div'?[node(rating+' | +1000 vendidos')]:[]};
+    assert.equal(extract(card,true).text,'+1000 vendidos');
+    assert.equal(context.__MERCADO_COLLECTOR_TEST__.cardMetrics(card).rating_display,rating);
+  }
   assert.equal(extract({querySelectorAll:()=>[node('+500 vendidos')]}).text,'+500 vendidos');
   assert.equal(extract({querySelectorAll:()=>[node('| +1000 vendidos')]}).text,'+1000 vendidos');
   assert.equal(extract({querySelectorAll:()=>[node('4.6 | +1000 vendidos')]}).status,'missing');

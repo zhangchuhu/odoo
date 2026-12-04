@@ -18,7 +18,7 @@
   ],
   "action": {
     "default_title": "Mercado Libre 运营中心绑定版",
-    "default_popup": "collector.html"
+    "default_popup": "popup_entry.html"
   },
   "content_scripts": [
     {
@@ -29,6 +29,7 @@
       ],
       "js": [
         "gallery_visible.js",
+        "direct_gallery.js",
         "home_suggestions.js",
         "content.js"
       ],

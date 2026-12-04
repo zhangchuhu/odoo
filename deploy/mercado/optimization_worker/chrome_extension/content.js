@@ -142,15 +142,30 @@
     return classifyVisibleAd({visibleLabels: ambiguousMarker ? [...labels, "ambiguous"] : labels, visiblyOrganic: labels.length === 0 && !ambiguousMarker});
   }
 
-  function cardSales(card) {
+  function cardSales(card, joinedMetrics = false) {
     const found=[];
     for (const element of card.querySelectorAll('span, p, div')) {
       if (!isVisible(element) || element.children?.length || element.closest('[class*="seller" i], [class*="vendedor" i]')) continue;
       const text=visibleText(element).replace(/\s+/g,' ').trim().replace(/^\|\s*/, '');
-      if (/^\+?\s*(?:\d{1,3}(?:\.\d{3})+|\d+(?:[.,]\d{1,2})?)\s*(?:mil\s+)?vendidos?$/i.test(text)) found.push(text);
+      const saleLabel=joinedMetrics ? text.replace(/^(?:[0-5](?:[.,]\d{1,2})?\s*)?[|｜]\s*/, '') : text;
+      if (/^\+?\s*(?:\d{1,3}(?:[.,]\d{3})+|\d+(?:[.,]\d{1,2})?)\s*(?:mil\s+)?vendidos?$/i.test(saleLabel)) found.push(saleLabel);
     }
     const unique=[...new Set(found)];
     return unique.length===1 ? {status:'known',text:unique[0]} : {status:unique.length?'ambiguous':'missing',text:null};
+  }
+
+  function cardMetrics(card) {
+    const unique = (selector, pattern) => {
+      const values = new Set([...card.querySelectorAll(selector)].filter(isVisible)
+        .map(el => pattern.exec(visibleText(el))?.[1]).filter(Boolean));
+      return values.size === 1 ? [...values][0] : null;
+    };
+    const pairedRating = unique('span, p, div', /^([0-5](?:[.,]\d{1,2})?)\s*[|｜]\s*\+?\s*[\d.,]+\s*(?:mil\s*)?vendidos?$/i);
+    return {
+      rating_display:unique('.poly-reviews__rating, .ui-search-reviews__rating-number', /^([0-5](?:[.,]\d{1,2})?)$/) || pairedRating,
+      reviews_display:unique('.poly-reviews__total, .ui-search-reviews__amount', /^\(?([\d.,]+)\)?$/),
+      price_display:unique('.poly-price__current .andes-money-amount, .ui-search-price__second-line .andes-money-amount', /^(\$[\s\d.,]+)$/),
+    };
   }
 
   function observedNextPage(root, page) {
@@ -176,7 +191,7 @@
     return {...result,end_evidence:result.status==='has_next'?'next_link':result.status==='end_of_results'?'disabled_next':result.status==='page_limit'?'page_limit':null};
   }
 
-  function extractSearch(query, prior, limit, strictScope = false, withSales = false) {
+  function extractSearch(query, prior, limit, strictScope = false, withSales = false, term = false) {
     const blockingError = detectBlockingWall();
     if (blockingError) return {error: blockingError};
     const noResults=/no (?:hay|encontramos) (?:publicaciones|resultados|productos)(?: que coincidan)?|no encontramos resultados/i.test(String(document.body?.innerText || ''));
@@ -190,9 +205,11 @@
     for (const card of strictScope && !scopes.length ? [] : candidateCards(strictScope ? scopes[0] : document)) {
       const encodedLinks = [...card.querySelectorAll('a[href*="MLM"]')];
       const cardIds = new Set(encodedLinks.map((element) => canonicalProductId(element.href)).filter(Boolean));
+      if (term && cardIds.size !== 1) continue;
       if (cardIds.size === 1 && observedIds.has([...cardIds][0])) continue;
       const link = [...card.querySelectorAll('a[href*="MLM"]')].find(isVisible);
       const image = [...card.querySelectorAll("img")].find(isVisible);
+      if (term && (!link || !image)) continue;
       if (!link || !image) {
         const pendingLink = [...card.querySelectorAll('a[href*="MLM"]')].some((element) => element.getBoundingClientRect().top >= innerHeight);
         const pendingImage = [...card.querySelectorAll("img")].some((element) => element.getBoundingClientRect().top >= innerHeight);
@@ -219,7 +236,7 @@
         return {error: `Collection stopped: incomplete card title=${Boolean(title)}; id=${Boolean(productId)}; bbox=${Boolean(bbox)}; titleY=${tr ? Math.round(tr.top) : 'none'}; viewport=${innerHeight}; link=${path}`};
       }
       try {
-        const sales = withSales ? cardSales(card) : null;
+        const sales = withSales ? cardSales(card, term) : null;
         visible.push({
           query,
           is_ad: adState(card),
@@ -228,6 +245,7 @@
           product_id: explicit,
           thumbnail_url: image.currentSrc || image.src || null,
           bbox,
+          ...(term ? {card_metrics:cardMetrics(card),thumbnail_bbox:normalizeBox(image.getBoundingClientRect(),viewport)} : {}),
           ...(withSales ? {sales_text:sales.text,sales_status:sales.status} : {}),
         });
       } catch (error) {
@@ -398,6 +416,8 @@
     return {before, step, at_end: Math.ceil(scrollY + innerHeight) >= document.documentElement.scrollHeight};
   }
 
+  if (typeof MercadoDirectGallery !== 'undefined') MercadoDirectGallery.install(canonicalProductId,isVisible,detectBlockingWall);
+
   if (globalThis.__MERCADO_COLLECTOR_TEST__) {
     Object.assign(globalThis.__MERCADO_COLLECTOR_TEST__, {
       canonicalProductId,
@@ -408,6 +428,7 @@
       parseCurrentPrice,
       extractSearch,
       cardSales,
+      cardMetrics,
       observedNextPage,
       cardPageInfo,
       extractBoundSearchIdentity,
@@ -416,8 +437,19 @@
   }
 
   if (typeof chrome !== "undefined" && chrome.runtime?.onMessage) {
+    let documentId;
     chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
-      if (message?.type === "MERCADO_COLLECTOR_STATUS") {
+      if (message?.type === 'MERCADO_TERM_VIEWPORT') {
+        documentId ||= crypto.randomUUID();
+        sendResponse(detectBlockingWall() ? {blocked:true} : {
+          ...extractSearch(message.query, [], 100, true, true, true),
+          ...extractBoundSearchIdentity(), document_id:documentId,
+          at_end:Math.ceil(scrollY + innerHeight)>=document.documentElement.scrollHeight
+        });
+      } else if (message?.type === 'MERCADO_TERM_SCROLL') {
+        if(message.document_id !== documentId || message.url !== location.href)sendResponse({error:'document_changed'});
+        else sendResponse(detectBlockingWall() ? {blocked:true} : scrollPage());
+      } else if (message?.type === "MERCADO_COLLECTOR_STATUS") {
         sendResponse({error: detectBlockingWall(), page_url: location.href});
       } else if (message?.type === "MERCADO_COLLECTOR_SEARCH_IDENTITY") {
         sendResponse(extractSearchIdentity());
