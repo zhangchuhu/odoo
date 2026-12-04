@@ -192,13 +192,19 @@ class VisualCandidate:
     def valid_detail(self, detail, identity):
         try:
             product, _ = _identity(detail['detail_url'],self.plan['platform'])
-            if self.plan.get('strategy')=='shein-home-v1':
+            if self.plan.get('strategy')=='shein-home-v1' or self.config.get('card_only'):
                 from .visual_v3_finalize import validate_shein_result_evidence
                 with closing(sqlite3.connect(self.ledger)) as db:
                     queue=db.execute('SELECT body FROM card_v3_queue WHERE request_id=? AND plan_digest=? AND lease_epoch=? AND product_id=?',(*self.key,product)).fetchone()
                     decision=db.execute('SELECT body FROM card_v3_details WHERE request_id=? AND plan_digest=? AND lease_epoch=? AND product_id=?',(*self.key,product)).fetchone()
                 if not queue or not decision:return False
-                validate_shein_result_evidence(json.loads(queue[0]),json.loads(decision[0]),detail,self.config)
+                saved=json.loads(decision[0])
+                if saved.get('card_only'):
+                    from .card_only import evidence
+                    proof=evidence(json.loads(queue[0]),self.config)
+                    if not proof or proof[0]!=detail or proof[1]!=saved:return False
+                else:
+                    validate_shein_result_evidence(json.loads(queue[0]),saved,detail,self.config)
                 threshold_ok=True
             elif self.plan.get('strategy') in ('card-visual-v3','card-home-v4'):
                 from .card_sales_v3 import parse_sales, classify_detail
@@ -219,6 +225,44 @@ class VisualCandidate:
         if hashlib.sha256(raw).hexdigest() != sha:
             raise ValueError('Photo digest changed')
         return raw
+
+    def stage_card_photo(self,store,fence):
+        from .gallery_download import fetch_verified_source
+        from .card_only import evidence, WHERE
+        with closing(self.open()) as db,db:
+            db.execute('BEGIN IMMEDIATE')
+            try:
+                ordinal,identity=self.current(db)
+            except ValueError as exc:
+                if str(exc)=='No pending candidate':
+                    return
+                raise
+            pid=identity.split(':',1)[1]
+            row=db.execute('SELECT body FROM card_v3_queue'+WHERE+' AND product_id=?',(*self.key,pid)).fetchone()
+            card=json.loads(row[0])
+            proof=evidence(card,self.config)
+            if not proof:
+                raise ValueError('Search card qualification changed')
+            source=card['thumbnail_url']
+            meta=dict(detail=proof[0], source=source, photo=1, thumbnail=source,
+                      image_kind='card_thumbnail',variant=card.get('selected_variant'))
+            prior=db.execute('SELECT metadata FROM visual_photos WHERE scope=? AND ordinal=? AND photo=1',
+                             (self.scope,ordinal)).fetchone()
+            if prior:
+                if json.loads(prior[0])!=meta:
+                    raise ValueError('Search card thumbnail changed')
+                return
+            fence()
+            raw=fetch_verified_source(source,self.plan['platform'])
+            with Image.open(io.BytesIO(raw)) as img:
+                if img.format not in ('PNG','JPEG','WEBP') or min(img.size)<32 or img.width*img.height>30_000_000:
+                    raise ValueError('Invalid card thumbnail')
+                img.verify()
+            name=Path(store._file(raw)).name
+            fence()
+            db.execute("""INSERT INTO visual_photos(id,scope,ordinal,photo,metadata,sha,file,observed_at,final_url)
+                VALUES (?,?,?,?,?,?,?,?,?)""",(secrets.token_hex(16),self.scope,ordinal,1,json.dumps(meta),
+                    hashlib.sha256(raw).hexdigest(),name,datetime.now(timezone.utc).isoformat(),source))
 
     def status(self, store, directory):
         with closing(self.open()) as db:

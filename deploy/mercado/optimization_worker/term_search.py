@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from urllib.parse import quote
 
 from .domain import canonical_hash
-from .home_collection_policy import shein_known_count, shein_known_ids
+from .card_only import known_ids
 from .tiered_search import WHERE, next_stage
 
 
@@ -38,7 +38,7 @@ def run_term(db, scope, initial, config, data, fence, store_photo, *, tiers):
                                 ' AND term_id=? AND digest=?', (*key,packet_hash)).fetchone()
             if not replay:
                 confirmed = _receive(db,scope,data,tiers,config,fence,store_photo)
-        known = shein_known_count(db, scope)
+        known = len(known_ids(db,scope,config))
         pending = db.execute("SELECT term_id,confirmed FROM shein_term_runs"+WHERE+
                              " AND reason='pending_recovery'",scope).fetchone()
         step = next_stage(db,scope,tiers,config,known,fence,require_manifest=True,pending=pending,
@@ -62,8 +62,8 @@ def run_term(db, scope, initial, config, data, fence, store_photo, *, tiers):
                         known_products=known,resume_url=last[1].split('#')[0] if last else None,
                         fragment='#codex-term='+token+'~'+quote(query,safe='').replace('~','%7E')+'~'+str(start))
             if index or start:
-                already_known = shein_known_ids(db,scope,before=index,batch=start)
-                earlier_terms = shein_known_ids(db,scope,before=index)
+                already_known = known_ids(db,scope,config,before=index,batch=start)
+                earlier_terms = known_ids(db,scope,config,before=index)
                 remaining = max(1,config['sales_known_target']-len(already_known-earlier_terms))
                 step['fragment'] += '~remaining='+str(remaining)+'~seen='+','.join(sorted(already_known))
         if data is not None:
@@ -128,7 +128,7 @@ def _receive(db,scope,data,tiers,config,fence,store_photo):
                 raise ValueError('Term batch replay conflict')
             continue
         _save(db,scope,dict(query=tiers[index],query_index=index,batch_index=pos,operation_id=op),
-              obs,raw,sha,fence,store_photo,tiered=True)
+              obs,raw,sha,fence,store_photo,tiered=True,platform=config.get('platform','shein-us'))
         db.execute('INSERT INTO shein_direct_search_reads_v1 VALUES (?,?,?,?,?,?,?,?,?,?,?)',
                    (*scope,op,digest,index,pos,obs['page_url'],json.dumps(obs,allow_nan=False),sha,
                     datetime.now(timezone.utc).isoformat()))
@@ -136,7 +136,7 @@ def _receive(db,scope,data,tiers,config,fence,store_photo):
         raise ValueError('Missing search boundary evidence')
     seal = reason not in ('more','pending_recovery')
     if reason=='target':
-        new_ids = shein_known_ids(db,scope) - shein_known_ids(db,scope,before=index)
+        new_ids = known_ids(db,scope,config) - known_ids(db,scope,config,before=index)
         seal = len(new_ids)>=config['sales_known_target']
     if seal and reason not in ('end','no_results'):
         db.execute('INSERT INTO card_v3_pages VALUES (?,?,?,?,?,?)',(*scope,index,1,'shein_partial'))

@@ -409,7 +409,7 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
         record=store.inspect(request_id)
         binding=record.get('collector_plan') or {}
         plan=binding.get('plan') or {}
-        if record.get('state')!='prepared' or not enabled(c,plan):
+        if record.get('state')!='prepared' or not enabled(c,plan) or record['context']['snapshot']['payload'].get('collection_mode')=='card-only-v1':
             return {}
         if getattr(client,'research_ledger_enabled',False) is not True:
             raise ValueError('Primary imports require scoped research artifacts')
@@ -656,7 +656,7 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
         record = store.inspect(request_id)
         item = record.get('collector_plan') or {}
         if (not is_direct_collection(record) or record.get('state') != 'prepared' or record.get('retired')
-                or item.get('plan', {}).get('strategy') != 'shein-home-v1'
+                or item.get('plan', {}).get('strategy') not in ('shein-home-v1','card-home-v4')
                 or item.get('snapshot_id') != c['snapshot_id'] or item.get('request_id') != request_id
                 or item.get('company_id') != c['company_id'] or item.get('input_hash') != c['input_hash']
                 or item.get('digest') != canonical_hash({k:v for k,v in item.items() if k!='digest'})):
@@ -670,7 +670,8 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
                 if data and 'term_id' not in data:
                     raise ValueError('Continuous search snapshot requires a term packet')
                 from .direct_search import run_term
-                return run_term(db,scope,item['plan']['queries'],item['collection_config'],data or None,
+                config = dict(item['collection_config'],card_only=record['context']['snapshot']['payload'].get('collection_mode')=='card-only-v1')
+                return run_term(db,scope,item['plan']['queries'],config,data or None,
                                 fence,lambda raw: Path(store._file(raw)).name,tiers=tiers)
             if 'term_id' in data:
                 raise ValueError('Snapshot does not support term packets')
@@ -693,7 +694,7 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
         record = store.inspect(request_id)
         snapshot = record.get('context', {}).get('snapshot', {})
         item = record.get('collector_plan') or {}
-        if (snapshot.get('payload', {}).get('detail_mode') != 'codex-v1'
+        if (snapshot.get('payload', {}).get('collection_mode')=='card-only-v1' or snapshot.get('payload', {}).get('detail_mode') != 'codex-v1'
                 or record.get('state') != 'prepared' or record.get('retired')
                 or item.get('plan', {}).get('strategy') != 'shein-home-v1'
                 or item.get('snapshot_id') != c['snapshot_id'] or item.get('request_id') != request_id
@@ -932,6 +933,8 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
 
     def direct_visual_photo(c,d):
         from .direct_gallery import store_visual_photo
+        if store.inspect(request_id)['context']['snapshot']['payload'].get('collection_mode')=='card-only-v1':
+            raise ValueError('Visual evidence must come from the saved search card')
         store_visual_photo(direct_review(c),store,d,lambda:renew(c))
 
     def direct_visual_unavailable(c,d):
@@ -944,7 +947,8 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
             _,queue,details,eligible,done=queue_state(db,review.key,review.config)
             event=dict(stage='visual',identity=d['identity'],attempt_id=d['attempt_id'],
                        code='content_unavailable',duration_ms=0)
-            record_failure(db,review.key,event,queue,details,eligible,done,review.config,review.scope)
+            config=dict(review.config,card_only=store.inspect(request_id)['context']['snapshot']['payload'].get('collection_mode')=='card-only-v1')
+            record_failure(db,review.key,event,queue,details,eligible,done,config,review.scope)
             renew(c)
 
     def direct_gallery_manifest(c,d):
@@ -1017,8 +1021,11 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
             raise ValueError('Active supported candidate review required')
         key = (request_id,binding['digest'],c['lease_epoch'])
         review = VisualCandidate(ledger_path,key,plan,task_config(record['context']['snapshot'],plan),c)
+        card_only = record['context']['snapshot']['payload'].get('collection_mode')=='card-only-v1'
+        if card_only:
+            review.config=dict(review.config,card_only=True)
         if data:
-            if plan.get('strategy') != 'shein-home-v1':
+            if card_only or plan.get('strategy') != 'shein-home-v1':
                 return review.submit(data,store,renew)
             def verify_page(identity,variant,sources):
                 from .direct_collection_mode import is_direct_collection
@@ -1051,6 +1058,8 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
         if not bridge.save_directory:
             raise ValueError('Missing private image directory')
         drain_primaries(c)
+        if card_only:
+            review.stage_card_photo(store,lambda:renew(c))
         return review.status(store,bridge.save_directory)
 
     handlers={

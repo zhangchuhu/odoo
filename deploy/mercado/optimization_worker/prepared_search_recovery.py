@@ -257,7 +257,7 @@ def restore_card_v3_checkpoint(ledger,store,runs,client,request_id,claim,renew):
                 if is_direct_collection(target):
                     if not is_direct_collection(record):
                         continue
-                    validate_direct_reads(db,scope,verify_photo)
+                    validate_direct_reads(db,scope,verify_photo,plan['platform'])
                 else:
                     validate_source_receipts(db,scope,verify_photo=verify_photo,homepage_only=plan.get('strategy') in ('card-home-v4','shein-home-v1'),platform=plan['platform'])
                 count=sum(db.execute('SELECT count(*) FROM '+table+' WHERE request_id=? AND plan_digest=? AND lease_epoch=?',scope).fetchone()[0]

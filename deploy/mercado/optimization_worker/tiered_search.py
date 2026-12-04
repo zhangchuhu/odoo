@@ -61,6 +61,11 @@ def next_stage(db, scope, terms, config, known, fence, *, require_manifest=False
         db.execute('INSERT INTO card_v3_pages VALUES (?,?,?,?,?,?)',(*scope,index,1,'shein_partial'))
         db.execute('INSERT INTO card_v3_page_evidence VALUES (?,?,?,?,?,?,?,?,?)',
                    (*scope,index,1,last[0],last[1][:32],'{"source":"direct_search_target"}',1))
+    if config.get('card_only'):
+        if pending:
+            return dict(stage='awaiting_term',term_id=pending[0],confirmed=pending[1])
+        from .card_only import next_round
+        return next_round(db,scope,terms,config,index,known,fence)
     rows = shein_home_query_candidates(db,scope,index,config['min_sold'],allow_unfinished=bool(pending))
     ranked = merge_candidates([(terms[index],rows)],prefer_sales=True)
     if reconcile:

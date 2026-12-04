@@ -12,7 +12,7 @@ from . import card_sales_v3_checkpoints as cards
 from .card_sales_v3_pipeline import freeze_queue, initialize_pipeline
 from .domain import canonical_hash
 from .home_collection_policy import end_reason, next_home_query, record_end_reason, shein_known_count
-from .shein_home_sales import parse_sales
+from .card_only import sales_parser
 from .term_search import run_term
 
 WHERE = ' WHERE request_id=? AND plan_digest=? AND lease_epoch=?'
@@ -87,13 +87,21 @@ def clip_viewport_rounding(row, width, height):
     return row
 
 
-def _save(db,scope,step,obs,raw,sha,fence,store_photo, *, tiered=False):
-    url = urlsplit(obs['page_url'])
-    query = step['query']
+def search_page_matches(page_url, visible, query, platform):
+    url = urlsplit(page_url)
+    if not isinstance(visible,str):
+        return False
     path = re.fullmatch(r'/pdsearch/([^/]+)/?',url.path,re.I)
     norm = lambda value: ' '.join(value.casefold().split())
-    if (url.scheme!='https' or url.netloc!='us.shein.com' or not path or
-            norm(unquote(path[1]))!=norm(query) or norm(obs['search_query'])!=norm(query)
+    matches = url.netloc=='us.shein.com' and path and norm(unquote(path[1]))==norm(query)
+    if platform=='mercado-libre-mx':
+        slug = unquote(url.path.strip('/')).split('_')[0].replace('-', ' ')
+        matches = url.netloc=='listado.mercadolibre.com.mx' and norm(slug)==norm(query.replace('-', ' '))
+    return url.scheme=='https' and matches and norm(visible)==norm(query)
+
+
+def _save(db,scope,step,obs,raw,sha,fence,store_photo, *, tiered=False, platform='shein-us'):
+    if (not search_page_matches(obs['page_url'],obs['search_query'],step['query'],platform)
             or obs.get('operation_id')!=step['operation_id']):
         raise ValueError('Search page does not match requested observation')
     rows = obs['observations']
@@ -110,11 +118,11 @@ def _save(db,scope,step,obs,raw,sha,fence,store_photo, *, tiered=False):
         if (any(type(v) is not int for v in (x,y,bw,bh)) or min(x,y)<0 or min(bw,bh)<1
                 or x+bw>w or y+bh>h or type(row.get('is_ad')) is not bool or not row.get('title')):
             raise ValueError('Invalid viewport card')
-        row['sales_status'] = 'known' if parse_sales(row.get('sales_text')) is not None else 'missing'
+        row['sales_status'] = 'known' if sales_parser(platform)(row.get('sales_text')) is not None else 'missing'
     if not rows and (obs.get('end') is True or obs.get('no_results') is True):
         store_photo(raw)
     if rows:
-        cards.append_page_batch(db,scope,index,1,batch,rows,fence=fence,platform='shein-us',append_round=tiered)
+        cards.append_page_batch(db,scope,index,1,batch,rows,fence=fence,platform=platform,append_round=tiered)
         db.execute('INSERT INTO card_v3_batch_evidence VALUES (?,?,?,?,?,?,?,?,?,?)',
                    (*scope,index,1,batch,sha,store_photo(raw),w,h))
     if obs.get('end') is True or obs.get('no_results') is True:
@@ -122,7 +130,7 @@ def _save(db,scope,step,obs,raw,sha,fence,store_photo, *, tiered=False):
         if obs.get('no_results') and (rows or batch): raise ValueError('Conflicting empty page')
         db.execute('INSERT INTO card_v3_pages VALUES (?,?,?,?,?,?)',(*scope,index,1,'home_complete'))
         db.execute('INSERT INTO card_v3_page_evidence VALUES (?,?,?,?,?,?,?,?,?)',
-                   (*scope,index,1,url.geturl(),step['operation_id'][:32],'{"source":"direct_search"}',1))
+                   (*scope,index,1,obs['page_url'],step['operation_id'][:32],'{"source":"direct_search"}',1))
     elif not rows:
         raise ValueError('No readable cards')
 

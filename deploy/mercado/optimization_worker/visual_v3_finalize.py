@@ -117,7 +117,12 @@ def build_result(db,key,photo_scope,plan,config,observed_at,verify_photo,*,prima
         if not observed or observed.get('identity')!=identity or observed.get('product_id')!=pid:
             raise ValueError('Detail evidence mismatch')
         if detail.get('final_sales_status')=='exclude':continue
-        if plan['platform']=='shein-us':validate_shein_result_evidence(queue[pid],detail,observed,config)
+        if detail.get('card_only'):
+            from .card_only import evidence
+            proof=evidence(queue[pid],config)
+            if not proof or proof[0]!=observed or proof[1]!=detail:
+                raise ValueError('Search card qualification changed')
+        elif plan['platform']=='shein-us':validate_shein_result_evidence(queue[pid],detail,observed,config)
         elif observed.get('sold_display')!=detail['sales_text']:raise ValueError('Detail evidence mismatch')
         if _identity(observed['detail_url'],plan['platform'])[0]!=pid:raise ValueError('Detail identity mismatch')
         verdict=db.execute('SELECT receipt FROM visual_verdicts WHERE scope=? AND ordinal=?',(photo_scope,ordinal)).fetchone()
@@ -131,6 +136,8 @@ def build_result(db,key,photo_scope,plan,config,observed_at,verify_photo,*,prima
             if not row or row[1]!=image['sha256']:raise ValueError('Visual image evidence mismatch')
             metadata=json.loads(row[0])
             if metadata.get('detail')!=observed or metadata.get('source')!=image['source']:raise ValueError('Visual image evidence mismatch')
+            if detail.get('card_only') and (metadata.get('image_kind')!='card_thumbnail' or metadata.get('source')!=queue[pid]['thumbnail_url']):
+                raise ValueError('Search card photo changed')
             verify_photo(row[2],row[1])
         qualified[pid]=(observed,queue[pid],detail)
     def candidate(row):
@@ -149,13 +156,13 @@ def build_result(db,key,photo_scope,plan,config,observed_at,verify_photo,*,prima
           'observed_at':observed_at,'observation_time_scope':'batch','selection_reason':row['level'],
           'evidence_ids':['collector'],'design_comparison':row['visual_comparison'],'search_sources':card.get('search_sources',[]),
           'sales_tier':detail['status']}
-        if plan['platform']=='shein-us':
+        if plan['platform']=='shein-us' or detail.get('card_only'):
             from .collector_import import _number
             reviews=_number(observed.get('reviews_display'))
             result['review_count']=reviews[0] if reviews and not reviews[1] else None
         if 'price_observation' in observed:
             currency='USD' if plan['platform']=='shein-us' else 'MXN'
-            if price and (price.get('currency')!=currency or price.get('source')!='product_detail'
+            if price and (price.get('currency')!=currency or price.get('source')!=('search_card' if detail.get('card_only') else 'product_detail')
                           or not isinstance(price.get('amount'),str) or not re.fullmatch(r'\d{1,10}(?:\.\d{1,2})?',price['amount'])):
                 raise ValueError('Invalid price observation')
             result.update(price_display=currency+' ' + price['amount'] if price else None,

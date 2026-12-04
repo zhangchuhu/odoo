@@ -79,12 +79,13 @@ def validate_source_receipts(db,scope,*,verify_photo=None,homepage_only=False,pl
     return True
 
 
-def validate_direct_reads(db, scope, verify_photo):
+def validate_direct_reads(db, scope, verify_photo, platform='shein-us'):
     """Check every saved viewport and term boundary against its original read."""
     from urllib.parse import unquote, urlsplit
     from .domain import canonical_hash
-    from .shein_home_sales import parse_sales
-    from .direct_search import WHERE
+    from .card_only import sales_parser
+    from .direct_search import WHERE, search_page_matches
+    parse_sales=sales_parser(platform)
     ancestors = [scope]
     if db.execute("SELECT 1 FROM sqlite_master WHERE name='card_v3_lineage'").fetchone():
         while len(ancestors) < 32:
@@ -104,14 +105,9 @@ def validate_direct_reads(db, scope, verify_photo):
         at = datetime.fromisoformat(stamp)
         if at.tzinfo is None or not 0 <= (datetime.now(timezone.utc)-at).total_seconds() < 86400:
             raise ValueError('Stale direct search observation')
-        parsed = urlsplit(url)
-        def normalized(value):
-            return ' '.join(value.casefold().split())
         if (op not in {canonical_hash([*key,index,batch]) for key in ancestors}
                 or op != obs['operation_id'] or digest != canonical_hash([obs,sha]) or url != obs['page_url']
-                or parsed.scheme != 'https' or parsed.netloc != 'us.shein.com'
-                or normalized(unquote(parsed.path).rstrip('/')) != '/pdsearch/'+normalized(queries[index])
-                or normalized(obs['search_query']) != normalized(queries[index])):
+                or not search_page_matches(url,obs['search_query'],queries[index],platform)):
             raise ValueError('Invalid direct search receipt')
         verify_photo(sha+'.jpg',sha)
         if obs['observations']:

@@ -113,7 +113,8 @@ def validate_bound_profile(snapshot, plan, historical=False):
     except (TypeError, ValueError, KeyError) as exc:
         raise ValueError('Invalid source visual profile') from exc
     if (profile != plan['visual_profile'] or profile['category_code'] != plan['category']
-            or not matches_plan_queries(profile, plan.get('strategy'), plan['queries'])):
+            or (snapshot['payload'].get('collection_mode')!='card-only-v1'
+                and not matches_plan_queries(profile, plan.get('strategy'), plan['queries']))):
         raise ValueError('Plan must use exact visual profile category and queries')
     if plan.get('strategy') in ('visual-v2','card-visual-v3','card-home-v4','shein-home-v1'):
         from .visual_v2_rules import validate_design_profile
@@ -131,7 +132,7 @@ def bind_plan(store, request_id, claim, plan, *, recovery=False):
     from .skirt_set_visual import CATEGORY, VERSION, VERSIONS
     rules_version = plan.get('visual_rules_version') if isinstance(plan, dict) else None
     if rules_version is not None:
-        if rules_version not in VERSIONS or plan.get('strategy') != 'shein-home-v1' or plan.get('category') != CATEGORY:
+        if rules_version not in VERSIONS or plan.get('strategy') not in ('shein-home-v1','card-home-v4') or plan.get('category') != CATEGORY:
             raise ValueError('Invalid visual rules version')
         plan = {key: value for key, value in plan.items() if key != 'visual_rules_version'}
     required={'platform','queries','category','result_limit','source_artifact_id','viewed_source_sha256'}
@@ -143,6 +144,9 @@ def bind_plan(store, request_id, claim, plan, *, recovery=False):
         snap=record['context']['snapshot']
         if record.get('retired') or record['state']!='prepared' or record['task_type']!='research.bestseller' or snap['snapshot_id']!=claim['snapshot_id'] or record['payload']!=claim['payload']:
             raise ValueError('Active original research request required')
+        card_only = snap.get('payload',{}).get('collection_mode')=='card-only-v1'
+        if rules_version and plan.get('strategy')=='card-home-v4' and not card_only:
+            raise ValueError('Unexpected visual rules version')
         existing = record.get('collector_plan')
         if existing:
             signed = dict(existing); digest = signed.pop('digest', None)
@@ -179,7 +183,7 @@ def bind_plan(store, request_id, claim, plan, *, recovery=False):
         validate_bound_profile(snap, plan)
         config=task_config(snap,plan)
         validate_platform_site(snap, config['platform'], claim['payload'].get('site_id'))
-        if (plan.get('strategy') == 'shein-home-v1' and plan.get('category') == CATEGORY
+        if ((plan.get('strategy') == 'shein-home-v1' or card_only) and plan.get('category') == CATEGORY
                 and (rules_version in VERSIONS or not recovery)):
             plan = dict(plan, visual_rules_version=rules_version if recovery else VERSION)
         binding={'protocol_version':7 if plan.get('strategy')=='shein-home-v1' else 6 if plan.get('strategy')=='card-home-v4' else 5 if plan.get('strategy')=='card-visual-v3' else 4 if plan.get('strategy')=='visual-v2' else 3 if plan.get('strategy')=='staged-v1' else 2,'collection_config':config,'company_id':claim['company_id'],'case_id':snap['case_id'],'snapshot_id':claim['snapshot_id'],'request_id':request_id,'collector_id':collector_id(request_id),'input_hash':claim['input_hash'],'plan':copy.deepcopy(plan)}
@@ -242,7 +246,7 @@ def import_evidence(store, request_id, claim, data, observed_at, client=None, fe
                 with closing(sqlite3.connect(tab_receipts.path)) as ledger:
                     count=ledger.execute('''SELECT count(*) FROM card_v3_pages p JOIN card_v3_page_evidence e
                         USING (request_id,plan_digest,lease_epoch,query_index,page)
-                        WHERE p.request_id=? AND p.plan_digest=? AND p.lease_epoch=? AND p.page=1 AND (p.status='home_complete' OR (p.status='shein_partial' AND ?)) ''',(request_id,digest,claim['lease_epoch'],shein_home)).fetchone()[0]
+                        WHERE p.request_id=? AND p.plan_digest=? AND p.lease_epoch=? AND p.page=1 AND (p.status='home_complete' OR (p.status='shein_partial' AND ?)) ''',(request_id,digest,claim['lease_epoch'],shein_home or record['context']['snapshot']['payload'].get('collection_mode')=='card-only-v1')).fetchone()[0]
                 early=shein_home and state['end_reason']=='sales_target_reached'
                 tier_terms = (record.get('suggestion_selection') or {}).get('search_tiers')
                 completed_terms = len(state['queries'])

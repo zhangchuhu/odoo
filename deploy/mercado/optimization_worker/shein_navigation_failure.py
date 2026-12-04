@@ -46,14 +46,14 @@ def record(db,key,event,queue,details,eligible,visual_done,config,visual_scope):
         stage='detail'
     else:
         raise ValueError('No current candidate')
-    if event['identity']!='shein-us:'+pid or event['stage']!=stage:
+    if event['identity']!=config.get('platform','shein-us')+':'+pid or event['stage']!=stage:
         raise ValueError('Navigation candidate changed')
     previous=details[index-1].get('visual_failures',[]) if index else []
     pending=[json.loads(raw) for raw, in db.execute('SELECT body FROM shein_navigation_failures'+WHERE+' AND product_id=? ORDER BY rowid',(*key,pid))]
     row=details[index] if stage=='visual' else None
     history=list(row.get('visual_failures',[])) if row else pending
     systemic=event['code']=='tab_mismatch' and any(f['code']=='tab_mismatch' for f in previous)
-    decision='wait' if systemic else 'skipped' if history else 'retry'
+    decision='wait' if systemic else 'skipped' if history or config.get('card_only') else 'retry'
     failure=dict(attempt_id=attempt,identity=event['identity'],stage=stage,code=event['code'],duration_ms=elapsed,
                  timestamp=datetime.now(timezone.utc).isoformat(),decision=decision)
     db.execute('INSERT INTO shein_navigation_failures VALUES (?,?,?,?,?,?)',(*key,attempt,pid,json.dumps(failure)))
