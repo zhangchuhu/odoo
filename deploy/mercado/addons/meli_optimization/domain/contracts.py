@@ -241,6 +241,8 @@ def validate_research_candidates(result):
         if 'observation_time_scope' in item:
             _require(item['observation_time_scope'] in ('detail', 'batch'), 'invalid_result', 'Invalid observation time scope')
         for field in ('sold_lower_bound', 'sold_upper_bound', 'review_count', 'position'):
+            if field == 'review_count' and item['platform'] == 'mercado-libre-mx' and field not in item:
+                continue
             _require(field in item and (item[field] is None or _integer(item[field], 1 if field == 'position' else 0)),
                      'invalid_result', 'Invalid ' + field)
         lower, upper = item['sold_lower_bound'], item['sold_upper_bound']
@@ -249,7 +251,7 @@ def validate_research_candidates(result):
             _require(field in item and (item[field] is None or _text(item[field])), 'invalid_result', 'Invalid ' + field)
         _require('is_ad' in item and (item['is_ad'] is None or type(item['is_ad']) is bool), 'invalid_result', 'Invalid ad flag')
         rating = item.get('rating')
-        _require('rating' in item and (rating is None or (type(rating) in (int, float) and rating >= 0)), 'invalid_result', 'Invalid rating')
+        _require(('rating' in item or item['platform'] == 'shein-us') and (rating is None or (type(rating) in (int, float) and rating >= 0)), 'invalid_result', 'Invalid rating')
     return result
 
 

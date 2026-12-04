@@ -49,6 +49,25 @@ def _visible_review_lower_bound(value):
         return None
 
 
+def _validate_card_candidate(candidate, config):
+    platform = config['platform']
+    if candidate.get('platform') != platform or candidate.get('sales_tier') != 'threshold_met':
+        raise ValidationError('卡片筛选仅接受目标平台的达标商品')
+    sold = candidate.get('sold_lower_bound')
+    if type(sold) is not int or sold < config['min_sold']:
+        raise ValidationError('卡片销量缺失或不足')
+    if platform == 'shein-us':
+        reviews = candidate.get('review_count')
+        if reviews is None:
+            reviews = _visible_review_lower_bound(candidate.get('reviews_display'))
+        if type(reviews) is not int or reviews < config['min_reviews']:
+            raise ValidationError('卡片评价数缺失或不足')
+    else:
+        rating = candidate.get('rating')
+        if type(rating) not in (int, float) or not config['min_rating'] <= rating <= 5:
+            raise ValidationError('卡片评分缺失或不足')
+
+
 def verified_image(raw, mime_type, dimensions=None):
     try:
         if len(raw) > MAX_BINARY:
@@ -134,6 +153,12 @@ class LibraryArtifact(models.Model):
 
 class GalleryTaskAutomation(models.Model):
     _inherit = PREFIX + 'task'
+
+    def _validate_card_only_result(self, result):
+        if result.get('supplemental_candidates'):
+            raise ValidationError('卡片筛选不接受补充候选')
+        for candidate in result['candidates']:
+            _validate_card_candidate(candidate, self.snapshot_id.payload['collection_config'])
 
     def research_candidate_import_status(self, token, epoch, request_id, identity, variant_key=None):
         self.ensure_one();self._fence(token,epoch)
@@ -282,6 +307,8 @@ class GalleryTaskAutomation(models.Model):
         if not isinstance(payload,dict) or set(payload) not in (common|{'screenshot_sha256','screenshot'},common|{'gallery_evidence'},common|{'primary_evidence'},common|{'primary_evidence','gallery_evidence'}):
             raise ValidationError('无效的商品入库请求')
         screenshot_free='gallery_evidence' in payload
+        if self.snapshot_id.payload.get('collection_mode') == 'card-only-v1' and not screenshot_free:
+            raise ValidationError('卡片筛选任务入库需要商品详情页的完整图库证据')
         result=payload['result'];validate_result('research.bestseller',result)
         candidates=result['candidates']+result.get('supplemental_candidates',[])
         if len(candidates)!=1: raise ValidationError('必须指定一件已核验商品')
@@ -370,13 +397,20 @@ class GalleryTaskAutomation(models.Model):
             details=[x for x in observed['details'] if x.get('identity')==identity and x.get('product_id')==candidate['item_id'] and x.get('status')=='qualified']
             metrics=[x for x in original['details'] if str(x.get('identity'))==candidate['item_id']]
             visuals=[x for x in original['visual'] if str(x.get('identity'))==candidate['item_id']]
-            if scoped and (self.snapshot_id.payload['collection_config'].get('min_rating') or 0)>0:
+            card_only = self.snapshot_id.payload.get('collection_mode') == 'card-only-v1'
+            if card_only and urlsplit(candidate['raw_url'])._replace(query='', fragment='').geturl() != candidate['url']:
+                raise ValueError()
+            if card_only and (len(metrics) != 1 or metrics[0].get('metric_source') != 'search_card'
+                              or metrics[0].get('card_only') is not True):
+                raise ValueError()
+            if ((card_only and candidate['platform'] == 'mercado-libre-mx')
+                    or (scoped and (self.snapshot_id.payload['collection_config'].get('min_rating') or 0) > 0)):
                 rating=metrics[0].get('rating_display') if len(metrics)==1 else None
                 if (not isinstance(rating,str) or not re.fullmatch(r'[0-5](?:[.,][0-9]{1,2})?',rating.strip())
                         or candidate.get('rating')!=float(rating.strip().replace(',','.'))):
                     raise ValueError()
             if (observed['platform']!=candidate['platform'] or len(details)!=1 or len(metrics)!=1 or len(visuals)!=1
-                    or details[0].get('detail_url')!=(candidate['raw_url'] if scoped else candidate['url']) or details[0].get('title')!=candidate.get('title')
+                    or details[0].get('detail_url')!=(candidate['raw_url'] if scoped or card_only else candidate['url']) or details[0].get('title')!=candidate.get('title')
                     or metrics[0].get('sales_lower_bound')!=candidate['sold_lower_bound'] or metrics[0].get('sales_text')!=candidate['sold_display']
                     or metrics[0].get('reviews_display')!=candidate.get('reviews_display')
                     or metrics[0].get('status')!=candidate.get('sales_tier')
@@ -467,6 +501,14 @@ class GalleryTaskAutomation(models.Model):
         home=isinstance(config,dict) and config.get('strategy') in ('card-home-v4','shein-home-v1')
         visual=isinstance(config,dict) and config.get('strategy') in ('visual-v2','card-visual-v3','card-home-v4','shein-home-v1')
         base={'stage','queries','reviewed','qualified','target'}
+        if isinstance(progress, dict) and 'card_filter' in progress and self.snapshot_id.payload.get('collection_mode') == 'card-only-v1':
+            counts = progress['card_filter']
+            keys = ('seen', 'numeric_passed', 'visual_reviewed', 'visual_passed')
+            if (not isinstance(counts, dict) or set(counts) != set(keys)
+                    or any(type(counts[k]) is not int or counts[k] < 0 for k in keys)
+                    or any(counts[a] < counts[b] for a, b in zip(keys, keys[1:]))):
+                raise ValidationError('无效的卡片筛选进度')
+            base.add('card_filter')
         if home:base.update(('strategy','search_terms','end_reason'))
         gallery=progress.get('gallery') if isinstance(progress,dict) else None
         if home and gallery is not None: base.add('gallery')
@@ -545,6 +587,11 @@ class GalleryTaskAutomation(models.Model):
             except (ValueError, OverflowError) as exc:
                 raise ValidationError(str(exc)) from exc
             values['status_detail'].pop('operator')
+        if self.snapshot_id.payload.get('collection_mode') == 'card-only-v1':
+            counts = progress.get('card_filter') or (self.research_operator_progress or {}).get('card_filter')
+            if counts:
+                operator_progress = values.get('research_operator_progress', self.research_operator_progress) or {}
+                values['research_operator_progress'] = dict(operator_progress, card_filter=counts)
         if gallery is not None:values['research_gallery_progress']=gallery
         self._set(values)
         return self._envelope()
@@ -1091,6 +1138,10 @@ class CollectionWorkbench(models.Model):
         config_keys = ('platform', 'min_sold', 'min_reviews', 'min_rating', 'result_limit')
         config = None
         full_collection = False
+        pilot = values.get('card_only_acceptance', False)
+        if type(pilot) is not bool:
+            raise ValidationError('验收任务标记无效')
+        card_only = pilot or self.env['ir.config_parameter'].sudo().get_param('meli_optimization.card_only_collection') == '1'
         if any(key in values for key in config_keys):
             config = {key: values.get(key) for key in config_keys}
             platform = config['platform']
@@ -1103,6 +1154,11 @@ class CollectionWorkbench(models.Model):
                         config['platform'] = 'shein-us'
                     elif host == 'mercadolibre.com.mx' or host.endswith('.mercadolibre.com.mx'):
                         config['platform'] = 'mercado-libre-mx'
+            if card_only:
+                if config['platform'] == 'mercado-libre-mx':
+                    config['min_reviews'] = 0
+                elif config['platform'] == 'shein-us':
+                    config['min_rating'] = 0
             if (config['platform'] not in ('shein-us', 'mercado-libre-mx')
                     or not isinstance(values.get('source_sku'), str) or not values['source_sku'].strip()
                     or len(values['source_sku'].strip()) > 200 or not values.get('image_data')
@@ -1116,7 +1172,7 @@ class CollectionWorkbench(models.Model):
             if config['platform']=='mercado-libre-mx':
                 config.update(strategy='card-home-v4',initial_query_count=3,max_expansion_queries=6,
                               max_pages_per_query=1,sales_known_target=30,top_per_query=30,visual_limit=15)
-            elif values.get('strategy')=='shein-home-v1' or (full_collection and not values.get('strategy')):
+            elif values.get('strategy')=='shein-home-v1' or card_only or (full_collection and not values.get('strategy')):
                 config.update(strategy='shein-home-v1',initial_query_count=3,max_expansion_queries=6,
                               max_pages_per_query=1,sales_known_target=30,top_per_query=30,visual_limit=15)
             elif values.get('strategy'):
@@ -1139,7 +1195,10 @@ class CollectionWorkbench(models.Model):
             snapshot_payload['source_provenance'] = source_provenance
         if config is not None:
             snapshot_payload['collection_config'] = config
-            if full_collection:
+            if card_only:
+                snapshot_payload.update(collection_mode='card-only-v1', search_mode='continuous-v1',
+                                        detail_mode='card-only-v1', card_only_acceptance=pilot)
+            elif full_collection:
                 snapshot_payload.update(collection_mode='shein-codex-v1', detail_mode='codex-v1')
                 if self.env['ir.config_parameter'].sudo().get_param('meli_optimization.shein_continuous_search', '0') == '1':
                     snapshot_payload['search_mode'] = 'continuous-v1'
@@ -1357,8 +1416,8 @@ class CollectionWorkbench(models.Model):
         if not task or task.case_id != case or task.task_type != 'research.bestseller' or task.state != 'succeeded' or task.snapshot_id != self._wb_snapshot(case):
             raise ValidationError('研究任务或快照无效')
         task._authorize('worker')
-        if task.shein_collection_policy=='primary-v1':
-            # Variant receipts are authoritative. Aggregate results carry no variant binding.
+        if task.shein_collection_policy == 'primary-v1' or task.snapshot_id.payload.get('collection_mode') == 'card-only-v1':
+            # Per-item receipts bind the gallery. The aggregate only lists saved or pending items.
             entries=self.env[PREFIX+'library'].search([('task_id','=',task.id),('snapshot_id','=',task.snapshot_id.id)])
             saved={row.payload.get('reference_item_id') for row in entries}
             pending=[c['platform']+':'+c['item_id'] for c in task.result['candidates']+task.result.get('supplemental_candidates',[]) if c['item_id'] not in saved]
@@ -1410,7 +1469,10 @@ class CollectionWorkbench(models.Model):
             try:
                 if candidate['platform'] != config['platform'] or not images:
                     raise ValidationError('平台或图片不可用')
-                if config.get('strategy')=='shein-home-v1':
+                if source.get('collection_mode') == 'card-only-v1':
+                    _validate_card_candidate(candidate, config)
+                    metrics = []
+                elif config.get('strategy')=='shein-home-v1':
                     tier='supplemental' if candidate in supplemental else 'threshold_met'
                     if not card_v3_tier_valid(candidate,config['min_sold'],tier,allow_plus_hundred=True,platform='shein-us',
                                               use_sales_lower_bound=task.shein_collection_policy=='primary-v1'):
@@ -1435,7 +1497,7 @@ class CollectionWorkbench(models.Model):
                     metrics = [(reviews, config['min_reviews']), (candidate.get('rating'), config['min_rating'])]
                 if any(type(val) not in (int, float) or not math.isfinite(val) or val < minimum for val, minimum in metrics):
                     raise ValidationError('候选指标缺失或不足')
-                if config['platform'] == 'shein-us' and candidate['rating'] is not None and candidate['rating'] > 5:
+                if config['platform'] == 'shein-us' and candidate.get('rating') is not None and candidate['rating'] > 5:
                     raise ValidationError('评分无效')
                 sources = [item.get('source') for item in images]
                 if [item.get('order') for item in images] != list(range(len(images))):

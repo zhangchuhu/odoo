@@ -41,9 +41,15 @@ class LibraryCase(TransactionCase):
     def test_thumbnail_review_upgrades_using_original_bytes(self):
         self._check_running_research_candidate_import(True,primary=True,thumbnail=True)
 
-    def _check_running_research_candidate_import(self,no_screenshot,primary=False,thumbnail=False):
+    def test_card_only_import_requires_full_gallery_under_primary_rollout(self):
+        self.env['ir.config_parameter'].sudo().set_param('meli_optimization.shein_primary_import', '1')
+        self._check_running_research_candidate_import(True, card_only=True)
+
+    def _check_running_research_candidate_import(self,no_screenshot,primary=False,thumbnail=False,card_only=False):
         image='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGgAAACEAIHJde6SAAAAAElFTkSuQmCC'
         values={'source_sku':'SKU','image_data':image,'image_mime':'image/png','platform':'shein-us','min_sold':500,'min_reviews':20,'min_rating':4.1,'result_limit':5,'strategy':'shein-home-v1'}
+        if card_only:
+            values.update(card_only_acceptance=True)
         d=self.ui.workbench_collection_create(values);self.start_collection(d)
         tasks=self.env['meli.optimization.task']; evidence=[{'id':'e','source':'snapshot','observed_at':'2026-11-15T00:00:00Z'}]
         facts=tasks.search([('case_id','=',d['id']),('task_type','=','product.facts')]);claim=facts.claim(['product.facts'])
@@ -57,6 +63,10 @@ class LibraryCase(TransactionCase):
         def upload(intent,raw,mime):
             return task.research_artifact(token,epoch,request,intent,{'data':base64.b64encode(raw).decode(),'digest':hashlib.sha256(raw).hexdigest(),'mime_type':mime})
         identity='shein-us:123';data={'platform':'shein-us','details':[{'identity':identity,'product_id':'123','status':'qualified','title':'Dress','detail_url':'https://us.shein.com/a-p-123.html'}],'v3_observations':{'details':[{'identity':'123','sales_lower_bound':500,'sales_text':'500+ sold','reviews_display':'20','review_decision':'threshold_met','status':'threshold_met'}],'visual':[{'identity':'123','result':{'level':'highly_similar'}}]}}
+        if card_only:
+            self.assertFalse(task.sudo().shein_collection_policy)
+            data['details'][0]['detail_url'] += '?src=card'
+            data['v3_observations']['details'][0].update(metric_source='search_card', card_only=True)
         if primary:data['v3_observations']['details'][0]['rating_display']='4.5'
         raw=json.dumps(data,sort_keys=True,separators=(',',':'),ensure_ascii=False).encode(); ev=upload('evidence:'+hashlib.sha256(b'').hexdigest(),raw,'application/json')
         img=upload('image:'+hashlib.sha256((identity+':0').encode()).hexdigest(),base64.b64decode(image),'image/png')
@@ -65,6 +75,11 @@ class LibraryCase(TransactionCase):
         candidate['images']=[{'artifact_id':str(img['artifact_id']),'image_id':'123:0','order':0,'role':'reference','source':candidate['image_url'],'mime_type':'image/png','sha256':img['digest'],'width':1,'height':1,'evidence_ids':['e']}]
         result={'schema_version':'1','evidence':[{'id':'e','source':'odoo-artifact:%s:sha256:%s' % (ev['artifact_id'],ev['digest']),'observed_at':'2026-11-15T00:00:00Z'}],'status':'complete','candidates':[candidate],'supplemental_candidates':[]}
         payload={'identity':identity,'result':result,'evidence_artifact_id':str(ev['artifact_id']),'evidence_digest':ev['digest'],'images':[{'key':identity+':0','artifact_id':str(img['artifact_id']),'digest':img['digest']}],'screenshot_sha256':hashlib.sha256(base64.b64decode(image)).hexdigest(),'screenshot':image}
+        if card_only:
+            candidate.pop('rating')
+            candidate['raw_url'] = data['details'][0]['detail_url']
+            with self.assertRaisesRegex(ValidationError, '完整图库证据'):
+                task.research_candidate_import(token,epoch,request,payload)
         if no_screenshot:
             payload.pop('screenshot');payload.pop('screenshot_sha256')
             payload['gallery_evidence']={'version':'gallery_evidence_v2','platform':'shein-us','identity':identity,'variant':'grey',
@@ -451,6 +466,42 @@ class LibraryCase(TransactionCase):
         row = next(x for x in self.ui.workbench_collections() if x['id'] == detail['id'])
         self.assertEqual(row['company_id'], self.env.company.id)
         self.assertEqual(row['company_name'], self.env.company.name)
+
+    def test_card_only_candidate_thresholds(self):
+        from ..models.library import _validate_card_candidate
+        for platform, metric, passing, failing in [
+                ('shein-us', 'reviews_display', '20+', '19'),
+                ('mercado-libre-mx', 'rating', 4.1, 4.0)]:
+            config = dict(platform=platform, min_sold=50, min_reviews=20, min_rating=4.1)
+            candidate = dict(platform=platform, sales_tier='threshold_met', sold_lower_bound=50)
+            _validate_card_candidate(dict(candidate, **{metric: passing}), config)
+            for changed in ({metric: failing}, {metric: None}, {metric: passing, 'sold_lower_bound': 49}):
+                with self.assertRaises(ValidationError):
+                    _validate_card_candidate(dict(candidate, **changed), config)
+
+    def test_card_only_acceptance_and_rollout(self):
+        params = self.env['ir.config_parameter'].sudo()
+        key = 'meli_optimization.card_only_collection'
+        params.set_param(key, '0')
+        values = dict(source_sku='SKU', min_sold=50, result_limit=5, image_mime='image/png',
+                      image_data='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGgAAACEAIHJde6SAAAAAElFTkSuQmCC')
+        for platform, required in [('shein-us', {'min_reviews': 20}), ('mercado-libre-mx', {'min_rating': 4.1})]:
+            with self.assertRaises(ValidationError):
+                self.ui.workbench_collection_create(dict(values, platform=platform, card_only_acceptance=True))
+            pilot = self.ui.workbench_collection_create(dict(values, platform=platform, card_only_acceptance=True, **required))
+            payload = pilot['snapshot']['payload']
+            self.assertTrue(payload['card_only_acceptance'])
+            self.assertEqual([payload[k] for k in ('collection_mode','search_mode','detail_mode')],
+                             ['card-only-v1','continuous-v1','card-only-v1'])
+            self.assertEqual(payload['collection_config']['min_rating' if platform == 'shein-us' else 'min_reviews'], 0)
+            normal = dict(values, platform=platform, min_rating=4.1, min_reviews=20)
+            before = self.ui.workbench_collection_create(normal)['snapshot']['payload']
+            self.assertNotEqual(before.get('collection_mode'), 'card-only-v1')
+            params.set_param(key, '1')
+            after = self.ui.workbench_collection_create(normal)['snapshot']['payload']
+            self.assertEqual(after['collection_mode'], 'card-only-v1')
+            self.assertFalse(after['card_only_acceptance'])
+            params.set_param(key, '0')
 
     def test_full_collection_rollout_is_bound_only_to_new_shein_snapshots(self):
         params = self.env['ir.config_parameter'].sudo()

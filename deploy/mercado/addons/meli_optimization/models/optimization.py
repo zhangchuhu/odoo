@@ -244,7 +244,8 @@ class Task(models.Model):
                 if values['task_type'] == 'research.bestseller':
                     snapshot = self.env[PREFIX + 'snapshot'].browse(values.get('snapshot_id'))
                     config = (snapshot.payload or {}).get('collection_config') or {}
-                    if config.get('platform') == 'shein-us' and config.get('strategy') == 'shein-home-v1':
+                    if (snapshot.payload.get('collection_mode') != 'card-only-v1' and
+                            config.get('platform') == 'shein-us' and config.get('strategy') == 'shein-home-v1'):
                         values['shein_collection_policy'] = 'primary-v1'
         records = super().create(vals_list)
         for record in records:
@@ -763,6 +764,8 @@ class Task(models.Model):
                 validate_result(self.task_type, body)
             except DomainError as exc:
                 raise ValidationError(str(exc)) from exc
+            if self.task_type == 'research.bestseller' and self.snapshot_id.payload.get('collection_mode') == 'card-only-v1':
+                self._validate_card_only_result(body)
             if self.payload.get('title_strategy') == STRATEGY:
                 def source(key, expected_kind):
                     ref = self.payload.get(key)

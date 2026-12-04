@@ -648,7 +648,7 @@ export class OptimizationWorkbench extends Component {
         });
     }
     collectionForm() {
-        this.state.form={name:'',source_sku:'',source_url:'',source_mode:'existing',platform:'mercado-libre-mx',min_sold:500,min_reviews:50,min_rating:4.1,result_limit:15};
+        this.state.form={name:'',source_sku:'',source_url:'',source_mode:'existing',card_only_acceptance:false,platform:'mercado-libre-mx',min_sold:500,min_reviews:50,min_rating:4.1,result_limit:15};
         this.state.collectionResults=null;this.state.collectionSelected=null;this.state.collectionRequestKey=globalThis.crypto.randomUUID().replaceAll('-','');
         this.state.collectionRequestPayload=null;this.state.modal='collection';
     }
