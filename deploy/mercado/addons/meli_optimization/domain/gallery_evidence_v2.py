@@ -17,6 +17,13 @@ def gallery_image_identity(url, platform):
         path=re.sub(r'_thumbnail_\d+(?:x\d*)?(?=\.[a-z0-9]+$)','',path,flags=re.I)
         path=re.sub(r'\.(?:webp|jpe?g|png)$','',path,flags=re.I)
     else:
+        # Mercado serves one photograph under different card, thumbnail and viewer filenames.
+        asset = re.fullmatch(
+            r'/D_(?:N?Q_)?NP_(?:2X_)?(\d+-(?:ML[A-Z]|CBT)\d+_\d{6})-[A-Z](?:-[^/]*)?\.(?:webp|jpe?g|png)',
+            path, re.IGNORECASE,
+        )
+        if asset:
+            return host + '/asset/' + asset.group(1).upper()
         path=re.sub(r'-[A-Z](?=\.(?:webp|jpe?g|png)$)','',path,flags=re.I)
         path=re.sub(r'\.(?:webp|jpe?g|png)$','',path,flags=re.I)
     return host+path

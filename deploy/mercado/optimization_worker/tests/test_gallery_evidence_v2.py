@@ -16,6 +16,19 @@ class GalleryEvidenceV2Tests(unittest.TestCase):
         bad={**evidence,'photos':[dict(evidence['photos'][0],thumbnail=evidence['photos'][1]['thumbnail']),evidence['photos'][1]]}
         with self.assertRaises(ValueError):validate_gallery_evidence(bad,'shein-us','shein-us:123',images)
 
+    def test_mercado_card_and_viewer_renditions_match_only_the_same_asset(self):
+        cdn = 'https://http2.mlstatic.com/'
+        asset = '843998-MLM94132912084_102025'
+        thumb = cdn + 'D_Q_NP_2X_' + asset + '-R-conjunto.webp'
+        source = cdn + 'D_NQ_NP_2X_' + asset + '-F-conjunto.webp'
+        row = dict(order=0, source=source, thumbnail=thumb)
+        evidence = dict(version='gallery_evidence_v2', platform='mercado-libre-mx',
+                        identity='mercado-libre-mx:MLM2257282835', variant='black', photos=[row])
+        validate_gallery_evidence(evidence, evidence['platform'], evidence['identity'], [source])
+        row['thumbnail'] = thumb.replace('94132912084', '94132912085')
+        with self.assertRaises(ValueError):
+            validate_gallery_evidence(evidence, evidence['platform'], evidence['identity'], [source])
+
     def test_rejects_wrong_platform_identity_and_untrusted_hosts(self):
         evidence={'version':'gallery_evidence_v2','platform':'shein-us','identity':'shein-us:123','variant':'grey',
                   'photos':[{'order':0,'thumbnail':'https://evil.example/a.webp','source':'https://img.ltwebstatic.com/a.webp'}]}

@@ -77,7 +77,7 @@ def verify_reviewed_gallery(record, event):
         if explicit and explicit != event['gallery_evidence']['variant']:
             raise ValueError('Current selection differs from the reviewed variant')
         selected_params = {(k.casefold(), v) for k, v in variant[1]}
-        selectors = {'sku', 'skucode', 'sku_code', 'skuid', 'sku_id', 'searchvariation',
+        selectors = {'sku', 'skucode', 'sku_code', 'skuid', 'sku_id', 'searchvariation', 'attributes',
                      'variation', 'variationid','variation_id','color','colorid','color_id','size','sizeid','size_id'}
         card_params = {(k.casefold(), v) for k, v in parse_qsl(urlsplit(candidate.get('raw_url') or '').query)
                        if k.casefold() in selectors}
