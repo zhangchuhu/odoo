@@ -25,8 +25,13 @@ class CardOnlyTests(unittest.TestCase):
         config = dict(platform=platform,card_only=True,min_sold=500,min_reviews=50,min_rating=4.1,
                       sales_known_target=30,visual_limit=15,result_limit=10)
         key = ('request','digest',1)
+        import hashlib
+        def save_viewport(raw):
+            name=hashlib.sha256(raw).hexdigest()+'.jpg'
+            (Path(folder.name)/name).write_bytes(raw)
+            return name
         def advance(data=None):
-            return run_term(db,key,terms,config,data,lambda:True,lambda _:'proof.jpg',tiers=terms)
+            return run_term(db,key,terms,config,data,lambda:True,save_viewport,tiers=terms)
         first = advance()
         buffer = io.BytesIO()
         Image.new('RGB',(160,120)).save(buffer,format='JPEG')
@@ -35,12 +40,14 @@ class CardOnlyTests(unittest.TestCase):
         rows = []
         for i in range(1,31):
             pid = ('MLM' if mercado else '')+str(i)
-            card = dict(query='dress',product_id=pid,rank=i,bbox=[1,2,25,30],title='Dress',is_ad=False,
+            card = dict(query='dress',product_id=pid,rank=i,bbox=[1,2,80,80],title='Dress',is_ad=False,
                         sales_text='500 vendidos' if mercado else '500 sold',
                         thumbnail_url='https://http2.mlstatic.com/abc.jpg' if mercado else 'https://img.ltwebstatic.com/abc.jpg',
                         url=f'https://articulo.mercadolibre.com.mx/MLM-{i}-dress' if mercado else f'https://us.shein.com/Dress-p-{i}.html',
                         card_metrics={'rating_display':'4.2'} if mercado else {'reviews_display':'50'})
             card['card_metrics']['price_display']='$129.90'
+            if mercado:
+                card['thumbnail_bbox']=[5,5,64,64]
             rows.append(card)
         self.assertIsNone(evidence(dict(rows[0],card_metrics={}),config))
         self.assertIsNone(evidence(dict(rows[0],sales_text='499 vendidos' if mercado else '499 sold'),config))
@@ -78,7 +85,10 @@ class CardOnlyTests(unittest.TestCase):
         with patch('optimization_worker.gallery_download.fetch_verified_source',return_value=raw) as fetch:
             for _ in range(2):
                 review.stage_card_photo(store,lambda:True)
-            fetch.assert_called_once_with(rows[1]['thumbnail_url'],platform)
+            if mercado:
+                fetch.assert_not_called()
+            else:
+                fetch.assert_called_once_with(rows[1]['thumbnail_url'],platform)
         image=review.status(store,folder.name)['images'][0]
         verdict=dict(submission_id='card-photo-test',receipts=[image['receipt']],candidate_primary=primary,
                      secondary=['lace'],styles=['boho'],occasions=[],features=['lace'])

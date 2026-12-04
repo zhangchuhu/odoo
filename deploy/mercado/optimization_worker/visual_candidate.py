@@ -226,6 +226,31 @@ class VisualCandidate:
             raise ValueError('Photo digest changed')
         return raw
 
+    def card_thumbnail_crop(self, db, store, card):
+        box = card.get('thumbnail_bbox')
+        if not isinstance(box,list) or len(box)!=4 or any(type(v) is not int for v in box):
+            return None
+        x,y,w,h=box
+        cx,cy,cw,ch=card['bbox']
+        if min(w,h)<32 or x<cx or y<cy or x+w>cx+cw+1 or y+h>cy+ch+1:
+            return None
+        photos=db.execute("""SELECT b.body,e.screenshot_file,e.screenshot_sha,e.width,e.height
+            FROM card_v3_batches b JOIN card_v3_batch_evidence e
+            USING(request_id,plan_digest,lease_epoch,query_index,page,batch_index)
+            WHERE b.request_id=? AND b.plan_digest=? AND b.lease_epoch=?""",self.key)
+        for body,name,sha,width,height in photos:
+            if card not in json.loads(body):
+                continue
+            raw=self.photo(store.files,name,sha)
+            with Image.open(io.BytesIO(raw)) as img:
+                if img.size!=(width,height) or img.format!='JPEG':
+                    raise ValueError('Search screenshot changed')
+                crop=img.crop((x,y,min(x+w,width),min(y+h,height)))
+                buffer=io.BytesIO()
+                crop.save(buffer,format='PNG')
+                return buffer.getvalue()
+        raise ValueError('The selected card has no screenshot')
+
     def stage_card_photo(self,store,fence):
         from .gallery_download import fetch_verified_source
         from .card_only import evidence, WHERE
@@ -253,7 +278,9 @@ class VisualCandidate:
                     raise ValueError('Search card thumbnail changed')
                 return
             fence()
-            raw=fetch_verified_source(source,self.plan['platform'])
+            raw=self.card_thumbnail_crop(db,store,card)
+            if raw is None:
+                raw=fetch_verified_source(source,self.plan['platform'])
             with Image.open(io.BytesIO(raw)) as img:
                 if img.format not in ('PNG','JPEG','WEBP') or min(img.size)<32 or img.width*img.height>30_000_000:
                     raise ValueError('Invalid card thumbnail')
@@ -289,7 +316,10 @@ class VisualCandidate:
                     raise ValueError('Staged photo changed')
             images.append(dict(receipt=receipt,sha256=sha,path=str(target),source=meta['source'],photo=meta['photo'],
                                **({'image_kind':meta['image_kind']} if 'image_kind' in meta else {})))
-        return dict(identity=identity,ordinal=ordinal,images=images)
+        result=dict(identity=identity,ordinal=ordinal,images=images)
+        if rows and meta.get('image_kind')=='card_thumbnail':
+            result.update(title=meta['detail']['title'],card_url=meta['detail']['detail_url'],selected_variant=meta['variant'])
+        return result
 
     def durable_photo_count(self):
         with closing(self.open()) as db:
@@ -304,7 +334,7 @@ class VisualCandidate:
         for raw, sha, file, receipt in rows:
             meta = json.loads(raw)
             if (json.loads(receipt)['status']=='qualified' and meta['detail']['identity']==identity
-                    and meta['source']==source and meta['variant']==variant):
+                    and meta.get('image_kind')!='card_thumbnail' and meta['source']==source and meta['variant']==variant):
                 try:
                     return self.photo(store.files,file,sha)
                 except (OSError,ValueError):
