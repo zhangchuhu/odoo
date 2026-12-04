@@ -113,6 +113,25 @@ class CardOnlyTests(unittest.TestCase):
         self.assertIsNone(photo['selected_variant'])
         self.assertEqual(result['candidates'][0]['price_source'],'search_card')
 
+    def test_crop_uses_complete_view_of_same_product_and_source(self):
+        from optimization_worker.visual_candidate import VisualCandidate
+        review=object.__new__(VisualCandidate)
+        review.key=('req','digest',1)
+        photo=io.BytesIO()
+        Image.new('RGB',(200,150)).save(photo,format='JPEG')
+        review.photo=Mock(return_value=photo.getvalue())
+        card=dict(product_id='MLM1',thumbnail_url='image1',bbox=[2,0,104,145],thumbnail_bbox=[4,0,100,42])
+        complete=dict(card,thumbnail_bbox=[4,14,100,100])
+        observations=[card,dict(complete,product_id='MLM2'),dict(complete,thumbnail_url='image2')]
+        def collect(rows):
+            db=Mock()
+            db.execute.return_value=[(json.dumps([row]),str(i),'sha',200,150) for i,row in enumerate(rows)]
+            return review.card_thumbnail_crop(db,Mock(files='files'),card)
+        self.assertIsNone(collect(observations))
+        raw=collect(observations+[complete])
+        self.assertEqual(Image.open(io.BytesIO(raw)).size,(100,100))
+        review.photo.assert_called_once_with('files','3','sha')
+
     def test_accented_mercado_search_and_sales_groups(self):
         from optimization_worker.direct_search import search_page_matches
         from optimization_worker.card_only import sales_parser

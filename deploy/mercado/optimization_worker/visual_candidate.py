@@ -227,29 +227,39 @@ class VisualCandidate:
         return raw
 
     def card_thumbnail_crop(self, db, store, card):
-        box = card.get('thumbnail_bbox')
-        if not isinstance(box,list) or len(box)!=4 or any(type(v) is not int for v in box):
-            return None
-        x,y,w,h=box
-        cx,cy,cw,ch=card['bbox']
-        if min(w,h)<32 or x<cx or y<cy or x+w>cx+cw+1 or y+h>cy+ch+1:
-            return None
+        # A scroll step can expose the sales badge after the photo has left
+        # the viewport. Reuse a complete view of this exact product image.
         photos=db.execute("""SELECT b.body,e.screenshot_file,e.screenshot_sha,e.width,e.height
             FROM card_v3_batches b JOIN card_v3_batch_evidence e
             USING(request_id,plan_digest,lease_epoch,query_index,page,batch_index)
-            WHERE b.request_id=? AND b.plan_digest=? AND b.lease_epoch=?""",self.key)
+            WHERE b.request_id=? AND b.plan_digest=? AND b.lease_epoch=?
+            ORDER BY b.query_index,b.page,b.batch_index""",self.key)
+        best=None
         for body,name,sha,width,height in photos:
-            if card not in json.loads(body):
-                continue
-            raw=self.photo(store.files,name,sha)
-            with Image.open(io.BytesIO(raw)) as img:
-                if img.size!=(width,height) or img.format!='JPEG':
-                    raise ValueError('Search screenshot changed')
-                crop=img.crop((x,y,min(x+w,width),min(y+h,height)))
-                buffer=io.BytesIO()
-                crop.save(buffer,format='PNG')
-                return buffer.getvalue()
-        raise ValueError('The selected card has no screenshot')
+            for observed in json.loads(body):
+                if (observed['product_id']!=card['product_id']
+                        or observed.get('thumbnail_url')!=card.get('thumbnail_url')):
+                    continue
+                box=observed.get('thumbnail_bbox')
+                if not isinstance(box,list) or len(box)!=4 or any(type(v) is not int for v in box):
+                    continue
+                x,y,w,h=box
+                cx,cy,cw,ch=observed['bbox']
+                if (min(w,h)<32 or x<cx or y<cy or x+w>cx+cw+1 or y+h>cy+ch+1
+                        or min(x,y)<=0 or x+w>=width or y+h>=height):
+                    continue
+                if best is None or w*h>best[0]:
+                    best=(w*h,name,sha,width,height,(x,y,x+w,y+h))
+        if best is None:
+            return None
+        _,name,sha,width,height,box=best
+        raw=self.photo(store.files,name,sha)
+        with Image.open(io.BytesIO(raw)) as img:
+            if img.size!=(width,height) or img.format!='JPEG':
+                raise ValueError('Search screenshot changed')
+            buffer=io.BytesIO()
+            img.crop(box).save(buffer,format='PNG')
+            return buffer.getvalue()
 
     def stage_card_photo(self,store,fence):
         from .gallery_download import fetch_verified_source
