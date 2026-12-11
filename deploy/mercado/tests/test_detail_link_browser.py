@@ -55,7 +55,7 @@ class LinkBrowser(unittest.TestCase):
         listing='MLM3892034031'
         body=f"""<meta itemprop="sku" content="{listing}"><div class="ui-pdp-gallery">
             <button aria-label="Imagen 1 de 1">1</button><div class="ui-pdp-gallery__figure">
-            <img class="ui-pdp-gallery__figure__image" src="{photo}" onclick="document.querySelector('.pswp').style.display='block'"></div></div>
+            <img class="ui-pdp-gallery__figure__image" src="{photo}" onclick="document.querySelector('.pswp').style.display='block';location.hash='gid=1&amp;pid=1'"></div></div>
             <div class="pswp pswp--open" style="display:none;position:fixed;inset:0;background:white">
             <div class="pswp__item" style="position:absolute;inset:0"><img class="pswp__img" src="{photo}"></div>
             <span class="pswp__counter">1 / 1</span></div>"""

@@ -3,12 +3,20 @@ import json
 import os
 from pathlib import Path
 import re
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, parse_qsl, urlsplit
 
 from .domain import _domain
 from importlib import import_module
 
 parse_detail_link = import_module(_domain.__name__ + '.detail_link').parse_detail_link
+
+
+def product_url(value, platform):
+    parts = urlsplit(value)
+    if platform != 'mercado-libre-mx':
+        return value
+    fragment = [(k, v) for k, v in parse_qsl(parts.fragment, keep_blank_values=True) if k not in ('gid', 'pid')]
+    return parts._replace(fragment=''), fragment
 
 
 def receive(private, message, platform):
@@ -35,7 +43,7 @@ def receive(private, message, platform):
                 return {'ok':True,'target':grant}
         elif message['operation']=='detail_link_receipt' and (directory/'tab').read_text()==str(tab):
             data=message['data']
-            if not isinstance(data,dict) or data.get('href')!=href:
+            if not isinstance(data,dict) or product_url(data['href'],platform)!=product_url(href,platform):
                 return {'ok':False}
             with (directory/'pending').open('x') as out:
                 json.dump(data,out)

@@ -66,7 +66,15 @@ async function readDetailLink(target) {
         if (!JSON.parse(observation.variant)[2].length && document.querySelector('.ui-pdp-variations, .ui-pdp-outside_variations'))
             throw Error('有多个规格，当前选中规格无法核对');
     }
-    if (location.href !== href) throw Error('采集期间详情链接已变化');
+    const productUrl = value => {
+        const url = new URL(value);
+        const fragment = new URLSearchParams(url.hash.slice(1));
+        fragment.delete('gid');
+        fragment.delete('pid');
+        url.hash = fragment.toString();
+        return url.href;
+    };
+    if (productUrl(location.href) !== productUrl(href)) throw Error('采集期间详情链接已变化');
     const selected = JSON.parse(observation.variant)[2];
     // A URL option alone is not evidence that the page applied it.
     for (const [,value] of target.selectors) {
