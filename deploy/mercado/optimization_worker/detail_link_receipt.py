@@ -39,7 +39,7 @@ def receive(private, message, platform):
                 return {'ok':False}
             with (directory/'pending').open('x') as out:
                 json.dump(data,out)
-            os.replace(directory/'pending',directory/'receipt')
+            os.link(directory/'pending',directory/'receipt')
             return {'ok':True}
     except (ValueError,KeyError,TypeError,OSError):
         pass
