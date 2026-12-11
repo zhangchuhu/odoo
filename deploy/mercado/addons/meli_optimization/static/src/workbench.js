@@ -28,7 +28,7 @@ export class OptimizationWorkbench extends Component {
         this.state = useState({ loading: false, priceBusy: false, priceProgress: '', metricBusy: false, metricProgress: '', effects: null, effectError: '', effectDraft: {date:'', type:'price', note:''}, effectScope:'listing', error: '', data: null, detail: null, tab: 'snapshot', query: '', page: 0,
             batch: '', status: '', shop: '', site: '', section: 'cases',
             screening: null, screeningShowCases: false, screeningQuery: '', screeningDisposition: '', screeningPage: 0, modal: '', form: {}, variantShops: [], variantForm: {}, variantPreview: null, variantSelection: [], variantResults: null, taskType: 'product.facts',
-            taskValues: {}, selections: {}, imagePlanSelections: {}, preview: null, imagePublishPreview: null, imagePublishVariant: '', imagePublishSkuConfirmed: false, imageDecision: null, collections: [], collectionStartStatus: null, collectionFilters: {query:'',platform:''}, collectionApplied: {}, library: [], librarySelection: null, libraryContext: null, libraryIndices: [], garmentArtifact: '', garmentUploadBusy: false, libraryQuery: '', librarySite: '', libraryFilters: {query:'', platform:'', dateFrom:'', dateTo:''}, libraryApplied: {}, libraryPage: 0, libraryPageSize: 20, libraryTotal: 0, libraryResults: [] });
+            taskValues: {}, selections: {}, imagePlanSelections: {}, preview: null, imagePublishPreview: null, imagePublishVariant: '', imagePublishSkuConfirmed: false, imageDecision: null, collections: [], collectionStartStatus: null, collectionFilters: {query:'',platform:''}, collectionApplied: {}, library: [], librarySelection: null, libraryContext: null, libraryIndices: [], garmentArtifact: '', garmentUploadBusy: false, detailLinkUrl: '', detailLinkPreview: '', detailLinkJobs: [], detailLinkOpen: false, libraryQuery: '', librarySite: '', libraryFilters: {query:'', platform:'', dateFrom:'', dateTo:''}, libraryApplied: {}, libraryPage: 0, libraryPageSize: 20, libraryTotal: 0, libraryResults: [] });
         Object.assign(this.state, initialList);
         try { const saved = JSON.parse(sessionStorage.getItem(this.imagePlanKey) || '{}'); if (saved && typeof saved === 'object' && !Array.isArray(saved)) this.state.imagePlanSelections = saved; } catch {}
         this.tabs = [['snapshot','商品快照'],['facts','商品事实'],['tasks','任务队列'],['titles','标题候选'],['research','爆款研究'],
@@ -40,6 +40,22 @@ export class OptimizationWorkbench extends Component {
             if (caseId && this.state.tab === 'effects') this.loadEffects();
             return () => { this.effectsRequest = (this.effectsRequest || 0) + 1; };
         }, () => [this.state.detail?.id, this.state.tab]);
+        useEffect(() => {
+            if (this.state.section !== 'library' || this.state.detail) return;
+            let active = true, timer;
+            const poll = async () => {
+                try {
+                    const jobs = await this.rpc('workbench_detail_link_jobs', []);
+                    if (active) this.state.detailLinkJobs = jobs;
+                } catch (error) {
+                    if (active) this.state.error = error.data?.message || error.message;
+                } finally {
+                    if (active) timer = setTimeout(poll, 5000);
+                }
+            };
+            poll();
+            return () => { active = false; clearTimeout(timer); };
+        }, () => [this.state.section, this.state.detail?.id, this.state.data?.company_id]);
         this.activitySerial = 0;
         useEffect(() => {
             this.activitySerial++;
@@ -751,6 +767,36 @@ export class OptimizationWorkbench extends Component {
             }
             if (current()) { this.state.detail=detail;this.state.modal='';this.state.tab='tasks';await this.load(); }
         }, start ? '采集记录已保存，执行状态请查看任务列表' : '采集记录已保存');
+    }
+    async previewDetailLink() {
+        const url = this.state.detailLinkUrl.trim();
+        if (!url) return;
+        try {
+            const target = await this.rpc('workbench_detail_link_preview', [url]);
+            if (this.state.detailLinkUrl.trim() === url) {
+                const site = target.platform === 'shein-us' ? 'SHEIN 美国站' : '美客多墨西哥站';
+                this.state.detailLinkPreview = [site, target.item, target.listing].filter(Boolean).join(' · ');
+            }
+        } catch (error) {
+            if (this.state.detailLinkUrl.trim() === url) this.state.detailLinkPreview = error.data?.message || error.message;
+        }
+    }
+    async submitDetailLink() {
+        const url = this.state.detailLinkUrl.trim();
+        return this.perform(async () => {
+            if (this.pendingLink?.url !== url) this.pendingLink = {url, key: crypto.randomUUID()};
+            await this.rpc('workbench_detail_link_submit', [url, this.pendingLink.key]);
+            this.pendingLink = null;
+            this.state.detailLinkUrl = '';
+            this.state.detailLinkPreview = '';
+            this.state.detailLinkJobs = await this.rpc('workbench_detail_link_jobs', []);
+        }, '商品链接已加入采集队列');
+    }
+    async detailLinkAction(job, action) {
+        return this.perform(async () => {
+            await this.rpc('workbench_detail_link_action', [job.id, action]);
+            this.state.detailLinkJobs = await this.rpc('workbench_detail_link_jobs', []);
+        });
     }
     async loadLibrary() { this.state.library=(await this.rpc('workbench_library',[this.state.libraryQuery,this.state.librarySite])).rows; }
     async viewImportedCandidate(item) {

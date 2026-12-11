@@ -31,6 +31,20 @@
       </section>
       <section t-if="!state.detail and state.section === 'library'" class="mw-card mw-library-page">
         <div class="mw-card-heading"><h2>公司图片库</h2><span>共 <t t-esc="state.libraryTotal"/> 条结果</span></div>
+        <div class="mw-actions" t-if="state.data.can_edit"><button class="mw-button primary" t-on-click="() => {state.detailLinkOpen = !state.detailLinkOpen;}">从商品链接采集</button></div>
+        <form t-if="state.detailLinkOpen" class="mw-library-filters" t-on-submit.prevent="submitDetailLink">
+          <label>商品详情链接<input type="url" required="required" maxlength="2048" t-model="state.detailLinkUrl" t-on-blur="previewDetailLink" t-on-input="() => {state.detailLinkPreview='';}" placeholder="SHEIN 美国站或美客多墨西哥站"/></label>
+          <button class="mw-button primary" t-att-disabled="state.loading">开始采集</button><span t-if="state.detailLinkPreview" t-esc="state.detailLinkPreview"/>
+        </form>
+        <details t-if="state.detailLinkJobs.length" t-att-open="state.detailLinkOpen"><summary>链接采集任务</summary>
+          <div t-foreach="state.detailLinkJobs" t-as="job" t-key="job.id" class="mw-card-heading">
+            <span>#<t t-esc="job.id"/> · <t t-esc="job.target.item"/> · <t t-esc="job.message"/></span>
+            <div class="mw-actions"><button t-if="job.library_id" class="mw-button" t-on-click="() => this.viewImportedCandidate({identity:job.target.platform+':'+job.target.item,library_id:job.library_id})">查看图库记录</button>
+              <button t-if="state.data.can_edit and ['failed','waiting'].includes(job.state)" class="mw-button" t-on-click="() => this.detailLinkAction(job,'retry')">重试</button>
+              <button t-if="state.data.can_edit and ['running','queued','waiting'].includes(job.state)" class="mw-button" t-on-click="() => this.detailLinkAction(job,'cancel')">取消</button>
+            </div>
+          </div>
+        </details>
         <form class="mw-library-filters" t-on-submit.prevent="applyLibraryFilters"><fieldset t-att-disabled="state.loading" class="mw-library-fieldset">
           <label>商品搜索<input aria-label="商品搜索" placeholder="源商品 SKU、标题、链接或视觉特征" t-model="state.libraryFilters.query"/></label>
           <label>平台<select aria-label="平台" t-model="state.libraryFilters.platform"><option value="">全部平台</option><option value="SHEIN US">SHEIN US</option><option value="Mercado Libre México">Mercado Libre México</option></select></label>

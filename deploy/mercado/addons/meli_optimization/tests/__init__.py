@@ -20,3 +20,4 @@ from . import test_product_prices
 from . import test_title_gateway
 from . import test_title_publish
 from . import test_effect_sync
+from . import test_detail_link
