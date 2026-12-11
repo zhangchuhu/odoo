@@ -12,7 +12,7 @@ async function readDetailLink(target) {
         throw last || Error('详情页或图库尚未就绪');
     };
     const firstText = selector => [...document.querySelectorAll(selector)].find(visible)?.innerText?.trim();
-    const title = await wait(() => firstText('h1'));
+    const title = await wait(() => firstText('h1') || firstText('[role="heading"][aria-level="1"]') || (target.platform === 'shein-us' && document.title.includes(' | SHEIN') && document.title.split(' | SHEIN')[0].trim()));
     const href = location.href;
     let observation;
     let listing = '';
@@ -24,8 +24,18 @@ async function readDetailLink(target) {
         const memory = {};
         const observe = () => {
             const page = read();
+            const group = sheinProductGroup(document);
+            const groupColor = singleGalleryColor(group, page.photoOrder);
+            const selectedColor = page.variation.find(value => /^color:/i.test(value))?.split(':').slice(1).join(':').trim();
+            const declared = groupColor && groupColor.toLowerCase() === selectedColor?.toLowerCase()
+                ? group.image.filter(url => !/_thumbnail_/i.test(url)) : [];
+            const photos = [...document.querySelectorAll('.product-intro__gallery img,.product-intro__galleryWrap img,.product-intro__gallery-wrap img,section.main-picture img,.big-picture img')]
+                .filter(img => img.complete && Math.min(img.naturalWidth,img.naturalHeight) >= 500 &&
+                    !img.closest('ul.one-picture__thumbs,ul.big-picture__thumbs,.thumbs-video') &&
+                    /^https:\/\//.test(img.currentSrc) && /(^|\.)(ltwebstatic|sheincdn)\.com$/i.test(new URL(img.currentSrc).hostname))
+                .map(img => img.currentSrc);
             return SheinDirectGallery.collect(target.platform + ':' + target.item, href, page,
-                page.rows.map(row => row.url), memory);
+                [...page.rows.map(row => row.url), ...photos, ...declared], memory);
         };
         const initial = await wait(observe);
         const thumbs = [...document.querySelectorAll('ul.one-picture__thumbs > li')].filter(el =>
@@ -34,6 +44,8 @@ async function readDetailLink(target) {
             if (observe().photos[photo.order]?.source) continue;
             const thumb = thumbs.find(el => el.querySelector('img').currentSrc === photo.thumbnail);
             if (!thumb) throw Error('所选款式的缩略图顺序已变化');
+            thumb.scrollIntoView({block:'nearest'});
+            thumb.dispatchEvent(new MouseEvent('mouseover',{bubbles:true}));
             thumb.click();
             await wait(() => observe().photos[photo.order]?.source);
         }
