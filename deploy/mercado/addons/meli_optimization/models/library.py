@@ -56,6 +56,8 @@ def _validate_card_candidate(candidate, config):
     sold = candidate.get('sold_lower_bound')
     if type(sold) is not int or sold < config['min_sold']:
         raise ValidationError('卡片销量缺失或不足')
+    if config.get('homepage_rounds'):
+        return
     if platform == 'shein-us':
         reviews = candidate.get('review_count')
         if reviews is None:
@@ -87,7 +89,7 @@ def verified_image(raw, mime_type, dimensions=None):
 def platform_key(value):
     key = str(value or '').strip().casefold()
     aliases = {'mlm': 'mercado libre méxico', 'mercado libre mexico': 'mercado libre méxico',
-               'shein us': 'shein us'}
+               'mercado-libre-mx': 'mercado libre méxico', 'shein-us': 'shein us'}
     return aliases.get(key, key)
 
 
@@ -352,6 +354,16 @@ class GalleryTaskAutomation(models.Model):
         evidence_key='evidence:'+hashlib.sha256(b'').hexdigest()
         if primary:
             evidence_key='primary-evidence:'+hashlib.sha256(('\0'.join((identity,scope['variant_key'],'primary_only'))).encode()).hexdigest()
+        elif self.snapshot_id.payload['collection_config'].get('homepage_rounds'):
+            allowed = self._round_evidence_keys() | {evidence_key}
+            registered = events.search([
+                ('task_id', '=', self.id), ('kind', '=', 'research_artifact'),
+                ('submission_key', 'in', [self._research_intent_key(request_id, k) for k in allowed])
+            ]).filtered(lambda event: str(event.receipt.get('artifact_id')) == evidence_id
+                        and event.receipt.get('digest') == evidence_digest)
+            if len(registered) != 1:
+                raise ValidationError('当前轮次的候选证据未登记')
+            evidence_key = registered.payload['intent_id']
         receipt(evidence_key,evidence_id,evidence_digest)
         if not any(e.get('source')=='odoo-artifact:%s:sha256:%s' % (evidence_id,evidence_digest) for e in result['evidence']):
             raise ValidationError('候选证据与原始采集不一致')
@@ -403,7 +415,8 @@ class GalleryTaskAutomation(models.Model):
             if card_only and (len(metrics) != 1 or metrics[0].get('metric_source') != 'search_card'
                               or metrics[0].get('card_only') is not True):
                 raise ValueError()
-            if ((card_only and candidate['platform'] == 'mercado-libre-mx')
+            if ((card_only and candidate['platform'] == 'mercado-libre-mx'
+                 and (not self.snapshot_id.payload['collection_config'].get('homepage_rounds') or candidate.get('rating') is not None or metrics[0].get('rating_display') is not None))
                     or (scoped and (self.snapshot_id.payload['collection_config'].get('min_rating') or 0) > 0)):
                 rating=metrics[0].get('rating_display') if len(metrics)==1 else None
                 if (not isinstance(rating,str) or not re.fullmatch(r'[0-5](?:[.,][0-9]{1,2})?',rating.strip())
@@ -497,6 +510,7 @@ class GalleryTaskAutomation(models.Model):
     def research_progress(self, token, epoch, request_id, progress):
         self._authorize('worker'); self._lock(); self._fence(token,epoch)
         config=(self.snapshot_id.payload or {}).get('collection_config')
+        rounds = isinstance(config, dict) and config.get('homepage_rounds') is True
         card_v3=isinstance(config,dict) and config.get('strategy') in ('card-visual-v3','card-home-v4','shein-home-v1')
         home=isinstance(config,dict) and config.get('strategy') in ('card-home-v4','shein-home-v1')
         visual=isinstance(config,dict) and config.get('strategy') in ('visual-v2','card-visual-v3','card-home-v4','shein-home-v1')
@@ -520,16 +534,16 @@ class GalleryTaskAutomation(models.Model):
         if isinstance(config,dict) and config.get('strategy')=='shein-home-v1':card_fields|={'reviews_met','reviews_below','reviews_unknown'}
         if (self.task_type!='research.bestseller' or not isinstance(request_id,str)
                 or not isinstance(progress,dict) or set(progress)!=(base|{'card_v3'} if card_v3 else base)
-                or (home and (progress.get('strategy')!=config['strategy'] or progress.get('end_reason') not in (None,'sales_target_reached','query_limit','terms_exhausted','visual_limit_reached')))
+                or (home and (progress.get('strategy')!=config['strategy'] or progress.get('end_reason') not in (None,'sales_target_reached','query_limit','terms_exhausted','visual_limit_reached') and not (rounds and progress.get('end_reason') == 'result_limit_reached')))
                 or progress['stage'] not in (('search','visual','finished') if visual else ('search','repeated','single','expanded','finished'))
                 or any(type(progress[k]) is not int for k in ('queries','reviewed','qualified','target'))
-                or not 0<=progress['queries']<=(9 if visual else 6) or not 0<=progress['reviewed']<=(900 if visual else 60)
+                or not 0<=progress['queries']<=(9 if visual else 6) or progress['reviewed']<0 or (not rounds and progress['reviewed']>(900 if visual else 60))
                 or not 0<=progress['qualified']<=progress['reviewed'] or progress['target']<1
                 or progress['qualified']>progress['target']):
             raise ValidationError('无效的采集进度')
         if gallery is not None and (not home or not isinstance(gallery,dict) or set(gallery) not in ({'total','completed','skipped','current','stage','retry'},{'total','completed','skipped','current','stage','retry','items'})
                 or any(type(gallery[k]) is not int or gallery[k]<0 for k in ('total','completed','skipped','retry'))
-                or gallery['total']>30 or gallery['completed']+gallery['skipped']>gallery['total'] or gallery['retry']>1
+                or gallery['total']>(config['result_limit'] if rounds else 30) or gallery['completed']+gallery['skipped']>gallery['total'] or gallery['retry']>1
                 or not isinstance(gallery['current'],str) or len(gallery['current'])>120
                 or gallery['stage'] not in ('manifest','image','reconcile_image','import','reconcile_import','finish')):
             raise ValidationError('无效的图库采集进度')
@@ -551,8 +565,8 @@ class GalleryTaskAutomation(models.Model):
                 or not isinstance(card['completed_pages'],list) or not isinstance(card['selected_per_query'],list)
                 or len(card['completed_pages'])!=len(card['selected_per_query']) or not 3<=len(card['completed_pages'])<=9
                 or any(type(n) is not int or not 0<=n<=(1 if home else 3) for n in card['completed_pages'])
-                or any(n is not None and (type(n) is not int or not 0<=n<=30) for n in card['selected_per_query'])
-                or card['visual_done']>card['visual_required'] or card['visual_required']>config.get('visual_limit',30)
+                or any(n is not None and (type(n) is not int or n<0 or (not rounds and n>30)) for n in card['selected_per_query'])
+                or card['visual_done']>card['visual_required'] or (not rounds and card['visual_required']>config.get('visual_limit',30))
                 or card['visual_threshold_passed']>card['threshold_met'] or card['visual_supplemental_passed']>card['supplemental']):
             raise ValidationError('无效的分页采集进度')
         if home and (not isinstance(progress['search_terms'],list) or len(progress['search_terms'])!=len(card['completed_pages'])
@@ -570,7 +584,9 @@ class GalleryTaskAutomation(models.Model):
                 raise ValidationError('采集进度不能倒退')
         labels={'search':'搜索候选','visual':'核验商品设计','repeated':'核验重复候选','single':'核验其他候选','expanded':'扩展搜索与核验','finished':'采集结束'}
         message='%s · 已搜索 %s 组 · 已核验 %s 个 · 符合条件 %s / %s' % (labels[progress['stage']],progress['queries'],progress['reviewed'],progress['qualified'],progress['target'])
-        if card_v3:
+        if rounds:
+            progress = dict(progress, homepage_rounds=True)
+        elif card_v3:
             progress = dict(progress, sales_known_target=config.get('sales_known_target',100))
             message+=' · 卡片销量明确 %s / %s · 补充候选 %s · 视觉已判断 %s / %s' % (card['known_products'],progress['sales_known_target'],card['supplemental'],card['visual_done'],card['visual_required'])
         if gallery is not None:
@@ -592,6 +608,8 @@ class GalleryTaskAutomation(models.Model):
             if counts:
                 operator_progress = values.get('research_operator_progress', self.research_operator_progress) or {}
                 values['research_operator_progress'] = dict(operator_progress, card_filter=counts)
+                if rounds:
+                    values['research_operator_progress'].update(homepage_rounds=True, target=config['result_limit'])
         if gallery is not None:values['research_gallery_progress']=gallery
         self._set(values)
         return self._envelope()
@@ -1141,7 +1159,8 @@ class CollectionWorkbench(models.Model):
         pilot = values.get('card_only_acceptance', False)
         if type(pilot) is not bool:
             raise ValidationError('验收任务标记无效')
-        card_only = pilot or self.env['ir.config_parameter'].sudo().get_param('meli_optimization.card_only_collection') == '1'
+        homepage_rounds = pilot or self.env['ir.config_parameter'].sudo().get_param('meli_optimization.homepage_rounds', '0') == '1'
+        card_only = homepage_rounds or self.env['ir.config_parameter'].sudo().get_param('meli_optimization.card_only_collection') == '1'
         if any(key in values for key in config_keys):
             config = {key: values.get(key) for key in config_keys}
             platform = config['platform']
@@ -1154,7 +1173,9 @@ class CollectionWorkbench(models.Model):
                         config['platform'] = 'shein-us'
                     elif host == 'mercadolibre.com.mx' or host.endswith('.mercadolibre.com.mx'):
                         config['platform'] = 'mercado-libre-mx'
-            if card_only:
+            if homepage_rounds:
+                config.update(homepage_rounds=True, full_homepage=True, min_reviews=0, min_rating=0)
+            elif card_only:
                 if config['platform'] == 'mercado-libre-mx':
                     config['min_reviews'] = 0
                 elif config['platform'] == 'shein-us':
@@ -1171,12 +1192,14 @@ class CollectionWorkbench(models.Model):
                                    'meli_optimization.shein_codex_collection', '0') == '1')
             if config['platform']=='mercado-libre-mx':
                 config.update(strategy='card-home-v4',initial_query_count=3,max_expansion_queries=6,
-                              max_pages_per_query=1,sales_known_target=30,top_per_query=30,visual_limit=15)
+                              max_pages_per_query=1,sales_known_target=30,top_per_query=30)
             elif values.get('strategy')=='shein-home-v1' or card_only or (full_collection and not values.get('strategy')):
                 config.update(strategy='shein-home-v1',initial_query_count=3,max_expansion_queries=6,
-                              max_pages_per_query=1,sales_known_target=30,top_per_query=30,visual_limit=15)
+                              max_pages_per_query=1,sales_known_target=30,top_per_query=30)
             elif values.get('strategy'):
                 raise ValidationError('不支持的采集策略')
+            if config.get('strategy') and not homepage_rounds:
+                config['visual_limit'] = 15
         source_url = str(values.get('source_url') or '').strip()
         if source_url and urlsplit(source_url).scheme not in ('https', 'http'):
             raise ValidationError('来源链接仅支持 HTTP(S)，不会由服务器抓取')
@@ -1627,7 +1650,7 @@ class CollectionWorkbench(models.Model):
         return matches
 
     @api.model
-    def workbench_library(self, query='', site='', filters=None, offset=0):
+    def workbench_library(self, query='', site='', filters=None, offset=0, page_size=50):
         self._authorize('worker')
         domain = [('collection_archived', '=', False)]
         if site:
@@ -1721,8 +1744,12 @@ class CollectionWorkbench(models.Model):
                 (not platform or platform == platform_key(r.get('platform'))) and
                 (not start or (r['listed_at'] and str(r['listed_at'])[:10] >= start)) and
                 (not end or (r['listed_at'] and str(r['listed_at'])[:10] <= end))]
+        if type(page_size) is not int or not 1 <= page_size <= 50:
+            raise ValidationError('图库每页条数无效')
         offset = max(0, int(offset or 0))
-        return {'rows': rows[offset:offset + 50], 'total': len(rows), 'limit': 50}
+        if offset >= len(rows):
+            offset = max(0, (len(rows) - 1) // page_size) * page_size
+        return {'rows': rows[offset:offset + page_size], 'total': len(rows), 'limit': page_size, 'offset': offset}
 
     @api.model
     def workbench_library_generate(self, case_id, library_id, indices, source_artifact_ids, expected_revision=None):

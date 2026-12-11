@@ -178,6 +178,25 @@ class VariantPictureGroups(unittest.TestCase):
         self.assertEqual(m.site_gallery_group(dict(scope, site_variant_ids=[]), parent, legacy_site)['variant_ids'],
                          scope['site_variant_ids'])
 
+    def test_site_color_name_when_only_one_catalog_supplies_color_id(self):
+        m = importlib.import_module('optimization_unit.domain.variant_groups')
+        def listing(vid, color_id, color_name, extra='plain'):
+            return dict(pictures=[dict(id='p',secure_url='https://http2.mlstatic.com/p.jpg')],
+                        variations=[dict(id=vid,picture_ids=['p'],attribute_combinations=[
+                            dict(id='COLOR',value_id=color_id,value_name=color_name),
+                            dict(id='PATTERN',value_name=extra)])])
+        parent = listing(1,'','Violeta')
+        def select(parent,site):
+            scope=dict(m.traditional_groups(parent)[0],site_variant_ids=['2'])
+            return m.site_gallery_group(scope,parent,site)
+        self.assertEqual(select(parent,listing(2,'52035','Violeta'))['variant_ids'],['2'])
+        for p,site in [(parent,listing(2,'52035','Gris')),
+                       (parent,listing(2,'52035','Violeta','striped')),
+                       (listing(1,'999','Violeta'),listing(2,'52035','Violeta')),
+                       (parent,listing(3,'52035','Violeta'))]:
+            with self.assertRaises(ValueError):
+                select(p,site)
+
     def test_groups_color_sizes_without_mixing_images(self):
         m=importlib.import_module('optimization_unit.domain.variant_groups')
         def v(i,color,code,size,imgs):

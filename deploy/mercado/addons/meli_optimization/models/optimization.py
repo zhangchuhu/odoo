@@ -343,15 +343,26 @@ class Task(models.Model):
     def _primary_artifact_intent(intent):
         return isinstance(intent,str) and bool(re.fullmatch(r'primary-(?:image|evidence):[0-9a-f]{64}',intent))
 
+    def _round_evidence_keys(self):
+        config = (self.snapshot_id.payload or {}).get('collection_config') or {}
+        if config.get('homepage_rounds') is not True:
+            return set()
+        term_count = config['initial_query_count'] + config['max_expansion_queries']
+        return {'evidence:' + hashlib.sha256(f'homepage-round-{i}'.encode()).hexdigest()
+                for i in range(term_count)}
+
     def _verify_gallery_receipts(self, request_id, evidence_id, evidence_digest, images):
+        round_keys = self._round_evidence_keys()
         if (not isinstance(evidence_id, str) or not re.fullmatch(r'[1-9][0-9]*', evidence_id)
                 or not isinstance(evidence_digest, str) or not re.fullmatch(r'[a-f0-9]{64}', evidence_digest)
-                or not isinstance(images, dict) or len(images) > 1500
-                or any(not isinstance(key, str) or not re.fullmatch(r'image:[a-f0-9]{64}', key) for key in images)):
+                or not isinstance(images, dict) or len(images) > 1500 + len(round_keys)
+                or any(not isinstance(key, str) or (key not in round_keys and not re.fullmatch(r'image:[a-f0-9]{64}', key)) for key in images)):
             raise ValidationError('Invalid original gallery receipts')
         evidence_key = 'evidence:' + hashlib.sha256(b'').hexdigest()
         expected = dict(images)
-        expected[evidence_key] = {'artifact_id': evidence_id, 'digest': evidence_digest}
+        current = {'artifact_id': evidence_id, 'digest': evidence_digest}
+        if not any(expected[k] == current for k in round_keys.intersection(expected)):
+            expected[evidence_key] = current
         events = self.env[PREFIX + 'event'].search([('task_id', '=', self.id), ('kind', '=', 'research_artifact')])
         actual = events.filtered(lambda e: e.payload.get('request_id') == request_id)
         if self.shein_collection_policy=='primary-v1':
@@ -366,13 +377,14 @@ class Task(models.Model):
                 raise ValidationError('Original gallery receipt differs')
             artifact = self.env[PREFIX + 'artifact'].browse(receipt['artifact_id']).exists()
             if (not artifact or artifact.case_id != self.case_id or artifact.digest != receipt['digest']
-                    or (artifact.mime_type != 'application/json' if key == evidence_key
+                    or (artifact.mime_type != 'application/json' if key == evidence_key or key in round_keys
                         else artifact.mime_type not in ('image/jpeg', 'image/png', 'image/webp'))):
                 raise ValidationError('Original gallery artifact differs')
 
     def _has_registered_evidence(self, requests):
         evidence_key = 'evidence:' + hashlib.sha256(b'').hexdigest()
-        keys = [self._research_intent_key(r.request_id, evidence_key) for r in requests]
+        evidence_keys = self._round_evidence_keys() | {evidence_key}
+        keys = [self._research_intent_key(r.request_id, key) for r in requests for key in evidence_keys]
         return bool(keys and self.env[PREFIX + 'event'].sudo().search_count([
             ('task_id', '=', self.id), ('company_id', '=', self.company_id.id),
             ('kind', '=', 'research_artifact'), ('submission_key', 'in', keys)], limit=1))

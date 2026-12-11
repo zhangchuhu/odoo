@@ -74,6 +74,23 @@ def bind_site_variations(groups, site_variations):
     if len(used)!=len(site_variations):raise ValueError('站点存在未匹配的变体')
     return result
 
+def _color_name_bridge(listing, members):
+    """Describe a single group's color and other grouping attributes without mixing ID and name."""
+    signatures = set()
+    for variant in listing['variations']:
+        if str(variant['id']) not in members:
+            continue
+        attrs = {a['id']: a for a in variant['attribute_combinations']}
+        color = attrs.get('COLOR') or {}
+        name = color.get('value_name')
+        if not isinstance(name, str) or not name.strip():
+            return None
+        extras = tuple(sorted((key, str(a.get('value_id') or ''), str(a.get('value_name') or '').strip().casefold()
+                               if not a.get('value_id') else '') for key,a in attrs.items() if key not in ('COLOR','SIZE')))
+        signatures.add((str(color.get('value_id') or ''), name.strip().casefold(), extras))
+    return next(iter(signatures)) if len(signatures) == 1 else None
+
+
 def site_gallery_group(scope, parent, item):
     """Resolve a saved traditional variant group for read-only site image archiving."""
     parents = traditional_groups(parent)
@@ -105,7 +122,11 @@ def site_gallery_group(scope, parent, item):
         raise ValueError(f'站点规格组成已变化：原有 {len(site_ids)} 个，'
                          f'当前同属性组 {len(same_identity.get("variant_ids", []))} 个，请重新核对')
     if not individual and site_group['attribute_signature'] != selected['attribute_signature']:
-        raise ValueError('站点与母商品颜色或规格属性不一致')
+        parent_color = _color_name_bridge(parent, selected['variant_ids'])
+        site_color = _color_name_bridge(item, site_ids)
+        if not (parent_color and site_color and bool(parent_color[0]) != bool(site_color[0])
+                and parent_color[1:] == site_color[1:]):
+            raise ValueError('站点与母商品颜色或规格属性不一致')
     if not site_group['selectable']:
         raise ValueError(site_group['reason'])
     return site_group

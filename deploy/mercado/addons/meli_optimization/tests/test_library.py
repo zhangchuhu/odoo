@@ -68,9 +68,18 @@ class LibraryCase(TransactionCase):
             data['details'][0]['detail_url'] += '?src=card'
             data['v3_observations']['details'][0].update(metric_source='search_card', card_only=True)
         if primary:data['v3_observations']['details'][0]['rating_display']='4.5'
-        raw=json.dumps(data,sort_keys=True,separators=(',',':'),ensure_ascii=False).encode(); ev=upload('evidence:'+hashlib.sha256(b'').hexdigest(),raw,'application/json')
+        evidence_key = 'evidence:' + hashlib.sha256(b'homepage-round-0' if card_only else b'').hexdigest()
+        raw=json.dumps(data,sort_keys=True,separators=(',',':'),ensure_ascii=False).encode()
+        ev=upload(evidence_key,raw,'application/json')
         img=upload('image:'+hashlib.sha256((identity+':0').encode()).hexdigest(),base64.b64decode(image),'image/png')
         candidate={'platform':'shein-us','item_id':'123','title':'Dress','url':'https://us.shein.com/a-p-123.html','raw_url':'https://us.shein.com/a-p-123.html','query':'dress','selection_reason':'highly_similar','observed_at':'2026-11-15T00:00:00Z','sold_lower_bound':500,'sold_upper_bound':None,'review_count':20,'reviews_display':'20','position':1,'sold_display':'500+ sold','sales_tier':'threshold_met','image_url':'https://cdn.sheincdn.com/1.png','gallery_image_urls':['https://cdn.sheincdn.com/1.png'],'visual_category':'dress','is_ad':False,'rating':None,'evidence_ids':['e']}
+        if card_only:
+            receipts = {evidence_key: dict(artifact_id=str(ev['artifact_id']), digest=ev['digest']),
+                        'image:'+hashlib.sha256((identity+':0').encode()).hexdigest():
+                            dict(artifact_id=str(img['artifact_id']), digest=img['digest'])}
+            task._verify_gallery_receipts(request, str(ev['artifact_id']), ev['digest'], receipts)
+            with self.assertRaises(ValidationError):
+                task._verify_gallery_receipts(request, str(ev['artifact_id']), ev['digest'], {})
         if primary:candidate['rating']=4.5
         candidate['images']=[{'artifact_id':str(img['artifact_id']),'image_id':'123:0','order':0,'role':'reference','source':candidate['image_url'],'mime_type':'image/png','sha256':img['digest'],'width':1,'height':1,'evidence_ids':['e']}]
         result={'schema_version':'1','evidence':[{'id':'e','source':'odoo-artifact:%s:sha256:%s' % (ev['artifact_id'],ev['digest']),'observed_at':'2026-11-15T00:00:00Z'}],'status':'complete','candidates':[candidate],'supplemental_candidates':[]}
@@ -486,8 +495,8 @@ class LibraryCase(TransactionCase):
         values = dict(source_sku='SKU', min_sold=50, result_limit=5, image_mime='image/png',
                       image_data='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGgAAACEAIHJde6SAAAAAElFTkSuQmCC')
         for platform, required in [('shein-us', {'min_reviews': 20}), ('mercado-libre-mx', {'min_rating': 4.1})]:
-            with self.assertRaises(ValidationError):
-                self.ui.workbench_collection_create(dict(values, platform=platform, card_only_acceptance=True))
+            optional = self.ui.workbench_collection_create(dict(values, platform=platform, card_only_acceptance=True))
+            self.assertTrue(optional['snapshot']['payload']['collection_config']['homepage_rounds'])
             pilot = self.ui.workbench_collection_create(dict(values, platform=platform, card_only_acceptance=True, **required))
             payload = pilot['snapshot']['payload']
             self.assertTrue(payload['card_only_acceptance'])
@@ -502,6 +511,25 @@ class LibraryCase(TransactionCase):
             self.assertEqual(after['collection_mode'], 'card-only-v1')
             self.assertFalse(after['card_only_acceptance'])
             params.set_param(key, '0')
+
+    def test_homepage_rounds_normal_entry(self):
+        self.env['ir.config_parameter'].sudo().set_param('meli_optimization.homepage_rounds', '1')
+        from ..models.library import _validate_card_candidate
+        for platform in ('shein-us', 'mercado-libre-mx'):
+            detail = self.ui.workbench_collection_create(dict(platform=platform, source_sku='SKU',
+                min_sold=100, result_limit=10, image_mime='image/png',
+                image_data='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGgAAACEAIHJde6SAAAAAElFTkSuQmCC'))
+            payload = detail['snapshot']['payload']
+            self.assertEqual(payload['collection_mode'], 'card-only-v1')
+            config = payload['collection_config']
+            self.assertTrue(config['homepage_rounds'])
+            self.assertIs(config['full_homepage'], True)
+            self.assertNotIn('visual_limit', config)
+            candidate = dict(platform=platform, sold_lower_bound=100, sales_tier='threshold_met')
+            _validate_card_candidate(candidate, config)
+            with self.assertRaises(ValidationError):
+                _validate_card_candidate(dict(candidate, sold_lower_bound=99), config)
+            self.start_collection(detail)
 
     def test_full_collection_rollout_is_bound_only_to_new_shein_snapshots(self):
         params = self.env['ir.config_parameter'].sudo()

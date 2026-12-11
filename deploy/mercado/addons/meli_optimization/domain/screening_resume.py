@@ -52,7 +52,7 @@ def minimized(path, data):
     if path.startswith('/marketplace/items/'):
         def attrs(values):
             return [{k: value.get(k) for k in ('id', 'name', 'value_id', 'value_name')} for value in values] if isinstance(values, list) else None
-        result = {k: data.get(k) for k in ('id', 'seller_id', 'site_id', 'title', 'available_quantity', 'thumbnail', 'seller_custom_field', 'cbt_item_id', 'tags', 'catalog_listing', 'user_product_id')}
+        result = {k: data.get(k) for k in ('id', 'seller_id', 'site_id', 'title', 'permalink', 'available_quantity', 'thumbnail', 'seller_custom_field', 'cbt_item_id', 'tags', 'catalog_listing', 'user_product_id')}
         mappings=data.get('marketplace_items')
         result['marketplace_items']=[{k:m.get(k) for k in ('item_id','site_id','user_id','logistic_type','parent_id','parent_user_id','user_product_id','siteless_user_product_id')} if isinstance(m,dict) else None for m in mappings] if isinstance(mappings,list) else None
         pictures = data.get('pictures')
