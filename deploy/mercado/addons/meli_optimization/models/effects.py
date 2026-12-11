@@ -22,6 +22,19 @@ SOURCES = ('orders', 'visits', 'stock', 'ads')
 EVENTS = ('price', 'promotion', 'stock', 'ads_enabled', 'budget', 'target_roas')
 
 
+def observation_case_ids(env, include_disabled=False):
+    params = env['ir.config_parameter'].sudo()
+    configured = [params.get_param(PARAM + 'case_id') or '',
+                  *(params.get_param(PARAM + 'additional_case_ids') or '').split(',')]
+    owners = dict.fromkeys((int(value.strip()) for value in configured if value.strip().isdecimal()), True)
+    prefix = PARAM + 'sync_link.'
+    for row in params.search([('key', '=like', prefix + '%')]):
+        owner = row.value.lstrip('-')
+        if row.key.startswith(prefix) and owner.isdecimal():
+            owners[int(owner)] = not row.value.startswith('-')
+    return [owner for owner, enabled in owners.items() if enabled or include_disabled]
+
+
 class EffectScoped(models.AbstractModel):
     _name = EFFECT + 'scope'
     _description = 'Effect data scope'
@@ -101,19 +114,26 @@ class EffectSync(models.Model):
     def _cron_effect_sync(self):
         """Commit claims before platform calls; fence results by exact lease."""
         config = self.env['ir.config_parameter'].sudo()
-        case_id = config.get_param(PARAM + 'case_id', '')
         reader_id = config.get_param(PARAM + 'reader_id', '')
-        if not case_id.isdecimal() or not reader_id.isdecimal():
+        if not reader_id.isdecimal():
             return
-        case = self.env[PREFIX + 'case'].browse(int(case_id)).exists()
-        if not case or not case.shop_id:
-            return
+        for case in self.env[PREFIX + 'case'].browse(observation_case_ids(self.env)).exists():
+            if case.shop_id:
+                self._sync_observation_case(case, int(reader_id), config)
+
+    def _sync_observation_case(self, case, reader_id, config):
         company = case.company_id
         scoped = case.with_user(int(reader_id)).with_context(allowed_company_ids=[company.id])
         try:
             identity = scoped._effect_identity(scoped)
         except (AccessError, ValidationError, BffError):
             return
+        variants = {}
+        for peer in scoped.search([('company_id','=',company.id), ('shop_id','=',case.shop_id.id),
+                                   ('variant_item_id','=',identity['item_id']), ('variant_identity','!=',False)]):
+            other = scoped._effect_identity(peer)
+            if other['item_id'] == identity['item_id'] and other['shop'] == identity['shop']:
+                variants[other['variant_key']] = other['variant']
         now = fields.Datetime.now()
         local = now.replace(tzinfo=timezone.utc).astimezone(ZoneInfo(identity['timezone']))
         if local.hour >= 6:
@@ -129,7 +149,8 @@ class EffectSync(models.Model):
                     raise SourceIssue('stock_snapshot_missed')
                 config_currency = config.get_param(PARAM + 'ads_currency') or None
                 values = fetch_day(identity['shop'], identity['item_id'], identity['variant'], job['source'],
-                                   job['day'], config_currency if re.fullmatch(r'[A-Z]{3}', config_currency or '') else None)
+                                   job['day'], config_currency if re.fullmatch(r'[A-Z]{3}', config_currency or '') else None,
+                                   variants=variants)
                 error, retry = None, False
             except SourceIssue as exc:
                 values, error, retry = {}, exc.code, exc.retry
@@ -223,7 +244,7 @@ class EffectWorkbench(models.Model):
     def _effect_observations(self, case, identity):
         return self.env[EFFECT + 'observation'].sudo().search(self._effect_base(case, identity))
 
-    def _effect_enqueue(self, case, identity, recent_only=False, observation=None):
+    def _effect_enqueue(self, case, identity, recent_only=False, observation=None, owner=None):
         today = self._effect_today(identity)
         start = min(today - 14 * DAY, observation.effective_on - 28 * DAY) if observation and not recent_only else today - 14 * DAY
         start = max(start, today - 90 * DAY)
@@ -233,6 +254,11 @@ class EffectWorkbench(models.Model):
         domain = self._effect_base(case, identity)
         existing = {(r.source, r.day): r for r in model.search(domain + [('day', '>=', start)])}
         now = fields.Datetime.now()
+        covered = set()
+        if not recent_only and identity['variant'].get('site_variant_ids'):
+            covered = {(d.source,d.day) for d in self.env[EFFECT + 'daily'].sudo().search(
+                domain + [('scope','=',identity['variant_key']), ('day','>=',start), ('policy_version','=',1),
+                          ('source','in',('orders','stock'))])}
         payload = []
         relevant = []
         for source in SOURCES:
@@ -241,11 +267,17 @@ class EffectWorkbench(models.Model):
                 row = existing.get((source, day))
                 if not row:
                     payload.append(dict(company_id=case.company_id.id, shop_id=identity['shop'].id,
-                                        item_id=identity['item_id'], case_id=case.id, source=source, day=day))
+                                        item_id=identity['item_id'], case_id=(owner or case).id, source=source, day=day))
                     continue
                 if row.state not in ('queued', 'running') and (source != 'stock' or not recent_only):
                     due = not row.finished_at or now - row.finished_at >= timedelta(hours=20)
-                    if (due and row.state == 'done') or (not recent_only and row.state == 'waiting'):
+                    missing_variant = (not recent_only and identity['variant'].get('site_variant_ids')
+                                       and source in ('orders','stock') and (source,day) not in covered)
+                    reauthorized = (row.last_error in ('authorization_required','source_unavailable')
+                                    and row.finished_at and identity['shop'].authorized_at
+                                    and identity['shop'].authorized_at > row.finished_at)
+                    if (row.state == 'done' and (due or missing_variant)) or (
+                            row.state == 'waiting' and (not recent_only or reauthorized)):
                         row.write(dict(state='queued', due_at=now, attempts=0))
                 relevant.append(row.id)
         return relevant + model.create(payload).ids
@@ -256,11 +288,9 @@ class EffectWorkbench(models.Model):
         case = publication.case_id
         shop = self.env['meli.independent.store'].sudo().browse(p.get('shop_id')).exists()
         item_id = target.get('item_id')
-        cfg = self.env['ir.config_parameter'].sudo().get_param(PARAM + 'case_id', '')
-        pilot = self.sudo().browse(int(cfg)).exists() if cfg.isdecimal() else self.browse()
-        if (not pilot or not shop or shop.company_id != case.company_id or not item_id or not verified_at
-                or shop.site not in SITE_ZONES or pilot.company_id != case.company_id or pilot.shop_id != shop
-                or (pilot.variant_item_id or self._wb_snapshot(pilot).payload.get('item_id')) != item_id):
+        if not shop or shop.company_id != case.company_id or not item_id or not verified_at or shop.site not in SITE_ZONES:
+            return
+        if not self._effect_sync_owner(case, {'shop': shop, 'item_id': item_id}):
             return
         obs = self.env[EFFECT + 'observation'].sudo()
         if obs.search_count([('publication_id', '=', publication.id)], limit=1):
@@ -299,17 +329,44 @@ class EffectWorkbench(models.Model):
                         evidence={'before': old, 'after': actual, 'digest': canonical_hash({'before': old, 'after': actual})}))
 
     def _effect_pilot(self, case, identity):
-        raw = self.env['ir.config_parameter'].sudo().get_param(PARAM + 'case_id')
-        return raw == str(case.id)
+        return case.id in observation_case_ids(self.env)
+
+    def _effect_sync_owner(self, case, identity, include_disabled=False):
+        owners = self.search([('id', 'in', observation_case_ids(self.env, include_disabled)),
+                              ('company_id', '=', case.company_id.id), ('shop_id', '=', identity['shop'].id)])
+        for owner in owners:
+            item_id = owner.variant_item_id or self._wb_snapshot(owner).payload.get('item_id')
+            if item_id == identity['item_id']:
+                return owner
+        return None
+
+    @api.model
+    def workbench_effect_sync_toggle(self, case_id, enabled):
+        case = self._wb_case(case_id, True)
+        identity = self._effect_identity(case)
+        if type(enabled) is not bool:
+            raise ValidationError('请选择开启或关闭')
+        # Serialize sibling variants on the same listing, including the first enable.
+        lock = f'effects:{case.company_id.id}:{identity["shop"].id}:{identity["item_id"]}'
+        self.env.cr.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))', [lock])
+        owner = self._effect_sync_owner(case, identity, include_disabled=True) or case
+        # Concurrent first enables from different variants must target the same parameter.
+        key = PARAM + 'sync_link.%s.%s.%s' % (case.company_id.id, identity['shop'].id, identity['item_id'])
+        params = self.env['ir.config_parameter'].sudo()
+        params.set_param(key, str(owner.id if enabled else -owner.id))
+        if enabled:
+            self._effect_enqueue(case, identity, owner=owner)
+        return enabled
 
     @api.model
     def workbench_effect_sync(self, case_id, publication_id=None):
         case = self._wb_case(case_id, True)
         identity = self._effect_identity(case)
-        if not self._effect_pilot(case, identity):
+        owner = self._effect_sync_owner(case, identity)
+        if not owner:
             raise ValidationError('该商品尚未启用效果观察同步')
         obs = self._effect_select(case, identity, publication_id)
-        return {'sync_ids': self._effect_enqueue(case, identity, observation=obs)}
+        return {'sync_ids': self._effect_enqueue(case, identity, observation=obs, owner=owner)}
 
     def _effect_select(self, case, identity, publication_id):
         rows = self._effect_observations(case, identity).filtered(lambda row: row.variant_key in (identity['variant_key'], 'listing'))
@@ -416,7 +473,8 @@ class EffectWorkbench(models.Model):
                     events.append({'date': after['observed_settings_on'], 'type': kind, 'note': label + '发生变化'})
         hint = self._effect_hint(windows, events)
         return dict(identity={'item_id': identity['item_id'], 'timezone': identity['timezone'],
-                              'variant': identity['variant'].get('label'), 'pilot': self._effect_pilot(case, identity)},
+                              'variant': identity['variant'].get('label'), 'pilot': self._effect_pilot(case, identity),
+                              'can_sync': bool(self._effect_sync_owner(case, identity))},
                     observation=({'id': obs.publication_id.id, 'date': obs.effective_on.isoformat(), 'kind': obs.change_kind,
                                   'verified_at': fields.Datetime.to_string(obs.verified_at)} if obs else None),
                     versions=[{'id': v.publication_id.id, 'date': v.effective_on.isoformat()} for v in versions if v.variant_key in (identity['variant_key'], 'listing')],

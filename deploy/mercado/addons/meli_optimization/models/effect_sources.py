@@ -4,6 +4,7 @@ from math import isfinite
 import re
 from zoneinfo import ZoneInfo
 
+from odoo.exceptions import UserError
 from odoo.addons.meli_bff import service
 from odoo.addons.meli_platform_adapter import transport
 
@@ -178,16 +179,21 @@ def read_item_daily_ads(shop, item_id, day, currency=None, *, groups=None):
     return 'ok', values
 
 
-def fetch_day(shop, item_id, variant, source, day, currency=None):
+def fetch_day(shop, item_id, variant, source, day, currency=None, *, variants=None):
     if not re.fullmatch(r'[A-Z]{3}[0-9]+', item_id) or not item_id.startswith(shop.site):
         raise SourceIssue('item_scope_mismatch')
-    item = _item(shop, item_id)
+    try:
+        item = _item(shop, item_id)
+    except UserError as exc:
+        if '授权' in str(exc):
+            raise SourceIssue('authorization_required') from exc
+        raise
     if source == 'visits':
         return {'listing': read_item_daily_visits(shop, item_id, day)}
     if source == 'ads':
         return {'ads': read_item_daily_ads(shop, item_id, day, currency)}
     members = set(variant.get('site_variant_ids') or [])
-    variants = {str(v['id']): v for v in item.get('variations', [])}
+    item_variants = {str(v['id']): v for v in item.get('variations', [])}
     if source == 'orders':
         zone = ZoneInfo(SITE_ZONES[shop.site])
         start = datetime.combine(day, time.min, zone)
@@ -203,7 +209,7 @@ def fetch_day(shop, item_id, variant, source, day, currency=None):
 
         def aggregate(first, stop):
             matching = [order for order in orders if first <= timestamp(order['date_created']) < stop]
-            return aggregate_orders(matching, item_id, members | set(variant.get('variant_ids') or []), set(variants))
+            return aggregate_orders(matching, item_id, members | set(variant.get('variant_ids') or []), set(item_variants))
 
         result = aggregate(start, end)
         for _, values in result.values():
@@ -212,21 +218,41 @@ def fetch_day(shop, item_id, variant, source, day, currency=None):
             attribution = aggregate(*visits_bounds)['listing'][1]['orders']
             result['listing'][1].update(conversion_orders=attribution,
                                         visit_start=v['start'], visit_end=v['end'])
+        local_orders = [order for order in orders if start <= timestamp(order['date_created']) < end]
+        for key, group in (variants or {}).items():
+            site_ids = set(group.get('site_variant_ids') or [])
+            if site_ids and site_ids.issubset(item_variants):
+                result[key] = aggregate_orders(local_orders, item_id, site_ids | set(group.get('variant_ids') or []),
+                                               set(item_variants))['variant']
+                result[key][1]['day_basis'] = SITE_ZONES[shop.site]
         if not members:
             result.pop('variant')
         return result
-    if not members or not members.issubset(variants):
+    result = {}
+    for key, group in dict({'variant': variant}, **(variants or {})).items():
+        try:
+            result[key] = _variant_stock(item, item_variants, set(group.get('site_variant_ids') or []))
+        except SourceIssue:
+            if not variants:
+                raise
+    if not result:
+        raise SourceIssue('variant_mapping_unavailable')
+    return result
+
+
+def _variant_stock(item, item_variants, members):
+    if not members or not members.issubset(item_variants):
         raise SourceIssue('variant_mapping_unavailable')
     sizes = {}
     for member in sorted(members):
-        row = variants[member]
+        row = item_variants[member]
         quantity = row.get('available_quantity')
         size = next((a.get('value_name') for a in row.get('attribute_combinations', []) if a.get('id') == 'SIZE'), None)
         if type(quantity) is not int or quantity < 0 or not size or size in sizes:
             raise SourceIssue('stock_incomplete')
         sizes[size] = quantity
     price = item.get('price')
-    return {'variant': ('ok', {'stock': sum(sizes.values()), 'sizes': sizes,
+    return 'ok', {'stock': sum(sizes.values()), 'sizes': sizes,
                                'out_of_size': int(item.get('status') == 'active' and 0 in sizes.values()),
                                'price': price if type(price) in (int, float) and isfinite(price) else None,
-                               'currency': item.get('currency_id'), 'listing_status': item.get('status')})}
+                               'currency': item.get('currency_id'), 'listing_status': item.get('status')}

@@ -28,7 +28,7 @@ export class OptimizationWorkbench extends Component {
         this.state = useState({ loading: false, priceBusy: false, priceProgress: '', metricBusy: false, metricProgress: '', effects: null, effectError: '', effectDraft: {date:'', type:'price', note:''}, effectScope:'listing', error: '', data: null, detail: null, tab: 'snapshot', query: '', page: 0,
             batch: '', status: '', shop: '', site: '', section: 'cases',
             screening: null, screeningShowCases: false, screeningQuery: '', screeningDisposition: '', screeningPage: 0, modal: '', form: {}, variantShops: [], variantForm: {}, variantPreview: null, variantSelection: [], variantResults: null, taskType: 'product.facts',
-            taskValues: {}, selections: {}, imagePlanSelections: {}, preview: null, imagePublishPreview: null, imagePublishVariant: '', imagePublishSkuConfirmed: false, imageDecision: null, collections: [], collectionStartStatus: null, collectionFilters: {query:'',platform:''}, collectionApplied: {}, library: [], librarySelection: null, libraryContext: null, libraryIndices: [], garmentArtifact: '', garmentUploadBusy: false, libraryQuery: '', librarySite: '', libraryFilters: {query:'', platform:'', dateFrom:'', dateTo:''}, libraryApplied: {}, libraryPage: 0, libraryPageSize: 50, libraryTotal: 0, libraryResults: [] });
+            taskValues: {}, selections: {}, imagePlanSelections: {}, preview: null, imagePublishPreview: null, imagePublishVariant: '', imagePublishSkuConfirmed: false, imageDecision: null, collections: [], collectionStartStatus: null, collectionFilters: {query:'',platform:''}, collectionApplied: {}, library: [], librarySelection: null, libraryContext: null, libraryIndices: [], garmentArtifact: '', garmentUploadBusy: false, libraryQuery: '', librarySite: '', libraryFilters: {query:'', platform:'', dateFrom:'', dateTo:''}, libraryApplied: {}, libraryPage: 0, libraryPageSize: 20, libraryTotal: 0, libraryResults: [] });
         Object.assign(this.state, initialList);
         try { const saved = JSON.parse(sessionStorage.getItem(this.imagePlanKey) || '{}'); if (saved && typeof saved === 'object' && !Array.isArray(saved)) this.state.imagePlanSelections = saved; } catch {}
         this.tabs = [['snapshot','商品快照'],['facts','商品事实'],['tasks','任务队列'],['titles','标题候选'],['research','爆款研究'],
@@ -112,16 +112,32 @@ export class OptimizationWorkbench extends Component {
         return this.refresh();
     }
     modalKeydown(event) { if (event.key === 'Escape') this.state.modal = ''; }
-    async loadEffects(publicationId = null) {
+    async loadEffects(publicationId = null, showFeedback = false) {
         const caseId = this.state.detail?.id;
         const request = this.effectsRequest = (this.effectsRequest || 0) + 1;
         this.state.effectError = '';
+        this.state.effectsLoading = true;
         try {
             const result = await this.rpc('workbench_effects', [caseId, publicationId]);
-            if (this.effectsRequest === request && this.state.detail?.id === caseId) this.state.effects = result;
+            if (this.effectsRequest === request && this.state.detail?.id === caseId) {
+                this.state.effects = result;
+                if (showFeedback) this.notification.add('已重新读取效果数据', {type: 'info'});
+            }
         } catch (error) {
             if (this.effectsRequest === request) this.state.effectError = error.data?.message || error.message;
+        } finally {
+            if (this.effectsRequest === request) this.state.effectsLoading = false;
         }
+    }
+    async toggleEffectSync(event) {
+        const enabled = event.target.checked;
+        const caseId = this.state.detail.id;
+        const publication = this.state.effects.observation?.id ?? null;
+        event.target.checked = !enabled;
+        await this.perform(async () => {
+            await this.rpc('workbench_effect_sync_toggle', [caseId, enabled]);
+            if (this.state.detail?.id === caseId) await this.loadEffects(publication);
+        }, enabled ? '已开启整条链接的效果同步，最近 14 天已加入队列' : '已关闭整条链接的效果同步');
     }
     async syncEffects() {
         const caseId = this.state.detail.id;
@@ -491,13 +507,13 @@ export class OptimizationWorkbench extends Component {
                 ? await this.rpc('workbench_screening_results', [batch, this.state.screeningQuery, this.state.screeningDisposition, this.state.screeningPage])
                 : null;
             const collections = section === 'collections' ? await this.rpc('workbench_collections', []) : null;
-            const library = section === 'library' ? await this.rpc('workbench_library',['','',this.state.libraryApplied,this.state.libraryPage*this.state.libraryPageSize]) : null;
+            const library = section === 'library' ? await this.readLibraryPage(this.state.libraryPage, this.state.libraryApplied) : null;
             const detail = detailId ? await this.rpc('workbench_detail',[detailId]) : null;
             if (!current()) return;
             this.state.data = data;
             if (!detailId) this.state.screening = screening || null;
             if (collections) this.state.collections = collections;
-            if (library) { this.state.libraryResults = library.rows; this.state.libraryTotal = library.total; this.state.libraryPageSize = library.limit; }
+            if (library) this.setLibraryPage(library);
             if (detail) {
                 this.state.detail = detail;
                 this.state.selections = {}; this.state.preview = null;
@@ -746,13 +762,43 @@ export class OptimizationWorkbench extends Component {
         });
     }
     get filteredLibrary() { return this.state.libraryResults; }
-    async fetchLibraryPage() {
-        const result = await this.rpc('workbench_library',['','',this.state.libraryApplied,this.state.libraryPage*this.state.libraryPageSize]);
-        this.state.libraryResults=result.rows; this.state.libraryTotal=result.total; this.state.libraryPageSize=result.limit;
+    get libraryPageCount() {
+        return Math.ceil(this.state.libraryTotal / this.state.libraryPageSize);
     }
-    async applyLibraryFilters() { return this.perform(()=>{ this.state.libraryApplied = {...this.state.libraryFilters}; this.state.libraryPage=0; return this.fetchLibraryPage(); }); }
-    async resetLibraryFilters() { if (this.state.loading) return; this.state.libraryFilters = {query:'', platform:'', dateFrom:'', dateTo:''}; return this.applyLibraryFilters(); }
-    async libraryPageBy(delta) { return this.perform(()=>{ this.state.libraryPage += delta; return this.fetchLibraryPage(); }); }
+    get libraryPageNumbers() {
+        const first = Math.max(0, Math.min(this.state.libraryPage - 2, this.libraryPageCount - 5));
+        return Array.from({length: Math.min(5, this.libraryPageCount)}, (_, i) => first + i);
+    }
+    readLibraryPage(page, filters) {
+        const size = this.state.libraryPageSize;
+        return this.rpc('workbench_library', ['', '', filters, page * size, size]);
+    }
+    setLibraryPage(result) {
+        this.state.libraryResults = result.rows;
+        this.state.libraryTotal = result.total;
+        this.state.libraryPageSize = result.limit;
+        this.state.libraryPage = Math.floor(result.offset / result.limit);
+    }
+    async fetchLibraryPage(page = this.state.libraryPage, filters = this.state.libraryApplied, scroll = false) {
+        const scope = this.loadScope();
+        const result = await this.readLibraryPage(page, filters);
+        if (this.disposed || this.loadScope() !== scope) return;
+        this.state.libraryApplied = filters;
+        this.setLibraryPage(result);
+        if (scroll) document.querySelector('.meli-workbench .mw-main')?.scrollTo(0, 0);
+    }
+    async applyLibraryFilters() {
+        return this.perform(() => this.fetchLibraryPage(0, {...this.state.libraryFilters}));
+    }
+    async resetLibraryFilters() {
+        if (this.state.loading) return;
+        this.state.libraryFilters = {query:'', platform:'', dateFrom:'', dateTo:''};
+        return this.applyLibraryFilters();
+    }
+    async goToLibraryPage(page) {
+        if (page < 0 || page >= this.libraryPageCount || page === this.state.libraryPage) return;
+        return this.perform(() => this.fetchLibraryPage(page, this.state.libraryApplied, true));
+    }
     async filterLibrary() { return this.perform(()=>this.loadLibrary()); }
     async recollectLibrary(entry) {
         return this.perform(async()=>{
@@ -1154,7 +1200,20 @@ export class OptimizationWorkbench extends Component {
             if (this.contextMatches(context)) await this.load();
         });
     }
+    pendingImagePublication(proposalId) {
+        return this.state.detail?.image_publications?.find(job => job.proposal_id === proposalId &&
+            ['queued', 'uploading', 'linking', 'updating', 'reconciliation_required'].includes(job.state));
+    }
+    showPendingImagePublication(proposalId) {
+        const job = this.pendingImagePublication(proposalId);
+        if (!job) return false;
+        this.state.modal = '';
+        this.state.tab = 'proposals';
+        this.notification.add(`请在图片发布记录 #${job.id} 中核对平台结果或继续发布`, {type:'warning'});
+        return true;
+    }
     async previewImagePublish(proposal, variantId=null, imageIndices=null) {
+        if (this.showPendingImagePublication(proposal.id)) return;
         const context={version:this.navigationVersion,case_id:this.state.detail.id,revision:this.state.detail.revision};
         await this.perform(async () => {
             const args=[context.case_id,proposal.id,proposal.digest];
@@ -1188,6 +1247,7 @@ export class OptimizationWorkbench extends Component {
     async startImagePublish() {
         const p=this.state.imagePublishPreview;
         if (!p || this.state.detail?.id !== p.case_id) return;
+        if (this.showPendingImagePublication(p.proposal_id)) return;
         if (this.state.imagePublishSelection && !this.imagePublishSelectionMatches()) return;
         if (p.target?.selected_variant_id && !this.state.imagePublishSkuConfirmed) return;
         const context={version:this.navigationVersion,case_id:p.case_id,revision:this.state.detail.revision};
@@ -1198,7 +1258,16 @@ export class OptimizationWorkbench extends Component {
                 if (!p.target?.selected_variant_id) args.push(null, false);
                 args.push(p.image_indices);
             }
-            const job=await this.rpc('workbench_image_publish_start',args);
+            let job;
+            try {
+                job = await this.rpc('workbench_image_publish_start', args);
+            } catch (error) {
+                if (this.contextMatches(context)) {
+                    await this.load();
+                    if (this.contextMatches(context) && this.showPendingImagePublication(p.proposal_id)) return;
+                }
+                throw error;
+            }
             if (!this.contextMatches(context)) return;
             await this.runImagePublication(context,job.id);
         });
@@ -1213,7 +1282,7 @@ export class OptimizationWorkbench extends Component {
             const result=await this.rpc('workbench_image_publish_reconcile',[context.case_id,job.id]);
             if (!this.contextMatches(context)) return;
             await this.load();
-            const message=result.state === 'published' ? '平台图片已核验' : result.code === 'link_verified' ? '图片绑定已核验，可继续发布' : result.message || '平台结果仍需核对';
+            const message=result.state === 'published' ? '平台图片已核验' : result.state === 'linking' ? '已核对平台结果，可继续发布' : result.message || '平台结果仍需核对';
             this.notification.add(message, {type:['published','linking'].includes(result.state) ? 'success' : 'warning'});
         });
     }
