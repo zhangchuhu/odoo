@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "externally_connectable": {"ids": ["*"]},
   "name": "Mercado Libre 运营中心绑定版采集器",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "permissions": [
     "activeTab",
     "alarms",
@@ -31,6 +31,8 @@
         "gallery_visible.js",
         "direct_gallery.js",
         "home_suggestions.js",
+        "detail_link_read.js",
+        "detail_link_panel.js",
         "content.js"
       ],
       "run_at": "document_idle"

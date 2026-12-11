@@ -25,7 +25,7 @@ class LinkBrowser(unittest.TestCase):
 
     def read(self, platform, url, item, body, listing=''):
         folder = WORKER/('shein_extension' if platform=='shein-us' else 'chrome_extension')
-        script='\n'.join(p.read_text() for p in (folder/'gallery_visible.js',folder/'direct_gallery.js',WORKER/'detail_link_read.js'))
+        script='\n'.join(p.read_text() for p in (folder/'gallery_visible.js',folder/'direct_gallery.js',folder/'detail_link_read.js'))
         page=self.browser.new_page()
         try:
             def route(r):

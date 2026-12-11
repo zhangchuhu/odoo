@@ -63,3 +63,5 @@ chrome.tabs.onCreated.addListener(async tab=>{
 });
 
 importScripts('term_collection.js','term_background.js');
+
+importScripts('detail_link_background.js');

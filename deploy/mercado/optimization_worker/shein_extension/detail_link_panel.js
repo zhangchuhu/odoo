@@ -1,0 +1,34 @@
+'use strict';
+
+// Isolated content script. The worker grants a single attempt to one product tab.
+(() => {
+    if (window.top !== window) return;
+    const attempt = new URLSearchParams(location.hash.slice(1)).get('odoo-detail-link');
+    if (!/^[a-f0-9]{32}$/.test(attempt || '')) return;
+    const host = document.createElement('aside');
+    host.style.cssText = 'position:fixed;bottom:20px;left:20px;z-index:2147483647';
+    const root = host.attachShadow({mode:'closed'});
+    const button = document.createElement('button');
+    const status = document.createElement('span');
+    status.setAttribute('role','status');
+    button.textContent = '采集此商品到公司图库';
+    button.onclick = async event => {
+        if (!event.isTrusted || button.disabled) return;
+        button.disabled = true;
+        try {
+            const send = (operation, data) => chrome.runtime.sendMessage({
+                detailLink: true, operation, attempt, data
+            });
+            const grant = await send('detail_link_target');
+            if (!grant?.ok) throw Error('当前任务或商品不匹配');
+            const data = await readDetailLink(grant.target);
+            if (!(await send('detail_link_receipt',data))?.ok) throw Error('原图清单回传失败');
+            status.textContent = '已回传当前商品原图清单';
+        } catch (error) {
+            status.textContent = error.message;
+            button.disabled = false;
+        }
+    };
+    root.append(button,status);
+    document.body.append(host);
+})();

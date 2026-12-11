@@ -1,0 +1,46 @@
+"""One-time native extension receipts, bound to the worker attempt and Chrome tab."""
+import json
+import os
+from pathlib import Path
+import re
+from urllib.parse import parse_qs, urlsplit
+
+from .domain import _domain
+from importlib import import_module
+
+parse_detail_link = import_module(_domain.__name__ + '.detail_link').parse_detail_link
+
+
+def receive(private, message, platform):
+    attempt = message.get('attempt')
+    if not isinstance(attempt,str) or not re.fullmatch('[a-f0-9]{32}',attempt):
+        return {'ok':False}
+    directory = Path(private)/'detail-links'/attempt
+    try:
+        grant = json.loads((directory/'grant').read_text())
+        href = message['href']
+        target = parse_detail_link(href)
+        marker = parse_qs(urlsplit(href).fragment).get('odoo-detail-link')
+        tab = message.get('tab_id')
+        if (target != grant or platform != grant['platform'] or marker != [attempt]
+                or type(tab) is not int or tab < 0):
+            return {'ok':False}
+        if message['operation']=='detail_link_target':
+            try:
+                with (directory/'tab').open('x') as out:
+                    out.write(str(tab))
+            except FileExistsError:
+                pass
+            if (directory/'tab').read_text() == str(tab):
+                return {'ok':True,'target':grant}
+        elif message['operation']=='detail_link_receipt' and (directory/'tab').read_text()==str(tab):
+            data=message['data']
+            if not isinstance(data,dict) or data.get('href')!=href:
+                return {'ok':False}
+            with (directory/'pending').open('x') as out:
+                json.dump(data,out)
+            os.replace(directory/'pending',directory/'receipt')
+            return {'ok':True}
+    except (ValueError,KeyError,TypeError,OSError):
+        pass
+    return {'ok':False}
