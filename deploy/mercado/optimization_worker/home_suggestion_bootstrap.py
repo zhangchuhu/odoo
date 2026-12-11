@@ -96,6 +96,10 @@ def seal_suggestion_plan(store,request_id,claim,db,profile,*,fence):
             ranked=rank_shein_suggestions(draft['category'],observed,features)
         else:ranked=rank_suggestions(draft['category'],observed,features)
         previous = record.get('suggestion_selection')
+        if previous and previous.get('search_term_version') == 3:
+            if previous.get('profile') != checked or not fence():
+                raise ValueError('Sealed search profile or lease changed')
+            return previous['queries']
         constrained = previous is None or previous.get('constraint_version') == 1
         if constrained:
             ranked = constrained_suggestions(ranked, checked)
@@ -103,20 +107,46 @@ def seal_suggestion_plan(store,request_id,claim,db,profile,*,fence):
         specific_first = (previous.get('specific_first', False) if previous else
                           platform == 'shein-us' and draft['category'] == 'womens_skirt_set'
                           and not (ranked and is_direct_collection(record)))
-        selected = initial_queries(draft['anchor'], [] if specific_first else ranked, checked['query_seeds'][1:])
-        if specific_first:
-            # Search the source-specific terms before the category anchor.
-            selected = selected[1:] + selected[:1]
+        progressive = (platform == 'shein-us' and is_direct_collection(record)
+                       and (record.get('context', {}).get('snapshot', {}).get('payload', {})
+                            .get('collection_mode') == 'card-only-v1')
+                       and (previous is None or previous.get('search_term_version') == 2))
         tiers = None
-        if is_direct_collection(record):
-            from .home_suggestions import tiered_shein_queries
-            tiers = tiered_shein_queries(ranked, checked)
-            if len(tiers) >= 3:
-                selected = tiers[:3]
-                specific_first = False
-            else:
-                tiers = selected
+        mercado_skirt = (platform == 'mercado-libre-mx' and draft['category'] == 'womens_skirt_set'
+                         and is_direct_collection(record)
+                         and record.get('context', {}).get('snapshot', {}).get('payload', {}).get('collection_mode') == 'card-only-v1'
+                         and (previous is None or previous.get('search_term_version') == 3))
+        if mercado_skirt:
+            from .home_suggestions import mercado_skirt_queries
+            artifacts = record['context'].get('artifacts', {})
+            artifact_id = str(claim.get('payload', {}).get('keywords_artifact_id', ''))
+            payload = artifacts.get(artifact_id, {}).get('payload') or {}
+            keywords = [k['text'] for k in payload.get('keywords', []) if isinstance(k, dict) and isinstance(k.get('text'), str)]
+            tiers = mercado_skirt_queries(ranked, checked, keywords)
+            selected = tiers[:3]
+            specific_first = False
+        elif progressive:
+            from .home_suggestions import progressive_shein_queries
+            tiers = progressive_shein_queries(ranked, checked)
+            selected = tiers[:3]
+            specific_first = False
+        else:
+            selected = initial_queries(draft['anchor'], [] if specific_first else ranked, checked['query_seeds'][1:])
+            if specific_first:
+                selected = selected[1:] + selected[:1]
+            if is_direct_collection(record):
+                from .home_suggestions import tiered_shein_queries
+                tiers = tiered_shein_queries(ranked, checked)
+                if len(tiers) >= 3:
+                    selected = tiers[:3]
+                    specific_first = False
+                else:
+                    tiers = selected
         sealed={'profile':checked,'queries':selected}
+        if mercado_skirt:
+            sealed['search_term_version'] = 3
+        if progressive:
+            sealed['search_term_version'] = 2
         if tiers:
             sealed['search_tiers'] = tiers
         if specific_first:
@@ -153,7 +183,8 @@ def available_expansion(store,request_id,claim,db,used,*,fence):
     else:ranked=rank_suggestions(draft['category'],rows,features)
     if selection.get('constraint_version') == 1:
         ranked = constrained_suggestions(ranked, profile)
-    result=[row for row in ranked if _normalized(row['text']) not in seen]
+    candidates = selection['search_tiers'][3:] if selection.get('search_term_version') == 3 else ranked
+    result = [row for row in candidates if _normalized(row['text']) not in seen]
     if fence() is not True:raise ValueError('Active lease required')
     return result
 

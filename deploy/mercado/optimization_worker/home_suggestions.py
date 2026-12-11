@@ -205,3 +205,142 @@ def tiered_shein_queries(ranked, profile):
             break
         add(base, ())
     return results[:4]
+
+
+def progressive_shein_queries(ranked, profile):
+    """Build three initial terms and up to six expansions, reserving the broadest for last."""
+    code = profile['category_code']
+    category = code.removeprefix('womens_').replace('_', ' ')
+    words = set(re.findall(r"[^\W_]+", ' '.join([profile['category'], profile['subtype'], *profile['query_seeds']]).casefold()))
+    matches = [en for _, en, aliases in _AUDIENCES if words & aliases]
+    audience = 'women' if code.startswith('womens_') else (matches[0] if len(matches) == 1 else '')
+    styles = profile['style']
+    features = dict(zip(profile['selling_point_codes'], profile['selling_points']))
+    priority = ('lace', 'lace_trim', 'sequins', 'mesh', 'denim', 'knit', 'velvet',
+                'satin_finish', 'pleated', 'corset', 'wrap', 'wide_leg')
+    primary_code = next((key for key in priority if key in features), next(iter(features)))
+    primary = features.pop(primary_code)
+    secondary = []
+    for key in ('puff_sleeve', 'bell_sleeve', 'short_sleeve', 'long_sleeve',
+                'sleeveless', 'midi_length', 'maxi_length', 'mini_length', *features):
+        if key in features and key not in ('two_piece', 'matching_set'):
+            secondary.append(features[key].removesuffix(' length'))
+    secondary = list(dict.fromkeys(secondary))
+    facts = ' '.join(profile['construction'] + profile['defining_features']).casefold()
+    if primary_code == 'lace' and re.search(r'\bfloral\b', facts):
+        secondary = ['floral', *secondary]
+    result = []
+    seen = set()
+
+    def add(attributes):
+        parts = [x for x in attributes if x not in styles] + [category, audience]
+        parts.extend(x for x in attributes if x in styles)
+        desired = ' '.join(part for part in parts if part)
+        tokens = set(_normalized(desired).split())
+        key = frozenset(tokens)
+        if key in seen:
+            return
+        for row in ranked:
+            original = row.get('observed_text') or row['text']
+            original_words = set(_normalized(original).split())
+            if not original_words <= tokens or not set(category.split()) <= original_words:
+                continue
+            extra = [word for word in desired.split() if word.casefold() not in original_words]
+            term = dict(row, text=' '.join([original, *extra]), observed_text=original,
+                        added_attributes=extra)
+            break
+        else:
+            term = dict(text=desired, source='image_fallback', added_attributes=[])
+        if len(term['text']) <= 120:
+            result.append(term)
+            seen.add(key)
+
+    # Keep the strongest secondary feature as the last one to be relaxed.
+    details = secondary[:2]
+    if 'floral' in details:
+        details.remove('floral')
+        details.append('floral')
+    for count in range(len(details), 0, -1):
+        for style in styles[:2]:
+            add([primary, *details[:count], style])
+    for style in styles[:2]:
+        add([primary, style])
+    add([primary])
+    add([])
+    # Three initial terms plus six expansions, including the broad final term.
+    return result[:8] + result[-1:] if len(result) > 9 else result
+
+
+def mercado_skirt_queries(ranked, profile, keywords):
+    """Build strict-to-broad searches from the verified skirt-set profile."""
+    codes = set(profile['selling_point_codes'])
+    facts = ' '.join([profile['subtype'], *profile['construction'], *profile['defining_features'],
+                      *profile['query_seeds'], *keywords]).casefold()
+    top = ('top corto' if re.search(r'\btop corto\b', facts) else
+           'top' if re.search(r'\btop\b', facts) else '')
+    skirt = 'falda'
+    lengths = [word for code, word in [('maxi_length','larga'), ('midi_length','midi'),
+                                       ('mini_length','mini')] if code in codes]
+    sleeve = [word for code, word in [('sleeveless','sin mangas'), ('short_sleeve','de manga corta'),
+                                      ('long_sleeve','de manga larga')] if code in codes]
+    length = lengths[0] if len(lengths) == 1 else ''
+    sleeves = sleeve[0] if len(sleeve) == 1 else ''
+    texture = 'calada' if re.search(r'\bcalad[oa]s?\b', facts) else ''
+    results = []
+    seen = set()
+
+    verified_styles = {word for style in profile.get('style', []) for word in _normalized(style).split()}
+
+    def add(parts):
+        desired = ' '.join(filter(None, parts))
+        signature = frozenset(_normalized(desired).split())
+        if signature in seen:
+            return
+        seen.add(signature)
+        row = dict(text=desired, source='image_fallback', added_attributes=[])
+        for candidate in ranked:
+            original = candidate.get('observed_text') or candidate['text']
+            words = set(_normalized(original).split())
+            if words <= signature | verified_styles:
+                # Keep the observed wording; append whole garment phrases so
+                # moving "falda larga" to the front cannot leave a dangling "y".
+                extras = []
+                skirt_modifiers = [word for word in ('larga', 'midi', 'mini', 'calada')
+                                  if word in signature and word not in words]
+                if 'falda' in words:
+                    if skirt_modifiers:
+                        extras.append(' '.join(skirt_modifiers))
+                    if 'top' in signature and 'top' not in words:
+                        extras.append('con top' + (' corto' if 'corto' in signature else ''))
+                    if 'mangas' in signature and 'mangas' not in words:
+                        extras.append('sin mangas')
+                    elif 'manga' in signature and 'manga' not in words:
+                        extras.append('de manga ' + ('corta' if 'corta' in signature else 'larga'))
+                else:
+                    description = desired.removeprefix('conjunto ').removesuffix(' para mujer')
+                    if signature & words - {'conjunto', 'mujer', 'para', 'de', 'con'}:
+                        continue
+                    extras.append(description)
+                if 'mujer' not in words:
+                    extras.append('para mujer')
+                combined = ' '.join([original, *extras])
+                content = signature - {'de', 'y', 'con', 'para'}
+                if not content <= set(_normalized(combined).split()):
+                    continue
+                row = dict(candidate, text=combined, observed_text=original, added_attributes=extras)
+                break
+        results.append(row)
+
+    for component, arm, hem, surface in [(top,sleeves,length,texture), ('top' if top else '', '',length,texture),
+                                          ('top' if top else '', '', '',texture), (top, '',length,'')]:
+        add(['conjunto', 'de' if component else 'con', component, arm,
+             'y' if component else '', skirt, hem, surface, 'para mujer'])
+    # The collector requires three distinct initial queries, including sparse profiles.
+    add(['conjunto de dos piezas con falda para mujer'])
+    if len(results) < 3:
+        add(['traje de dos piezas con falda para mujer'])
+    broad = 'conjunto con falda para mujer'
+    results = [row for row in results if _normalized(row['text']) != broad
+               and set(_normalized(row['text']).split()) != set(broad.split())]
+    results.append(dict(text=broad, source='category_anchor'))
+    return results

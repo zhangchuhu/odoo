@@ -51,6 +51,9 @@ def next_stage(db, scope, terms, config, known, fence, *, require_manifest=False
     index, baseline = db.execute('SELECT query_index,baseline FROM shein_search_rounds'+WHERE+
                                  ' ORDER BY query_index DESC LIMIT 1',scope).fetchone()
     page = db.execute('SELECT status FROM card_v3_pages'+WHERE+' AND query_index=?',(*scope,index)).fetchone()
+    if config.get('homepage_rounds'):
+        from .card_only import next_round
+        return next_round(db,scope,terms,config,index,known,fence,page=page[0] if page else False,pending=pending)
     if not page and not pending and (require_manifest or known-baseline < config['sales_known_target']):
         return dict(stage='search',query_index=index)
     if not page and not pending:
