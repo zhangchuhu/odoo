@@ -47,7 +47,7 @@ def exchange(private, message):
         if db.execute("SELECT profile FROM coordinator").fetchone()[0]!=profile:
             return {'ok':False}
         if message['operation']=='detail_tab_poll':
-            cmd=db.execute("SELECT * FROM tabs WHERE command IS NOT NULL ORDER BY rowid LIMIT 1").fetchone()
+            cmd=db.execute("SELECT * FROM tabs WHERE command IS NOT NULL ORDER BY CASE command WHEN 'close' THEN 1 ELSE 0 END, COALESCE((SELECT MAX(rowid) FROM events WHERE events.job=tabs.job),0), job LIMIT 1").fetchone()
             return {'ok':True,'command':dict(cmd) if cmd else None}
         result=message.get('result')
         if result not in ('created','reused','verification','closed','released','error','focused'):
@@ -67,3 +67,8 @@ def active_grant(private, owner, tab, win):
         r=db.execute("""SELECT attempt FROM tabs WHERE owner=? AND tab=? AND win=?
                       AND result IN ('created','reused') AND attempt IS NOT NULL""",(owner,tab,win)).fetchone()
         return r[0] if r else None
+
+def end_attempt(private, job, attempt):
+    with database(private) as db:
+        db.execute("""UPDATE tabs SET command=NULL,attempt=NULL
+                   WHERE job=? AND attempt=?""", (job,attempt))

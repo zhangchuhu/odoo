@@ -43,13 +43,9 @@
             win = (await api.windows.create({type:'normal',url:persistentUrl,focused:false})).id;
         }
         if (!pins[0]?.pinned) {
-            const [pin]=await api.tabs.query({windowId:win,url:persistentUrl}).catch(()=>[]);
-            if (pin) await api.tabs.update(pin.id,{pinned:true});
-            else {
-                const existing=(await api.tabs.query({windowId:win})).find(t=>(t.pendingUrl||t.url)===persistentUrl);
-                if (existing) await api.tabs.update(existing.id,{pinned:true});
-                else await api.tabs.create({windowId:win,url:persistentUrl,pinned:true,active:false});
-            }
+            const existing=(await api.tabs.query({windowId:win})).find(t=>(t.pendingUrl||t.url)===persistentUrl);
+            if (existing) await api.tabs.update(existing.id,{pinned:true});
+            else await api.tabs.create({windowId:win,url:persistentUrl,pinned:true,active:false});
         }
         if (!anchors.length) await api.tabs.create({windowId:win,url:anchorUrl,active:false});
         const inside = tabs.filter(t => t.windowId===win && !t.incognito);
@@ -58,7 +54,10 @@
         const matches = t=>raw(t) && sameProduct(raw(t),cmd.url) && marker(raw(t))===cmd.owner;
         const candidates = inside.filter(matches);
         if (candidates.length>1) throw Error('任务页归属有歧义');
-        let tab = known && matches(known) ? known : (!known && candidates[0]);
+        // Same-session numeric IDs are authoritative. A copied marked URL must
+        // never substitute for a closed/moved bound tab during cleanup.
+        const recoverByMarker = !cmd.tab || cmd.session!==session;
+        let tab = known && matches(known) ? known : (recoverByMarker && candidates[0]);
         // A challenge may strip the fragment; only the original live binding can establish ownership.
         const challenge = known && new URL(raw(known)).origin===new URL(cmd.url).origin &&
             /^\/(risk\/challenge|verify|captcha|login)(\/|$)/i.test(new URL(raw(known)).pathname);
@@ -86,11 +85,11 @@
         if (busy) return;
         busy=true;
         try {
-        let {detailWindowMarker:anchor} = await api.storage.local.get('detailWindowMarker');
-        if (!anchor) {
-            anchor = token();
-            await api.storage.local.set({detailWindowMarker:anchor});
-        }
+            let {detailWindowMarker:anchor} = await api.storage.local.get('detailWindowMarker');
+            if (!anchor) {
+                anchor = token();
+                await api.storage.local.set({detailWindowMarker:anchor});
+            }
             const {command}=await api.runtime.sendNativeMessage(host,{operation:'detail_tab_poll',profile:anchor});
             if (!command) return;
             let outcome;
@@ -100,6 +99,7 @@
         } catch (_) { /* The next alarm retries unacknowledged commands. */ }
         finally {busy=false;}
     }
+    if (typeof module !== 'undefined' && module.exports) { module.exports = run; return; }
     api.alarms.create('odoo-detail-tabs',{periodInMinutes:0.5});
     api.alarms.onAlarm.addListener(a=>{if(a.name==='odoo-detail-tabs')void poll();});
     void poll();

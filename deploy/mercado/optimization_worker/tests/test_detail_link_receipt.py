@@ -31,5 +31,7 @@ class DetailLinkReceiptTests(unittest.TestCase):
             msg.update(operation='detail_link_receipt',epoch=nonce,data={'href':url})
             self.assertFalse(receive(private,dict(msg,tab_id=5),platform)['ok'])
             self.assertFalse(receive(private,dict(msg,href=url.replace('3892034031','777')),platform)['ok'])
+            self.assertFalse(receive(private,dict(msg,epoch='expired'),platform)['ok'])
             self.assertTrue(receive(private,msg,platform)['ok'])
+            self.assertFalse(receive(private,msg,platform)['ok'])
             self.assertEqual(json.loads((folder/'receipt').read_text()),msg['data'])

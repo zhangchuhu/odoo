@@ -11,7 +11,7 @@ import time
 
 from PIL import Image
 from . import detail_link_tabs as tabs
-from .detail_link_codex import capture, Verification
+from .detail_link_codex import capture, Verification, WindowUnavailable
 from odoo.addons.meli_optimization.domain import canonical_hash
 from odoo.addons.meli_optimization.domain.detail_link import parse_detail_link
 from .direct_gallery import gallery_event
@@ -37,7 +37,12 @@ def observe(job, private):
     def check_active():
         checkpoint(job)
         job.env.cr.commit()
-    data = capture(job, private, check_active)
+    try:
+        data = capture(job, private, check_active)
+    except WindowUnavailable:
+        check_active()
+        LOG.info('detail_link job=%s refocus bound tab once', job.id)
+        data = capture(job, private, check_active)
     final = parse_detail_link(data['href'])
     if (final['platform'],final['item']) != (target['platform'],target['item']):
         raise ValueError('商品页身份已变化')
@@ -86,7 +91,8 @@ def reconcile_tabs(jobs, private):
                 continue
         if job.state in ('done','cancelled'):
             if binding['result'] in ('closed','released'):
-                job.write({'message':job.message+' · '+binding['reason']})
+                if not job.message.endswith(binding['reason']):
+                    job.write({'message':job.message+' · '+binding['reason']})
                 job.env.cr.commit()
                 with tabs.database(private) as db:
                     db.execute("UPDATE tabs SET result='finalized' WHERE job=? AND ticket=?", (job.id,binding['ticket']))

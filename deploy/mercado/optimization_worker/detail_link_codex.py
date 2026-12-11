@@ -18,6 +18,10 @@ from .research_capability_probe import chrome_event_verified
 LOG = logging.getLogger(__name__)
 
 
+class WindowUnavailable(Exception):
+    pass
+
+
 class Verification(Exception):
     pass
 
@@ -117,6 +121,8 @@ def capture(job, private, check_active):
             raise Verification('等待人工验证，请在原生 Chrome 完成验证后点击重试')
         if status['extension']:
             raise RuntimeError('原生 Chrome 未加载当前版本采集器，请重载对应扩展后重试')
+        if status['reason']=='WINDOW_UNAVAILABLE':
+            raise WindowUnavailable(reasons[status['reason']])
         if status['reason']:
             raise RuntimeError(reasons[status['reason']])
         raise RuntimeError('Codex 已结束，未收到当前商品的扩展原图清单')
@@ -128,4 +134,5 @@ def capture(job, private, check_active):
             except subprocess.TimeoutExpired:
                 os.killpg(process.pid,signal.SIGKILL)
                 process.wait()
+        tabs.end_attempt(private,job_id,attempt)
         shutil.rmtree(directory,ignore_errors=True)
