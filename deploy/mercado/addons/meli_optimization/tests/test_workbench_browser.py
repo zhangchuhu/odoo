@@ -698,3 +698,42 @@ class WorkbenchBrowserCase(HttpCase):
                     console.log('test successful');
                 })().catch(e=>console.error(e));
             """, login='admin', timeout=45)
+
+    def test_detail_link_form_submits_and_cancels(self):
+        self.env.ref('base.user_admin').write({'group_ids': [
+            (4, self.env.ref('meli_optimization.group_editor').id)]})
+        action = self.env.ref('meli_optimization.workbench_action').id
+        spawn = ChromeBrowser._spawn_chrome
+
+        def fixed(browser, cmd):
+            Path(browser.user_data_dir, 'DevToolsActivePort').write_text('55441\n/devtools/browser\n')
+            return spawn(browser, cmd)
+
+        with patch.object(ChromeBrowser, 'remote_debugging_port', 55441), patch.object(ChromeBrowser, '_spawn_chrome', fixed):
+            self.browser_js(f'/odoo/action-{action}', """
+                (async () => {
+                    const wait = async check => {
+                        for (let i=0; i<150; i++) {
+                            const value=check();
+                            if (value) return value;
+                            await new Promise(resolve=>setTimeout(resolve,100));
+                        }
+                        throw Error('Detail-link workbench action timed out');
+                    };
+                    const btn = label => [...document.querySelectorAll('.meli-workbench button')].find(
+                        b => b.textContent.trim()===label && !b.disabled && b.getClientRects().length);
+                    (await wait(()=>btn('公司图片库'))).click();
+                    (await wait(()=>btn('从商品链接采集'))).click();
+                    const input = await wait(()=>document.querySelector('input[type=url]'));
+                    input.value='https://www.mercadolibre.com.mx/example/up/MLMU6100402959?pdp_filters=item_id%3AMLM3892034031';
+                    input.dispatchEvent(new Event('input',{bubbles:true}));
+                    input.dispatchEvent(new Event('change',{bubbles:true}));
+                    input.dispatchEvent(new FocusEvent('blur'));
+                    await wait(()=>document.querySelector('.mw-library-page').textContent.includes('MLM3892034031'));
+                    (await wait(()=>btn('开始采集'))).click();
+                    await wait(()=>document.querySelector('.mw-library-page details')?.textContent.includes('排队中'));
+                    (await wait(()=>btn('取消'))).click();
+                    await wait(()=>document.querySelector('.mw-library-page details')?.textContent.includes('已取消'));
+                    console.log('test successful');
+                })().catch(err=>console.error(err));
+            """, login='admin', timeout=90)
