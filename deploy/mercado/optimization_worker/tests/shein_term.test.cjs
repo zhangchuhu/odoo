@@ -56,7 +56,7 @@ function databaseFixture(){
     });return req;
   }};
 }
-function worker(db,tab,respondToTab,files){
+function worker(db,tab,respondToTab,files,platform="SHEIN"){
   const vm=require('node:vm'),fs=require('node:fs'),path=require('node:path');
   let listener,activeTab=tab;
   const event={addListener(){}};
@@ -72,10 +72,10 @@ function worker(db,tab,respondToTab,files){
     FileReader:class{async readAsDataURL(blob){this.result='data:application/json;base64,'+Buffer.from(await blob.arrayBuffer()).toString('base64');this.onload();}},
   });
   for(const file of ['term_collection','term_background']){
-    vm.runInContext(fs.readFileSync(path.join(__dirname,'../shein_extension',file+'.js'),'utf8'),context);
+    vm.runInContext(fs.readFileSync(path.join(__dirname,(platform==='SHEIN'?'../shein_extension':'../chrome_extension'),file+'.js'),'utf8'),context);
   }
   return {switchAway(){activeTab={id:99};},action(action){
-    return new Promise(resolve=>listener({type:'SHEIN_TERM_ACTION',action,id,tab:tab.id},
+    return new Promise(resolve=>listener({type:platform+'_TERM_ACTION',action,id,tab:tab.id},
       {id:'extension',url:chrome.runtime.getURL('popup_entry.html')},resolve));
   }};
 }
@@ -168,4 +168,120 @@ test('Mercado term binds a results tab and preserves MLM and MLMU exclusions',()
   assert.equal(api.binding(url.replace('falda-roja','pantalon').replace('falda%20roja','pantal%C3%B3n')).query,'pantalón');
   assert.equal(api.binding(url.replace('listado.','articulo.')),null);
   assert.equal(api.knownSales('+1000 vendidos'),true);
+});
+
+for(const [platform,base] of [['SHEIN','https://us.shein.com/pdsearch/dress/'],['MERCADO','https://listado.mercadolibre.com.mx/dress']]){
+  test(platform+' homepage command exports one viewport and waits for another command',async()=>{
+    const db=databaseFixture(),files=new Map(),moves=[];
+    const tab={id:1,windowId:2,active:true,url:base+'#codex-term='+id+'~dress~2~viewport=900'};
+    const w=worker(db,tab,msg=>{
+      if(msg.type.endsWith('SCROLL')){moves.push(msg.viewport);return {ok:true};}
+      return {document_id:'doc',page_url:tab.url,search_query:'dress',at_end:false,next_y:1500,
+        observations:Array.from({length:35},(_,i)=>({product_id:platform==='SHEIN'?String(i):'MLM'+i,is_ad:false,sales_text:platform==='SHEIN'?'900 sold':'+900 vendidos'}))};
+    },files,platform);
+    assert.equal((await w.action('status')).protocol,'homepage-batch-v1');
+    await w.action('start');
+    for(let i=0;i<100 && !(await w.action('status')).exported;i++)await new Promise(r=>setTimeout(r,1));
+    const packet=[...files.values()][0].data;
+    assert.deepEqual([packet.reason,packet.first_batch,packet.final_count],['batch_ready',2,3]);
+    await w.action('start');
+    assert.deepEqual(moves,[900]);
+  });
+}
+
+test('clamped restoration of a lazy list never seals the homepage',async()=>{
+  const db=databaseFixture(),files=new Map(),moves=[];
+  const tab={id:1,windowId:2,active:true,url:'https://us.shein.com/pdsearch/dress/#codex-term='+id+'~dress~2~viewport=2400'};
+  const w=worker(db,tab,msg=>{
+    if(msg.type.endsWith('SCROLL')){moves.push(msg.viewport);return {ok:true};}
+    return {document_id:'doc',page_url:tab.url,search_query:'dress',at_end:true,next_y:800,
+      observations:[{product_id:'1',is_ad:false,sales_text:'900 sold'}]};
+  },files);
+  await w.action('start');
+  for(let i=0;i<100 && !(await w.action('status')).exported;i++)await new Promise(r=>setTimeout(r,1));
+  assert.deepEqual(moves,[2400,2400]);
+  assert.equal([...files.values()][0].data.reason,'read_failure');
+});
+
+for(const platform of ['SHEIN','MERCADO'])test(platform+' full homepage continues past 30 and seals at the foot',async()=>{
+  const files=new Map(),db=databaseFixture();let pos=0,anchors=0;
+  const tab={id:4,windowId:2,active:true,url:(platform==='SHEIN'?'https://us.shein.com/pdsearch/dress/':'https://listado.mercadolibre.com.mx/dress')+'#codex-term='+id+'~dress~0~homepage'};
+  const w=worker(db,tab,msg=>{
+    if(msg.type.endsWith('_SCROLL')){
+      if(msg.viewport===0){pos=0;anchors++;}else pos++;
+      return {ok:true};
+    }
+    return {document_id:'doc',page_url:tab.url,search_query:'dress',at_end:pos===2,next_y:800*(pos+1),
+      checkpoint:{scroll_y:800*pos,step:800,pagination_visible:pos===2,last_card_visible:pos===2},
+      observations:pos===2&&platform==='MERCADO'?[]:Array.from({length:35},(_,i)=>({product_id:(platform==='SHEIN'?'':'MLM')+(pos*35+i+1),
+      is_ad:false,sales_text:platform==='SHEIN'?'600 sold':'+600 vendidos'}))};
+  },files,platform);
+  assert.equal((await w.action('status')).protocol,'homepage-continuous-v1');
+  await w.action('start');
+  for(let i=0;i<200&&!files.size;i++)await new Promise(resolve=>setTimeout(resolve,2));
+  const packet=[...files.values()][0]?.data;
+  assert.equal(packet?.reason,'end');assert.equal(packet.batches.length,3);
+  assert.equal(packet.batches[2].observation.end,true);assert.equal(anchors,1);
+});
+
+test('SHEIN full homepage restores the checkpoint and seals a verified anchor at the boundary',async()=>{
+  const files=new Map(),db=databaseFixture(),moves=[];
+  let pos=0;
+  const tab={id:4,windowId:2,active:true,url:'https://us.shein.com/pdsearch/dress/#codex-term='+id+'~dress~48~viewport=1600~homepage~anchor=21,22'};
+  const w=worker(db,tab,msg=>{
+    if(msg.type.endsWith('_SCROLL')){pos=msg.viewport;moves.push(pos);return {ok:true};}
+    return {document_id:'doc',page_url:tab.url,search_query:'dress',next_y:pos+800,
+      checkpoint:{scroll_y:pos,step:800,pagination_visible:pos===800,last_card_visible:pos===800},
+      at_end:pos===800, observations:(pos===800?['9','21','22']:['1','2']).map((product_id,index)=>({product_id,
+        bbox:[0,index===0?0:60,10,10]}))};
+  },files);
+  await w.action('start');
+  for(let i=0;i<200&&!files.size;i++)await new Promise(resolve=>setTimeout(resolve,2));
+  assert.deepEqual(moves,[800]);
+  const packet=[...files.values()][0].data;
+  assert.equal(packet.reason,'end');
+  assert.equal(packet.first_batch,48);
+  assert.deepEqual(packet.batches[0].observation.observations,[]);
+});
+
+test('SHEIN boundary requires visible page-one pagination and the actual last grid card',()=>{
+  const vm=require('node:vm'),fs=require('node:fs'),path=require('node:path');
+  const box=top=>({left:0,top,right:100,bottom:top+40,width:100,height:40});
+  const marker={innerText:'1',getBoundingClientRect:()=>box(460)};
+  const nav={getBoundingClientRect:()=>box(460),querySelector:selector=>selector.startsWith('[aria-current')?marker:null};
+  let lastTop=400, navVisible=true;
+  const last={getBoundingClientRect:()=>box(lastTop),querySelectorAll:()=>[{href:'https://us.shein.com/Dress-p-22.html'}]};
+  const context={URL,innerWidth:800,innerHeight:600,scrollY:1200,getComputedStyle:()=>({}),
+    document:{querySelector:()=>navVisible?nav:null,querySelectorAll:()=>[last]},
+    __SHEIN_COLLECTOR_TEST__:{}};
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../shein_extension/content.js'),'utf8'),context);
+  const checkpoint=context.__SHEIN_COLLECTOR_TEST__.homepageCheckpoint;
+  const cards=[{product_id:'22'}];
+  assert.equal(checkpoint(cards).pagination_visible,true);
+  assert.equal(checkpoint(cards).last_card_visible,true);
+  assert.equal(checkpoint([{product_id:'21'}]).last_card_visible,false);
+  lastTop=800;
+  assert.equal(checkpoint(cards).last_card_visible,false);
+  marker.innerText='2';
+  assert.equal(checkpoint(cards).pagination_visible,false);
+  navVisible=false;
+  assert.equal(checkpoint(cards).pagination_visible,false);
+});
+
+test('Mercado resumes from the last row after layout shifts, without returning to the top',async()=>{
+  const files=new Map(),db=databaseFixture(),moves=[];
+  const tab={id:4,windowId:2,active:true,url:'https://listado.mercadolibre.com.mx/dress#codex-term='+id+'~dress~10~viewport=1600~homepage~anchor=MLM21,MLMU22~at=800'};
+  let pos=0;
+  const w=worker(db,tab,msg=>{
+    if(msg.type.endsWith('_SCROLL')){pos=msg.viewport;moves.push(pos);return {ok:true};}
+    const cards=pos===400?['MLM21','MLMU22']:['MLMU30'];
+    return {document_id:'doc',page_url:tab.url,search_query:'dress',next_y:pos+800,
+      checkpoint:{scroll_y:pos,step:800},at_end:pos===1200,
+      observations:cards.map(product_id=>({product_id,bbox:[0,0,10,10],is_ad:false,sales_text:'+600 vendidos'}))};
+  },files,'MERCADO');
+  await w.action('start');
+  for(let i=0;i<200&&!files.size;i++)await new Promise(resolve=>setTimeout(resolve,2));
+  assert.deepEqual(moves,[800,400,1200]);
+  const packet=[...files.values()][0].data;
+  assert.equal(packet.reason,'end');assert.equal(packet.first_batch,10);assert.equal(packet.batches.length,1);
 });

@@ -2,9 +2,13 @@
 
 ## Dual-platform card-only-v1 snapshots
 
-Start on the selected platform's verified search results tab. Use the source reference, real search suggestions and sealed plan as below. Follow the Worker term, URL fragment, continuous-v1 popup controls and exact exported packet filename. Reconcile an interrupted export against that term's last confirmed batch. Do not register a dedicated browser window for this mode. Search actions and receipt checks follow the continuous-search section below using the current platform's extension.
+Start on the selected platform's verified search results tab. Use the source reference, real search suggestions and sealed plan as below. Follow the Worker term, URL fragment, protocol-specific popup controls and exact exported packet filename. Reconcile an interrupted export against that term's last confirmed batch. Do not register a dedicated browser window for this mode. Search actions and receipt checks follow the continuous-search section below using the current platform's extension.
 
-At the visual step stay on search results. Use visual_candidate_status to inspect the bound card thumbnail and submit_visual_verdict with its receipt. Never open a product page to complete a card. Evaluate style, excluding top and skirt length as rejection reasons. Follow search_next until finished, then submit_staged. Only the gallery stage opens detail pages. Verify the current product and variant, set #codex-gallery=<product ID>, use the gallery reader; only fully matched ordered originals can go into direct_gallery_manifest. Follow direct_gallery_image and each product import receipt, then finish. A browser-wide outage or verification is a resumable pause.
+For `homepage-continuous-v1`, apply the exact term fragment and click **采集当前首页** once. Stay on page one while the extension scrolls and saves screenshots. Import all exported shards in sequence. On Mercado the Worker also unlocks card visual review for a partial homepage after two attempts without progress at the same checkpoint. Follow its returned stage. On a search retry use the exact new fragment to restore the anchor. A partial homepage is recorded separately from an evidenced end or empty page. Follow round_end and gallery instructions below.
+
+For a Worker step with protocol `homepage-batch-v1`, verify the popup reports the same protocol. Apply the exact fragment on the verified results tab and click **读取本批卡片** once. The extension positions the viewport, saves one screenshot and exports the batch. Submit the exact downloaded packet and acknowledge its terminal receipt as described below. A terminal packet receipt releases only that viewport's cache. Follow the returned stage before moving the page again. Only a new search step authorizes another viewport. Reusing a fragment reuses the same position. Preserve progress and report an interrupted stage. At `round_end`, call `submit_staged` with the actual UTC observation time and drain the gallery. After `finish`, a prepared request continues at `search_next`. A resolved request is complete.
+
+At the visual step stay on search results. Use visual_candidate_status to inspect the bound card thumbnail and submit_visual_verdict with its receipt. Never open a product page to complete a card. For current homepage rounds compare visible sleeve length on garments with an upper piece and hem length on dresses and skirts. A clear mismatch excludes the candidate. When the reference establishes the length but the card obscures it, record it as unknown. Ignore top body length. On the legacy continuous-v1 protocol follow search_next until finished, then submit_staged. Only the gallery stage opens detail pages. Verify the current product and variant, set #codex-gallery=<product ID>, use the gallery reader; only fully matched ordered originals can go into direct_gallery_manifest. Follow direct_gallery_image and each product import receipt, then finish. A browser-wide outage or verification is a resumable pause.
 
 ## SHEIN snapshots with `collection_mode=shein-codex-v1`
 
@@ -60,13 +64,14 @@ an observed empty list. A CAPTCHA is not an unavailable-suggestions report.
 Call `seal_suggestions` with the source `visual_profile`; its response contains
 the initial three query texts and their source labels. Submit `plan` using those
 texts in order, `strategy: "card-home-v4"`, and the `design_profile` schema
-below. For this strategy the second and third actual query texts can differ from
-the source profile's image-derived `query_seeds`. The first query is the same
-category anchor. For new homepage plans, record the visible suggestion verbatim.
-Include the audience in the localized category or subtype when supported by the
-source product, and put the primary verified style first. The worker appends
-missing audience and style terms to observed suggestions for initial and
-expansion searches. Use the returned query text exactly as supplied.
+below. For Mercado card-only skirt sets, all three sealed queries may differ
+from the category anchor. Use that anchor to look up suggestions and use the
+sealed texts verbatim for search. After reporting unavailable suggestions,
+continue in the same invocation with the verified source profile and
+`seal_suggestions`. Its fact-derived fallback works without another browser read.
+Keep actual observed suggestions verbatim in the evidence. The worker combines
+eligible suggestions with source facts and reserves the broad category and
+audience for the final tier.
 
 Use `binding_status.card_v3.next_page` and `queries` for the next task-owned
 search. Search and scroll only the first result page. When all selected home

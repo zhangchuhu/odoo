@@ -8,7 +8,7 @@ def initialize_end_reason(db):
 
 
 def record_end_reason(db,scope,reason,*,fence):
-    if reason not in ('sales_target_reached','query_limit','terms_exhausted','visual_limit_reached') or not callable(fence) or fence() is not True:
+    if reason not in ('sales_target_reached','query_limit','terms_exhausted','visual_limit_reached','result_limit_reached') or not callable(fence) or fence() is not True:
         raise ValueError('Invalid homepage completion reason')
     initialize_end_reason(db)
     row=db.execute('SELECT reason FROM home_collection_end WHERE request_id=? AND plan_digest=? AND lease_epoch=?',scope).fetchone()
@@ -36,7 +36,7 @@ def shein_anchor_index(db,scope):
 def next_home_query(db,scope):
     if not isinstance(scope,tuple) or len(scope)!=3:raise ValueError('Invalid collection scope')
     pages=db.execute('SELECT query_index,page,status FROM card_v3_pages WHERE request_id=? AND plan_digest=? AND lease_epoch=?',scope).fetchall()
-    if any(page!=1 or status not in ('home_complete','shein_partial') for _,page,status in pages):
+    if any(page!=1 or status not in ('home_complete','shein_partial','mercado_partial') for _,page,status in pages):
         raise ValueError('Invalid homepage completion')
     queries=db.execute('SELECT query_index FROM card_v3_queries WHERE request_id=? AND plan_digest=? AND lease_epoch=? ORDER BY query_index',scope).fetchall()
     if [row[0] for row in queries]!=list(range(len(queries))):raise ValueError('Invalid query sequence')

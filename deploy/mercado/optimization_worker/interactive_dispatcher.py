@@ -164,13 +164,28 @@ def direct_collection_prompt(action):
     payload = action.get('context', {}).get('snapshot', {}).get('payload', {})
     if payload.get('collection_mode') == 'card-only-v1':
         platform = payload['collection_config']['platform']
+        rounds = payload['collection_config'].get('homepage_rounds') is True
+        verdict_count = '' if rounds else '并计入15次判断'
+        handoff = ('每批先处理已确认的卡片。只在 search_next 明确要求时读取下一批，每词只读首页。'
+                   'round_end 表示当前轮名额已满或首页用尽，立即 submit_staged，传真实 UTC observed_at。'
+                   '先完成本轮图库。若 finish 后请求回到 prepared，再调用 search_next 取得下一词。'
+                   'interrupted 表示读取已中断，保留进度并报告，不得换词或声明首页用尽。'
+                   if rounds else 'finished 后 submit_staged。')
+        if payload['collection_config'].get('full_homepage'):
+            visual_gate = ('Mercado 在同一断点连续两次无进展时会保留部分首页，按 Worker 返回的 visual 或 round_end 继续。'
+                           if platform == 'mercado-libre-mx' else '只有确认页尾或无结果后才能开始视觉。')
+            handoff = ('每个词使用 homepage-continuous-v1，点击「采集当前首页」一次，让扩展在同一标签连续滚动并导出全部分片。'
+                       '同词续采优先使用上次核对的结果标签，应用完整 fragment，由扩展核对断点并恢复。若扩展刚重载或报告 message_unavailable，刷新同一结果标签一次，再核对完整 fragment。'
+                       f'首页采集期间不做视觉、不翻页；所有分片按序原样提交，保留扩展给出的 diagnostic。{visual_gate}'
+                       '按 search_next 对已保存的首图逐件判断，视觉候选数量不限。round_end 后 submit_staged 并完成图库；结果名额未满就继续下一词，直至搜索词用尽。'
+                       '读取失败保留进度，不能视为首页用尽。')
         instructions = (
             f'采集平台 {platform}，按 {bridge} 的 card-only-v1 小节执行。首先读取 binding_status。已有 gallery_step 时直接从该步恢复。仅在首次搜索时自行新开目标站点标签并在该标签实际搜索；已有多个同名结果页时一律新开，不需运营选择。后续只使用本轮已核对的标签。'
             '先读取参考图和平台真实联想词、封存并提交计划。按 search_next 返回的搜索词、fragment 和批次协议操作。'
             '视觉阶段仅调用 visual_candidate_status 取得当前卡片图片，查看文件并调用 submit_visual_verdict。'
-            '若图片清晰但品类或款式不符，提交视觉不匹配并计入15次判断；不可因为款式不符而报缺图。仅缺图、模糊、串图或任务明确指定的颜色不能核实，调用 direct_visual_unavailable({identity,attempt_id}) 跳过；确认清晰后才判断款式。'
-            '不得为筛选打开详情、补查销量评论或查看图库。上衣长度、裙长不得作为淘汰依据。'
-            'finished 后 submit_staged。图库阶段按 binding_status.gallery_step 逐件打开详情，核对商品与变体，'
+            f'若图片清晰但品类或款式不符，提交视觉不匹配{verdict_count}；不可因为款式不符而报缺图。仅缺图、模糊、串图或任务明确指定的颜色不能核实，调用 direct_visual_unavailable({{identity,attempt_id}}) 跳过；确认清晰后才判断款式。'
+            '不得为筛选打开详情、补查销量评论或查看图库。上衣衣长不参与判断；有上装时比较袖长，有裙装时比较裙长。参考图明确而候选图看不清时记为未知。'
+            f'{handoff}图库阶段按 binding_status.gallery_step 逐件打开详情，核对商品与变体，'
             '读取有序原图并用 direct_gallery_manifest / direct_gallery_image 提交；以回执继续。'
             'Mercado 遇到 +N 折叠图时打开照片查看器后点击“读取当前图库”，等待它逐项核对并排除视频。'
             '若商品自身图库确实无法读取或排序，调用 candidate_failure，传当前 identity、stage=gallery、'
@@ -230,7 +245,7 @@ def direct_collection_prompt(action):
             'data 为 operation_id 和原始 observation；明确下架或跳错商品时使用 navigation_attempt_id 如实报告。能控制任务标签且地址属于目标商品，等待加载后正文仍不可读时，若可排除验证墙或登录页，用 detail_save 提交本步 operation_id 和 observation={status:"read_failed",read_id:本步navigation_attempt_id}；按返回步骤重新加载实际重试，再失败按同一规则登记并继续。'
             'visual 时在同件详情添加 #codex-visual=<纯数字商品ID>，选择当前变体，点击“读取当前图库”，'
             '以 identity、photo（首图为 1）和原始 observation 调用 direct_visual_photo。'
-            '通过 visual_candidate_status 获取图像引用和回执，实际观察后用 submit_visual_verdict 提交。顶层只含 submission_id、receipts、candidate_primary、secondary、styles、occasions、features；收到 visual_unexpected_critical_conflict 时删除多余的 critical_conflict，用同一图片回执重交。candidate_primary 填齐 category、components、length、shoulders、structure、silhouette、fit、sleeve_length 八项，未知填 null；新裙装套装规则中衣身长和裙长只作观察，不写入版型、风格或二级设计标签，袖长单独观察。secondary、styles、occasions、features 均为字符串数组，未知用 []。返回 visual.decision=retry 时核对字段、重新读图，换新 submission_id 提交，不能当作页面无法读取。'
+            '通过 visual_candidate_status 获取图像引用和回执，实际观察后用 submit_visual_verdict 提交。顶层只含 submission_id、receipts、candidate_primary、secondary、styles、occasions、features；收到 visual_unexpected_critical_conflict 时删除多余的 critical_conflict，用同一图片回执重交。candidate_primary 填齐 category、components、length、shoulders、structure、silhouette、fit、sleeve_length 八项，未知填 null；分别用 length 和 sleeve_length 记录可见裙长与袖长；不把上衣衣长写入版型、风格或二级设计标签。secondary、styles、occasions、features 均为字符串数组，未知用 []。返回 visual.decision=retry 时核对字段、重新读图，换新 submission_id 提交，不能当作页面无法读取。'
             '允许以已核实的清晰变体缩略图判图；关键结构遮挡时可补同规格第二张，仍看不清的字段记录未知。仅明确本商品下架或核实无法读取当前原图时，'
             '用 direct_visual_unavailable({identity,attempt_id}) 登记单件失败。若任务页仍显示正确商品、变体和读取按钮，按钮已返回“请核对选中规格并显示缩略图”，这次读取已执行但缺少本件原图，可登记一次并重试；辅助点击或滚动返回 noWindowsAvailable 后重新读取当前窗口，能核对相同商品并再次操作读取按钮即按该商品的真实读取结果处理。整台浏览器失联才报告 browser_unavailable。每次实际尝试生成独立 UUID，'
             '响应未知时沿用相同 UUID。再调用 detail_next，最多 15 件进入视觉。'
@@ -713,6 +728,8 @@ class Dispatcher:
         checkpoint_state = {'action': action, 'state': initial_record.get('state'),
                             'collector_plan': initial_record.get('collector_plan'),
                             'collector_pending': initial_record.get('collector_pending'), 'verified_receipts': progress[0]}
+        if initial_record.get('completed_homepage_gallery'):
+            checkpoint_state['completed_homepage_digest'] = initial_record['completed_homepage_gallery']['digest']
         if progress[1]:
             checkpoint_state['verified_details'] = progress[1]
         if progress[2]:
@@ -924,11 +941,19 @@ class Dispatcher:
                 final_progress = progress
         else:
             final_progress = progress
-        progress_fields = ('state', 'collector_plan', 'collector_pending', 'result', 'retired')
+        progress_fields = ('state', 'collector_plan', 'collector_pending', 'completed_homepage_gallery', 'result', 'retired')
         if any(end < start for start, end in zip(progress, final_progress)):
             raise ValueError('Invalid verified receipt progress')
         if final_progress == progress and all(current.get(key) == initial_record.get(key) for key in progress_fields):
             category = 'collector_binding_unavailable' if events['binding_unavailable'] else ('no_progress_tool_failure' if events['tool_failure'] else ('no_progress_turn_failure' if events['turn_failure'] else 'no_persisted_progress'))
+            # Only verified counters, in protocol order: searches, details,
+            # visual photos, expansion, and (when available) card checkpoints.
+            diagnostic_started = time.monotonic()
+            try:
+                self._telemetry(request, checkpoint, 'progress_before', ','.join(map(str, progress)), diagnostic_started)
+                self._telemetry(request, checkpoint, 'progress_after', ','.join(map(str, final_progress)), diagnostic_started)
+            except sqlite3.Error:
+                pass
             self._diagnostic(request, checkpoint, category, 0)
             return 'unknown'
         with closing(sqlite3.connect(self.journal)) as db, db:

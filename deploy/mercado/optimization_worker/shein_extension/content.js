@@ -154,7 +154,7 @@
     return classifyVisibleAd({visibleLabels: ambiguousMarker ? [...labels, "ambiguous"] : labels, visiblyOrganic: labels.length === 0 && !ambiguousMarker});
   }
 
-  function extractSearch(query, prior, limit, homeSales = false) {
+  function extractSearch(query, prior, limit, homeSales = false, homepage = false) {
     const blockingError = detectBlockingWall();
     if (blockingError) return {error: blockingError};
     if (homeSales && SheinHomeSales.noSearchResults(document,isVisible,query)) {
@@ -172,8 +172,10 @@
       }
       const link = [...card.querySelectorAll('a[href*="-p-"][href*=".html"]')].find(isVisible);
       const productImage = homeSales && card.querySelectorAll('img.crop-image-container__img, .product-card__main-image img, img.product-card__main-image')[0];
-      const image = productImage ? (isVisible(productImage) ? productImage : null) : [...card.querySelectorAll("img")].find(isVisible);
-      if (!link || !image) continue;
+      // A logo or an image from another link cannot serve as the product photo.
+      const linkedImages = homepage && link ? [...link.querySelectorAll('img')].filter(isVisible) : [];
+      const image = productImage ? (isVisible(productImage) ? productImage : null) : homepage ? (linkedImages.length===1 ? linkedImages[0] : null) : [...card.querySelectorAll("img")].find(isVisible);
+      if (!link || (!image && (!homepage || productImage))) continue;
       if (homeSales) {
         const identities = new Set([...card.querySelectorAll('a[href*="-p-"][href*=".html"]')]
           .map(anchor=>canonicalProductId(anchor.href)).filter(Boolean));
@@ -182,7 +184,7 @@
       const url = link.href;
       const productId = canonicalProductId(url);
       const explicit = card.getAttribute("data-goods-id") || card.getAttribute("data-product-id") || productId;
-      const title = cardTitle(card, link, image) || (homeSales && (link.title || image.alt || '').trim());
+      const title = cardTitle(card, link, image) || (homeSales && (link.title || image?.alt || '').trim());
       const bbox = normalizeBox(card.getBoundingClientRect(), viewport);
       if (!title || !productId || !bbox) continue;
       try {
@@ -192,9 +194,9 @@
           title,
           url,
           product_id: explicit,
-          thumbnail_url: image.currentSrc || image.src || null,
+          thumbnail_url: image?.currentSrc || image?.src || null,
           bbox,
-          ...(homeSales ? {thumbnail_bbox:normalizeBox(image.getBoundingClientRect(),viewport)} : {}),
+          ...(homeSales ? {thumbnail_bbox:image ? normalizeBox(image.getBoundingClientRect(),viewport) : null} : {}),
           ...(homeSales ? {sales_text: SheinHomeSales.cardSales(card, isVisible), card_metrics: SheinHomeSales.cardMetrics(card,isVisible)} : {}),
         });
       } catch (error) {
@@ -322,6 +324,22 @@
         : null};
   }
 
+  function homepageCheckpoint(observations) {
+    const navigation = document.querySelector('[aria-label="Pagination Navigation"]');
+    const current = navigation?.querySelector('[aria-current]:not([aria-current="false"])');
+    const next = navigation?.querySelector('[aria-label="Next page"]');
+    const paginationVisible = isVisible(navigation) && (isVisible(current) || isVisible(next)) &&
+      (!current || visibleText(current) === '1');
+    const cards = document.querySelectorAll('.product-list-v2__section .product-list > .bs-product-card.product-list__item');
+    const last = Array.from(cards).findLast(isRendered);
+    const lastIds = new Set(Array.from(last?.querySelectorAll('a[href*="-p-"][href*=".html"]') || [],
+      link => canonicalProductId(link.href)).filter(Boolean));
+    const lastCardVisible = isVisible(last) && lastIds.size === 1 &&
+      observations.some(card => lastIds.has(card.product_id));
+    return {scroll_y:Math.floor(scrollY),step:Math.max(1,Math.floor(innerHeight*0.8)),
+      pagination_visible:paginationVisible,last_card_visible:lastCardVisible};
+  }
+
   function scrollPage() {
     const blockingError = detectBlockingWall();
     if (blockingError) return {error: blockingError};
@@ -353,6 +371,7 @@
       extractVisibleMetrics,
       extractDetail,
       nextSearchPage,
+      homepageCheckpoint,
     });
   }
 
@@ -364,10 +383,20 @@
       if (message?.type === 'SHEIN_TERM_VIEWPORT') {
         documentId ||= crypto.randomUUID();
         const blocked=detectBlockingWall();
-        sendResponse(blocked ? {blocked:true} : {...extractSearch(message.query,[],100,true),document_id:documentId,
-          at_end:Math.ceil(scrollY + innerHeight)>=document.documentElement.scrollHeight});
+        if(blocked){sendResponse({blocked:true});return false;}
+        const observation=extractSearch(message.query,[],100,true,message.viewport===true);
+        const checkpoint=message.fullPage ? homepageCheckpoint(observation.observations || []) : null;
+        sendResponse({...observation,document_id:documentId,
+          ...(message.viewport ? {next_y:Math.floor(scrollY+Math.max(1,innerHeight*0.8))} : {}),
+          ...(checkpoint ? {checkpoint} : {}),
+          at_end:checkpoint ? checkpoint.pagination_visible && checkpoint.last_card_visible :
+            Math.ceil(scrollY + innerHeight)>=document.documentElement.scrollHeight});
       } else if(message?.type==='SHEIN_TERM_SCROLL'){
         if(message.document_id!==documentId || message.url!==location.href)sendResponse({error:'document_changed'});
+        else if(Number.isSafeInteger(message.viewport) && message.viewport>=0){
+          if(detectBlockingWall())sendResponse({blocked:true});
+          else {window.scrollTo({top:message.viewport,behavior:'instant'});sendResponse({ok:true});}
+        }
         else sendResponse(detectBlockingWall()?{blocked:true}:scrollPage());
       } else if (message?.type === "SHEIN_COLLECTOR_STATUS") {
         const galleryChallenge = message.gallery === true &&

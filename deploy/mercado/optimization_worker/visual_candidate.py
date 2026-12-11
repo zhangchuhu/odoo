@@ -290,7 +290,7 @@ class VisualCandidate:
             fence()
             raw=self.card_thumbnail_crop(db,store,card)
             if raw is None:
-                raw=fetch_verified_source(source,self.plan['platform'])
+                raw=fetch_verified_source(source, self.plan['platform'], card_thumbnail=True)
             with Image.open(io.BytesIO(raw)) as img:
                 if img.format not in ('PNG','JPEG','WEBP') or min(img.size)<32 or img.width*img.height>30_000_000:
                     raise ValueError('Invalid card thumbnail')
@@ -588,7 +588,7 @@ class VisualCandidate:
             candidate_style=list(dict.fromkeys(data['styles']+data['occasions']))
             outcome=record_visual_observation(db,self.key,ordinal,eligible[ordinal]['identity'],design['primary'],data['candidate_primary'],
                 design['secondary'],data['secondary'],source_style,candidate_style,fence=live,strict=self.primary_policy(),
-                rules_version=self.plan.get('visual_rules_version'))
+                rules_version=self.plan.get('visual_rules_version'),homepage_rounds=self.config.get('homepage_rounds',False))
             if not live():raise ValueError('Current lease required')
             existing=db.execute('SELECT receipt FROM visual_verdicts WHERE scope=? AND ordinal=?',(self.scope,ordinal)).fetchone()
             if existing:

@@ -520,6 +520,15 @@ def finish(store, request_id, claim, fence_request, *, require_manifest=False, c
             elif uploads.get(identity,{}).get('state')!='confirmed' or not c.get('image'): raise ValueError('Every candidate image must be confirmed')
         if r['collector_pending'].get('ledger_v1') is True and (client is None or getattr(client,'research_ledger_enabled',False) is not True):
             raise ValueError('Scoped research client required to seal original intents')
+        pending = r['collector_pending']
+        if pending.get('homepage_round') and not pending['homepage_round']['final']:
+            fence_request()
+            r['completed_homepage_gallery'] = r.pop('collector_pending')
+            r['state'] = 'prepared'
+            r.pop('collector_artifact_id',None)
+            r.pop('collector_evidence',None)
+            store._put(db,r)
+            return len(all_candidates(result))
         if client is not None and getattr(client,'research_ledger_enabled',False) is True:
             from .research_upload import seal_manifest
             fence_request()
@@ -534,6 +543,12 @@ def finish(store, request_id, claim, fence_request, *, require_manifest=False, c
             from .gallery_recovery import apply_recoveries
             apply_recoveries(resolved, r['collector_pending'])
             r['gallery_recoveries'] = copy.deepcopy(r['collector_pending']['gallery_recoveries'])
+        if pending.get('homepage_round'):
+            selected = len(all_candidates(result))
+            saved = sum(v.get('state')=='confirmed' for v in pending.get('candidate_imports',{}).values())
+            deferred = sum(v.get('state')=='deferred' for v in pending.get('candidate_imports',{}).values())
+            r['homepage_gallery_counts'] = dict(selected=selected, imported=saved, failed=len(skips), pending=deferred)
+            resolved['homepage_gallery_counts'] = dict(r['homepage_gallery_counts'])
         r.update(state='resolved',result=resolved,candidate_image_receipts=copy.deepcopy(uploads),gallery_skips=skips)
         if resolved.get('gallery_deferred'):
             r['deferred_gallery_evidence'] = r['collector_pending']

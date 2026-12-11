@@ -59,6 +59,14 @@ def task_config(snapshot, plan):
     fields = {'platform', 'result_limit', 'min_sold', 'min_reviews', 'min_rating'}
     v2_fields = fields | {'strategy', 'initial_query_count', 'max_expansion_queries', 'max_cards_per_query'}
     v3_fields = fields | {'strategy','initial_query_count','max_expansion_queries','max_pages_per_query','sales_known_target','top_per_query','visual_limit'}
+    if (isinstance(config, dict) and config.get('homepage_rounds') is True
+            and snapshot['payload'].get('collection_mode') == 'card-only-v1'
+            and config.get('strategy') in ('card-home-v4','shein-home-v1')):
+        v3_fields.add('homepage_rounds')
+        if 'visual_limit' not in config:
+            v3_fields.remove('visual_limit')
+        if config.get('full_homepage') is True:
+            v3_fields.add('full_homepage')
     if not isinstance(config, dict) or set(config) not in (fields, v2_fields, v3_fields) or config['platform'] not in ('shein-us', 'mercado-libre-mx'):
         raise ValueError('Invalid task collection config')
     if set(config) == v2_fields:
@@ -73,6 +81,8 @@ def task_config(snapshot, plan):
         expected={'initial_query_count':3,'max_expansion_queries':6,'max_pages_per_query':1 if strategy in ('card-home-v4','shein-home-v1') else 3,'sales_known_target':100,'top_per_query':30,'visual_limit':30}
         if strategy in ('card-home-v4','shein-home-v1') and config.get('sales_known_target') == 30:
             expected.update(sales_known_target=30,visual_limit=15)
+        if 'visual_limit' not in v3_fields:
+            expected.pop('visual_limit')
         platform_ok=(config['platform']=='mercado-libre-mx' and strategy in ('card-visual-v3','card-home-v4')) or (config['platform']=='shein-us' and strategy=='shein-home-v1')
         if (not platform_ok or plan.get('strategy')!=strategy
                 or any(type(config[k]) is not int or config[k]!=v for k,v in expected.items())):
@@ -237,9 +247,17 @@ def import_evidence(store, request_id, claim, data, observed_at, client=None, fe
                 if snapshot_evidence(ledger,(request_id,digest,claim['lease_epoch']),scope,plan,collector_id(request_id))!=data:
                     raise ValueError('Evidence differs from durable visual checkpoints')
                 result=build_result(ledger,(request_id,digest,claim['lease_epoch']),scope,plan,config,observed_at)
+        homepage_round = None
         if card_v3:
             if not tab_receipts:raise ValueError('Verified page receipts required')
-            if card_home:
+            if config.get('homepage_rounds'):
+                from contextlib import closing
+                import sqlite3
+                from .homepage_gallery import checkpoint
+                tiers = [r['text'] for r in record['suggestion_selection']['search_tiers']]
+                with closing(sqlite3.connect(tab_receipts.path)) as ledger, ledger:
+                    homepage_round = checkpoint(ledger,(request_id,digest,claim['lease_epoch']),tiers,config,lambda: (fence_request() or True))
+            elif card_home:
                 state=tab_receipts.card_home_state(request_id,digest,claim['lease_epoch'],plan['queries'],lambda:(fence_request() or True),sales_known_target=config.get('sales_known_target',100),**({'platform':'shein-us','threshold':config['min_sold']} if shein_home else {}))
                 from contextlib import closing
                 import sqlite3
@@ -287,7 +305,7 @@ def import_evidence(store, request_id, claim, data, observed_at, client=None, fe
                                     lambda filename,sha:review.photo(store.files,filename,sha))
                 from .direct_collection_mode import is_direct_collection
                 if snapshot_evidence(ledger,(request_id,digest,claim['lease_epoch']),review.scope,plan,result,
-                                     collector_id(request_id),direct=is_direct_collection(record))!=data:
+                                     collector_id(request_id),direct=is_direct_collection(record),homepage_rounds=config.get('homepage_rounds') is True)!=data:
                     raise ValueError('Evidence differs from durable card checkpoints')
         verified=True if visual or card_v3 else (tab_receipts and (tab_receipts.verified_queries(request_id,digest,query_plan,claim.get('lease_epoch'),staged=True)
                                    if staged else tab_receipts.verified_queries(request_id,digest,query_plan,claim.get('lease_epoch'))))
@@ -304,15 +322,24 @@ def import_evidence(store, request_id, claim, data, observed_at, client=None, fe
         raw=json.dumps(data,ensure_ascii=False,sort_keys=True,separators=(',',':'),allow_nan=False).encode()
         if len(raw)>5*1024*1024:raise ValueError('Evidence exceeds bound')
         record.update(state='collector_upload_unknown',collector_pending={'data':copy.deepcopy(data),'result':result,'digest':hashlib.sha256(raw).hexdigest(),'ledger_v1':getattr(client,'research_ledger_enabled',False) is True})
+        if homepage_round is not None:
+            from .homepage_gallery import carry_forward
+            pending = record['collector_pending']
+            if not pending['ledger_v1']:
+                raise ValueError('Scoped round evidence required')
+            pending['homepage_round'] = homepage_round
+            carry_forward(pending,record.pop('completed_homepage_gallery',None))
         if card_v3 and plan.get('strategy')=='shein-home-v1':
             inherited = {'shein-us:'+row['identity']:copy.deepcopy(row['visual_failures'])
                          for row in data['v3_observations']['details']
                          if row.get('visual_failures') and row['status']!='exclude'}
             if inherited:
-                record['collector_pending']['gallery_failures'] = inherited
+                failures = record['collector_pending'].setdefault('gallery_failures',{})
+                for identity, attempts in inherited.items():
+                    failures.setdefault(identity,attempts)
         store._put(db,record)
     from .research_upload import upload
-    receipt=upload(client,claim,request_id,'evidence','',binding['case_id'],raw,'application/json')
+    receipt=upload(client,claim,request_id,'evidence',homepage_round['evidence_key'] if homepage_round else '',binding['case_id'],raw,'application/json')
     if receipt.get('digest')!=hashlib.sha256(raw).hexdigest():raise ValueError('Artifact receipt digest mismatch')
     with store._db() as db:
         record=store._get(db,request_id)
@@ -329,7 +356,7 @@ def reconcile_evidence(store,request_id,claim,artifact_id,client):
             pending=store._get(db,request_id).get('collector_pending') or {}
             if pending.get('ledger_v1') is not True: raise ValueError('Legacy upload outcome remains unknown')
             digest=pending.get('digest')
-        artifact_id=lookup_receipt(client,claim,request_id,'evidence','',digest)
+        artifact_id=lookup_receipt(client,claim,request_id,'evidence',pending.get('homepage_round',{}).get('evidence_key',''),digest)
     artifact=client.artifact(artifact_id)
     with store._db() as db:
         record=store._get(db,request_id);binding=record.get('collector_plan') or {}; pending=record.get('collector_pending') or {}

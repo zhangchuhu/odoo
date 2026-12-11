@@ -153,7 +153,7 @@ def _recover_archived(journal, store, client, request_id, on_verified=None):
             verified=build_result(db,key,review.scope,params,config,observed,lambda filename,sha:review.photo(store.files,filename,sha))
             from .direct_collection_mode import is_direct_collection
             if snapshot_evidence(db,key,review.scope,params,verified,plan['collector_id'],
-                                 direct=is_direct_collection(current))!=pending['data']:
+                                 direct=is_direct_collection(current),homepage_rounds=config.get('homepage_rounds') is True)!=pending['data']:
                 raise ValueError('Original card evidence changed')
     elif params.get('strategy') == 'visual-v2':
         from .visual_candidate import VisualCandidate
@@ -356,7 +356,13 @@ def _confirmed_images(pending):
             confirmed[key] = {'artifact_id': str(upload['artifact_id']), 'digest': upload['digest']}
     if uploads.keys() != confirmed.keys():
         raise ValueError('Outstanding image intents require reconciliation')
-    return {intent_id('image', key): proof for key, proof in confirmed.items()}
+    proofs = {intent_id('image', key): proof for key, proof in confirmed.items()}
+    rounds = dict(pending.get('previous_round_receipts',{}))
+    current_key = pending.get('homepage_round',{}).get('evidence_key')
+    if current_key:
+        rounds[current_key] = dict(artifact_id=pending['artifact_id'],digest=pending['digest'])
+    proofs.update({intent_id('evidence', key): proof for key, proof in rounds.items()})
+    return proofs
 
 
 def _recoverable_gallery_step(step):

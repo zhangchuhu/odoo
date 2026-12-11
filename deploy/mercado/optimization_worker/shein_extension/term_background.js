@@ -69,22 +69,84 @@
     const [tab]=await chrome.tabs.query({active:true,windowId:s.window});
     if(tab?.id!==s.tab||tab.url!==s.url)throw Error('window_unavailable');
   }
-  async function capture(s){
+  const diagnosticCodes=new Set(['message_unavailable','unreadable','empty_viewport','viewport_changed',
+    'capture_failed','document_changed','scroll_failed','scroll_clamped','anchor_mismatch','duplicate_viewport']);
+  async function readViewport(s){
+    let page;
+    try {
+      page=await chrome.tabs.sendMessage(s.tab,{type:'SHEIN_TERM_VIEWPORT',query:s.query,
+        viewport:s.fullPage || s.viewport!=null,fullPage:s.fullPage});
+    }catch{throw Error('message_unavailable');}
+    if(page?.blocked)throw Error('verification_required');
+    if(!page?.document_id || page.error || page.page_url!==s.url ||
+      normalize(page.search_query||'')!==normalize(s.query))throw Error('unreadable');
+    if(s.fullPage && !page.checkpoint)throw Error('unreadable');
+    if(s.fullPage)s.viewportState={batch_index:s.count,scroll_y:page.checkpoint.scroll_y,
+      card_count:page.observations?.length || 0,pagination_visible:page.checkpoint.pagination_visible,
+      last_card_visible:page.checkpoint.last_card_visible};
+    return page;
+  }
+  async function move(s,documentId,viewport){
+    await bound(s);
+    let result;
+    try{result=await chrome.tabs.sendMessage(s.tab,{type:'SHEIN_TERM_SCROLL',document_id:documentId,url:s.url,viewport});}
+    catch{throw Error('message_unavailable');}
+    if(result?.blocked)throw Error('verification_required');
+    if(result?.error==='document_changed')throw Error('document_changed');
+    if(!result?.ok)throw Error('scroll_failed');
+    await delay(limits.delay);
+  }
+  function lastRow(observations) {
+    const lastY=Math.max(...observations.map(card=>card.bbox?.[1] ?? 0));
+    return observations.filter(card=>lastY-(card.bbox?.[1] ?? 0)<=8).slice(-8).map(card=>card.product_id);
+  }
+  async function restore(s) {
+    await bound(s);
+    let page=await readViewport(s);
+    const y=s.nextY ?? s.viewport;
+    if(y==null){
+      await move(s,page.document_id,0);
+      return capture(s);
+    }
+    const anchor=s.lastAnchor || s.anchor;
+    const anchorY=s.lastScroll ?? s.anchorY ?? Math.max(0,y-page.checkpoint.step);
+    for(let i=0;i<8 && Math.abs(page.checkpoint.scroll_y-anchorY)>1;i++){
+      await move(s,page.document_id,anchorY);
+      const next=await readViewport(s);
+      if(next.document_id!==page.document_id)throw Error('document_changed');
+      if(next.checkpoint.scroll_y===page.checkpoint.scroll_y)throw Error('scroll_clamped');
+      page=next;
+    }
+    if(Math.abs(page.checkpoint.scroll_y-anchorY)>1)throw Error('scroll_clamped');
+    const ids=lastRow(page.observations || []);
+    if(!anchor?.length || !anchor.every((id,i)=>id===ids[ids.length-anchor.length+i]))throw Error('anchor_mismatch');
+    if(page.at_end){
+      await delay(limits.delay);
+      const terminal=await capture(s,page);
+      terminal.batch.observation.observations=[];
+      return terminal;
+    }
+    await move(s,page.document_id,y);
+    const continued=await capture(s);
+    if(continued.document_id!==page.document_id)throw Error('document_changed');
+    if(continued.batch.observation.checkpoint.scroll_y<y-1)throw Error('scroll_clamped');
+    return continued;
+  }
+  async function capture(s, expected){
     const watch=watched.get(s.id),epoch=watch.epoch;
     await bound(s);
-    const readPage=()=>chrome.tabs.sendMessage(s.tab,{type:'SHEIN_TERM_VIEWPORT',query:s.query});
-    const page=await readPage();
-    if(page?.blocked)throw Error('verification_required');
-    if(!page?.document_id || page.error || page.page_url!==s.url || normalize(page.search_query||'')!==normalize(s.query) ||
-       !(page.observations?.length||page.no_results) || (page.no_results && s.count))throw Error('unreadable');
+    const page=await readViewport(s);
+    if(expected && JSON.stringify(page)!==JSON.stringify(expected))throw Error('viewport_changed');
+    if(!(page.observations?.length||page.no_results||(!s.fullPage && s.viewport!=null && s.offset>0 && page.at_end)) ||
+       (page.no_results && s.count))throw Error('empty_viewport');
     let image;
     try{image=await chrome.tabs.captureVisibleTab(s.window,{format:'jpeg',quality:65});}
     catch(e){
       if(/permission|activeTab|<all_urls>|not allowed|access.*denied/i.test(e.message))throw Error('capture_permission_required');
-      throw e;
+      throw Error('capture_failed');
     }
     await bound(s);
-    if(JSON.stringify(await readPage())!==JSON.stringify(page)||epoch!==watch.epoch)throw Error('viewport_changed');
+    if(JSON.stringify(await readViewport(s))!==JSON.stringify(page)||epoch!==watch.epoch)throw Error('viewport_changed');
     const {document_id,at_end,...observation}=page;
     const screenshot=image.split(',')[1];
     if(!image.startsWith('data:image/jpeg;base64,') || !screenshot || screenshot.length>4*Math.ceil(8*1024*1024/3))throw Error('capture_failed');
@@ -98,12 +160,46 @@
   }
   async function collect(s){
     try {
+      let needsRestore=true;
       while(!s.reason){
         let view;
         try {
-          view=await retry(()=>capture(s));
+          if(s.fullPage){
+            view=await retry(async()=>{
+              let result=needsRestore ? await restore(s) : await capture(s);
+              if(result.at_end && result.batch.observation.observations.length){
+                await delay(limits.delay);
+                result=await capture(s);
+              }
+              const ids=result.batch.observation.observations.map(card=>card.product_id);
+              if(ids.length && result.batch.observation.next_y<=(s.nextY ?? s.viewport ?? 0))
+                throw Error('duplicate_viewport');
+              return result;
+            });
+            needsRestore=false;
+          }else if(s.viewport==null)view=await retry(()=>capture(s));
+          else view=await retry(async()=>{
+            await bound(s);
+            const page=await chrome.tabs.sendMessage(s.tab,{type:'SHEIN_TERM_VIEWPORT',query:s.query});
+            if(page?.blocked)throw Error('verification_required');
+            if(!page?.document_id)throw Error('unreadable');
+            const moved=await chrome.tabs.sendMessage(s.tab,{type:'SHEIN_TERM_SCROLL',document_id:page.document_id,url:s.url,viewport:s.viewport});
+            if(moved?.blocked)throw Error('verification_required');
+            if(!moved?.ok)throw Error('scroll_failed');
+            await delay(limits.delay);
+            let result=await capture(s);
+            if(result.at_end && !result.batch.observation.no_results){
+              await delay(limits.delay);
+              result=await capture(s);
+            }
+            // A reloaded lazy list may clamp scrollTo to a temporary bottom.
+            if(!Number.isSafeInteger(result.batch.observation.next_y) || result.batch.observation.next_y<=s.viewport)
+              throw Error('scroll_failed');
+            return result;
+          });
         } catch(e){
           if(pauseErrors.has(e.message)){s.paused=e.message;await save(s);return;}
+          if(s.fullPage)s.diagnostic={code:diagnosticCodes.has(e.message)?e.message:'unreadable',...s.viewportState};
           s.reason='read_failure';await save(s);break;
         }
         const {batch,at_end,document_id}=view;
@@ -118,23 +214,40 @@
         s.stalls=added?0:s.stalls+1;
         s.bottom=at_end&&!added?s.bottom+1:0;
         if(batch.observation.no_results)s.reason='no_results';
+        else if(s.fullPage){
+          if(at_end){s.reason='end';batch.observation.end=true;}
+          else if(Date.now()-s.last_added>=limits.idle){
+            s.diagnostic={code:'idle_timeout',...s.viewportState};
+            s.reason='timeout';
+          }
+        }else if(s.viewport!=null){
+          s.reason=at_end?'end':'batch_ready';
+          if(at_end)batch.observation.end=true;
+        }
         else if(Object.keys(s.products).filter(id=>s.products[id] && !s.excluded?.[id]).length>=(s.remaining || limits.target))s.reason='target';
         else if(s.bottom>=limits.stalls){s.reason='end';batch.observation.end=true;}
         else if(!at_end && s.stalls>=limits.stalls)s.reason='no_progress';
         else if(Date.now()-s.last_added>=limits.idle)s.reason='timeout';
+        if(s.fullPage && batch.observation.observations.length){
+          s.nextY=batch.observation.next_y;
+          s.lastScroll=batch.observation.checkpoint.scroll_y;
+          s.lastAnchor=lastRow(batch.observation.observations);
+        }
         s.count++;
         await save(s,{batch,digest:await digest(batch),added});
         if(!s.reason){
           try{await retry(async()=>{
+            if(s.fullPage){await move(s,document_id,s.nextY);return;}
             await bound(s);
             const result=await chrome.tabs.sendMessage(s.tab,{type:'SHEIN_TERM_SCROLL',document_id,url:s.url});
             if(result?.blocked)throw Error('verification_required');
             if(!result||result.error)throw Error('scroll_failed');
           });}catch(e){
             if(pauseErrors.has(e.message)){s.paused=e.message;await save(s);return;}
+            if(s.fullPage)s.diagnostic={code:diagnosticCodes.has(e.message)?e.message:'unreadable',...s.viewportState};
             s.reason='read_failure';await save(s);break;
           }
-          await delay(limits.delay);
+          if(!s.fullPage)await delay(limits.delay);
         }
       }
       await exportSaved(s);
@@ -146,14 +259,14 @@
       try{const stored=await read('terms',s.id);stored.last_error=detail;await save(stored);}catch{}
     }finally{active.delete(s.id);watched.delete(s.id);}
   }
-  const status=s=>({count:s.count,error:errors.get(s.id)||s.last_error||null,prefix_exported:s.prefix_exported,reason:s.reason,paused:s.paused,exported:!!s.exported,acknowledged:!!s.acknowledged,running:active.has(s.id)});
+  const status=s=>({count:s.count,diagnostic:s.diagnostic,error:errors.get(s.id)||s.last_error||null,prefix_exported:s.prefix_exported,reason:s.reason,paused:s.paused,exported:!!s.exported,acknowledged:!!s.acknowledged,running:active.has(s.id)});
   async function action(m){
     const tab=await chrome.tabs.get(m.tab);
     const b=binding(tab.url);
     if(!b||!tab.active||b.id!==m.id)throw Error('term_binding_mismatch');
     let s=await read('terms',b.id);
     if(s && (s.query!==b.query || (!b.ack && s.offset!==b.offset)))throw Error('term_binding_conflict');
-    if(m.action==='status')return {protocol:'continuous-v1',...(s?status(s):{state:'ready'})};
+    if(m.action==='status')return {protocol:b.fullPage||s?.fullPage?'homepage-continuous-v1':(b.viewport!=null||s?.viewport!=null)?'homepage-batch-v1':'continuous-v1',...(s?status(s):{state:'ready'})};
     if(active.has(b.id))return status(s);
     if(b.ack){
       if(m.action!=='ack'||!s?.reason||!s.exported||s.count!==b.offset)throw Error('receipt_mismatch');
@@ -180,11 +293,11 @@
     if(m.action!=='start')throw Error('unknown_term_action');
     if(s?.reason)return status(s);
     if(s && (s.tab!==tab.id || s.window!==tab.windowId || s.url!==tab.url))throw Error('window_unavailable');
-    if(!s)s={id:b.id,query:b.query,offset:b.offset,count:b.offset,tab:tab.id,window:tab.windowId,url:tab.url,
+    if(!s)s={fullPage:b.fullPage,viewport:b.viewport,anchor:b.anchor,anchorY:b.anchorY,id:b.id,query:b.query,offset:b.offset,count:b.offset,tab:tab.id,window:tab.windowId,url:tab.url,
       products:{},excluded:Object.fromEntries(b.seen.map(id=>[id,true])),remaining:b.remaining,stalls:0,bottom:0,last_added:Date.now(),reason:null};
     const session=await sessionId();
     if(s.session && s.session!==session)throw Error('browser_session_changed_export_saved');
-    s.session=session;s.paused=null;delete s.last_error;errors.delete(s.id);await save(s);active.add(s.id);
+    s.session=session;s.paused=null;delete s.last_error;delete s.diagnostic;errors.delete(s.id);await save(s);active.add(s.id);
     watched.set(s.id,{tab:s.tab,window:s.window,epoch:0});
     void collect(s);return status(s);
   }

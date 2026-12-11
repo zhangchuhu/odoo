@@ -69,19 +69,43 @@
     const [tab]=await chrome.tabs.query({active:true,windowId:s.window});
     if(tab?.id!==s.tab||tab.url!==s.url)throw Error('window_unavailable');
   }
+  function recordFailure(s, error) {
+    if (!s.fullPage) return;
+    const allowed = ['empty_viewport', 'document_changed', 'query_mismatch', 'viewport_changed',
+      'scroll_failed', 'capture_failed', 'message_unavailable', 'unreadable',
+      'results_region_missing', 'card_link_or_image_missing', 'incomplete_card',
+      'anchor_mismatch', 'duplicate_viewport', 'scroll_clamped'];
+    s.diagnostic = {code: allowed.includes(error.message) ? error.message : 'unreadable',
+      batch_index:s.count, ...s.viewportDiagnostic};
+  }
   async function capture(s){
     const watch=watched.get(s.id),epoch=watch.epoch;
     await bound(s);
-    const readPage=()=>chrome.tabs.sendMessage(s.tab,{type:'MERCADO_TERM_VIEWPORT',query:s.query});
+    const readPage=()=>chrome.tabs.sendMessage(s.tab,{type:'MERCADO_TERM_VIEWPORT',query:s.query,viewport:s.fullPage || s.viewport!=null,fullPage:!!s.fullPage}).catch(()=>{throw Error('message_unavailable');});
     const page=await readPage();
     if(page?.blocked)throw Error('verification_required');
-    if(!page?.document_id || page.error || page.page_url!==s.url || normalize(page.search_query||'')!==normalize(s.query) ||
-       !(page.observations?.length||page.no_results) || (page.no_results && s.count))throw Error('unreadable');
+    if (s.fullPage) {
+      s.viewportDiagnostic = {card_count:Math.min(page?.observations?.length || 0,100)};
+      if (Number.isSafeInteger(page?.next_y) && page.next_y>=0 && page.next_y<=2147483647)
+        s.viewportDiagnostic.next_y=page.next_y;
+    }
+    if(page?.error) {
+      const detail=String(page.error);
+      if(detail.startsWith('无法确认搜索结果区域'))throw Error('results_region_missing');
+      if(detail.startsWith('Collection stopped: card link='))throw Error('card_link_or_image_missing');
+      if(detail.startsWith('Collection stopped: incomplete card'))throw Error('incomplete_card');
+      throw Error('unreadable');
+    }
+    if(!page?.document_id)throw Error('unreadable');
+    if(page.page_url!==s.url)throw Error('document_changed');
+    if(normalize(page.search_query||'')!==normalize(s.query))throw Error('query_mismatch');
+    if(!(page.observations?.length||page.no_results||((s.fullPage ? s.count>s.offset : s.viewport!=null && s.offset>0) && page.at_end)))throw Error('empty_viewport');
+    if(page.no_results && s.count)throw Error('unreadable');
     let image;
     try{image=await chrome.tabs.captureVisibleTab(s.window,{format:'jpeg',quality:65});}
     catch(e){
       if(/permission|activeTab|<all_urls>|not allowed|access.*denied/i.test(e.message))throw Error('capture_permission_required');
-      throw e;
+      throw Error('capture_failed');
     }
     await bound(s);
     if(JSON.stringify(await readPage())!==JSON.stringify(page)||epoch!==watch.epoch)throw Error('viewport_changed');
@@ -89,6 +113,50 @@
     const screenshot=image.split(',')[1];
     if(!image.startsWith('data:image/jpeg;base64,') || !screenshot || screenshot.length>4*Math.ceil(8*1024*1024/3))throw Error('capture_failed');
     return {batch:{observation:{...observation,operation_id:s.id},screenshot},at_end,document_id};
+  }
+  function lastRow(cards){
+    const lowest=Math.max(...cards.map(card=>(card.bbox?.[1] ?? 0)));
+    return cards.filter(card=>lowest-(card.bbox?.[1] ?? 0)<=8).slice(-8).map(card=>card.product_id);
+  }
+  async function restore(s){
+    await bound(s);
+    const read=()=>chrome.tabs.sendMessage(s.tab,{type:'MERCADO_TERM_VIEWPORT',query:s.query,viewport:true,fullPage:true});
+    let page=await read();
+    if(page?.blocked)throw Error('verification_required');
+    const doc=page?.document_id;
+    if(!doc || !page.checkpoint)throw Error('unreadable');
+    async function move(y){
+      await bound(s);
+      const moved=await chrome.tabs.sendMessage(s.tab,{type:'MERCADO_TERM_SCROLL',document_id:doc,url:s.url,viewport:y});
+      if(moved?.blocked)throw Error('verification_required');
+      if(!moved?.ok)throw Error('scroll_failed');
+      await delay(limits.delay);
+      const next=await read();
+      if(next?.blocked)throw Error('verification_required');
+      if(next?.document_id!==doc || !next.checkpoint)throw Error('document_changed');
+      return next;
+    }
+    const cursor=s.nextY ?? s.viewport;
+    if(cursor==null){await move(0);return capture(s);}
+    const anchor=s.lastAnchor || s.anchor;
+    const step=page.checkpoint.step;
+    const anchorY=s.lastScroll ?? s.anchorY ?? Math.max(0,cursor-step);
+    for(const delta of [0,-step/2,step/2,-step,step]){
+      page=await move(Math.max(0,Math.floor(anchorY+delta)));
+      const ids=lastRow(page.observations || []);
+      if(!anchor?.length || !anchor.every((id,i)=>id===ids[ids.length-anchor.length+i]))continue;
+      if(page.at_end){
+        const terminal=await capture(s);
+        if(!terminal.at_end || terminal.document_id!==doc)throw Error('viewport_changed');
+        terminal.batch.observation.observations=[];
+        return terminal;
+      }
+      await move(page.next_y);
+      const next=await capture(s);
+      if(next.document_id!==doc || next.batch.observation.checkpoint.scroll_y<=page.checkpoint.scroll_y)throw Error('scroll_clamped');
+      return next;
+    }
+    throw Error('anchor_mismatch');
   }
   async function retry(fn){
     for(let i=0;;i++)try{return await fn();}catch(e){
@@ -98,13 +166,42 @@
   }
   async function collect(s){
     try {
+      let needsRestore=true;
       while(!s.reason){
         let view;
         try {
-          view=await retry(()=>capture(s));
+          if(s.fullPage){
+            view=await retry(async()=>{
+              let result=needsRestore ? await restore(s) : await capture(s);
+              if(result.at_end && result.batch.observation.observations.length){await delay(limits.delay);result=await capture(s);}
+              if(result.batch.observation.observations.length && !needsRestore && result.batch.observation.next_y<=(s.nextY ?? s.viewport ?? 0))
+                throw Error('duplicate_viewport');
+              return result;
+            });
+            needsRestore=false;
+          }else if(s.viewport==null)view=await retry(()=>capture(s));
+          else view=await retry(async()=>{
+            await bound(s);
+            const page=await chrome.tabs.sendMessage(s.tab,{type:'MERCADO_TERM_VIEWPORT',query:s.query});
+            if(page?.blocked)throw Error('verification_required');
+            if(!page?.document_id)throw Error('unreadable');
+            const moved=await chrome.tabs.sendMessage(s.tab,{type:'MERCADO_TERM_SCROLL',document_id:page.document_id,url:s.url,viewport:s.viewport});
+            if(moved?.blocked)throw Error('verification_required');
+            if(!moved?.ok)throw Error('scroll_failed');
+            await delay(limits.delay);
+            let result=await capture(s);
+            if(result.at_end && !result.batch.observation.no_results){
+              await delay(limits.delay);
+              result=await capture(s);
+            }
+            // A reloaded lazy list may clamp scrollTo to a temporary bottom.
+            if(!Number.isSafeInteger(result.batch.observation.next_y) || result.batch.observation.next_y<=s.viewport)
+              throw Error('scroll_failed');
+            return result;
+          });
         } catch(e){
           if(pauseErrors.has(e.message)){s.paused=e.message;await save(s);return;}
-          s.reason='read_failure';await save(s);break;
+          recordFailure(s,e);s.reason='read_failure';await save(s);break;
         }
         const {batch,at_end,document_id}=view;
         let added=0;
@@ -118,10 +215,22 @@
         s.stalls=added?0:s.stalls+1;
         s.bottom=at_end&&!added?s.bottom+1:0;
         if(batch.observation.no_results)s.reason='no_results';
+        else if(s.fullPage){
+          if(at_end){s.reason='end';batch.observation.end=true;}
+          else if(Date.now()-s.last_added>=limits.idle)s.reason='timeout';
+        }else if(s.viewport!=null){
+          s.reason=at_end?'end':'batch_ready';
+          if(at_end)batch.observation.end=true;
+        }
         else if(Object.keys(s.products).filter(id=>s.products[id] && !s.excluded?.[id]).length>=(s.remaining || limits.target))s.reason='target';
         else if(s.bottom>=limits.stalls){s.reason='end';batch.observation.end=true;}
         else if(!at_end && s.stalls>=limits.stalls)s.reason='no_progress';
         else if(Date.now()-s.last_added>=limits.idle)s.reason='timeout';
+        if(s.fullPage && batch.observation.observations.length){
+          s.nextY=batch.observation.next_y;
+          s.lastScroll=batch.observation.checkpoint.scroll_y;
+          s.lastAnchor=lastRow(batch.observation.observations);
+        }
         s.count++;
         await save(s,{batch,digest:await digest(batch),added});
         if(!s.reason){
@@ -132,7 +241,7 @@
             if(!result||result.error)throw Error('scroll_failed');
           });}catch(e){
             if(pauseErrors.has(e.message)){s.paused=e.message;await save(s);return;}
-            s.reason='read_failure';await save(s);break;
+            recordFailure(s,e);s.reason='read_failure';await save(s);break;
           }
           await delay(limits.delay);
         }
@@ -153,7 +262,7 @@
     if(!b||!tab.active||b.id!==m.id)throw Error('term_binding_mismatch');
     let s=await read('terms',b.id);
     if(s && (s.query!==b.query || (!b.ack && s.offset!==b.offset)))throw Error('term_binding_conflict');
-    if(m.action==='status')return {protocol:'continuous-v1',...(s?status(s):{state:'ready'})};
+    if(m.action==='status')return {protocol:b.fullPage||s?.fullPage?'homepage-continuous-v1':(b.viewport!=null||s?.viewport!=null)?'homepage-batch-v1':'continuous-v1',...(s?status(s):{state:'ready'})};
     if(active.has(b.id))return status(s);
     if(b.ack){
       if(m.action!=='ack'||!s?.reason||!s.exported||s.count!==b.offset)throw Error('receipt_mismatch');
@@ -180,7 +289,7 @@
     if(m.action!=='start')throw Error('unknown_term_action');
     if(s?.reason)return status(s);
     if(s && (s.tab!==tab.id || s.window!==tab.windowId || s.url!==tab.url))throw Error('window_unavailable');
-    if(!s)s={id:b.id,query:b.query,offset:b.offset,count:b.offset,tab:tab.id,window:tab.windowId,url:tab.url,
+    if(!s)s={anchor:b.anchor,anchorY:b.anchorY,fullPage:b.fullPage,viewport:b.viewport,id:b.id,query:b.query,offset:b.offset,count:b.offset,tab:tab.id,window:tab.windowId,url:tab.url,
       products:{},excluded:Object.fromEntries(b.seen.map(id=>[id,true])),remaining:b.remaining,stalls:0,bottom:0,last_added:Date.now(),reason:null};
     const session=await sessionId();
     if(s.session && s.session!==session)throw Error('browser_session_changed_export_saved');

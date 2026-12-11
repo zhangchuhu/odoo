@@ -88,7 +88,7 @@ def classify_detail(sales_lower_bound, threshold, *, sales_text=None, include_pl
     return 'threshold_met' if effective>=threshold else 'supplemental'
 
 
-def assess_visual(source, candidate, source_secondary, candidate_secondary, source_style, candidate_style, *, strict=False, rules_version=None):
+def assess_visual(source, candidate, source_secondary, candidate_secondary, source_style, candidate_style, *, strict=False, rules_version=None, homepage_rounds=False):
     from .visual_v2_rules import REQUIRED, FLEXIBLE, _value, compare_primary
     fields=REQUIRED+FLEXIBLE
     if not isinstance(source,dict) or not isinstance(candidate,dict) or set(source)!=set(fields) or set(candidate)!=set(fields):
@@ -104,6 +104,28 @@ def assess_visual(source, candidate, source_secondary, candidate_secondary, sour
     for value in (source_secondary,candidate_secondary,source_style,candidate_style):
         if value is not None and (not isinstance(value,(list,tuple,set)) or any(not isinstance(x,str) or not x.strip() for x in value)):
             raise ValueError('Invalid visual evidence')
+    checked_lengths = set()
+    if homepage_rounds:
+        from .skirt_set_visual import VERSION, excluded_length_label, garment_length
+        category = _value(source['category'])
+        source, candidate = dict(source), dict(candidate)
+        if category in ('top','blouse','shirt','vest','blazer','jacket','coat','sweater','cardigan'):
+            source['length'] = {'status':'not_applicable'}
+        if category in ('dress','formal_gown','skirt'):
+            checked_lengths.add('length')
+        if category not in ('skirt','pants','shorts','shoes'):
+            checked_lengths.add('sleeve_length')
+        else:
+            source['sleeve_length'] = {'status':'not_applicable'}
+        for field in checked_lengths:
+            dimension = 'skirt' if field == 'length' else 'sleeve'
+            for profile in (source, candidate):
+                value = _value(profile[field])
+                profile[field] = garment_length(value, dimension, current=True) or value
+            if source[field] is None:
+                source[field] = {'status':'not_applicable'}
+        source_secondary = [v for v in source_secondary or () if not excluded_length_label(v,VERSION)]
+        source_style = [v for v in source_style or () if not excluded_length_label(v,VERSION)]
     matches=[];differences=[];unknown=[]
     for name in fields:
         a,b=_value(source[name]),_value(candidate[name])
@@ -125,6 +147,10 @@ def assess_visual(source, candidate, source_secondary, candidate_secondary, sour
         outcome=compare_primary(source,candidate)['outcome']
         if outcome!='pass':
             level=outcome
+    if checked_lengths.intersection(differences):
+        level = 'reject'
+    elif checked_lengths.intersection(unknown) and level != 'reject':
+        level = 'review'
     return dict(level=level,matches=matches,differences=differences,unknown=unknown,
                 primary_matches=sum(x in matches for x in fields if x not in ('category','components')),
                 secondary_matches=len(set(source_secondary or ()) & set(candidate_secondary or ())),
@@ -132,8 +158,8 @@ def assess_visual(source, candidate, source_secondary, candidate_secondary, sour
                 conflicts=len(differences))
 
 
-def rank_visual(rows, *, expected):
-    if not isinstance(rows,list) or type(expected) is not int or expected<0 or len(rows)!=expected or expected>30:
+def rank_visual(rows, *, expected, homepage_rounds=False):
+    if not isinstance(rows,list) or type(expected) is not int or expected<0 or len(rows)!=expected or (not homepage_rounds and expected>30):
         raise ValueError('Visual decisions are incomplete')
     priority={'highly_similar':0,'competitor':1,'broad_competitor':2,'review':3,'reject':4}
     if any(row.get('level') not in priority for row in rows):raise ValueError('Invalid visual level')

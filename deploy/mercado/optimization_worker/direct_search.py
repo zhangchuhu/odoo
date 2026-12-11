@@ -149,7 +149,7 @@ def _initialize(db,scope,initial,tiers,fence):
          observed_url TEXT NOT NULL, obs_json TEXT NOT NULL, screenshot_sha TEXT NOT NULL, observed_at TEXT NOT NULL, PRIMARY KEY(request_id,plan_digest,lease_epoch,operation_id))''')
     if tiers:
         from .tiered_search import initialize
-        if not 3 <= len(tiers) <= 4 or tiers[:3] != initial:
+        if not 3 <= len(tiers) <= 9 or tiers[:3] != initial:
             raise ValueError('Invalid tiered search plan')
         initialize(db,scope)
     for index, query in enumerate(tiers or initial):

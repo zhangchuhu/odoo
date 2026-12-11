@@ -34,7 +34,7 @@ def gallery_target_reader(store, client, claim, request, record, outstanding):
     if (not can_rebind(record,outstanding()) or pending.get('ledger_v1') is not True or not candidates
             or record.get('request_id') != request or pending.get('artifact_id') != artifact
             or hashlib.sha256(raw).hexdigest()!=digest or evidence != pending.get('data')
-            or lookup_receipt(client,claim,request,'evidence','',digest)!=artifact):
+            or lookup_receipt(client,claim,request,'evidence',pending.get('homepage_round',{}).get('evidence_key',''),digest)!=artifact):
         raise ValueError('Confirmed original gallery evidence required')
     platform = record['collector_plan']['plan']['platform']
     targets = {c['platform'] + ':' + c['item_id']: c['url'] for c in candidates}

@@ -1,5 +1,6 @@
 """Read only Chrome's preassigned local file for the next verified gallery original."""
 import hashlib
+import io
 import os
 from contextlib import ExitStack, closing
 from pathlib import Path
@@ -66,7 +67,23 @@ def supported_url(url,platform):
         return False
 
 
-def fetch_verified_source(source, platform):
+def _card_avif_to_png(raw, maximum):
+    from PIL import Image
+
+    if Image.registered_extensions().get('.avif') != 'AVIF':
+        import pillow_avif  # Register the decoder on older Pillow versions.
+
+    with Image.open(io.BytesIO(raw), formats=('AVIF', 'JPEG', 'PNG', 'WEBP')) as image:
+        if min(image.size) < 32 or image.width * image.height > 30_000_000:
+            fail('visual_photo_source_invalid', '卡片首图尺寸无效')
+        output = io.BytesIO()
+        image.save(output, format='PNG')
+        if output.tell() > maximum:
+            fail('visual_photo_source_invalid', '转换后的卡片首图超过 8 MiB')
+        return output.getvalue()
+
+
+def fetch_verified_source(source, platform, *, card_thumbnail=False):
     """Retrieve the exact recorded CDN URL, with no redirects or ambient credentials."""
     maximum = 8 * 1024 * 1024
     if not supported_url(source, platform):
@@ -80,7 +97,8 @@ def fetch_verified_source(source, platform):
                     fail('visual_photo_source_http', f'已核验图片地址返回 HTTP {response.status_code}')
                 mime = response.headers.get('Content-Type', '').split(';', 1)[0].strip().lower()
                 length = response.headers.get('Content-Length')
-                if mime not in ('image/jpeg', 'image/png', 'image/webp') or (
+                card_avif = card_thumbnail and mime == 'image/avif'
+                if (not card_avif and mime not in ('image/jpeg', 'image/png', 'image/webp')) or (
                         length is not None and (not length.isdecimal() or not 0 < int(length) <= maximum)):
                     fail('visual_photo_source_invalid', '原图响应的类型或大小不符合要求')
                 raw = bytearray()
@@ -92,7 +110,7 @@ def fetch_verified_source(source, platform):
                         fail('visual_photo_source_timeout', '宿主读取已核验原图超时')
                 if not raw:
                     fail('visual_photo_source_invalid', '原图响应为空')
-                return bytes(raw)
+                return _card_avif_to_png(raw, maximum) if card_avif else bytes(raw)
     except requests.Timeout as error:
         raise CollectorProgressError('visual_photo_source_timeout', '宿主读取已核验原图超时') from error
     except requests.RequestException as error:

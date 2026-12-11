@@ -130,8 +130,13 @@ def captcha_progress_checkpoint(db,record):
 
 
 def gallery_progress(record):
-    if record.get('state')!='candidate_images_pending': return None
-    pending=record['collector_pending']; rows=all_candidates(pending['result'])
+    if record.get('state') == 'prepared' and record.get('completed_homepage_gallery'):
+        pending = record['completed_homepage_gallery']
+    elif record.get('state') == 'candidate_images_pending':
+        pending = record['collector_pending']
+    else:
+        return None
+    rows=all_candidates(pending['result'])
     skips={row['identity'] for row in pending.get('gallery_skips',[])}
     manifests=pending.get('gallery_manifests',{}); uploads=pending.get('candidate_uploads',{})
     completed=0
@@ -198,6 +203,8 @@ class ReturnBridge:
         fields=_FIELDS[operation]
         visual_v2_fields={'submission_id','receipts','candidate_primary','secondary','styles','occasions','critical_conflict','features'}
         visual_v3_fields=visual_v2_fields-{'critical_conflict'}
+        if operation == 'search_term_save' and 'diagnostic' in data:
+            fields = fields | {'diagnostic'}
         if fields is not None and set(data)!=fields and not (operation=='submit_visual_verdict' and set(data) in (visual_v2_fields,visual_v3_fields)) and not (operation=='page_blocked' and set(data)=={'code','diagnostic'}):
             raise ValueError('Invalid fields')
         if operation == 'window_blocked' and data.get('code') != 'window_registration_failed': raise ValueError('Invalid blocker')
@@ -284,6 +291,8 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
     def renew(expected=None): fence(client,journal,request_id,expected_claim=expected)
     def home_options(binding):
         options = {'sales_known_target':binding.get('collection_config',{}).get('sales_known_target',100)}
+        if binding.get('collection_config',{}).get('homepage_rounds'):
+            options['homepage_rounds'] = True
         if (binding.get('plan') or {}).get('strategy')=='shein-home-v1':
             options.update(platform='shein-us',threshold=binding['collection_config']['min_sold'])
         return options
@@ -619,7 +628,7 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
                     with reader as db:
                         if snapshot is None:db.execute('BEGIN')
                         progress['operator']=shein_operator_progress(db,scope,review.scope,current_record,
-                            gallery['stage'] if gallery else (collection_stage or {}).get('stage',stage),
+                            gallery['stage'] if gallery and current_record.get('state')=='candidate_images_pending' else (collection_stage or {}).get('stage',stage),
                             gallery['current'] if gallery else current_identity,connection)
                         if uses_continuous_search(current_record):
                             progress['queries']=len(progress['operator']['items'].get('search',{}))
@@ -658,7 +667,7 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
             queries=[q for q, in db.execute('SELECT query FROM card_v3_queries WHERE request_id=? AND plan_digest=? AND lease_epoch=? ORDER BY query_index',scope)]
             if queries[:3]!=plan['queries']:
                 return
-            counts=checkpoint_counts(db,scope,homepage_only=True,platform=plan['platform'] if card_only else 'shein-us',threshold=binding['collection_config']['min_sold'])
+            counts=checkpoint_counts(db,scope,homepage_only=True,platform=plan['platform'] if card_only else 'shein-us',threshold=binding['collection_config']['min_sold'],homepage_rounds=binding['collection_config'].get('homepage_rounds',False))
             from .home_collection_policy import end_reason
             state={'progress':counts,'end_reason':end_reason(db,scope)}
             report=card_progress_report(c,record,binding,state,queries,None,'',snapshot=db)
@@ -690,6 +699,19 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
                     raise ValueError('Continuous search snapshot requires a term packet')
                 from .direct_search import run_term
                 config = dict(item['collection_config'],card_only=record['context']['snapshot']['payload'].get('collection_mode')=='card-only-v1')
+                completed = record.get('completed_homepage_gallery')
+                if config.get('homepage_rounds') and completed:
+                    from .card_only import advance_homepage_round,known_ids
+                    index = completed['homepage_round']['index']
+                    with db:
+                        db.execute('BEGIN IMMEDIATE')
+                        current, = db.execute('SELECT max(query_index) FROM shein_search_rounds WHERE request_id=? AND plan_digest=? AND lease_epoch=?',scope).fetchone()
+                        if current == index:
+                            if not fence():
+                                raise ValueError('Current homepage lease required')
+                            advance_homepage_round(db,scope,tiers,config,index,len(known_ids(db,scope,config)),fence)
+                            if not fence():
+                                raise ValueError('Current homepage lease required')
                 return run_term(db,scope,item['plan']['queries'],config,data or None,
                                 fence,lambda raw: Path(store._file(raw)).name,tiers=tiers)
             if 'term_id' in data:

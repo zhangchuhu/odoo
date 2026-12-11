@@ -103,6 +103,61 @@ class GalleryRecoveryTest(unittest.TestCase):
         self.assertEqual(row['images'][0]['artifact_id'], '21')
         self.assertEqual(row['evidence_ids'], ['collector'])
 
+    def test_homepage_gallery_returns_to_screening_only_after_terminal_receipts(self):
+        from optimization_worker.homepage_gallery import carry_forward
+        from optimization_worker.archived_recovery import _confirmed_images
+        for platform in ('shein-us','mercado-libre-mx'):
+            with self.subTest(platform=platform):
+                identity = platform+':1'
+                first = dict(platform=platform,item_id='1',url='first',raw_url='first')
+                second = dict(platform=platform,item_id='2',url='second',raw_url='second')
+                key = 'homepage-round-0'
+                pending = dict(ledger_v1=True,candidate_import_v1=True,result=dict(candidates=[first]),
+                               homepage_round=dict(index=0,final=False,evidence_key=key),
+                               artifact_id='31',digest='c'*64)
+                self.record['collector_pending'] = pending
+                self.save()
+                with self.assertRaises(ValueError):
+                    finish(self.store,'current',self.claim,lambda:None,require_manifest=True,client=self.client)
+                pending['gallery_skips']=[dict(identity=identity,reason='retry_exhausted')]
+                self.save()
+                finish(self.store,'current',self.claim,lambda:None,require_manifest=True,client=self.client)
+                self.client.seal_research_manifest.assert_not_called()
+                host = self.store.inspect('current')
+                self.assertEqual(host['state'],'prepared')
+                self.assertEqual(gallery_progress(host)['skipped'],1)
+                next_pending = dict(ledger_v1=True,candidate_import_v1=True,result=dict(candidates=[first,second]),
+                                    homepage_round=dict(index=1,final=True,evidence_key=''))
+                carry_forward(next_pending,host['completed_homepage_gallery'])
+                self.assertEqual(_confirmed_images(next_pending),{intent_id('evidence',key):dict(artifact_id='31',digest='c'*64)})
+                self.assertEqual(next_gallery_step(dict(state='candidate_images_pending',collector_pending=next_pending))['identity'],platform+':2')
+                self.assertEqual(len(next_pending['result']['candidates']),2)
+
+    def test_final_quota_retains_eight_imports_and_two_gallery_failures(self):
+        for platform in ('shein-us','mercado-libre-mx'):
+            rows = [dict(platform=platform,item_id=str(i),url=f'product{i}',images=[dict(self.img)],
+                         gallery_image_urls=['old.png']) for i in range(10)]
+            identities = [platform+':'+r['item_id'] for r in rows]
+            ledger = dict(state='confirmed',source='old.png',order=0,artifact_id='21',digest='a'*64,ledger_v1=True)
+            self.pending.update(homepage_round=dict(index=1,final=True,evidence_key=''),
+                                previous_round_receipts={'homepage-round-0':dict(artifact_id='9',digest='e'*64)},
+                                gallery_skips=[dict(identity=k,reason='retry_exhausted') for k in identities[-2:]],
+                                candidate_imports={k:dict(state='confirmed',library_id=i+1) for i,k in enumerate(identities[:8])},
+                                candidate_uploads={k+':0':dict(ledger) for k in identities[:8]},
+                                gallery_manifests={k:dict(images=['old.png']) for k in identities[:8]})
+            self.pending['result']['candidates']=rows
+            self.record['collector_pending']=self.pending
+            self.save()
+            self.assertEqual(next_gallery_step(self.record),dict(stage='finish'))
+            finish(self.store,'current',self.claim,lambda:None,client=self.client)
+            final=self.store.inspect('current')
+            self.assertEqual(final['homepage_gallery_counts'],dict(selected=10,imported=8,failed=2,pending=0))
+            self.assertEqual(final['result']['homepage_gallery_counts'],final['homepage_gallery_counts'])
+            self.assertEqual(len(final['result']['candidates']),8)
+            intents=self.client.seal_research_manifest.call_args.args[-1]
+            self.assertEqual(len(intents),10)
+            self.assertIn(intent_id('evidence','homepage-round-0'),intents)
+
     def test_timeout_retries_and_miss_cached_per_epoch(self):
         self.save()
         self.client.recover_research_candidate.side_effect = [TimeoutError(), None, self.original]

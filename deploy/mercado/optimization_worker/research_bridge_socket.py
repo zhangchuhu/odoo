@@ -63,6 +63,26 @@ class Server:
                         if operation in _FIELDS:
                             response=json.loads(result)
                             self.on_event(operation,response.get('accepted') is True)
+                            step = response.get('step')
+                            if operation in ('search_next', 'search_save', 'search_term_pending', 'search_term_save', 'detail_next', 'detail_save') and isinstance(step, dict):
+                                stage = step.get('stage')
+                                if stage not in ('search', 'detail', 'visual', 'pagination', 'finished', 'finish', 'complete',
+                                                 'interrupted', 'awaiting_term', 'round_end'):
+                                    stage = 'other'
+                                self.on_event(operation + ':stage_' + stage, True)
+                                if stage == 'awaiting_term':
+                                    info = step.get('pending_diagnostic', {})
+                                    for field in ('query_index', 'nonempty_batches', 'repeated_batches'):
+                                        value = info.get(field) if isinstance(info, dict) else None
+                                        if type(value) is int and value >= 0:
+                                            self.on_event(f'{operation}:pending_{field}_{value}', True)
+                                diagnostic = step.get('receipt', {}).get('diagnostic')
+                                from .term_search import _valid_diagnostic
+                                if operation == 'search_term_save' and _valid_diagnostic(diagnostic):
+                                    self.on_event(operation + ':viewport_' + diagnostic['code'], True)
+                                reason = step.get('reason')
+                                if stage == 'interrupted' and reason in ('read_failure', 'timeout'):
+                                    self.on_event(operation + ':reason_' + reason, True)
                             if operation=='submit_visual_verdict' and response.get('accepted') is False and response.get('code') in {*_VISUAL_REJECTIONS.values(),'visual_unknown'}:
                                 self.on_event(operation+':'+response['code'],False)
                     except (ValueError,TypeError,UnicodeDecodeError,OSError): pass

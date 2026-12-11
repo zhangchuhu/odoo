@@ -38,7 +38,7 @@ def validate_shein_result_evidence(card,detail,observed,config):
         raise ValueError('SHEIN card or review qualification mismatch')
 
 
-def snapshot_evidence(db,key,photo_scope,plan,result,task_id,*,direct=False):
+def snapshot_evidence(db,key,photo_scope,plan,result,task_id,*,direct=False,homepage_rounds=False):
     where=' WHERE request_id=? AND plan_digest=? AND lease_epoch=?'
     queries=[dict(index=i,query=q) for i,q in db.execute('SELECT query_index,query FROM card_v3_queries'+where+' ORDER BY query_index',key)]
     pages=[dict(query_index=i,page=p,status=s) for i,p,s in db.execute('SELECT query_index,page,status FROM card_v3_pages'+where+' ORDER BY query_index,page',key)]
@@ -65,13 +65,43 @@ def snapshot_evidence(db,key,photo_scope,plan,result,task_id,*,direct=False):
     for item in selected:
         detail=dict(by_identity[item['item_id']],status='qualified',reason=None)
         selected_details.append(detail)
-    return dict(task_record_id=task_id,platform=plan['platform'],details=selected_details,
-                v3_observations=dict(queries=queries,pages=pages,batches=batches,batch_evidence=batch_evidence,details=details,originals={str(k):v for k,v in originals.items()},visual=visual,photos=photos))
+    observations = dict(queries=queries,pages=pages,batches=batches,batch_evidence=batch_evidence,details=details,
+                        originals={str(k):v for k,v in originals.items()},visual=visual,photos=photos)
+    if homepage_rounds:
+        # All cards, decisions and viewport proofs remain in the local ledger. Bind
+        # their digest and archive the exact batch supporting each selected product.
+        from .domain import canonical_hash
+        digest = canonical_hash(observations)
+        selected_ids = {r['item_id'] for r in selected}
+        queue = {pid:json.loads(raw) for pid,raw in db.execute('SELECT product_id,body FROM card_v3_queue'+where,key)
+                 if pid in selected_ids}
+        found = set()
+        kept = []
+        for batch in batches:
+            matched = []
+            for card in batch['cards']:
+                pid = card['product_id']
+                if pid not in found and card == queue.get(pid):
+                    matched.append(card)
+                    found.add(pid)
+            if matched:
+                kept.append(dict(batch,cards=matched))
+        if found != selected_ids:
+            raise ValueError('Selected product lacks its original search batch')
+        batch_keys = {(r['query_index'],r['page'],r['batch_index']) for r in kept}
+        observations.update(
+            checkpoint_sha256=digest, batches=kept,
+            batch_evidence=[r for r in batch_evidence if (r['query_index'],r['page'],r['batch_index']) in batch_keys],
+            details=[r for r in details if r['identity'] in selected_ids],
+            originals={str(k):r for k,r in originals.items() if r['product_id'] in selected_ids},
+            visual=[r for r in visual if r['identity'] in selected_ids],
+            photos=[r for r in photos if r['identity'] in {plan['platform']+':'+pid for pid in selected_ids}])
+    return dict(task_record_id=task_id,platform=plan['platform'],details=selected_details,v3_observations=observations)
 
 
 def prepare_stage(db,key,photo_scope,plan,config,task_id,observed_at,verify_photo,*,direct=False):
     result=build_result(db,key,photo_scope,plan,config,observed_at,verify_photo)
-    evidence=snapshot_evidence(db,key,photo_scope,plan,result,task_id,direct=direct)
+    evidence=snapshot_evidence(db,key,photo_scope,plan,result,task_id,direct=direct,homepage_rounds=config.get('homepage_rounds') is True)
     if len(json.dumps(evidence,ensure_ascii=False,allow_nan=False).encode())>5*1024*1024:raise ValueError('Evidence exceeds bound')
     return evidence
 
@@ -99,7 +129,7 @@ def build_result(db,key,photo_scope,plan,config,observed_at,verify_photo,*,prima
     details=[json.loads(row[0]) for row in db.execute('SELECT body FROM card_v3_details WHERE request_id=? AND plan_digest=? AND lease_epoch=? ORDER BY ordinal',key)]
     save_all=plan.get('strategy')=='shein-home-v1' or any(row.get('card_only') for row in details)
     selected=selection(db,key,config['result_limit'],save_all=save_all,
-                       primary_ordinal=primary_ordinal,visual_limit=limit,rules_version=plan.get('visual_rules_version'))
+                       primary_ordinal=primary_ordinal,visual_limit=limit,homepage_rounds=config.get('homepage_rounds',False),rules_version=plan.get('visual_rules_version'))
     eligible=[row for row in details if row['status']!='exclude']
     source=db.execute('SELECT body FROM card_v3_visual_source WHERE request_id=? AND plan_digest=? AND lease_epoch=?',key).fetchone()
     design=plan['design_profile']

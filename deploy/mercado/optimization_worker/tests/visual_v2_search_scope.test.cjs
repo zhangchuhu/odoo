@@ -99,3 +99,11 @@ test('page binding reads a rendered search input even when scrolled off screen',
   assert.equal(context.__MERCADO_COLLECTOR_TEST__.extractBoundSearchIdentity().search_query,'dress');
   hidden=true;assert.equal(context.__MERCADO_COLLECTOR_TEST__.extractBoundSearchIdentity().search_query,null);
 });
+
+test('homepage batches require an explicit empty state outside the search results',()=>{
+  const scope={querySelectorAll:()=>[]};
+  const inside=collector([scope],'No encontramos resultados').extractSearch('dress',[],100,true,true,true,true);
+  assert.equal(inside.no_results,false);
+  const empty=collector([],'No encontramos resultados').extractSearch('dress',[],100,true,true,true,true);
+  assert.equal(empty.no_results,true);
+});

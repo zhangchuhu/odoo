@@ -140,13 +140,30 @@ def validate_direct_reads(db, scope, verify_photo, platform='shein-us'):
     if db.execute("SELECT 1 FROM sqlite_master WHERE name='shein_term_runs'").fetchone():
         for token,index,start,confirmed,reason in db.execute(
                 'SELECT term_id,query_index,start_batch,confirmed,reason FROM shein_term_runs'+WHERE,scope):
-            if (index not in queries or token not in {canonical_hash(['term',*key,index,start]) for key in ancestors}
+            tokens = {canonical_hash(['term',*key,index,start]) for key in ancestors}
+            failed = db.execute("SELECT term_id FROM shein_term_runs"+WHERE+
+                                " AND query_index=? AND start_batch=? AND reason IN ('viewport_read_failure','viewport_timeout')",
+                                (*scope,index,start)).fetchall()
+            tokens |= {canonical_hash(['viewport-retry',row[0]]) for row in failed if row[0] in tokens}
+            if (index not in queries or token not in tokens
                     or not 0 <= start <= confirmed):
                 raise ValueError('Invalid recovered search term')
             if start == confirmed == 0 and reason in ('read_failure','no_progress','timeout'):
                 if any(i == index for i,_,_ in seen_batches):
                     raise ValueError('Empty term conflicts with saved batches')
                 seen_pages.add((index,1,'shein_partial'))
+    if platform == 'mercado-libre-mx':
+        for index, in db.execute("SELECT query_index FROM card_v3_pages"+WHERE+" AND status='mercado_partial'",scope):
+            last, = db.execute('SELECT max(batch_index) FROM shein_direct_search_reads_v1'+WHERE+
+                               ' AND query_index=?',(*scope,index)).fetchone()
+            cursor = 0 if last is None else last+1
+            failures = {r[0] for r in db.execute('SELECT term_id FROM shein_term_runs'+WHERE+
+                        " AND query_index=? AND start_batch=? AND confirmed=? AND reason IN ('viewport_read_failure','viewport_timeout')",
+                        (*scope,index,cursor,cursor))}
+            if not any({base,canonical_hash(['viewport-retry',base])} <= failures
+                       for base in (canonical_hash(['term',*key,index,cursor]) for key in ancestors)):
+                raise ValueError('Missing Mercado partial homepage failure evidence')
+            seen_pages.add((index,1,'mercado_partial'))
     batches = set(db.execute('SELECT query_index,page,batch_index FROM card_v3_batches'+WHERE,scope))
     pages = set(db.execute('SELECT query_index,page,status FROM card_v3_pages'+WHERE,scope))
     if batches != seen_batches or pages != seen_pages:

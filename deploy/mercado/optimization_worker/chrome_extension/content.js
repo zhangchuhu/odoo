@@ -199,7 +199,7 @@
     return {...result,end_evidence:result.status==='has_next'?'next_link':result.status==='end_of_results'?'disabled_next':result.status==='page_limit'?'page_limit':null};
   }
 
-  function extractSearch(query, prior, limit, strictScope = false, withSales = false, term = false) {
+  function extractSearch(query, prior, limit, strictScope = false, withSales = false, term = false, homepage = false) {
     const blockingError = detectBlockingWall();
     if (blockingError) return {error: blockingError};
     const noResults=/no (?:hay|encontramos) (?:publicaciones|resultados|productos)(?: que coincidan)?|no encontramos resultados/i.test(String(document.body?.innerText || ''));
@@ -217,9 +217,11 @@
       if (cardIds.size === 1 && observedIds.has([...cardIds][0])) continue;
       const link = [...card.querySelectorAll('a[href*="MLM"]')].find(isVisible);
       const productImage = term && card.querySelector('img.poly-component__picture, img.ui-search-result-image__element');
-      const image = productImage ? (isVisible(productImage) ? productImage : null) : [...card.querySelectorAll("img")].find(isVisible);
-      if (term && (!link || !image)) continue;
-      if (!link || !image) {
+      // A logo or an image from another link cannot serve as the product photo.
+      const linkedImages = homepage && link ? [...link.querySelectorAll('img')].filter(isVisible) : [];
+      const image = productImage ? (isVisible(productImage) ? productImage : null) : homepage ? (linkedImages.length===1 ? linkedImages[0] : null) : [...card.querySelectorAll("img")].find(isVisible);
+      if (term && (!link || (!image && (!homepage || productImage)))) continue;
+      if (!link || (!image && !homepage)) {
         const pendingLink = [...card.querySelectorAll('a[href*="MLM"]')].some((element) => element.getBoundingClientRect().top >= innerHeight);
         const pendingImage = [...card.querySelectorAll("img")].some((element) => element.getBoundingClientRect().top >= innerHeight);
         if ((!link && pendingLink) || (!image && pendingImage)) break;
@@ -236,7 +238,7 @@
       const url = link.href;
       const productId = canonicalProductId(url);
       const explicit = productId;
-      const title = cardTitle(card, link, image) || (term && (link.title || image.alt || '').trim());
+      const title = cardTitle(card, link, image) || (term && (link.title || image?.alt || '').trim());
       const bbox = normalizeBox(card.getBoundingClientRect(), viewport);
       if (!title || !productId || !bbox) {
         if (term) continue;
@@ -253,9 +255,9 @@
           title,
           url,
           product_id: explicit,
-          thumbnail_url: image.currentSrc || image.src || null,
+          thumbnail_url: image?.currentSrc || image?.src || null,
           bbox,
-          ...(term ? {card_metrics:cardMetrics(card),thumbnail_bbox:normalizeBox(image.getBoundingClientRect(),viewport)} : {}),
+          ...(term ? {card_metrics:cardMetrics(card),thumbnail_bbox:image ? normalizeBox(image.getBoundingClientRect(),viewport) : null} : {}),
           ...(withSales ? {sales_text:sales.text,sales_status:sales.status} : {}),
         });
       } catch (error) {
@@ -266,7 +268,7 @@
       const observations = mergeFirstVisible(visible, prior).slice(0, limit);
       const input = document.querySelector('input[name="as_word"], input[name="q"], input.nav-search-input');
       const searchQuery = input && isVisible(input) ? input.value : null;
-      return {page_url: location.href, search_query: searchQuery, observations, no_results:noResults,
+      return {page_url: location.href, search_query: searchQuery, observations, no_results:noResults && (!homepage || scopes.length===0),
               ...(strictScope ? {verified_scope:true} : {}), ...(withSales ? {card_sales_version:3} : {})};
     } catch (error) {
       return {error: `Collection stopped: ${error.message}.`};
@@ -452,12 +454,18 @@
       if (message?.type === 'MERCADO_TERM_VIEWPORT') {
         documentId ||= crypto.randomUUID();
         sendResponse(detectBlockingWall() ? {blocked:true} : {
-          ...extractSearch(message.query, [], 100, true, true, true),
+          ...extractSearch(message.query, [], 100, true, true, true, message.viewport===true),
           ...extractBoundSearchIdentity(), document_id:documentId,
+          ...(message.fullPage ? {checkpoint:{scroll_y:Math.floor(scrollY),step:Math.max(1,Math.floor(innerHeight*0.8))}} : {}),
+          ...(message.viewport ? {next_y:Math.floor(scrollY+Math.max(1,innerHeight*0.8))} : {}),
           at_end:Math.ceil(scrollY + innerHeight)>=document.documentElement.scrollHeight
         });
       } else if (message?.type === 'MERCADO_TERM_SCROLL') {
         if(message.document_id !== documentId || message.url !== location.href)sendResponse({error:'document_changed'});
+        else if(Number.isSafeInteger(message.viewport) && message.viewport>=0){
+          if(detectBlockingWall())sendResponse({blocked:true});
+          else {window.scrollTo({top:message.viewport,behavior:'instant'});sendResponse({ok:true});}
+        }
         else sendResponse(detectBlockingWall() ? {blocked:true} : scrollPage());
       } else if (message?.type === "MERCADO_COLLECTOR_STATUS") {
         sendResponse({error: detectBlockingWall(), page_url: location.href});

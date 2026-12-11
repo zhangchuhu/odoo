@@ -154,10 +154,10 @@ def record_shein_detail(db,scope,index,detail,threshold,min_reviews,*,fence,min_
     return status
 
 
-def record_visual(db,scope,ordinal,identity,decision,*,fence):
+def record_visual(db,scope,ordinal,identity,decision,*,fence,homepage_rounds=False):
     _fence(fence)
     details=[json.loads(r[0]) for r in db.execute('SELECT body FROM card_v3_details WHERE request_id=? AND plan_digest=? AND lease_epoch=? ORDER BY ordinal',scope)]
-    selected=[d for d in details if d['status']!='exclude'][:30]
+    selected=[d for d in details if d['status']!='exclude'][:None if homepage_rounds else 30]
     if type(ordinal) is not int or not 0<=ordinal<len(selected) or selected[ordinal]['identity']!=identity:raise ValueError('Wrong visual candidate')
     fields={'level','primary_matches','secondary_matches','style_matches','conflicts'}
     if not isinstance(decision,dict) or set(decision)!=fields or decision['level'] not in ('highly_similar','competitor','broad_competitor','review','reject') or any(type(decision[k]) is not int or decision[k]<0 for k in fields-{'level'}):raise ValueError('Invalid visual decision')
@@ -169,9 +169,9 @@ def record_visual(db,scope,ordinal,identity,decision,*,fence):
     _fence(fence);db.execute('INSERT INTO card_v3_visual VALUES (?,?,?,?,?,?)',(*scope,ordinal,identity,body))
 
 
-def record_visual_observation(db,scope,ordinal,identity,source,candidate,source_secondary,candidate_secondary,source_style,candidate_style,*,fence,strict=False,rules_version=None):
+def record_visual_observation(db,scope,ordinal,identity,source,candidate,source_secondary,candidate_secondary,source_style,candidate_style,*,fence,strict=False,rules_version=None,homepage_rounds=False):
     from .card_sales_v3 import assess_visual
-    result=assess_visual(source,candidate,source_secondary,candidate_secondary,source_style,candidate_style,strict=strict,rules_version=rules_version)
+    result=assess_visual(source,candidate,source_secondary,candidate_secondary,source_style,candidate_style,strict=strict,rules_version=rules_version,homepage_rounds=homepage_rounds)
     _fence(fence)
     source_body=_body(dict(source=source,secondary=source_secondary,style=source_style))
     evidence_body=_body(dict(identity=identity,candidate=candidate,secondary=candidate_secondary,style=candidate_style,result=result,**({'strict':True} if strict else {}), **({'rules_version':rules_version} if rules_version else {})))
@@ -182,7 +182,7 @@ def record_visual_observation(db,scope,ordinal,identity,source,candidate,source_
     fields=('level','primary_matches','secondary_matches','style_matches','conflicts')
     db.execute('SAVEPOINT card_v3_visual_write')
     try:
-        record_visual(db,scope,ordinal,identity,{k:result[k] for k in fields},fence=fence)
+        record_visual(db,scope,ordinal,identity,{k:result[k] for k in fields},fence=fence,homepage_rounds=homepage_rounds)
         _fence(fence)
         db.execute('INSERT OR IGNORE INTO card_v3_visual_source VALUES (?,?,?,?)',(*scope,source_body))
         db.execute('INSERT OR IGNORE INTO card_v3_visual_evidence VALUES (?,?,?,?,?)',(*scope,ordinal,evidence_body))
@@ -197,6 +197,10 @@ def record_visual_observation(db,scope,ordinal,identity,source,candidate,source_
 def visual_budget(db, scope, plan, config):
     """Continue after the initial pass only while the formal target is unmet."""
     from .skirt_set_visual import VERSIONS
+    if config.get('homepage_rounds'):
+        from .card_only import WHERE, selected_count
+        reviewed = db.execute('SELECT count(*) FROM card_v3_visual'+WHERE,scope).fetchone()[0]
+        return reviewed + int(selected_count(db,scope) < config['result_limit'])
     base = config.get('visual_limit', 30)
     from .tiered_search import active
     if active(db,scope):
@@ -221,7 +225,7 @@ def visual_budget(db, scope, plan, config):
     return min(30, base + 10)
 
 
-def selection(db,scope,result_limit,*,save_all=False,primary_ordinal=None,visual_limit=30,rules_version=None):
+def selection(db,scope,result_limit,*,save_all=False,primary_ordinal=None,visual_limit=30,rules_version=None,homepage_rounds=False):
     from .card_sales_v3 import assess_visual
     if type(result_limit) is not int or result_limit<1 or type(save_all) is not bool:raise ValueError('Invalid result target')
     meta=db.execute('SELECT 1 FROM card_v3_meta WHERE request_id=? AND plan_digest=? AND lease_epoch=?',scope).fetchone()
@@ -246,24 +250,33 @@ def selection(db,scope,result_limit,*,save_all=False,primary_ordinal=None,visual
         observed=json.loads(proof[0])
         if observed['identity']!=pid or observed.get('rules_version')!=rules_version:
             raise ValueError('Visual observation identity or rules version mismatch')
-        comparison=assess_visual(source['source'],observed['candidate'],source['secondary'],observed['secondary'],source['style'],observed['style'],strict=observed.get('strict',False),rules_version=rules_version)
+        comparison=assess_visual(source['source'],observed['candidate'],source['secondary'],observed['secondary'],source['style'],observed['style'],strict=observed.get('strict',False),rules_version=rules_version,homepage_rounds=homepage_rounds)
         if comparison!=observed['result'] or any(row[k]!=comparison[k] for k in ('level','primary_matches','secondary_matches','style_matches','conflicts')):
             raise ValueError('Visual decision evidence mismatch')
         row['visual_comparison']=comparison
         rows.append(row)
-    ranked=rank_visual(rows,expected=1 if primary_ordinal is not None else len(eligible));passed=[r for r in ranked if r['level'] in ('highly_similar','competitor','broad_competitor')]
+    ranked=rank_visual(rows,expected=1 if primary_ordinal is not None else len(eligible),homepage_rounds=homepage_rounds);passed=[r for r in ranked if r['level'] in ('highly_similar','competitor','broad_competitor')]
     formal=[r for r in passed if r['sales_tier']=='threshold_met']
     return {'threshold_met':formal if save_all else formal[:result_limit],
             'supplemental':[r for r in passed if r['sales_tier']=='supplemental'],
             'review':[r for r in ranked if r['level']=='review' and r['sales_tier']!='exclude']}
 
 
-def progress(db,scope,*,homepage_only=False,platform='mercado-libre-mx',threshold=None):
+def progress(db,scope,*,homepage_only=False,platform='mercado-libre-mx',threshold=None,homepage_rounds=False):
     """Derive counts from confirmed checkpoints, never from browser claims."""
     queries=db.execute('SELECT query_index,query FROM card_v3_queries WHERE request_id=? AND plan_digest=? AND lease_epoch=? ORDER BY query_index',scope).fetchall()
     if [index for index,_ in queries]!=list(range(len(queries))):raise ValueError('Invalid query history')
     if type(homepage_only) is not bool or platform not in ('mercado-libre-mx','shein-us'):raise ValueError('Invalid collection strategy')
-    if platform=='shein-us':
+    if homepage_rounds:
+        from .card_only import known_ids
+        known = len(known_ids(db,scope,{'platform':platform}))
+        started = {i for i, in db.execute('SELECT DISTINCT query_index FROM card_v3_batches WHERE request_id=? AND plan_digest=? AND lease_epoch=?',scope)}
+        passes = dict(db.execute('''SELECT json_extract(q.body,'$.query'),count(DISTINCT v.product_id)
+            FROM card_v3_visual v JOIN card_v3_queue q USING(request_id,plan_digest,lease_epoch,product_id)
+            WHERE v.request_id=? AND v.plan_digest=? AND v.lease_epoch=? AND
+            json_extract(v.body,'$.level') IN ('highly_similar','competitor','broad_competitor')
+            GROUP BY json_extract(q.body,'$.query')''',scope))
+    elif platform=='shein-us':
         if not homepage_only or type(threshold) is not int or threshold<0:raise ValueError('Invalid SHEIN strategy')
         from .home_collection_policy import shein_home_query_candidates,shein_known_count
         from .home_collection_policy import end_reason
@@ -277,7 +290,10 @@ def progress(db,scope,*,homepage_only=False,platform='mercado-libre-mx',threshol
     selected=[];pages=[]
     for index,_ in queries:
         history=db.execute('SELECT page,status FROM card_v3_pages WHERE request_id=? AND plan_digest=? AND lease_epoch=? AND query_index=? ORDER BY page',(*scope,index)).fetchall()
-        pages.append(sum(status=='home_complete' for _,status in history) if platform=='shein-us' else len(history))
+        pages.append(sum(status=='home_complete' for _,status in history) if homepage_rounds or platform=='shein-us' else len(history))
+        if homepage_rounds:
+            selected.append(passes.get(queries[index][1],0) if index in started or history else None)
+            continue
         try:selected.append(len(reader(db,scope,index)))
         except ValueError:selected.append(None)
     details=[json.loads(row[0]) for row in db.execute('SELECT body FROM card_v3_details WHERE request_id=? AND plan_digest=? AND lease_epoch=? ORDER BY ordinal',scope)]
@@ -297,4 +313,10 @@ def progress(db,scope,*,homepage_only=False,platform='mercado-libre-mx',threshol
         decisions=[row.get('review_decision') for row in details]
         result.update(reviews_met=sum(value in ('threshold_met','supplemental') for value in decisions),
                       reviews_below=decisions.count('review_threshold_failure'),reviews_unknown=decisions.count('review_missing'))
+    if homepage_rounds and platform=='shein-us':
+        from .collector_import import _number
+        counts=[(_number(row.get('reviews_display')),row.get('min_reviews')) for row in details]
+        result.update(reviews_met=sum(count is not None and minimum is not None and count[0]>=minimum for count,minimum in counts),
+                      reviews_below=sum(count is not None and minimum is not None and count[0]<minimum for count,minimum in counts),
+                      reviews_unknown=sum(count is None for count,_ in counts))
     return result

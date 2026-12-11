@@ -111,8 +111,31 @@ def probe_chrome(codex_home, workspace, computer_use_cwd, proxy, *, runner=subpr
             return _failed('process', 'chrome_probe_process_failed')
         verified = False
         screenshot_verified = False
+        tool_events = 0
+        failed_calls = 0
+        chrome_calls = 0
+        messages = 0
+        turn_failed = False
+        failure_hint = 'none'
         for line in result.stdout.splitlines():
-            item = json.loads(line).get('item', {})
+            event = json.loads(line)
+            item = event.get('item', {})
+            turn_failed |= event.get('type') == 'turn.failed'
+            messages += item.get('type') == 'agent_message'
+            if item.get('type') == 'mcp_tool_call':
+                tool_events += 1
+                chrome_calls += item.get('server') == 'cua_repl'
+                failed_calls += item.get('status') == 'failed'
+            if item.get('server') == 'cua_repl' and item.get('status') == 'failed':
+                result_content = (item.get('result') or {}).get('content') or []
+                first = result_content[0] if isinstance(result_content, list) and result_content else {}
+                message = first.get('text') if isinstance(first, dict) else None
+                if isinstance(message, str):
+                    match = re.fullmatch(r'Computer Use server error (-?[0-9]{1,8}): ([A-Za-z]{1,48})', message.strip())
+                    if match:
+                        failure_hint = 'cua_error_' + match[1]
+                        if match[2] == 'timeoutReached':
+                            failure_hint += '_timeoutReached'
             if item.get('type') != 'mcp_tool_call' or item.get('status') != 'completed':
                 continue
             if chrome_event_verified(item):
@@ -127,6 +150,9 @@ def probe_chrome(codex_home, workspace, computer_use_cwd, proxy, *, runner=subpr
                       and item.get('error') is None and set(item.get('arguments', {})) == {'completion_summary'}):
                 return _failed('receipt', 'chrome_probe_unexpected_receipt' if verified else 'chrome_window_unverified')
         if not verified:
+            _logger.warning('Chrome window probe evidence screenshot_required=%s tool_events=%d cua_events=%d '
+                            'failed_calls=%d agent_messages=%d turn_failed=%s hint=%s',
+                            require_screenshot, tool_events, chrome_calls, failed_calls, messages, turn_failed, failure_hint)
             return _failed('window', 'chrome_window_unverified')
         if require_screenshot and not screenshot_verified:
             return _failed('screenshot', 'chrome_screenshot_not_attempted')

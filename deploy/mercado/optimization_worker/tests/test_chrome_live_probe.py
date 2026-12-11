@@ -15,6 +15,19 @@ def screenshot_event():
     return {'type': 'item.completed', 'item': {'type':'mcp_tool_call','server':'cua_repl','tool':'js','status':'completed','error':None,'arguments':{'code':'await app.getScreenshot();'},'result':{'content':[{'type':'image','mimeType':'image/jpeg','data':'/9j/2Q=='}]}}}
 
 class ChromeProbeTests(unittest.TestCase):
+    def test_failed_window_probe_reports_native_error_without_tool_content(self):
+        failure = event(status='failed')
+        failure['item']['result']['content'] = [
+            {'type':'text', 'text':'Computer Use server error -10005: timeoutReached'},
+            {'type':'text', 'text':'private-window-content'},
+        ]
+        with tempfile.TemporaryDirectory() as root:
+            runner = lambda *a, **kw: subprocess.CompletedProcess(a, 0, json.dumps(failure))
+            with self.assertLogs('optimization_worker.chrome_live_probe') as logs:
+                self.assertFalse(probe_chrome(root, root, root, '', runner=runner))
+        self.assertIn('hint=cua_error_-10005_timeoutReached', logs.output[0])
+        self.assertNotIn('private-window-content', str(logs.output))
+
     def test_gallery_window_probe_does_not_require_a_screenshot(self):
         with tempfile.TemporaryDirectory() as root:
             runner=lambda command,**kwargs:subprocess.CompletedProcess(command,0,json.dumps(event()))
