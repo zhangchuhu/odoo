@@ -92,11 +92,13 @@ def reconcile_tabs(jobs, private):
         if job.state in ('done','cancelled'):
             if binding['result'] in ('closed','released'):
                 if not job.message.endswith(binding['reason']):
-                    job.write({'message':job.message+' · '+binding['reason']})
+                    job.write({'message':job.message.removesuffix(' · 采集页待清理')+' · '+binding['reason']})
                 job.env.cr.commit()
                 with tabs.database(private) as db:
                     db.execute("UPDATE tabs SET result='finalized' WHERE job=? AND ticket=?", (job.id,binding['ticket']))
             else:
+                if binding['result']=='error' and not job.message.endswith('采集页待清理'):
+                    job.write({'message':job.message+' · 采集页待清理'})
                 tabs.request(private,job,'close')
         elif job.state=='waiting' and job.message=='请求打开验证页':
             tabs.request(private,job,'focus')

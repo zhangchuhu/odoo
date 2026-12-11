@@ -58,3 +58,13 @@ test('different jobs, restarts, user navigation, and moving or closing a tab',as
     await tabs.remove(replacement.tab);
     assert.equal((await run('close',replacement)).result,'released');
 });
+
+test('replacement tab survives a lost acknowledgement after the original tab moved',async()=>{
+    const {run,tabs}=fixture();
+    const first=await run('open',{ticket:'first'});
+    await tabs.update(first.tab,{windowId:999});
+    const request={...first,ticket:'new'};
+    const replacement=await run('open',request);
+    assert.notEqual(replacement.tab,first.tab);
+    assert.equal((await run('open',request)).tab,replacement.tab);
+});

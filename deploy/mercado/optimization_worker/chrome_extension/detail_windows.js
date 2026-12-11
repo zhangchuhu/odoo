@@ -7,10 +7,11 @@
     const page = api.runtime.getURL('detail-window.html');
     const key = 'odoo-detail-link';
 
-    function mark(raw, owner) {
+    function mark(raw, owner, ticket) {
         const url = new URL(raw);
         const hash = new URLSearchParams(url.hash.slice(1));
         hash.set(key, owner);
+        if (ticket) hash.set('odoo-detail-open',ticket);
         url.hash = hash.toString();
         return url.href;
     }
@@ -56,8 +57,10 @@
         if (candidates.length>1) throw Error('任务页归属有歧义');
         // Same-session numeric IDs are authoritative. A copied marked URL must
         // never substitute for a closed/moved bound tab during cleanup.
+        const replay = cmd.command==='open' && cmd.ticket && candidates.find(t =>
+            new URLSearchParams(new URL(raw(t)).hash.slice(1)).get('odoo-detail-open')===cmd.ticket);
         const recoverByMarker = !cmd.tab || cmd.session!==session;
-        let tab = known && matches(known) ? known : (recoverByMarker && candidates[0]);
+        let tab = known && matches(known) ? known : (replay || (recoverByMarker && candidates[0]));
         // A challenge may strip the fragment; only the original live binding can establish ownership.
         const challenge = known && new URL(raw(known)).origin===new URL(cmd.url).origin &&
             /^\/(risk\/challenge|verify|captcha|login)(\/|$)/i.test(new URL(raw(known)).pathname);
@@ -74,7 +77,7 @@
         }
         if (!tab && cmd.command==='focus') return finish('released',null,'原验证页已失效');
         const reused=Boolean(tab);
-        if (!tab) tab=await api.tabs.create({windowId:win,url:mark(cmd.url,cmd.owner),active:true});
+        if (!tab) tab=await api.tabs.create({windowId:win,url:mark(cmd.url,cmd.owner,cmd.ticket),active:true});
         await api.windows.update(win,{focused:true});
         await api.tabs.update(tab.id,{active:true});
         return finish(cmd.command==='focus'?'focused':challenge?'verification':reused?'reused':'created',
