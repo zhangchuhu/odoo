@@ -23,7 +23,11 @@ def receive(private, message, platform):
     attempt = message.get('attempt')
     if not isinstance(attempt,str) or not re.fullmatch('[a-f0-9]{32}',attempt):
         return {'ok':False}
-    directory = Path(private)/'detail-links'/attempt
+    from .detail_link_tabs import active_grant
+    epoch = active_grant(Path(private),attempt,message.get('tab_id'),message.get('window_id'))
+    if not epoch or (message.get('operation')=='detail_link_receipt' and message.get('epoch')!=epoch):
+        return {'ok':False}
+    directory = Path(private)/'detail-links'/epoch
     try:
         grant = json.loads((directory/'grant').read_text())
         href = message['href']
@@ -40,7 +44,7 @@ def receive(private, message, platform):
             except FileExistsError:
                 pass
             if (directory/'tab').read_text() == str(tab):
-                return {'ok':True,'target':grant}
+                return {'ok':True,'target':grant,'epoch':epoch}
         elif message['operation']=='detail_link_receipt' and (directory/'tab').read_text()==str(tab):
             data=message['data']
             if not isinstance(data,dict) or product_url(data['href'],platform)!=product_url(href,platform):

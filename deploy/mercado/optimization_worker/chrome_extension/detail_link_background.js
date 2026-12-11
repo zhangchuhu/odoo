@@ -3,7 +3,7 @@ chrome.runtime.onMessage.addListener((msg, sender, respond) => {
         !sender.tab || !['detail_link_target','detail_link_receipt'].includes(msg.operation)) return;
     chrome.runtime.sendNativeMessage('local.odoo.collector_binding', {
         operation:msg.operation, attempt:msg.attempt, href:sender.url,
-        tab_id:sender.tab.id, data:msg.data || null
+        tab_id:sender.tab.id, window_id:sender.tab.windowId, epoch:msg.epoch, data:msg.data || null
     }).then(respond, () => respond({ok:false}));
     return true;
 });

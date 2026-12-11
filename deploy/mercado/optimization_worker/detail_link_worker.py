@@ -10,6 +10,7 @@ from pathlib import Path
 import time
 
 from PIL import Image
+from . import detail_link_tabs as tabs
 from .detail_link_codex import capture, Verification
 from odoo.addons.meli_optimization.domain import canonical_hash
 from odoo.addons.meli_optimization.domain.detail_link import parse_detail_link
@@ -77,6 +78,27 @@ def collect(job, private):
     job.env.cr.commit()
 
 
+def reconcile_tabs(jobs, private):
+    for job in jobs.browse(tabs.tracked(private)).exists():
+        binding = tabs.row(private,job.id)
+        if binding.get('command'):
+            if job.state not in ('done','cancelled') or binding['command']=='close':
+                continue
+        if job.state in ('done','cancelled'):
+            if binding['result'] in ('closed','released'):
+                job.write({'message':job.message+' · '+binding['reason']})
+                job.env.cr.commit()
+                with tabs.database(private) as db:
+                    db.execute("UPDATE tabs SET result='finalized' WHERE job=? AND ticket=?", (job.id,binding['ticket']))
+            else:
+                tabs.request(private,job,'close')
+        elif job.state=='waiting' and job.message=='请求打开验证页':
+            tabs.request(private,job,'focus')
+            job.write({'message':'正在定位原验证页'})
+        elif job.state=='waiting' and job.message=='正在定位原验证页' and binding.get('result'):
+            job.write({'message':'已打开原验证页' if binding['result']=='focused' else '原验证页无法定位，请重试'})
+
+
 def run(env, directory):
     directory = Path(directory)
     with (directory/'detail-link.lock').open('a') as lock:
@@ -87,6 +109,7 @@ def run(env, directory):
         jobs = env['meli.optimization.detail.link']
         while True:
             env.invalidate_all()
+            reconcile_tabs(jobs,directory/'optimization-codex-worker')
             job = jobs.search([('state','in',['queued','running'])],order='id',limit=1)
             env.cr.commit()
             if not job:

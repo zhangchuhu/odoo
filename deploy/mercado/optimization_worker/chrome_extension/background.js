@@ -286,3 +286,5 @@ chrome.tabs.onCreated.addListener(async tab=>{
 });
 
 importScripts('detail_link_background.js');
+
+importScripts('detail_windows.js');

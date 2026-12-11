@@ -101,6 +101,10 @@ class DetailLinkWorkbench(models.Model):
         job.invalidate_recordset()
         if action == 'retry' and job.state in ('failed','waiting'):
             job.write({'state':'queued','message':'等待重试'})
+        elif action=='focus' and job.state=='waiting':
+            job.write({'message':'请求打开验证页'})
+        elif action=='retry' and job.state in ('queued','running'):
+            return True
         elif action == 'cancel' and job.state in ('queued','running','waiting','failed'):
             job.write({'state':'cancelled','message':'已取消'})
         else:

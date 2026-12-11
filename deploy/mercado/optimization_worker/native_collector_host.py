@@ -308,6 +308,11 @@ def main():
     if len(sys.argv)<2 or not validate_origin(sys.argv[1],config.get('extension_ids',config.get('extension_id'))): raise ValueError('Unauthorized extension origin')
     while (value:=read_message(sys.stdin.buffer)) is not None:
         op=value.get('operation'); req=value.get('request_id'); trace=private/'collector-window-trace.jsonl'
+        if op in ('detail_tab_poll','detail_tab_ack'):
+            from .detail_link_tabs import exchange
+            authorized = sys.argv[1] == 'chrome-extension://' + str(config.get('anchor_extension_id')) + '/'
+            write_message(sys.stdout.buffer,exchange(private,value) if authorized else {'ok':False})
+            continue
         if op in ('detail_link_target','detail_link_receipt'):
             from .detail_link_receipt import receive
             extension = sys.argv[1].split('/')[2]

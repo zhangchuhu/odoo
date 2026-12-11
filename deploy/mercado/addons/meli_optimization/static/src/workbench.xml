@@ -40,7 +40,8 @@
           <div t-foreach="state.detailLinkJobs" t-as="job" t-key="job.id" class="mw-card-heading">
             <span>#<t t-esc="job.id"/> · <t t-esc="job.target.item"/> · <t t-esc="job.message"/></span>
             <div class="mw-actions"><button t-if="job.library_id" class="mw-button" t-on-click="() => this.viewImportedCandidate({identity:job.target.platform+':'+job.target.item,library_id:job.library_id})">查看图库记录</button>
-              <button t-if="state.data.can_edit and ['failed','waiting'].includes(job.state)" class="mw-button" t-on-click="() => this.detailLinkAction(job,'retry')">重试</button>
+              <button t-if="state.data.can_edit and job.state === 'waiting'" class="mw-button" t-on-click="() => this.detailLinkAction(job,'focus')">打开验证页</button>
+              <button t-if="state.data.can_edit and ['failed','waiting'].includes(job.state)" class="mw-button" t-on-click="() => this.detailLinkAction(job,'retry')"><t t-esc="job.state === 'waiting' ? '验证后继续' : '重试'"/></button>
               <button t-if="state.data.can_edit and ['running','queued','waiting'].includes(job.state)" class="mw-button" t-on-click="() => this.detailLinkAction(job,'cancel')">取消</button>
             </div>
           </div>
