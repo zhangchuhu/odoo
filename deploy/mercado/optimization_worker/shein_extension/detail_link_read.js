@@ -46,8 +46,14 @@ async function readDetailLink(target) {
             if (!thumb) throw Error('所选款式的缩略图顺序已变化');
             thumb.scrollIntoView({block:'nearest'});
             thumb.dispatchEvent(new MouseEvent('mouseover',{bubbles:true}));
+            thumb.dispatchEvent(new MouseEvent('mouseenter'));
+            thumb.querySelector('img').dispatchEvent(new MouseEvent('mouseenter'));
             thumb.click();
-            await wait(() => observe().photos[photo.order]?.source);
+            try {
+                await wait(() => observe().photos[photo.order]?.source);
+            } catch (error) {
+                throw Error('第 ' + (photo.order+1) + '/' + initial.photos.length + ' 张未能从当前款式图库核实原图：' + error.message);
+            }
         }
         observation = observe();
         if (initial.variant !== observation.variant ||
