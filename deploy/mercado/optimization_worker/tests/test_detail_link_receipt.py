@@ -10,6 +10,20 @@ from optimization_worker.detail_link_codex import marked_link
 
 class DetailLinkReceiptTests(unittest.TestCase):
     def test_task_platform_tab_and_listing_are_bound(self):
+        self.check_receipt('https://www.mercadolibre.com.mx/example/up/MLMU6100402959?pdp_filters=item_id%3AMLM3892034031#wid=MLM3892034031','3892034031')
+
+    def test_temu_spec_and_owner_are_bound(self):
+        self.check_receipt('https://www.temu.com/mx-en/dress-g-601099848512931.html?spec_id=2001','2001')
+
+    def test_temu_cdn(self):
+        from optimization_worker.gallery_download import supported_url
+        url = 'https://img.kwcdn.com/product/fancy/test-01.jpg'
+        self.assertTrue(supported_url(url,'temu'))
+        for invalid in (url+'?resize=200',url.replace('kwcdn.com','kwcdn.com.example.org'),
+                        url.replace('product','other'),url.replace('https','http')):
+            self.assertFalse(supported_url(invalid,'temu'))
+
+    def check_receipt(self, source, selector):
         with tempfile.TemporaryDirectory() as tmp:
             private=Path(tmp)
             nonce='f'*32
@@ -19,18 +33,18 @@ class DetailLinkReceiptTests(unittest.TestCase):
             ack=dict(profile='0'*32,operation='detail_tab_ack',ticket=command['ticket'],result='created',win=2,tab=4,session='abc')
             self.assertTrue(tabs.exchange(private,ack)['ok'])
             self.assertFalse(tabs.exchange(private,ack)['ok'])
-            url=marked_link('https://www.mercadolibre.com.mx/example/up/MLMU6100402959?pdp_filters=item_id%3AMLM3892034031#wid=MLM3892034031',command['owner'])
+            url=marked_link(source,command['owner'])
             target=parse_detail_link(url)
             folder=private/'detail-links'/nonce
             folder.mkdir(parents=True)
             (folder/'grant').write_text(json.dumps(target))
             msg=dict(operation='detail_link_target',attempt=command['owner'],href=url,tab_id=4,window_id=2)
-            platform=target['platform']
+            platform='mercado-libre-mx'
             self.assertFalse(receive(private,msg,'shein-us')['ok'])
             self.assertEqual(receive(private,msg,platform)['target'],target)
             msg.update(operation='detail_link_receipt',epoch=nonce,data={'href':url})
             self.assertFalse(receive(private,dict(msg,tab_id=5),platform)['ok'])
-            self.assertFalse(receive(private,dict(msg,href=url.replace('3892034031','777')),platform)['ok'])
+            self.assertFalse(receive(private,dict(msg,href=url.replace(selector,'777')),platform)['ok'])
             self.assertFalse(receive(private,dict(msg,epoch='expired'),platform)['ok'])
             self.assertTrue(receive(private,msg,platform)['ok'])
             self.assertFalse(receive(private,msg,platform)['ok'])
