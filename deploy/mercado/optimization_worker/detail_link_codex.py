@@ -48,7 +48,7 @@ def capture(job, private, check_active):
         '严禁新建窗口或标签、重新导航、关闭页面、操作其他标签、注入脚本或使用 shell。'
         '如当前未聚焦正确商品，再获取 Chrome 窗口一次，仍未匹配就回复 WINDOW_UNAVAILABLE。'
         '如果看到登录或平台验证，请保留原页并回复 WAIT_VERIFICATION。'
-        '若按钮缺失回复 EXTENSION_UNAVAILABLE，按钮报错回复 RECEIPT_FAILED。'
+        '若按钮缺失回复 EXTENSION_UNAVAILABLE，看到“Temu 规格首图或图片顺序不匹配”回复 TEMU_GALLERY_MISMATCH，其他按钮报错回复 RECEIPT_FAILED。'
         '不要编写或推测图片清单。其余异常报告实际错误。\n目标平台、商品与导航链接：'+
         json.dumps([target['platform'],target['item'],url],ensure_ascii=False))
     command=['/opt/homebrew/bin/codex','exec','-c',settings['mcp_override'],'--disable','shell_tool','--disable',
@@ -57,6 +57,7 @@ def capture(job, private, check_active):
         'WINDOW_UNAVAILABLE':'无法定位普通 Chrome 采集窗口',
         'NAVIGATION_FAILED':'普通 Chrome 未能打开目标商品详情页',
         'PRODUCT_UNAVAILABLE':'平台显示目标商品不可用',
+        'TEMU_GALLERY_MISMATCH':'Temu 规格首图或图片顺序不匹配，请核对所选颜色及商品链接',
         'RECEIPT_FAILED':'采集按钮已触发，但扩展回传失败',
     }
     prompt += '\n出现其他错误时请根据实际观察以以下之一结束：' + '，'.join(f'{key}（{value}）' for key,value in reasons.items())

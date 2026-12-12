@@ -57,6 +57,20 @@ class LinkBrowser(unittest.TestCase):
             with self.assertRaises(Error):
                 self.read('temu',url,'601099848512931',invalid)
 
+    def test_temu_video_cover_requires_selected_variant(self):
+        cover = 'https://img.kwcdn.com/product/fancy/cover.jpg'
+        photo = 'https://img.kwcdn.com/product/fancy/photo.jpg'
+        url = 'https://www.temu.com/mx-en/test-g-601101750141879.html?top_gallery_url='+cover
+        video = f'<div role="radio" aria-label="Product video 1 of 1" aria-checked="true"><img src="{cover}?resize=80"></div>'
+        variant = f'<div role="radio" aria-label="Black+Multicolor" aria-checked="true"><img src="{cover}"></div>'
+        gallery = f'<div role="radio" aria-label="Product image 1 of 1"><img src="{photo}"></div>'
+        def read(body):
+            return self.read('temu',url,'601101750141879',body+gallery)['observation']['images']
+        self.assertEqual(read(video+variant), [cover,photo])
+        for invalid in (video, variant, video+variant.replace('true','false'), video.replace(cover,photo)+variant):
+            with self.assertRaisesRegex(Error, '规格首图'):
+                read(invalid)
+
     def test_shein_bound_photos(self):
         one,two=('https://img.sheincdn.com/'+s+'.png' for s in ('one','two'))
         body=f"""<div class="product-intro__color-title">Color: Brown</div>

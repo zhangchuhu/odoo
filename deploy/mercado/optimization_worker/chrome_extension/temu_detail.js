@@ -46,6 +46,22 @@ async function readDetailLink(target) {
         images.push(original(main));
     }
     const first = url.searchParams.get('top_gallery_url');
+    // A Temu video poster can also be the selected colour's lead photo.
+    // Require independent evidence from both controls before adding it.
+    if (first && !images.includes(first) && images.length < 100) {
+        const visible = [...document.querySelectorAll('[role="radio"]')]
+            .filter(el => el.getClientRects().length);
+        const videos = visible.filter(el => /^(?:Product video|Video del producto) 1 (?:of|de) 1$/i.test(label(el)));
+        const matches = el => {
+            const img = el.querySelector('img');
+            return img && (img.currentSrc || img.src || '').split('?')[0] === first && original(img) === first;
+        };
+        const variants = visible.filter(el => el.getAttribute('aria-checked') === 'true' &&
+            label(el) && !position(el) && !videos.includes(el) && matches(el));
+        if (videos.length === 1 && matches(videos[0]) && variants.length === 1) {
+            images.unshift(first);
+        }
+    }
     if (location.href !== href || (first && first !== images[0]) || new Set(images).size !== images.length) {
         throw Error('Temu 规格首图或图片顺序不匹配');
     }
