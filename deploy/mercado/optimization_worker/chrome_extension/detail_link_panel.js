@@ -19,6 +19,7 @@
     button.onclick = async event => {
         if (!event.isTrusted || button.disabled) return;
         button.disabled = true;
+        status.textContent = '';
         try {
             const send = (operation, data, epoch) => chrome.runtime.sendMessage({
                 detailLink: true, operation, attempt, data, epoch
@@ -30,6 +31,8 @@
             status.textContent = '已回传当前商品原图清单';
         } catch (error) {
             status.textContent = error.message;
+        } finally {
+            // A new worker attempt may reuse this tab after a download failure.
             button.disabled = false;
         }
     };

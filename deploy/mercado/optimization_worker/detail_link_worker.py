@@ -14,6 +14,7 @@ from . import detail_link_tabs as tabs
 from .detail_link_codex import capture, Verification, WindowUnavailable
 from odoo.addons.meli_optimization.domain import canonical_hash
 from odoo.addons.meli_optimization.domain.detail_link import parse_detail_link
+from .collector_progress import CollectorProgressError
 from .direct_gallery import gallery_event
 from .gallery_download import fetch_verified_source, supported_url
 
@@ -79,7 +80,16 @@ def collect(job, private):
     job.write({'manifest':signature,'images':images,'message':f'正在保存原图 {len(images)}/{len(sources)}'})
     job.env.cr.commit()
     for index, source in enumerate(sources[len(images):],start=len(images)):
-        raw = fetch_verified_source(source,job.target['platform'])
+        for attempt in range(3):
+            try:
+                raw = fetch_verified_source(source,job.target['platform'])
+                break
+            except CollectorProgressError as error:
+                if attempt == 2 or error.code not in ('visual_photo_source_timeout','visual_photo_source_transport'):
+                    raise
+                time.sleep(2 ** attempt)
+                checkpoint(job)
+                job.env.cr.commit()
         with Image.open(io.BytesIO(raw)) as image:
             width,height=image.size
             mime=Image.MIME[image.format]
