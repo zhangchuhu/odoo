@@ -723,17 +723,21 @@ class WorkbenchBrowserCase(HttpCase):
                     const btn = label => [...document.querySelectorAll('.meli-workbench button')].find(
                         b => b.textContent.trim()===label && !b.disabled && b.getClientRects().length);
                     (await wait(()=>btn('公司图片库'))).click();
+                    await wait(()=>document.querySelector('.mw-library-page'));
+                    if (document.querySelector('.mw-library-page input[type=url]')) throw Error('Link form still in library');
                     (await wait(()=>btn('从商品链接采集'))).click();
+                    await wait(()=>btn('从商品链接采集').matches('.mw-sidebar .active'));
+                    if (btn('＋ 新建优化')) throw Error('Wrong action on link collection page');
                     const input = await wait(()=>document.querySelector('input[type=url]'));
                     input.value='https://www.mercadolibre.com.mx/example/up/MLMU6100402959?pdp_filters=item_id%3AMLM3892034031';
                     input.dispatchEvent(new Event('input',{bubbles:true}));
                     input.dispatchEvent(new Event('change',{bubbles:true}));
                     input.dispatchEvent(new FocusEvent('blur'));
-                    await wait(()=>document.querySelector('.mw-library-page').textContent.includes('MLM3892034031'));
+                    await wait(()=>document.querySelector('.mw-detail-links form').textContent.includes('MLM3892034031'));
                     (await wait(()=>btn('开始采集'))).click();
-                    await wait(()=>document.querySelector('.mw-library-page details')?.textContent.includes('排队中'));
+                    await wait(()=>document.querySelector('.mw-detail-links tbody')?.textContent.includes('排队中'));
                     (await wait(()=>btn('取消'))).click();
-                    await wait(()=>document.querySelector('.mw-library-page details')?.textContent.includes('已取消'));
+                    await wait(()=>document.querySelector('.mw-detail-links tbody')?.textContent.includes('已取消'));
                     console.log('test successful');
                 })().catch(err=>console.error(err));
             """, login='admin', timeout=90)

@@ -28,7 +28,7 @@ export class OptimizationWorkbench extends Component {
         this.state = useState({ loading: false, priceBusy: false, priceProgress: '', metricBusy: false, metricProgress: '', effects: null, effectError: '', effectDraft: {date:'', type:'price', note:''}, effectScope:'listing', error: '', data: null, detail: null, tab: 'snapshot', query: '', page: 0,
             batch: '', status: '', shop: '', site: '', section: 'cases',
             screening: null, screeningShowCases: false, screeningQuery: '', screeningDisposition: '', screeningPage: 0, modal: '', form: {}, variantShops: [], variantForm: {}, variantPreview: null, variantSelection: [], variantResults: null, taskType: 'product.facts',
-            taskValues: {}, selections: {}, imagePlanSelections: {}, preview: null, imagePublishPreview: null, imagePublishVariant: '', imagePublishSkuConfirmed: false, imageDecision: null, collections: [], collectionStartStatus: null, collectionFilters: {query:'',platform:''}, collectionApplied: {}, library: [], librarySelection: null, libraryContext: null, libraryIndices: [], garmentArtifact: '', garmentUploadBusy: false, detailLinkUrl: '', detailLinkPreview: '', detailLinkJobs: [], detailLinkOpen: false, libraryQuery: '', librarySite: '', libraryFilters: {query:'', platform:'', dateFrom:'', dateTo:''}, libraryApplied: {}, libraryPage: 0, libraryPageSize: 20, libraryTotal: 0, libraryResults: [] });
+            taskValues: {}, selections: {}, imagePlanSelections: {}, preview: null, imagePublishPreview: null, imagePublishVariant: '', imagePublishSkuConfirmed: false, imageDecision: null, collections: [], collectionStartStatus: null, collectionFilters: {query:'',platform:''}, collectionApplied: {}, library: [], librarySelection: null, libraryContext: null, libraryIndices: [], garmentArtifact: '', garmentUploadBusy: false, detailLinkUrl: '', detailLinkPreview: '', detailLinkJobs: [], libraryQuery: '', librarySite: '', libraryFilters: {query:'', platform:'', dateFrom:'', dateTo:''}, libraryApplied: {}, libraryPage: 0, libraryPageSize: 20, libraryTotal: 0, libraryResults: [] });
         Object.assign(this.state, initialList);
         try { const saved = JSON.parse(sessionStorage.getItem(this.imagePlanKey) || '{}'); if (saved && typeof saved === 'object' && !Array.isArray(saved)) this.state.imagePlanSelections = saved; } catch {}
         this.tabs = [['snapshot','商品快照'],['facts','商品事实'],['tasks','任务队列'],['titles','标题候选'],['research','爆款研究'],
@@ -41,19 +41,21 @@ export class OptimizationWorkbench extends Component {
             return () => { this.effectsRequest = (this.effectsRequest || 0) + 1; };
         }, () => [this.state.detail?.id, this.state.tab]);
         useEffect(() => {
-            if (this.state.section !== 'library' || this.state.detail) return;
+            if (this.state.section !== 'detailLinks' || this.state.detail) return;
             let active = true, timer;
             const poll = async () => {
                 try {
+                    if (this.state.loading) return;
+                    const generation = this.loadGeneration;
                     const jobs = await this.rpc('workbench_detail_link_jobs', []);
-                    if (active) this.state.detailLinkJobs = jobs;
+                    if (active && !this.state.loading && generation === this.loadGeneration) this.state.detailLinkJobs = jobs;
                 } catch (error) {
                     if (active) this.state.error = error.data?.message || error.message;
                 } finally {
                     if (active) timer = setTimeout(poll, 5000);
                 }
             };
-            poll();
+            timer = setTimeout(poll, 5000);
             return () => { active = false; clearTimeout(timer); };
         }, () => [this.state.section, this.state.detail?.id, this.state.data?.company_id]);
         this.activitySerial = 0;
@@ -522,12 +524,14 @@ export class OptimizationWorkbench extends Component {
             const screening = section === 'cases' && !detailId && data.screening_batch_ids?.includes(batch)
                 ? await this.rpc('workbench_screening_results', [batch, this.state.screeningQuery, this.state.screeningDisposition, this.state.screeningPage])
                 : null;
+            const detailLinkJobs = section === 'detailLinks' ? await this.rpc('workbench_detail_link_jobs', []) : null;
             const collections = section === 'collections' ? await this.rpc('workbench_collections', []) : null;
             const library = section === 'library' ? await this.readLibraryPage(this.state.libraryPage, this.state.libraryApplied) : null;
             const detail = detailId ? await this.rpc('workbench_detail',[detailId]) : null;
             if (!current()) return;
             this.state.data = data;
             if (!detailId) this.state.screening = screening || null;
+            if (detailLinkJobs) this.state.detailLinkJobs = detailLinkJobs;
             if (collections) this.state.collections = collections;
             if (library) this.setLibraryPage(library);
             if (detail) {
