@@ -1718,6 +1718,10 @@ class CollectionWorkbench(models.Model):
                     if candidate.get(key) is not None:
                         return candidate[key]
                 return False
+            title = value('title')
+            if value('platform') == 'temu' and isinstance(title, str):
+                # The shipping badge can be rendered inside the product heading.
+                title = re.sub(r'^Fastest delivery:\s*\d+\s+BUSINESS DAYS?\s*', '', title)
             restored_rating = verified_historical_rating(e, candidate) if value('rating_display', 'rating') is False else None
             rows.append({'id': e.id, 'name': e.name, 'site_id': e.site_id, 'result_hash': e.result_hash,
                 'payload': payload, 'company_id': e.company_id.id, 'gallery_state': e.gallery_state or 'legacy',
@@ -1725,7 +1729,7 @@ class CollectionWorkbench(models.Model):
                 'source_sku': source.get('source_sku') or source.get('seller_sku') or False,
                 'source_image_artifact_ids': source.get('source_image_artifact_ids') or [],
                 'price': value('price_display', 'price'), 'listed_at': value('listed_at', 'listing_date'),
-                'platform': value('platform'), 'title': value('title'), 'url': value('url'),
+                'platform': value('platform'), 'title': title, 'url': value('url'),
                 'sales_text': value('sold_display'), 'reviews_text': value('reviews_display', 'review_count'),
                 'rating_text': restored_rating[0] if restored_rating else value('rating_display', 'rating'),
                 'rating_observed_at': restored_rating[1] if restored_rating else candidate.get('rating_observed_at') or candidate.get('observed_at'),
