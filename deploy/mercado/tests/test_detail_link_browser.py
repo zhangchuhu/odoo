@@ -26,6 +26,8 @@ class LinkBrowser(unittest.TestCase):
     def read(self, platform, url, item, body, listing=''):
         folder = WORKER/('shein_extension' if platform=='shein-us' else 'chrome_extension')
         script='\n'.join(p.read_text() for p in (folder/'gallery_visible.js',folder/'direct_gallery.js',folder/'detail_link_read.js'))
+        if platform == 'shein-us':
+            script = (folder/'home_sales.js').read_text()+'\n'+script
         if platform == 'temu':
             script = (folder/'temu_detail.js').read_text()
         page=self.browser.new_page()
@@ -47,8 +49,10 @@ class LinkBrowser(unittest.TestCase):
         photos = ['https://img.kwcdn.com/product/fancy/'+str(i)+'.jpg' for i in (1,2)]
         body = ''.join(f'<div role="radio" aria-label="Product image {i} of 2"><img src="{src}?resize=100"></div>'
                        for i,src in enumerate(photos,1)) + '<img src="https://img.kwcdn.com/product/ad.jpg">'
+        body += '<div>4.5K+ sold</div><button aria-label="4.8 out of five stars">4.8</button><div>MX$298.37</div><div>MX$722.00</div><div>Color: White</div><div>439 reviews</div>'
         result = self.read('temu',url,'601099848512931',body)
         self.assertEqual(result['observation']['images'],photos)
+        self.assertEqual(result['metadata'],dict(title='Test item',price_display='MX$298.37',sold_display='4.5K+ sold',rating_display='4.8',reviews_display='439'))
         for invalid in (body.replace('2 of 2','3 of 3'), body.replace('img.kwcdn.com','bad.test'), body.replace(photos[1],photos[0])):
             with self.assertRaises(Error):
                 self.read('temu',url,'601099848512931',invalid)
@@ -59,7 +63,11 @@ class LinkBrowser(unittest.TestCase):
           <div class="product-intro__gallery"><img src="{one}"><img src="{two}">
           <ul class="one-picture__thumbs"><li><img width="40" src="{one}"></li>
           <li><img width="40" src="{two}"></li></ul></div>"""
+        body += '<div id="productMainPriceId">$12.99</div><div class="product-intro__head-reviews-text">(100+ Reviews)</div><button class="product-intro__head-reviews-btn" aria-label="Average Rating 4.9">4.9</button>'
         data=self.read('shein-us','https://us.shein.com/Test-p-419690883.html','419690883',body)
+        self.assertEqual(data['metadata']['rating_display'],'4.9')
+        self.assertEqual(data['metadata']['reviews_display'],'100+')
+        self.assertEqual(data['metadata']['price_display'],'USD 12.99')
         self.assertEqual([p['source'] for p in data['observation']['photos']],[one,two])
         self.assertEqual(json.loads(data['observation']['variant'])[2],['Color: Brown'])
 

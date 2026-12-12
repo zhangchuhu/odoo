@@ -4,7 +4,7 @@ from odoo import api, fields, models
 from odoo.exceptions import ValidationError
 from .optimization import PREFIX
 from ..domain import canonical_hash, validate_gallery
-from ..domain.detail_link import collection_url, parse_detail_link
+from ..domain.detail_link import collection_url, parse_detail_link, title_features
 
 
 class DetailLink(models.Model):
@@ -26,6 +26,13 @@ class DetailLink(models.Model):
 
     def _finish(self, variant, metadata, observed_at):
         self.ensure_one()
+        metadata = dict(metadata)
+        if metadata.get('price_display'):
+            metadata['price_observed_at'] = observed_at
+        features = title_features(metadata.get('title', ''))
+        if features and not metadata.get('visual_features'):
+            metadata['visual_features'] = features
+            metadata['feature_source'] = 'title'
         photos = self.images
         source = self.snapshot_id.payload
         item = self.target['item']

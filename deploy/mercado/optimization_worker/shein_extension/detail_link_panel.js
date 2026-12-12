@@ -26,6 +26,13 @@
             const grant = await send('detail_link_target');
             if (!grant?.ok) throw Error('当前任务或商品不匹配');
             const data = await readDetailLink(grant.target);
+            const dates = [...document.body.innerText.split(/Explore your interests|You May Also Like|Productos relacionados/i)[0]
+                .matchAll(/(?:^|\n)\s*(?:Date first available|Listing date|Listed on|Fecha de publicación|上架日期)\s*[:：]?\s*(\d{4}-\d{2}-\d{2})\b/gi)]
+                .map(match => match[1]);
+            if (new Set(dates).size === 1 && Number.isFinite(Date.parse(dates[0])) &&
+                new Date(dates[0]).toISOString().startsWith(dates[0]) && Date.parse(dates[0]) <= Date.now()) {
+                data.metadata.listed_at = dates[0];
+            }
             if (!(await send('detail_link_receipt',data,grant.epoch))?.ok) throw Error('原图清单回传失败');
             status.textContent = '已回传当前商品原图清单';
         } catch (error) {

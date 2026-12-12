@@ -95,15 +95,18 @@ async function readDetailLink(target) {
     const sizes = [...document.querySelectorAll('.product-intro__size [role="radio"], [data-testid="size-selector"] [role="radio"], .ui-pdp-variations [aria-label^="Talla"]')]
         .filter(visible).map(el => (el.innerText || el.getAttribute('aria-label') || '').trim()).filter(Boolean);
     if (sizes.length) metadata.available_sizes = [...new Set(sizes)].slice(0, 100);
-    const price = firstText('.ui-pdp-price__second-line .andes-money-amount, .product-intro__head-mainprice, .product-price-current');
-    if (price) metadata.price_display = price;
-    const currency = document.querySelector('meta[itemprop=priceCurrency]')?.content;
-    if (currency) metadata.currency = currency;
-    const sold = firstText('.ui-pdp-header__subtitle');
-    if (sold && /vendidos?/i.test(sold)) metadata.sold_display = sold;
-    const rating = firstText('.ui-pdp-review__rating');
-    if (rating) metadata.rating_display = rating;
-    const reviews = firstText('.ui-pdp-review__amount');
+    const price = SheinHomeSales.productPrice(document,visible);
+    const reviews = SheinHomeSales.productReviews(document,visible);
+    const rating = SheinHomeSales.productRating(document,visible);
+    const sold = firstText('.product-intro__head-sales, .product-intro__head-sold, [data-testid="product-sales"]')
+        || firstText('.product-intro__head')?.match(/(?:^|\s)([\d.,]+[km]?\+?\s+sold)\b/i)?.[1];
+    if (price) metadata.price_display = 'USD ' + price.amount;
+    else {
+        const display = firstText('#productMainPriceId, .product-intro__head-mainprice, .product-price-current');
+        if (display) metadata.price_display = display;
+    }
     if (reviews) metadata.reviews_display = reviews;
+    if (rating) metadata.rating_display = rating;
+    if (sold && /sold/i.test(sold)) metadata.sold_display = sold;
     return {observation, metadata, listing, href};
 }

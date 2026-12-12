@@ -49,5 +49,23 @@ async function readDetailLink(target) {
     if (location.href !== href || (first && first !== images[0]) || new Set(images).size !== images.length) {
         throw Error('Temu 规格首图或图片顺序不匹配');
     }
-    return {href, metadata:{title}, listing:'', observation:{item, selectors:target.selectors, images}};
+    const heading = document.querySelector('h1');
+    const clean = heading.cloneNode(true);
+    clean.querySelectorAll('button,[role="button"]').forEach(node => node.remove());
+    const metadata = {title:clean.textContent.trim() || title};
+    // Limit evidence to the product section before variants and the review header.
+    const lines = document.body.innerText.split(heading.innerText).at(-1);
+    const summary = lines.split(/\b(?:Color|Colour|Size|Talla|Cantidad|Qty|Add to cart|Product details|Explore your interests)\b/i)[0].slice(0,1200);
+    const price = summary.match(/(?:MX\$|US\$|\$|€|£)\s*[\d,.]+/)?.[0];
+    const sold = summary.match(/\+?[\d.,]+[KM]?\+?\s+(?:sold|vendid[oa]s?)\b/i)?.[0];
+    const rating = [...document.querySelectorAll('[aria-label]')].find(el =>
+        el.getClientRects().length && (heading.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING)
+        && /^[0-5](?:[.,]\d+)? (?:out of 5 stars|out of five stars|de 5 estrellas)/i.test(el.getAttribute('aria-label')));
+    const reviews = lines.split(/Product details|Explore your interests|Detalles del producto/i)[0]
+        .match(/(?:^|\n)\s*([\d.,]+[KM]?\+?)\s+(?:reviews?|reseñas?|opiniones)\s*(?:\n|$)/i)?.[1];
+    if (price) metadata.price_display = price;
+    if (sold) metadata.sold_display = sold;
+    if (rating) metadata.rating_display = rating.getAttribute('aria-label').split(' ')[0];
+    if (reviews) metadata.reviews_display = reviews;
+    return {href, metadata, listing:'', observation:{item, selectors:target.selectors, images}};
 }

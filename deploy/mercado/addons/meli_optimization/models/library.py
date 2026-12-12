@@ -1658,6 +1658,18 @@ class CollectionWorkbench(models.Model):
         if query:
             domain += [('name', 'ilike', str(query)[:200])]
         entries = self.env[PREFIX + 'library'].search(domain, order='id desc')
+        # Repeat link collections can add observations without rewriting frozen galleries.
+        supplements = {}
+        links = self.env[PREFIX+'detail.link'].sudo().search([
+            ('company_id', '=', self.env.company.id), ('state', '=', 'done'),
+            ('library_id', 'in', entries.ids)], order='write_date, id')
+        for link in links:
+            values = supplements.setdefault(link.library_id.id, {})
+            for key in ('price_display', 'price_observed_at', 'sold_display', 'rating_display',
+                        'rating_observed_at', 'reviews_display', 'listed_at', 'visual_features', 'feature_source'):
+                field = (link.observed_metadata or {}).get(key)
+                if field is not None and field != '':
+                    values[key] = field
         by_id = {e.id: e for e in entries}
         superseded = set()
         for entry in entries:
@@ -1708,6 +1720,8 @@ class CollectionWorkbench(models.Model):
             payload = e.payload or {}
             source = payload.get('source_snapshot') or {}
             candidate = payload.get('research_candidate') or {}
+            if e.id in supplements:
+                candidate = {**candidate, **supplements[e.id]}
             origin = 'import_frozen' if candidate else 'unknown'
             if 'research_candidate' not in payload:
                 matches = self._library_candidates(e.case_id, e.snapshot_id, e.name)
@@ -1735,7 +1749,7 @@ class CollectionWorkbench(models.Model):
                 'rating_observed_at': restored_rating[1] if restored_rating else candidate.get('rating_observed_at') or candidate.get('observed_at'),
                 'price_observed_at': candidate.get('price_observed_at'),
                 'rating_source': 'verified_historical_evidence' if restored_rating else candidate.get('rating_source'),
-                'visual_features': value('visual_features', 'visual_category')})
+                'feature_source': value('feature_source'), 'visual_features': value('visual_features', 'visual_category')})
         if filters is None:
             return {'rows': rows}
         filters = filters if isinstance(filters, dict) else {}

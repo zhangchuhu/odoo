@@ -86,7 +86,7 @@ async function readDetailLink(target) {
         .filter(visible).map(el => (el.innerText || el.getAttribute('aria-label') || '').trim()).filter(Boolean);
     if (sizes.length) metadata.available_sizes = [...new Set(sizes)].slice(0, 100);
     const price = firstText('.ui-pdp-price__second-line .andes-money-amount, .product-intro__head-mainprice, .product-price-current');
-    if (price) metadata.price_display = price;
+    if (price) metadata.price_display = price.replace(/\s+/g,' ');
     const currency = document.querySelector('meta[itemprop=priceCurrency]')?.content;
     if (currency) metadata.currency = currency;
     const sold = firstText('.ui-pdp-header__subtitle');

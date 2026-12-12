@@ -71,3 +71,23 @@ def parse_detail_link(raw):
     if len(listings) > 1 or any(not re.fullmatch(r'MLM\d+', v) for v in listings):
         raise ValueError('链接中的刊登标识无效或互相冲突')
     return dict(platform=platform, item=item, listing=next(iter(listings), ''), selectors=sorted(selectors))
+
+
+# Only descriptive terms present in the product title, never inferred materials.
+_FEATURES = (
+    ('dress|vestido', '连衣裙'), ('set|conjunto', '套装'), ('vest|chaleco', '马甲'),
+    ('pants|pantal[oó]n', '长裤'), ('skirt|falda', '半身裙'), ('blouse|blusa', '衬衫'),
+    ('sleeveless|sin mangas', '无袖'), ('long sleeve[s]?|manga larga', '长袖'),
+    ('short sleeve[s]?|manga corta', '短袖'), ('lantern sleeve[s]?|manga linterna', '灯笼袖'),
+    ('high[ -]neck|cuello alto', '高领'), ('high[ -]waist(?:ed)?|tiro alto', '高腰'),
+    ('lace|encaje', '蕾丝'), ('hollow|calado', '镂空'), ('lapel|solapa', '翻领'),
+    ('pearl button[s]?', '珍珠扣'), ('wide[ -]leg|pierna ancha', '阔腿'),
+    ('side slit|abertura lateral', '侧开衩'), ('plaid|cuadros', '格纹'),
+    ('houndstooth', '千鸟格'), ('wine red', '酒红色'), ('brown', '棕色'),
+    ('white|blanc[oa]', '白色'), ('black|negr[oa]', '黑色'),
+)
+
+
+def title_features(title):
+    return '；'.join(label for pattern,label in _FEATURES
+                    if re.search(r'\b(?:' + pattern + r')\b', title, re.I))
