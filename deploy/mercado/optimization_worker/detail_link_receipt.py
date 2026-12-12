@@ -32,6 +32,9 @@ def receive(private, message, platform):
         grant = json.loads((directory/'grant').read_text())
         href = message['href']
         target = parse_detail_link(href)
+        # The coordinator extension also owns the Temu detail-only reader.
+        if platform == 'mercado-libre-mx' and target['platform'] == 'temu':
+            platform = 'temu'
         marker = parse_qs(urlsplit(href).fragment).get('odoo-detail-link')
         tab = message.get('tab_id')
         if (target != grant or platform != grant['platform'] or marker != [attempt]

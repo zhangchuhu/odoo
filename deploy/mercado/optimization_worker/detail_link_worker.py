@@ -15,7 +15,7 @@ from .detail_link_codex import capture, Verification, WindowUnavailable
 from odoo.addons.meli_optimization.domain import canonical_hash
 from odoo.addons.meli_optimization.domain.detail_link import parse_detail_link
 from .direct_gallery import gallery_event
-from .gallery_download import fetch_verified_source
+from .gallery_download import fetch_verified_source, supported_url
 
 ROOT = Path(__file__).resolve().parent
 LOG = logging.getLogger(__name__)
@@ -50,6 +50,18 @@ def observe(job, private):
         raise ValueError('指定刊登未匹配')
     if not isinstance(data['metadata'],dict) or not data['metadata'].get('title'):
         raise ValueError('商品标题不可核对')
+    if target['platform'] == 'temu':
+        observation = data['observation']
+        sources = observation['images']
+        if (final != target or observation['item'] != target['item']
+                or observation['selectors'] != target['selectors']
+                or not isinstance(sources, list) or not 1 <= len(sources) <= 100
+                or not all(supported_url(src, 'temu') for src in sources)
+                or dict(target['selectors']).get('top_gallery_url', sources[0]) != sources[0]
+                or len(set(sources)) != len(sources)):
+            raise ValueError('Temu 商品、规格或原图清单不匹配')
+        attrs = [f'{k}={v}' for k,v in target['selectors'] if k != 'top_gallery_url']
+        return sources, dict(listing='', options=attrs, scope='variant' if attrs else 'product'), data['metadata']
     event = gallery_event(target['platform']+':'+target['item'], data['observation'])
     attrs = json.loads(data['observation']['variant'])[2]
     variant = {'listing':data['listing'],'options':attrs,'scope':'variant' if attrs else 'product'}

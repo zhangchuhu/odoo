@@ -26,6 +26,8 @@ class LinkBrowser(unittest.TestCase):
     def read(self, platform, url, item, body, listing=''):
         folder = WORKER/('shein_extension' if platform=='shein-us' else 'chrome_extension')
         script='\n'.join(p.read_text() for p in (folder/'gallery_visible.js',folder/'direct_gallery.js',folder/'detail_link_read.js'))
+        if platform == 'temu':
+            script = (folder/'temu_detail.js').read_text()
         page=self.browser.new_page()
         try:
             def route(r):
@@ -39,6 +41,17 @@ class LinkBrowser(unittest.TestCase):
                                  dict(platform=platform,item=item,listing=listing,selectors=[]))
         finally:
             page.close()
+
+    def test_temu_numbered_gallery_only(self):
+        url = 'https://www.temu.com/mx-en/test-g-601099848512931.html'
+        photos = ['https://img.kwcdn.com/product/fancy/'+str(i)+'.jpg' for i in (1,2)]
+        body = ''.join(f'<div role="radio" aria-label="Product image {i} of 2"><img src="{src}?resize=100"></div>'
+                       for i,src in enumerate(photos,1)) + '<img src="https://img.kwcdn.com/product/ad.jpg">'
+        result = self.read('temu',url,'601099848512931',body)
+        self.assertEqual(result['observation']['images'],photos)
+        for invalid in (body.replace('2 of 2','3 of 3'), body.replace('img.kwcdn.com','bad.test'), body.replace(photos[1],photos[0])):
+            with self.assertRaises(Error):
+                self.read('temu',url,'601099848512931',invalid)
 
     def test_shein_bound_photos(self):
         one,two=('https://img.sheincdn.com/'+s+'.png' for s in ('one','two'))

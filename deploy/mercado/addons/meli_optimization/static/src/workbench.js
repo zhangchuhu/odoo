@@ -778,7 +778,7 @@ export class OptimizationWorkbench extends Component {
         try {
             const target = await this.rpc('workbench_detail_link_preview', [url]);
             if (this.state.detailLinkUrl.trim() === url) {
-                const site = target.platform === 'shein-us' ? 'SHEIN 美国站' : '美客多墨西哥站';
+                const site = target.platform === 'temu' ? 'Temu' : target.platform === 'shein-us' ? 'SHEIN 美国站' : '美客多墨西哥站';
                 this.state.detailLinkPreview = [site, target.item, target.listing].filter(Boolean).join(' · ');
             }
         } catch (error) {

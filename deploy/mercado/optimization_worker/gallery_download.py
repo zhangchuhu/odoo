@@ -60,6 +60,8 @@ def supported_url(url,platform):
         if not isinstance(url,str) or len(url)>2048 or re.search(r'[\x00-\x20\x7f\\]',url):
             return False
         p=urlsplit(url)
+        if platform == 'temu':
+            return bool(re.fullmatch(r'https://img\.kwcdn\.com/product/[a-zA-Z0-9_/-]+\.(?:jpg|jpeg|png|webp)',url))
         return (p.scheme=='https' and p.username is None and p.password is None and p.port in (None,443)
                 and not p.fragment and p.path.strip('/') and p.hostname and
                 any(p.hostname==h or p.hostname.endswith('.'+h) for h in hosts))

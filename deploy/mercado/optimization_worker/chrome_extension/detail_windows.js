@@ -22,7 +22,7 @@
         const a = new URL(raw), b = new URL(original);
         if (a.origin !== b.origin || a.pathname !== b.pathname) return false;
         const selectors = url => [...url.searchParams,...new URLSearchParams(url.hash.slice(1))]
-            .filter(([k]) => /^(wid|pdp_filters|attributes|sku|sku_id|sku_code|searchvariation|variation|variation_id|color|color_id|size|size_id)$/i.test(k)).sort();
+            .filter(([k]) => /^(top_gallery_url|goods_id|spec_id|spec_ids|spec_gallery_id|wid|pdp_filters|attributes|sku|sku_id|sku_code|searchvariation|variation|variation_id|color|color_id|size|size_id)$/i.test(k)).sort();
         return JSON.stringify(selectors(a)) === JSON.stringify(selectors(b));
     }
 
@@ -63,7 +63,7 @@
         let tab = known && matches(known) ? known : (replay || (recoverByMarker && candidates[0]));
         // A challenge may strip the fragment; only the original live binding can establish ownership.
         const challenge = known && new URL(raw(known)).origin===new URL(cmd.url).origin &&
-            /^\/(risk\/challenge|verify|captcha|login)(\/|$)/i.test(new URL(raw(known)).pathname);
+            /^\/(risk\/challenge|bgn_verification\.html|verify|captcha|login)(\/|$)/i.test(new URL(raw(known)).pathname);
         if (!tab && challenge) tab=known;
         if (cmd.command==='close') {
             if (!tab) return finish('released',null,'原页已关闭、移动或改变商品');

@@ -4,7 +4,7 @@ from odoo import api, fields, models
 from odoo.exceptions import ValidationError
 from .optimization import PREFIX
 from ..domain import canonical_hash, validate_gallery
-from ..domain.detail_link import parse_detail_link
+from ..domain.detail_link import collection_url, parse_detail_link
 
 
 class DetailLink(models.Model):
@@ -65,6 +65,7 @@ class DetailLinkWorkbench(models.Model):
         self._authorize()
         try:
             target = parse_detail_link(url)
+            url = collection_url(url, target)
             request_key = str(uuid.UUID(request_key))
         except (ValueError, AttributeError, TypeError) as err:
             raise ValidationError(str(err)) from err
@@ -79,7 +80,7 @@ class DetailLinkWorkbench(models.Model):
         case = self.create({'name':target['item'], 'batch_id':batch.id, 'collection':True})
         case._set({'collection_list_hidden':True})
         snapshot = self.env[PREFIX+'snapshot'].create({'case_id':case.id,'payload':dict(
-            source='detail_link', source_sku=target['item'], url=url, site_id='US' if target['platform']=='shein-us' else 'MLM',
+            source='detail_link', source_sku=target['item'], url=url, site_id={'shein-us':'US','temu':'TEMU','mercado-libre-mx':'MLM'}[target['platform']],
             target=target, submitted_by=self.env.uid)})
         return jobs.create(dict(company_id=company.id, case_id=case.id, snapshot_id=snapshot.id,
                                 request_key=request_key, url=url, target=target)).id

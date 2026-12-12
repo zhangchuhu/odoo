@@ -9,6 +9,20 @@ from ..domain.detail_link import parse_detail_link
 
 @tagged('post_install', '-at_install')
 class DetailLinkCase(TransactionCase):
+    def test_temu_link(self):
+        url = 'https://www.temu.com/mx-en/dress-g-601099848512931.html?spec_id=2001&spec_gallery_id=26281&spec_ids=2001'
+        ui = self.env['meli.optimization.case']
+        job_id = ui.workbench_detail_link_submit(url+'&_x_sessn_id=discard&search_key=test',str(uuid.uuid4()))
+        job = self.env['meli.optimization.detail.link'].browse(job_id)
+        self.assertNotIn('discard',job.url)
+        self.assertNotIn('search_key',str(job.snapshot_id.payload))
+        self.assertEqual(job.target,parse_detail_link(url))
+        self.assertEqual(job.target['item'],'601099848512931')
+        self.assertEqual(parse_detail_link('https://www.temu.com/goods.html?goods_id=123')['item'],'123')
+        for invalid in (url+'&goods_id=1',url+'&spec_id=2',url.replace('www.temu.com','www.temu.com.example.org')):
+            with self.assertRaises(ValueError):
+                parse_detail_link(invalid)
+
     def test_listing_and_product_are_separate(self):
         url = 'https://www.mercadolibre.com.mx/test/up/MLMU6100402959?pdp_filters=item_id%3AMLM3892034031#wid=MLM3892034031'
         result = parse_detail_link(url)
