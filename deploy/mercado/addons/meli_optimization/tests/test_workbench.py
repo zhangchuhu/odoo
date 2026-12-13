@@ -24,8 +24,13 @@ class WorkbenchCase(TransactionCase):
             detail = self.create_case(shop='Query test', item_id='MLM' + str(i + 1))
             source = self.ui.workbench_task(detail['id'], 'product.facts', {})
             successor = self.ui.workbench_task(detail['id'], 'product.facts', {})
-            sources.append(source)
-            for j, target in enumerate((successor, successor, source, 2147483647, None)):
+            targets = [source, 2147483647, None]
+            if i % 2:
+                sources.append(source)
+                targets.extend([successor, successor])
+            else:
+                targets.append('invalid')
+            for j, target in enumerate(targets):
                 events._append({'task_id': source, 'company_id': self.env.company.id,
                     'submission_key': f'fixture-{i}-{j}', 'digest': 'test', 'kind': 'unknown_task_retry',
                     'payload': {}, 'receipt': {'task_id': target, 'source_task_id': source},
