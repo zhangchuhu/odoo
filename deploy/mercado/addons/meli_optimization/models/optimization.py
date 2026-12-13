@@ -6,6 +6,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 from odoo import api, fields, models
+from ..domain import media_store
 from odoo.exceptions import AccessError, ValidationError
 from ..domain.title_suggestions import STRATEGY, validate_keywords, validate_candidate
 from ..domain import (canonical_hash, is_size_chart, validate_input, validate_result,
@@ -1329,6 +1330,40 @@ class ExternalRequest(models.Model):
     _unique_request = models.Constraint('UNIQUE(task_id, request_id)', 'Request must be unique')
 
 
+def _image_mode(cr):
+    if cr.dbname not in ('mercado', 'cos_trial'):
+        return 'database'
+    try:
+        return (media_store.BASE / (cr.dbname + '.mode')).read_text().strip()
+    except FileNotFoundError:
+        return 'database'
+
+
+class ImageBinary(fields.Binary):
+    """Preserve the existing Base64 interface, including ir.binary and worker reads."""
+    def __get__(self, record, owner=None):
+        if not record or not record.id or record.company_id.id != 1 or record.mime_type not in media_store.TYPES:
+            return super().__get__(record, owner)
+        mode = _image_mode(record.env.cr)
+        if mode == 'database':
+            return super().__get__(record, owner)
+        record.check_access('read')
+        if record.company_id not in record.env.companies and not record.env.su:
+            raise AccessError('Company access denied')
+        def legacy():
+            raw = super(ImageBinary, self).__get__(record.with_context(bin_size=False, bin_size_data=False), owner)
+            return base64.b64decode(raw or b'', validate=True)
+        try:
+            raw = media_store.read(record.env.cr, record.id, record.company_id.id, record.digest,
+                                   legacy if mode != 'cos_only' else None)
+        except (OSError, ValueError) as exc:
+            raise ValidationError('图片不可用，请检查 COS 或本地待上传文件') from exc
+        if record.env.context.get('bin_size') or record.env.context.get('bin_size_data'):
+            from odoo.tools import human_size
+            return human_size(len(raw))
+        return base64.b64encode(raw)
+
+
 class Artifact(models.Model):
     _name = PREFIX + 'artifact'
     _inherit = PREFIX + 'protected'
@@ -1337,7 +1372,31 @@ class Artifact(models.Model):
     _parent_field = ('case_id', 'case')
     case_id = fields.Many2one(PREFIX + 'case', required=True, ondelete='restrict')
     payload = ExactJson()
-    data = fields.Binary(attachment=False)
+    data = ImageBinary(attachment=False)
+
+    def _create(self, data_list):
+        # Both user create() and internal _append() reach this hook after validation.
+        mode = _image_mode(self.env.cr)
+        if mode not in ('dual', 'cos_direct', 'cos_only'):
+            return super()._create(data_list)
+        staged = {}
+        for index, item in enumerate(data_list):
+            vals = item['stored']
+            if vals.get('company_id') != 1 or vals.get('mime_type') not in media_store.TYPES:
+                continue
+            raw = base64.b64decode(vals.get('data') or b'', validate=True)
+            staged[index] = media_store.checked(raw, vals['digest'])
+            if mode != 'dual':
+                vals['data'] = False
+        if not staged:
+            return super()._create(data_list)
+        with self.env.cr.savepoint():
+            records = super()._create(data_list)
+            for index, raw in staged.items():
+                art = records[index]
+                media_store.stage(self.env.cr, art.id, art.company_id.id, art.digest, raw)
+        return records
+
     mime_type = fields.Char()
     digest = fields.Char(required=True)
 

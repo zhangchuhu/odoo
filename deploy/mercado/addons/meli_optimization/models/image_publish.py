@@ -10,7 +10,7 @@ from odoo import api, fields, models
 from odoo.exceptions import AccessError, ValidationError
 from odoo.addons.meli_platform_adapter import transport
 
-from .optimization import PREFIX, ExactJson
+from .optimization import PREFIX, ExactJson, _image_mode, media_store
 from ..domain import canonical_hash
 from ..domain.image_publish import collect_preflight, reserve_step, mark_dispatched, finish_step, image_upload_form, picture_update_payload, user_product_picture_ids, legacy_scope_matches, legacy_update_payload, legacy_update_matches, safe_publish_diagnostic, group_scope_matches, ready_publication_state
 from ..domain.variant_groups import publishable_variants
@@ -61,6 +61,9 @@ class ImagePublishingWorkbench(models.Model):
         artifact = self.env[PREFIX + 'artifact'].browse(int(ref)).exists() if ref.isdigit() else self.env[PREFIX + 'artifact']
         if not artifact or artifact.case_id != case or artifact.company_id != case.company_id or not artifact.data:
             raise ValidationError('生成图片归档不存在')
+        if (_image_mode(self.env.cr) in ('cos_direct', 'cos_only') and artifact.company_id.id == 1
+                and not media_store.linked(self.env.cr, artifact.id, 1, artifact.digest)):
+            raise ValidationError('图片正在等待 COS 上传或校验，完成后再发布')
         try:
             raw = base64.b64decode(artifact.data, validate=True)
             if hashlib.sha256(raw).hexdigest() != image.get('sha256') or artifact.digest != image.get('sha256') or artifact.mime_type != image.get('mime_type'):
@@ -74,6 +77,13 @@ class ImagePublishingWorkbench(models.Model):
     @api.model
     def workbench_detail(self, case_id):
         detail = super().workbench_detail(case_id)
+        if _image_mode(self.env.cr) != 'database':
+            self.env.cr.execute("""SELECT count(*), count(*) FILTER (WHERE attempts>0),
+                count(*) FILTER (WHERE attempts>=6) FROM mercado_cos_queue q
+                JOIN meli_optimization_artifact a ON a.id=q.artifact_id
+                WHERE a.case_id=%s AND a.company_id=%s""", (detail['id'], self.env.company.id))
+            detail['cos_pending'], detail['cos_retry'], detail['cos_attention'] = self.env.cr.fetchone()
+
         rows = self.env[PREFIX + 'image.publication'].search([('case_id', '=', detail['id'])], order='id desc')
         detail['image_publications'] = [{'id':row.id, 'proposal_id':row.proposal_id.id, 'state':row.state,
             'phase':(row.progress or {}).get('phase'), 'uploaded':len((row.progress or {}).get('uploaded', [])),
