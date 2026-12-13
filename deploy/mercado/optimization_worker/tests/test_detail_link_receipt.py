@@ -5,10 +5,17 @@ import unittest
 from optimization_worker.detail_link_receipt import parse_detail_link, receive
 from types import SimpleNamespace
 from optimization_worker import detail_link_tabs as tabs
-from optimization_worker.detail_link_codex import marked_link
+from optimization_worker.detail_link_codex import marked_link, unsupported_model
 
 
 class DetailLinkReceiptTests(unittest.TestCase):
+    def test_model_rejection_is_distinct_from_nonfatal_warning(self):
+        msg = "The 'example' model is not supported when using Codex with a ChatGPT account."
+        self.assertTrue(unsupported_model(dict(type='error', message=msg)))
+        self.assertTrue(unsupported_model(dict(type='turn.failed', error=dict(message=msg))))
+        self.assertFalse(unsupported_model(dict(type='item.completed', item=dict(message=msg))))
+        self.assertFalse(unsupported_model(dict(type='error', message='service tier not supported')))
+
     def test_task_platform_tab_and_listing_are_bound(self):
         self.check_receipt('https://www.mercadolibre.com.mx/example/up/MLMU6100402959?pdp_filters=item_id%3AMLM3892034031#wid=MLM3892034031','3892034031')
 

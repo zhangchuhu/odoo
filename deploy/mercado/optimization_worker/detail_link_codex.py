@@ -32,6 +32,14 @@ def marked_link(url, attempt):
     return urlunsplit(parts._replace(fragment=fragment))
 
 
+def unsupported_model(event):
+    if not isinstance(event, dict) or event.get('type') not in ('error', 'turn.failed'):
+        return False
+    detail = event.get('error') or event
+    message = str(detail.get('message', '') if isinstance(detail, dict) else detail).lower()
+    return 'model is not supported' in message
+
+
 def capture(job, private, check_active):
     attempt = secrets.token_hex(16)
     directory = private/'detail-links'/attempt
@@ -51,7 +59,8 @@ def capture(job, private, check_active):
         '若按钮缺失回复 EXTENSION_UNAVAILABLE，看到“Temu 规格首图或图片顺序不匹配”回复 TEMU_GALLERY_MISMATCH，其他按钮报错回复 RECEIPT_FAILED。'
         '不要编写或推测图片清单。其余异常报告实际错误。\n目标平台、商品与导航链接：'+
         json.dumps([target['platform'],target['item'],url],ensure_ascii=False))
-    command=['/opt/homebrew/bin/codex','exec','-c',settings['mcp_override'],'--disable','shell_tool','--disable',
+    model = os.getenv('DETAIL_LINK_CODEX_MODEL') or 'gpt-6-astra'
+    command=['/opt/homebrew/bin/codex','exec','-m',model,'-c',settings['mcp_override'],'--disable','shell_tool','--disable',
              'unified_exec','--skip-git-repo-check','--ephemeral','--json','-']
     reasons = {
         'WINDOW_UNAVAILABLE':'无法定位普通 Chrome 采集窗口',
@@ -66,7 +75,14 @@ def capture(job, private, check_active):
         with pipe:
             for line in pipe:
                 try:
-                    item=json.loads(line).get('item',{})
+                    event=json.loads(line)
+                    if unsupported_model(event):
+                        status['unsupported_model']=True
+                    if not isinstance(event, dict):
+                        continue
+                    item=event.get('item') or {}
+                    if not isinstance(item, dict):
+                        continue
                     if chrome_event_verified(item):
                         status['native']=True
                         LOG.info('detail_link job=%s native_chrome_verified',job_id)
@@ -115,7 +131,11 @@ def capture(job, private, check_active):
         if process.poll() is not None:
             reader.join(4)
         if not status['native']:
-            raise RuntimeError('未获得 Codex 原生 Chrome 窗口回执，请检查电脑操作权限')
+            LOG.warning('detail_link job=%s model=%s exit=%s unsupported_model=%s',
+                        job_id, model, process.returncode, bool(status.get('unsupported_model')))
+            if status.get('unsupported_model'):
+                raise RuntimeError('当前账号不支持链接采集配置的 Codex 模型，请调整 DETAIL_LINK_CODEX_MODEL')
+            raise RuntimeError('未获得 Codex 原生 Chrome 窗口回执，请检查采集进程日志和电脑操作权限')
         if (directory/'receipt').is_file():
             return json.loads((directory/'receipt').read_text())
         if status['wait']:
