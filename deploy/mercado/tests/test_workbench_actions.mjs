@@ -318,21 +318,37 @@ test('rapid batch switches install only final scope after pending refresh', asyn
     const request=ui.refresh();ui.openBatch(2);ui.openBatch(3);resolveOld({rows:[{id:1}]});await request;
     assert.deepEqual(seen,[1,3]);assert.deepEqual(ui.state.data.rows,[{id:3}]);
 });
-test('library queries and pages are sent to server', async () => {
-    const ui=fixture(); ui.state.libraryFilters={query:'vestido',platform:'SHEIN US',dateFrom:'',dateTo:''}; ui.state.libraryPage=0; ui.state.libraryPageSize=50; const calls=[];
-    ui.rpc=async (...args)=>{calls.push(args);return {rows:[{id:51}],total:80,limit:50};};
+test('library queries and pages are sent to server', async (t) => {
+    const ui=fixture(), calls=[];
+    ui.state.libraryFilters={query:'vestido',platform:'SHEIN US',dateFrom:'',dateTo:''};
+    ui.state.libraryPage=0;
+    ui.state.libraryPageSize=20;
+    ui.rpc=async (method,args)=>{
+        calls.push([method,args]);
+        return {rows:[{id:args[3]+1}],total:80,limit:20,offset:args[3]};
+    };
     await ui.applyLibraryFilters();
-    assert.deepEqual(calls[0],['workbench_library',['','',ui.state.libraryFilters,0]]);
+    assert.deepEqual(calls[0],['workbench_library',['','',ui.state.libraryFilters,0,20]]);
     assert.equal(ui.state.libraryTotal,80);
-    await ui.libraryPageBy(1);
-    assert.equal(calls[1][1][3],50);
+    assert.equal(ui.libraryPageCount,4);
+    const previous=globalThis.document;
+    t.after(()=>{ if(previous===undefined) delete globalThis.document; else globalThis.document=previous; });
+    globalThis.document={querySelector:()=>null};
+    await ui.goToLibraryPage(1);
+    assert.deepEqual(calls[1],['workbench_library',['','',ui.state.libraryFilters,20,20]]);
+    assert.equal(ui.state.libraryPage,1);
+    assert.equal(ui.state.libraryResults[0].id,21);
+    assert.equal(ui.state.error,'');
+    await ui.goToLibraryPage(4);
+    assert.equal(calls.length,2);
 });
 test('busy library request cannot install filters it did not fetch', async () => {
     const ui=fixture(); let done; ui.state.libraryFilters={query:'first'};ui.state.libraryApplied={};ui.state.libraryPage=0;ui.state.libraryPageSize=50;
     ui.rpc=()=>new Promise(r=>{done=r;}); const pending=ui.applyLibraryFilters();
     ui.state.libraryFilters={query:'second'}; await ui.applyLibraryFilters();
+    assert.deepEqual(ui.state.libraryApplied,{});
+    done({rows:[],total:0,limit:50,offset:0});await pending;
     assert.deepEqual(ui.state.libraryApplied,{query:'first'});
-    done({rows:[],total:0,limit:50});await pending;
 });
 test('title optimization starts for the current case and does not change a later view', async () => {
     const ui=fixture(); ui.navigationVersion=0; const calls=[]; let resolve;
