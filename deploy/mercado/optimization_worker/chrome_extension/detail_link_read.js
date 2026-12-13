@@ -15,6 +15,16 @@ async function readDetailLink(target) {
     const title = await wait(() => firstText('h1'));
     const href = location.href;
     let observation;
+    let searchColor = null;
+    const selectedColor = () => {
+        const swatches = [...document.querySelectorAll('.ui-pdp-outside_variations__thumbnails__item--SELECTED[aria-label]')]
+            .filter(visible).filter(el => el.querySelector('img'));
+        if (swatches.length !== 1) return null;
+        const label = swatches[0].getAttribute('aria-label');
+        if (!/, Seleccionado, .+/i.test(label)) return null;
+        const img = swatches[0].querySelector('img');
+        return {label, id:MercadoDirectGallery.imageId(img.currentSrc || img.src)};
+    };
     let listing = '';
     if (target.platform === 'shein-us') {
         const canonical = document.querySelector('link[rel="canonical"]')?.href;
@@ -57,6 +67,9 @@ async function readDetailLink(target) {
         listing = readListing();
         if (target.listing && listing !== target.listing) throw Error('指定刊登未匹配，请核对页面卖家与刊登');
         const figure = await wait(() => [...document.querySelectorAll('.ui-pdp-gallery__figure img.ui-pdp-gallery__figure__image')].find(visible));
+        if (target.selectors.some(([key]) => key.toLowerCase() === 'searchvariation')) {
+            searchColor = selectedColor();
+        }
         figure.click();
         const read = () => ({...readVisibleGallery(target.platform, document, visible, {includeVideo:true}),page_url:href});
         await wait(() => read().sourceArea === 'viewer');
@@ -77,7 +90,18 @@ async function readDetailLink(target) {
     if (productUrl(location.href) !== productUrl(href)) throw Error('采集期间详情链接已变化');
     const selected = JSON.parse(observation.variant)[2];
     // A URL option alone is not evidence that the page applied it.
-    for (const [,value] of target.selectors) {
+    for (const [key,value] of target.selectors) {
+        // Search links carry a numeric hint. Bind the rendered colour to the
+        // first original, never compare the hint to a translated colour name.
+        if (target.platform === 'mercado-libre-mx' && key.toLowerCase() === 'searchvariation') {
+            const ids = [...new URL(href).searchParams, ...new URLSearchParams(new URL(href).hash.slice(1))]
+                .filter(([k]) => k.toLowerCase() === 'searchvariation').map(([,v]) => v);
+            if (/^[0-9]+$/.test(value) && ids.length && ids.every(id => id === value)
+                && searchColor && selected.includes(searchColor.label)
+                && JSON.stringify(selectedColor()) === JSON.stringify(searchColor)
+                && searchColor.id === MercadoDirectGallery.imageId(observation.photos[0].source)) continue;
+            throw Error('无法从页面核对链接指定的规格');
+        }
         if (!selected.some(text => text.toLowerCase().split(/[:：]/).at(-1).trim() === value.toLowerCase()))
             throw Error('无法从页面核对链接指定的规格');
     }

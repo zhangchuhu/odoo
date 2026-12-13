@@ -116,6 +116,6 @@ const MercadoDirectGallery = (() => {
     }
     update();window.addEventListener('hashchange',update);
   }
-  return {install,observe,walk,taskProduct};
+  return {install,observe,walk,taskProduct,imageId};
 })();
 if (typeof module !== 'undefined') module.exports = MercadoDirectGallery;

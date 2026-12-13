@@ -23,7 +23,7 @@ class LinkBrowser(unittest.TestCase):
         cls.browser.close()
         cls.api.stop()
 
-    def read(self, platform, url, item, body, listing=''):
+    def read(self, platform, url, item, body, listing='', selectors=None):
         folder = WORKER/('shein_extension' if platform=='shein-us' else 'chrome_extension')
         script='\n'.join(p.read_text() for p in (folder/'gallery_visible.js',folder/'direct_gallery.js',folder/'detail_link_read.js'))
         if platform == 'shein-us':
@@ -40,7 +40,7 @@ class LinkBrowser(unittest.TestCase):
             page.route('**/*',route)
             page.goto(url)
             return page.evaluate('async t=>{'+script+'\nreturn readDetailLink(t)}',
-                                 dict(platform=platform,item=item,listing=listing,selectors=[]))
+                                 dict(platform=platform,item=item,listing=listing,selectors=selectors or []))
         finally:
             page.close()
 
@@ -96,6 +96,14 @@ class LinkBrowser(unittest.TestCase):
             <span class="pswp__counter">1 / 1</span></div>"""
         args=('mercado-libre-mx','https://www.mercadolibre.com.mx/test/up/MLMU6100402959','MLMU6100402959',body)
         self.assertEqual(self.read(*args,listing)['observation']['photos'][0]['source'],photo)
+        swatch = '<a class="ui-pdp-outside_variations__thumbnails__item--SELECTED" aria-label="Botón 3 de 10, Seleccionado, morado"><img src="'+photo+'"></a>'
+        def collect(url, color):
+            return self.read(args[0],args[1]+url,args[2],body+color,listing,[['searchVariation','123']])
+        collect('?searchVariation=123',swatch)
+        for url,color in [('?searchVariation=123',swatch.replace('one.png','two.png')),
+                          ('?searchVariation=124',swatch), ('?searchVariation=123','')]:
+            with self.assertRaisesRegex(Error,'无法从页面核对'):
+                collect(url,color)
         with self.assertRaisesRegex(Error,'指定刊登未匹配'):
             self.read(*args,'MLM9')
 
