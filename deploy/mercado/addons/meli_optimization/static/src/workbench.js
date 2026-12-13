@@ -11,6 +11,17 @@ export class OptimizationWorkbench extends Component {
     static template = 'meli_optimization.Workbench';
     static props = ['*'];
     setup() {
+        // A COS outage or blocked image should not break the optimization workflow.
+        const fallback = (event) => {
+            const image = event.target;
+            if (!(image instanceof HTMLImageElement)) return;
+            const match = /^\/optimization\/media\/(\d+)\/(?:300|800|original)$/.exec(image.getAttribute('src') || '');
+            if (match) image.src = `/web/image/meli.optimization.artifact/${match[1]}/data`;
+        };
+        useEffect(() => {
+            document.addEventListener("error", fallback, true);
+            return () => document.removeEventListener("error", fallback, true);
+        }, () => []);
         this.navigationVersion = 0;
         this.disposed = false;
         onWillUnmount(() => { this.disposed = true; this.navigationVersion++; });
@@ -796,7 +807,10 @@ export class OptimizationWorkbench extends Component {
     }
     libraryGalleryLabel(state) { return libraryGalleryLabel(state); }
     libraryMetadataOrigin(origin) { return libraryMetadataOrigin(origin); }
-    libraryImage(image) { return `/web/image/meli.optimization.artifact/${image.artifact_id}/data`; }
+    libraryImage(image) {
+        const size = this.state.modal === 'library-detail' || this.state.librarySelection || this.state.detail ? 800 : 300;
+        return `/optimization/media/${image.artifact_id}/${size}`;
+    }
     async selectLibrary() {
         const context={version:this.navigationVersion,case_id:this.state.detail.id,revision:this.state.detail.revision};
         return this.perform(async()=>{await this.loadLibrary();if(!this.contextMatches(context)) return;this.state.libraryContext=context;this.state.librarySelection=null;this.state.libraryIndices=[];this.state.garmentArtifact='';this.state.modal='library-select';});
@@ -1093,7 +1107,7 @@ export class OptimizationWorkbench extends Component {
     safeUrl(value) { return typeof value === 'string' && /^https?:\/\//i.test(value) ? value : ''; }
     imageUrl(row) {
         const artifact = (this.state.detail?.artifacts || []).find(a => String(a.id) === String(row.artifact_id));
-        return artifact?.mime_type?.startsWith('image/') ? `/web/image/meli.optimization.artifact/${artifact.id}/data` : this.safeUrl(row.image_url);
+        return artifact?.mime_type?.startsWith('image/') ? `/optimization/media/${artifact.id}/original` : this.safeUrl(row.image_url);
     }
     selectable(task) { return task.state==='succeeded' && task.snapshot_id === this.state.detail.snapshot.id && ['title.generate','research.bestseller','gallery.collect','image.generate'].includes(task.task_type); }
     selected(task, index) { return (this.state.selections[task.id] || []).includes(index); }

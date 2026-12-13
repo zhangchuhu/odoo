@@ -227,10 +227,12 @@ test('collection filters apply and reset using returned fields only', () => {
 });
 test('collection table resolves first source image safely and presents columns', async () => {
     const ui=fixture();
-    assert.equal(ui.collectionSourceImage({snapshot:{source_image_artifact_ids:[42,99]}}),'/web/image/meli.optimization.artifact/42/data');
-    assert.equal(ui.collectionSourceImage({snapshot:{source_image_artifact_ids:['12']}}),'/web/image/meli.optimization.artifact/12/data');
+    assert.equal(ui.collectionSourceImage({snapshot:{source_image_artifact_ids:[42,99]}}),'/optimization/media/42/800');
+    assert.equal(ui.collectionSourceImage({snapshot:{source_image_artifact_ids:['12']}}),'/optimization/media/12/800');
     assert.equal(ui.collectionSourceImage({snapshot:{source_image_artifact_ids:['../unsafe']}}),'');
     assert.equal(ui.collectionSourceImage({}), '');
+    ui.state.detail=null;
+    assert.equal(ui.collectionSourceImage({snapshot:{source_image_artifact_ids:[42]}}),'/optimization/media/42/300');
     const xml=await readFile(new URL('../addons/meli_optimization/static/src/workbench.xml',import.meta.url),'utf8');
     for(const name of ['原图','任务名称 / 记录','平台','来源','操作']) assert.ok(xml.includes(`<th scope="col">${name}</th>`));
     assert.ok(!xml.includes('<th scope="col">服装描述</th>'));
