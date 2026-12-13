@@ -1135,7 +1135,20 @@ export class OptimizationWorkbench extends Component {
             if (draft) this.preview(draft);
         }, '已基于同步后的图库创建待确认方案');
     }
+    pendingImagePublication(proposalId) {
+        return this.state.detail?.image_publications?.find(job => job.proposal_id === proposalId &&
+            ['queued', 'uploading', 'linking', 'updating', 'reconciliation_required'].includes(job.state));
+    }
+    showPendingImagePublication(proposalId) {
+        const job = this.pendingImagePublication(proposalId);
+        if (!job) return false;
+        this.state.modal = '';
+        this.state.tab = 'proposals';
+        this.notification.add(`请在图片发布记录 #${job.id} 中核对平台结果或继续发布`, {type:'warning'});
+        return true;
+    }
     async previewImagePublish(proposal, variantId=null, imageIndices=null) {
+        if (this.showPendingImagePublication(proposal.id)) return;
         const context={version:this.navigationVersion,case_id:this.state.detail.id,revision:this.state.detail.revision};
         await this.perform(async () => {
             const args=[context.case_id,proposal.id,proposal.digest];
@@ -1169,6 +1182,7 @@ export class OptimizationWorkbench extends Component {
     async startImagePublish() {
         const p=this.state.imagePublishPreview;
         if (!p || this.state.detail?.id !== p.case_id) return;
+        if (this.showPendingImagePublication(p.proposal_id)) return;
         if (this.state.imagePublishSelection && !this.imagePublishSelectionMatches()) return;
         if (p.target?.selected_variant_id && !this.state.imagePublishSkuConfirmed) return;
         const context={version:this.navigationVersion,case_id:p.case_id,revision:this.state.detail.revision};
@@ -1179,7 +1193,16 @@ export class OptimizationWorkbench extends Component {
                 if (!p.target?.selected_variant_id) args.push(null, false);
                 args.push(p.image_indices);
             }
-            const job=await this.rpc('workbench_image_publish_start',args);
+            let job;
+            try {
+                job = await this.rpc('workbench_image_publish_start', args);
+            } catch (error) {
+                if (this.contextMatches(context)) {
+                    await this.load();
+                    if (this.contextMatches(context) && this.showPendingImagePublication(p.proposal_id)) return;
+                }
+                throw error;
+            }
             if (!this.contextMatches(context)) return;
             await this.runImagePublication(context,job.id);
         });
@@ -1194,7 +1217,7 @@ export class OptimizationWorkbench extends Component {
             const result=await this.rpc('workbench_image_publish_reconcile',[context.case_id,job.id]);
             if (!this.contextMatches(context)) return;
             await this.load();
-            const message=result.state === 'published' ? '平台图片已核验' : result.code === 'link_verified' ? '图片绑定已核验，可继续发布' : result.message || '平台结果仍需核对';
+            const message=result.state === 'published' ? '平台图片已核验' : result.state === 'linking' ? '已核对平台结果，可继续发布' : result.message || '平台结果仍需核对';
             this.notification.add(message, {type:['published','linking'].includes(result.state) ? 'success' : 'warning'});
         });
     }
