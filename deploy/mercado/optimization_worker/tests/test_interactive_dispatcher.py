@@ -524,6 +524,20 @@ class DispatcherTests(unittest.TestCase):
                 self.assertEqual(d.tick(),'unknown')
                 with closing(sqlite3.connect(path)) as db:
                     self.assertEqual(db.execute('SELECT category FROM invocation_diagnostics').fetchone()[0],expected)
+    def test_no_progress_records_verified_counts_before_and_after_exit(self):
+        import sqlite3
+        from contextlib import closing
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/'journal'
+            dispatcher = Dispatcher(path, Store(), host_probe=lambda: True,
+                                    progress_probe=lambda request: (1, 0, 0, 0, 4),
+                                    runner=lambda *a, **k: subprocess.CompletedProcess(a[0], 0))
+            self.assertEqual(dispatcher.tick(), 'unknown')
+            with closing(sqlite3.connect(path)) as db:
+                rows = db.execute("SELECT stage,code FROM invocation_telemetry WHERE stage LIKE 'progress_%' ORDER BY id").fetchall()
+        self.assertEqual(rows, [('progress_before', '1,0,0,0,4'),
+                                ('progress_after', '1,0,0,0,4')])
+
     def test_unknown_diagnostics_are_bounded_and_do_not_store_output(self):
         import sqlite3
         from contextlib import closing

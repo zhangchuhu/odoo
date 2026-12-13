@@ -48,6 +48,22 @@ class Tests(unittest.TestCase):
                 result=send(server.path,{'operation':'submit_visual_verdict','data':{}})
                 thread.join(2)
                 self.assertEqual(result,{'accepted':False,'code':'visual_decision_conflict'})
+
+    def test_search_diagnostic_records_the_stage_and_known_interruption_reason(self):
+        events = []
+        class Bridge:
+            request_id = 'bound'
+            def call(self, request, op, data):
+                return {'accepted': True, 'step': {'stage': 'interrupted', 'reason': 'read_failure',
+                                                   'query': 'private-value'}}
+        with tempfile.TemporaryDirectory() as tmp:
+            with Server(Path(tmp)/'s', Bridge(), on_event=lambda op, accepted: events.append((op, accepted))) as server:
+                thread = threading.Thread(target=server.serve_once)
+                thread.start()
+                send(server.path, {'operation': 'search_next', 'data': {}})
+                thread.join(2)
+        self.assertEqual(events, [('search_next', True), ('search_next:stage_interrupted', True),
+                                  ('search_next:reason_read_failure', True)])
     def test_home_protocol_responses_reach_the_child(self):
         responses = {
             'search_next': {'accepted':True,'step':{'stage':'search'}},
