@@ -71,6 +71,9 @@ def original(cur, row):
     cur.execute("SELECT data FROM meli_optimization_artifact WHERE id=%s AND company_id=%s AND digest=%s",
                 (row.id, row.company, row.digest))
     stored = cur.fetchone()[0]
+    if stored is None:
+        import primary
+        return primary.media.read(cur, row.id, row.company, row.digest)
     raw = base64.b64decode(bytes(stored), validate=True)
     if not raw or digest(raw) != row.digest or len(raw) > 8388608:
         raise ValueError("Invalid original")
