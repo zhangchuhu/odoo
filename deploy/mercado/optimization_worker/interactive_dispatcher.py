@@ -880,6 +880,14 @@ class Dispatcher:
             raise ValueError('Invalid verified receipt progress')
         if final_progress == progress and all(current.get(key) == initial_record.get(key) for key in progress_fields):
             category = 'collector_binding_unavailable' if events['binding_unavailable'] else ('no_progress_tool_failure' if events['tool_failure'] else ('no_progress_turn_failure' if events['turn_failure'] else 'no_persisted_progress'))
+            # Only verified counters, in protocol order: searches, details,
+            # visual photos, expansion, and (when available) card checkpoints.
+            diagnostic_started = time.monotonic()
+            try:
+                self._telemetry(request, checkpoint, 'progress_before', ','.join(map(str, progress)), diagnostic_started)
+                self._telemetry(request, checkpoint, 'progress_after', ','.join(map(str, final_progress)), diagnostic_started)
+            except sqlite3.Error:
+                pass
             self._diagnostic(request, checkpoint, category, 0)
             return 'unknown'
         with closing(sqlite3.connect(self.journal)) as db, db:

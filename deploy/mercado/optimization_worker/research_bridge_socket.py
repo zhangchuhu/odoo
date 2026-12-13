@@ -63,6 +63,16 @@ class Server:
                         if operation in _FIELDS:
                             response=json.loads(result)
                             self.on_event(operation,response.get('accepted') is True)
+                            step = response.get('step')
+                            if operation in ('search_next', 'search_save', 'detail_next', 'detail_save') and isinstance(step, dict):
+                                stage = step.get('stage')
+                                if stage not in ('search', 'detail', 'visual', 'pagination', 'finished', 'finish', 'complete',
+                                                 'interrupted', 'awaiting_term', 'round_end'):
+                                    stage = 'other'
+                                self.on_event(operation + ':stage_' + stage, True)
+                                reason = step.get('reason')
+                                if stage == 'interrupted' and reason in ('read_failure', 'timeout'):
+                                    self.on_event(operation + ':reason_' + reason, True)
                             if operation=='submit_visual_verdict' and response.get('accepted') is False and response.get('code') in {*_VISUAL_REJECTIONS.values(),'visual_unknown'}:
                                 self.on_event(operation+':'+response['code'],False)
                     except (ValueError,TypeError,UnicodeDecodeError,OSError): pass
