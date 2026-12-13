@@ -16,6 +16,33 @@ class WorkbenchCase(TransactionCase):
     def create_case(self, **extra):
         return self.ui.workbench_create(dict({'shop': 'Test shop', 'item_id': 'MLM1', 'title': 'Original'}, **extra))
 
+    def test_overview_and_retry_history_use_bounded_queries(self):
+        sources = []
+        tasks = self.env['meli.optimization.task']
+        events = self.env['meli.optimization.event'].sudo()
+        for i in range(12):
+            detail = self.create_case(shop='Query test', item_id='MLM' + str(i + 1))
+            source = self.ui.workbench_task(detail['id'], 'product.facts', {})
+            successor = self.ui.workbench_task(detail['id'], 'product.facts', {})
+            sources.append(source)
+            for j, target in enumerate((successor, successor, source, 2147483647, None)):
+                events._append({'task_id': source, 'company_id': self.env.company.id,
+                    'submission_key': f'fixture-{i}-{j}', 'digest': 'test', 'kind': 'unknown_task_retry',
+                    'payload': {}, 'receipt': {'task_id': target, 'source_task_id': source},
+                    'worker_uid': self.env.uid})
+        company = self.env.company.id
+        self.env.invalidate_all()
+        start = self.env.cr.sql_log_count
+        self.assertEqual(set(tasks._historical_retry_sources([company])), set(sources))
+        self.assertLessEqual(self.env.cr.sql_log_count - start, 6)
+        self.assertEqual(tasks._historical_retry_sources([]), [])
+        self.env.invalidate_all()
+        start = self.env.cr.sql_log_count
+        page = self.ui.workbench_overview(shop='Query test')
+        self.assertEqual(page['total'], 12)
+        self.assertTrue(all(row['tasks'] == 2 for row in page['rows']))
+        self.assertLessEqual(self.env.cr.sql_log_count - start, 60)
+
     def test_create_snapshot_preserves_unknown(self):
         before = self.ui.workbench_overview()['counts']['cases']
         detail = self.create_case()

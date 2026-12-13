@@ -166,19 +166,25 @@ class OperationsWorkbench(models.Model):
             domain += [('batch_id', '=', int(batch_id))]
         # Snapshot scope filters are observations, never platform account access grants.
         rows = []
-        for case in self.search(domain, order='id desc'):
-            snap = self._wb_snapshot(case)
+        cases = self.search(domain, order='id desc')
+        snapshots = self.env[PREFIX + 'snapshot']
+        latest = snapshots._read_group([('case_id', 'in', cases.ids)], ['case_id'], ['id:max'])
+        by_case = {snap.case_id.id: snap for snap in snapshots.browse([sid for _, sid in latest])}
+        task_model = self.env[PREFIX + 'task']
+        case_tasks = task_model.search_fetch(
+            [('case_id', 'in', cases.ids)], ['case_id', 'state']).grouped(lambda t: t.case_id.id)
+        for case in cases:
+            snap = by_case.get(case.id)
             payload = snap.payload if snap and isinstance(snap.payload, dict) else {}
             if query and not any(query in str(value or '').casefold() for value in (payload.get('title') or case.name, payload.get('item_id'))):
                 continue
-            tasks = self.env[PREFIX + 'task'].search([('case_id', '=', case.id)])
+            tasks = case_tasks.get(case.id, task_model)
             if shop and payload.get('shop') != shop or site and payload.get('site_id') != site:
                 continue
             if state and not any(t.state == state for t in tasks):
                 continue
             rows.append({'id': case.id, 'name': case.name, 'revision': case.revision,
                 'batch': case.batch_id.name, 'batch_id': case.batch_id.id, 'product': payload,
-                'source_images': self._wb_source_images(case, snap),
                 'tasks': len(tasks), 'waiting': len(tasks.filtered(lambda t: t.state == 'waiting')),
                 'failed': len(tasks.filtered(lambda t: t.state == 'failed'))})
         collection_batches = self.search([('collection', '=', True)]).mapped('batch_id').ids
@@ -188,11 +194,11 @@ class OperationsWorkbench(models.Model):
         ])
         readable_shops = screenings.mapped('shop_id').filtered(lambda shop: shop.has_access('read'))
         screening_batch_ids = screenings.filtered(lambda screen: screen.shop_id in readable_shops).mapped('batch_id').ids
-        task_model = self.env[PREFIX + 'task']
         proposals = self.env[PREFIX + 'proposal'].search([])
         confirmed = self.env[PREFIX + 'confirmation'].search([]).mapped('proposal_id')
         visible_rows = rows[page * 20:(page + 1) * 20]
         for row in visible_rows:
+            row['source_images'] = self._wb_source_images(self.browse(row['id']), by_case.get(row['id']))
             row['prices'] = self._local_product_prices(self.browse(row['id']), row['product'])
             row['metrics'] = self._list_metrics(self.browse(row['id']), row['product'])
             product = row['product']

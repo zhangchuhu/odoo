@@ -930,20 +930,27 @@ class Task(models.Model):
     @api.model
     def _historical_retry_sources(self, company_ids):
         """Identify only audited replacement chains whose successor still exists."""
-        events = self.env[PREFIX + 'event'].sudo().search([
-            ('company_id', 'in', company_ids), ('kind', 'in', ['unknown_task_retry', 'unknown_research_retry'])])
-        sources = set()
+        events = self.env[PREFIX + 'event'].sudo().search_fetch([
+            ('company_id', 'in', company_ids), ('kind', 'in', ['unknown_task_retry', 'unknown_research_retry'])],
+            ['task_id', 'receipt'])
+        pairs = set()
         for event in events:
             receipt = event.receipt if isinstance(event.receipt, dict) else {}
+            source_id = event.task_id.id
             successor_id = receipt.get('task_id')
-            if type(successor_id) is not int or successor_id == event.task_id.id:
-                continue
-            successor = self.sudo().browse(successor_id).exists()
-            source = event.task_id
-            if (successor and successor.company_id == source.company_id and successor.case_id == source.case_id
-                    and successor.snapshot_id == source.snapshot_id and successor.task_type == source.task_type
-                    and receipt.get('source_task_id') == source.id):
-                sources.add(source.id)
+            if (type(successor_id) is int and successor_id != source_id
+                    and receipt.get('source_task_id') == source_id):
+                pairs.add((source_id, successor_id))
+        if not pairs:
+            return []
+        # Read all chain endpoints together, including archived tasks, without
+        # fetching the large payload and result fields for every task.
+        ids = {task_id for pair in pairs for task_id in pair}
+        tasks = self.sudo().with_context(active_test=False).search_fetch([
+            ('company_id', 'in', company_ids), ('id', 'in', list(ids))],
+            ['company_id', 'case_id', 'snapshot_id', 'task_type'])
+        identity = {t.id: (t.company_id.id, t.case_id.id, t.snapshot_id.id, t.task_type) for t in tasks}
+        sources = {src for src, dst in pairs if src in identity and identity[src] == identity.get(dst)}
         return list(sources)
 
     def reconcile_interrupted_research(self, request_id, key, evidence):
