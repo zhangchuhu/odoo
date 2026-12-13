@@ -1,6 +1,7 @@
 """Session-authenticated operations facade. Never returns worker leases or credentials."""
 import re
 from ..domain.operator_progress import public_progress
+from ..domain.storefront_links import screening_storefront_url
 from datetime import datetime, timezone
 from odoo.addons.meli_platform_adapter import transport
 from ..domain.title_suggestions import STRATEGY
@@ -194,6 +195,11 @@ class OperationsWorkbench(models.Model):
         for row in visible_rows:
             row['prices'] = self._local_product_prices(self.browse(row['id']), row['product'])
             row['metrics'] = self._list_metrics(self.browse(row['id']), row['product'])
+            product = row['product']
+            variant = product.get('variant_scope') or {}
+            row['storefront_url'] = screening_storefront_url(
+                product.get('item_id') or product.get('id') or '', product, variant.get('site_variant_ids') or [],
+            )
         return {'rows': visible_rows, 'total': len(rows), 'page': page,
             'counts': {'cases': self.search_count([('collection', '=', False)]), 'batches': len(batches),
                 'waiting': task_model.search_count([('state', '=', 'waiting')]),

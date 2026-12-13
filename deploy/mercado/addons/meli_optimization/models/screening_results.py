@@ -3,6 +3,7 @@
 from odoo import api, fields, models
 from odoo.exceptions import AccessError, ValidationError
 
+from ..domain.storefront_links import screening_storefront_url
 from .optimization import ExactJson, PREFIX
 from .screening import result_counts, result_line
 
@@ -51,7 +52,8 @@ class ScreeningResultWorkbench(models.Model):
     _inherit = PREFIX + 'case'
 
     def _screening_row_display(self, line, case):
-        info = dict(first_image=False, listing_price={}, weekly_sales={})
+        info = dict(first_image=False, listing_price={}, weekly_sales={},
+                    storefront_url=screening_storefront_url(line.item_id))
         if not case:
             return info
         snapshot = self._wb_snapshot(case)
@@ -60,7 +62,10 @@ class ScreeningResultWorkbench(models.Model):
             return info
         info['listing_price'] = self._local_product_prices(case, payload)['listing']
         variant = payload.get('variant_scope') or {}
-        if sorted(variant.get('variant_ids') or []) != line.variant_ids:
+        exact_variant = sorted(variant.get('variant_ids') or []) == line.variant_ids
+        site_ids = variant.get('site_variant_ids') or [] if exact_variant else []
+        info['storefront_url'] = screening_storefront_url(line.item_id, payload, site_ids)
+        if not exact_variant:
             return info
         images = self._wb_source_images(case, snapshot)
         pictures = payload.get('pictures') or []
