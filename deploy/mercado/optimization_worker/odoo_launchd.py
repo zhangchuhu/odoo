@@ -7,6 +7,8 @@ import socket
 import subprocess
 import sys
 
+from . import db_target
+
 LABEL='local.odoo.mercado'
 
 def start_command(root):
@@ -15,8 +17,14 @@ def start_command(root):
     return [str(p/'.venv/bin/python'),str(p/'odoo-bin'),'-c',str(p/'.local/odoo.conf'),'--max-cron-threads=0']
 
 def validate_config(options):
-    expected={'db_host':'127.0.0.1','db_port':'5433','db_name':'mercado','http_interface':'127.0.0.1','http_port':'8069'}
+    db_target.expected_identity(options)
+    expected={'http_interface':'127.0.0.1','http_port':'8069'}
     if any(options.get(k)!=v for k,v in expected.items()): raise ValueError('Unexpected Odoo target')
+
+def prepare_database(root, options):
+    if db_target.expected_identity(options) == db_target.LOCAL:
+        subprocess.run([str(root/'.local/database.command')], check=True, timeout=35)
+    db_target.probe(options)
 
 def build_plist(root):
     p=Path(root)
@@ -52,7 +60,7 @@ def main():
     validate_config(config['options'])
     if not port_free(): raise RuntimeError('Odoo port already occupied')
     os.chdir(root)
-    subprocess.run([str(root/'.local/database.command')],check=True,timeout=35)
+    prepare_database(root, config['options'])
     subprocess.run([str(root/'.venv/bin/python'),str(root/'.local/check_database.py')],check=True,timeout=30)
     if not port_free(): raise RuntimeError('Odoo port already occupied')
     command=start_command(str(root))

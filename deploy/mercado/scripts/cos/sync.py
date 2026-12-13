@@ -10,11 +10,11 @@ import os
 from pathlib import Path
 import re
 import time
+import sys
 from collections import Counter
 from contextlib import closing
 from typing import NamedTuple
 
-import psycopg2
 import requests
 from PIL import Image, ImageOps
 
@@ -38,13 +38,12 @@ class Row(NamedTuple):
 def connect():
     conf = configparser.ConfigParser(interpolation=None)
     conf.read(ROOT / ".local/odoo.conf")
-    c = conf["options"]
-    if (c["db_host"], c["db_port"], c["db_name"]) != ("127.0.0.1", "5433", "mercado"):
-        raise SystemExit("Unexpected Odoo target")
-    db = psycopg2.connect(host=c["db_host"], port=c["db_port"], user=c["db_user"],
-                          password=c["db_password"], dbname=c["db_name"], connect_timeout=5)
-    db.autocommit = True
-    return db
+    # This script also runs directly with the standalone COS interpreter.
+    base = str(ROOT / 'deploy/mercado')
+    if base not in sys.path:
+        sys.path.insert(0, base)
+    from optimization_worker.db_target import connect_checked
+    return connect_checked(conf['options'])
 
 
 def client():
