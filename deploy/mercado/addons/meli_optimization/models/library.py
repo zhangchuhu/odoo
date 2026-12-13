@@ -68,7 +68,7 @@ def verified_image(raw, mime_type, dimensions=None):
 def platform_key(value):
     key = str(value or '').strip().casefold()
     aliases = {'mlm': 'mercado libre méxico', 'mercado libre mexico': 'mercado libre méxico',
-               'shein us': 'shein us'}
+               'mercado-libre-mx': 'mercado libre méxico', 'shein-us': 'shein us'}
     return aliases.get(key, key)
 
 
@@ -1563,7 +1563,7 @@ class CollectionWorkbench(models.Model):
         return matches
 
     @api.model
-    def workbench_library(self, query='', site='', filters=None, offset=0):
+    def workbench_library(self, query='', site='', filters=None, offset=0, page_size=50):
         self._authorize('worker')
         domain = [('collection_archived', '=', False)]
         if site:
@@ -1657,8 +1657,12 @@ class CollectionWorkbench(models.Model):
                 (not platform or platform == platform_key(r.get('platform'))) and
                 (not start or (r['listed_at'] and str(r['listed_at'])[:10] >= start)) and
                 (not end or (r['listed_at'] and str(r['listed_at'])[:10] <= end))]
+        if type(page_size) is not int or not 1 <= page_size <= 50:
+            raise ValidationError('图库每页条数无效')
         offset = max(0, int(offset or 0))
-        return {'rows': rows[offset:offset + 50], 'total': len(rows), 'limit': 50}
+        if offset >= len(rows):
+            offset = max(0, (len(rows) - 1) // page_size) * page_size
+        return {'rows': rows[offset:offset + page_size], 'total': len(rows), 'limit': page_size, 'offset': offset}
 
     @api.model
     def workbench_library_generate(self, case_id, library_id, indices, source_artifact_ids, expected_revision=None):

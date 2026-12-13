@@ -28,7 +28,7 @@ export class OptimizationWorkbench extends Component {
         this.state = useState({ loading: false, priceBusy: false, priceProgress: '', metricBusy: false, metricProgress: '', effects: null, effectError: '', effectDraft: {date:'', type:'price', note:''}, effectScope:'listing', error: '', data: null, detail: null, tab: 'snapshot', query: '', page: 0,
             batch: '', status: '', shop: '', site: '', section: 'cases',
             screening: null, screeningShowCases: false, screeningQuery: '', screeningDisposition: '', screeningPage: 0, modal: '', form: {}, variantShops: [], variantForm: {}, variantPreview: null, variantSelection: [], variantResults: null, taskType: 'product.facts',
-            taskValues: {}, selections: {}, imagePlanSelections: {}, preview: null, imagePublishPreview: null, imagePublishVariant: '', imagePublishSkuConfirmed: false, imageDecision: null, collections: [], collectionStartStatus: null, collectionFilters: {query:'',platform:''}, collectionApplied: {}, library: [], librarySelection: null, libraryContext: null, libraryIndices: [], garmentArtifact: '', garmentUploadBusy: false, libraryQuery: '', librarySite: '', libraryFilters: {query:'', platform:'', dateFrom:'', dateTo:''}, libraryApplied: {}, libraryPage: 0, libraryPageSize: 50, libraryTotal: 0, libraryResults: [] });
+            taskValues: {}, selections: {}, imagePlanSelections: {}, preview: null, imagePublishPreview: null, imagePublishVariant: '', imagePublishSkuConfirmed: false, imageDecision: null, collections: [], collectionStartStatus: null, collectionFilters: {query:'',platform:''}, collectionApplied: {}, library: [], librarySelection: null, libraryContext: null, libraryIndices: [], garmentArtifact: '', garmentUploadBusy: false, libraryQuery: '', librarySite: '', libraryFilters: {query:'', platform:'', dateFrom:'', dateTo:''}, libraryApplied: {}, libraryPage: 0, libraryPageSize: 20, libraryTotal: 0, libraryResults: [] });
         Object.assign(this.state, initialList);
         try { const saved = JSON.parse(sessionStorage.getItem(this.imagePlanKey) || '{}'); if (saved && typeof saved === 'object' && !Array.isArray(saved)) this.state.imagePlanSelections = saved; } catch {}
         this.tabs = [['snapshot','商品快照'],['facts','商品事实'],['tasks','任务队列'],['titles','标题候选'],['research','爆款研究'],
@@ -491,13 +491,13 @@ export class OptimizationWorkbench extends Component {
                 ? await this.rpc('workbench_screening_results', [batch, this.state.screeningQuery, this.state.screeningDisposition, this.state.screeningPage])
                 : null;
             const collections = section === 'collections' ? await this.rpc('workbench_collections', []) : null;
-            const library = section === 'library' ? await this.rpc('workbench_library',['','',this.state.libraryApplied,this.state.libraryPage*this.state.libraryPageSize]) : null;
+            const library = section === 'library' ? await this.readLibraryPage(this.state.libraryPage, this.state.libraryApplied) : null;
             const detail = detailId ? await this.rpc('workbench_detail',[detailId]) : null;
             if (!current()) return;
             this.state.data = data;
             if (!detailId) this.state.screening = screening || null;
             if (collections) this.state.collections = collections;
-            if (library) { this.state.libraryResults = library.rows; this.state.libraryTotal = library.total; this.state.libraryPageSize = library.limit; }
+            if (library) this.setLibraryPage(library);
             if (detail) {
                 this.state.detail = detail;
                 this.state.selections = {}; this.state.preview = null;
@@ -746,13 +746,43 @@ export class OptimizationWorkbench extends Component {
         });
     }
     get filteredLibrary() { return this.state.libraryResults; }
-    async fetchLibraryPage() {
-        const result = await this.rpc('workbench_library',['','',this.state.libraryApplied,this.state.libraryPage*this.state.libraryPageSize]);
-        this.state.libraryResults=result.rows; this.state.libraryTotal=result.total; this.state.libraryPageSize=result.limit;
+    get libraryPageCount() {
+        return Math.ceil(this.state.libraryTotal / this.state.libraryPageSize);
     }
-    async applyLibraryFilters() { return this.perform(()=>{ this.state.libraryApplied = {...this.state.libraryFilters}; this.state.libraryPage=0; return this.fetchLibraryPage(); }); }
-    async resetLibraryFilters() { if (this.state.loading) return; this.state.libraryFilters = {query:'', platform:'', dateFrom:'', dateTo:''}; return this.applyLibraryFilters(); }
-    async libraryPageBy(delta) { return this.perform(()=>{ this.state.libraryPage += delta; return this.fetchLibraryPage(); }); }
+    get libraryPageNumbers() {
+        const first = Math.max(0, Math.min(this.state.libraryPage - 2, this.libraryPageCount - 5));
+        return Array.from({length: Math.min(5, this.libraryPageCount)}, (_, i) => first + i);
+    }
+    readLibraryPage(page, filters) {
+        const size = this.state.libraryPageSize;
+        return this.rpc('workbench_library', ['', '', filters, page * size, size]);
+    }
+    setLibraryPage(result) {
+        this.state.libraryResults = result.rows;
+        this.state.libraryTotal = result.total;
+        this.state.libraryPageSize = result.limit;
+        this.state.libraryPage = Math.floor(result.offset / result.limit);
+    }
+    async fetchLibraryPage(page = this.state.libraryPage, filters = this.state.libraryApplied, scroll = false) {
+        const scope = this.loadScope();
+        const result = await this.readLibraryPage(page, filters);
+        if (this.disposed || this.loadScope() !== scope) return;
+        this.state.libraryApplied = filters;
+        this.setLibraryPage(result);
+        if (scroll) document.querySelector('.meli-workbench .mw-main')?.scrollTo(0, 0);
+    }
+    async applyLibraryFilters() {
+        return this.perform(() => this.fetchLibraryPage(0, {...this.state.libraryFilters}));
+    }
+    async resetLibraryFilters() {
+        if (this.state.loading) return;
+        this.state.libraryFilters = {query:'', platform:'', dateFrom:'', dateTo:''};
+        return this.applyLibraryFilters();
+    }
+    async goToLibraryPage(page) {
+        if (page < 0 || page >= this.libraryPageCount || page === this.state.libraryPage) return;
+        return this.perform(() => this.fetchLibraryPage(page, this.state.libraryApplied, true));
+    }
     async filterLibrary() { return this.perform(()=>this.loadLibrary()); }
     async recollectLibrary(entry) {
         return this.perform(async()=>{

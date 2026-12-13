@@ -37,6 +37,7 @@
           <label>上架日期从<input aria-label="上架日期从" type="date" t-model="state.libraryFilters.dateFrom"/></label><label>至<input aria-label="上架日期至" type="date" t-model="state.libraryFilters.dateTo"/></label>
           <div class="mw-actions"><button type="button" class="mw-button" t-on-click="resetLibraryFilters">重置</button><button type="submit" class="mw-button primary">查询</button></div>
         </fieldset></form>
+        <t t-call="meli_optimization.LibraryPagination"/>
         <div class="mw-library-table-wrap"><table class="mw-library-table"><thead><tr><th>源商品 ID / SKU</th><th>原图</th><th>爆款图</th><th>价格</th><th>上架日期</th><th>平台</th><th>标题</th><th>爆款链接</th><th>销量</th><th>评价数</th><th>评分</th><th>视觉特征</th><th>操作</th></tr></thead>
         <tbody><tr t-foreach="filteredLibrary" t-as="entry" t-key="entry.id">
           <td t-esc="entry.source_sku || '未知'"/><td><img t-if="entry.source_image_artifact_ids and entry.source_image_artifact_ids.length" t-att-src="libraryImage({artifact_id:entry.source_image_artifact_ids[0]})" alt="源商品原图"/><span t-else="">未知</span></td>
@@ -45,7 +46,7 @@
           <td><a t-if="safeUrl(entry.url)" t-att-href="safeUrl(entry.url)" target="_blank" rel="noopener noreferrer">查看商品 ↗</a><span t-else="">未知</span></td>
           <td t-esc="entry.sales_text === false || entry.sales_text == null || entry.sales_text === '' ? '未知' : entry.sales_text"/><td t-esc="entry.reviews_text === false || entry.reviews_text == null || entry.reviews_text === '' ? '未知' : entry.reviews_text"/><td t-att-title="entry.rating_observed_at ? '采集时间：' + entry.rating_observed_at : '未能确认商品评分'" t-esc="entry.rating_text === false || entry.rating_text == null || entry.rating_text === '' ? '未知' : entry.rating_text"/><td t-esc="entry.visual_features || '未知'"/>
           <td><button class="mw-button" t-on-click="() => {state.librarySelection=entry;state.modal='library-detail';}">查看图片与来源</button><button t-if="state.data.can_edit and entry.url" class="mw-button" t-att-disabled="state.loading" t-on-click="() => this.recollectLibrary(entry)">创建人工图片补采任务</button></td>
-        </tr></tbody></table></div><div class="mw-actions mw-library-pages"><button class="mw-button" t-on-click="() => this.libraryPageBy(-1)" t-att-disabled="state.loading || state.libraryPage === 0">上一页</button><span>第 <t t-esc="state.libraryPage + 1"/> 页</span><button class="mw-button" t-on-click="() => this.libraryPageBy(1)" t-att-disabled="state.loading || (state.libraryPage + 1) * state.libraryPageSize >= state.libraryTotal">下一页</button></div><div t-if="!filteredLibrary.length" class="mw-empty">暂无符合条件的图库记录。</div>
+        </tr></tbody></table></div><t t-call="meli_optimization.LibraryPagination"/><div t-if="!filteredLibrary.length" class="mw-empty">暂无符合条件的图库记录。</div>
       </section>
       <t t-if="!state.detail and ['cases','batches'].includes(state.section)">
         <section class="mw-card">
@@ -544,5 +545,18 @@
       <small t-if="line.value.reason"><t t-esc="line.status"/> · <t t-esc="line.value.reason"/></small>
     </t>
   </div>
+</t>
+<t t-name="meli_optimization.LibraryPagination">
+  <nav t-if="state.libraryTotal" class="mw-actions mw-library-pages" aria-label="公司图库分页">
+    <span aria-live="polite">第 <t t-esc="state.libraryPage + 1"/> / <t t-esc="libraryPageCount"/> 页 · 每页 <t t-esc="state.libraryPageSize"/> 条</span>
+    <button t-if="libraryPageNumbers[0] > 0" type="button" class="mw-button" t-att-disabled="state.loading" t-on-click="() => this.goToLibraryPage(0)">首页</button>
+    <button type="button" class="mw-button" t-att-disabled="state.loading || state.libraryPage === 0" t-on-click="() => this.goToLibraryPage(state.libraryPage - 1)">上一页</button>
+    <button t-foreach="libraryPageNumbers" t-as="page" t-key="page" type="button" class="mw-button"
+      t-att-class="{'primary': page === state.libraryPage}" t-att-aria-current="page === state.libraryPage ? 'page' : undefined"
+      t-att-disabled="state.loading || page === state.libraryPage" t-on-click="() => this.goToLibraryPage(page)" t-esc="page + 1"/>
+    <button type="button" class="mw-button" t-att-disabled="state.loading || state.libraryPage + 1 >= libraryPageCount" t-on-click="() => this.goToLibraryPage(state.libraryPage + 1)">下一页</button>
+    <button t-if="libraryPageNumbers[libraryPageNumbers.length - 1] + 1 &lt; libraryPageCount" type="button" class="mw-button"
+      t-att-disabled="state.loading" t-on-click="() => this.goToLibraryPage(libraryPageCount - 1)">末页</button>
+  </nav>
 </t>
 </templates>
