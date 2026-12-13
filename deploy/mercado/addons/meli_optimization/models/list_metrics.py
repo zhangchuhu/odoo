@@ -135,8 +135,12 @@ class ListMetrics(models.Model):
         if source == 'orders' and day in [str(value) for value in days]:
             start = datetime.combine(fields.Date.to_date(day), time.min, zone)
             orders = _dated_orders(shop, start, start + timedelta(days=1))
+            # Inserts can hold a foreign-key lock on the shop. Finish API
+            # reads before the credential connection tries to lock it again.
+            observations = {}
             for _, item in groups:
-                values = order_breakdown(orders, item, lambda: _item(shop, item))
+                observations[item] = order_breakdown(orders, item, lambda: _item(shop, item))
+            for item, values in observations.items():
                 self._save_list_metric(shop, item, 'listing', source, day, values, observed)
         elif source == 'stock' and len(groups) == 1 and day is None:
             (_, item), ids = next(iter(groups.items()))
