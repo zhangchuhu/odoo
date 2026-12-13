@@ -1151,6 +1151,12 @@ class Task(models.Model):
         for task in candidates:
             if len(results) >= limit:
                 break
+            # These waits require an operator. Avoid locking and reloading every
+            # blocked case on each poll. Eligible tasks still recheck under lock.
+            if (task.status_detail or {}).get('code') in (
+                    'captcha_required', 'login_required', 'page_unreadable',
+                    'browser_unavailable', 'research_retry_limit'):
+                continue
             if not task._collection_start_authorized():
                 continue
             try:

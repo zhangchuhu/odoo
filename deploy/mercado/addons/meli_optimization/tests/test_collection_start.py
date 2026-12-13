@@ -512,7 +512,10 @@ class CollectionStartCase(TransactionCase):
         token, epoch = lease['lease_token'], lease['lease_epoch']
         scoped.checkpoint(token, epoch, 'intent', {'request_id': 'paused-original', 'state': 'unknown'})
         scoped.wait(token, epoch, 'wait', {'code': 'captcha_required', 'message': 'Complete the page challenge'})
-        self.assertEqual(scoped.retry_unknown_research_batch(1)['retried'], [])
+        # Automatic scans should skip known operator-only waits before locking.
+        from unittest.mock import patch
+        with patch.object(type(task), '_retry_unknown_research', side_effect=AssertionError('blocked task locked')):
+            self.assertEqual(scoped.retry_unknown_research_batch(1)['retried'], [])
         self.assertEqual(self.start(detail)['code'], 'captcha_required')
         self.assertEqual(task.state, 'waiting')
         self.assertFalse(task.request_ids.retry_superseded)
