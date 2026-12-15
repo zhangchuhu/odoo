@@ -9,7 +9,7 @@ const {walkVisibleGallery} = require(ext+'/gallery_walk.js');
 const {appendImage} = require(ext+'/gallery_capture.js');
 
 function installedContent() {
-  const location = {href:'https://www.mercadolibre.com.mx/up/MLMU4075103096'};
+  const location = new URL('https://www.mercadolibre.com.mx/up/MLMU4075103096');
   const identity = 'mercado-libre-mx:MLMU4075103096';
   const rect = {left:0,top:0,right:800,bottom:600,width:800,height:600};
   const el = {getBoundingClientRect:()=>rect,getAttribute:()=>null};
@@ -32,10 +32,14 @@ function installedContent() {
     querySelectorAll:q=>q==='.ui-pdp-gallery'?[gallery]:q.startsWith('.pswp.')&&viewerOpen?[viewer]:[],
     elementsFromPoint:(x,y)=>{assert.equal(x,400);assert.equal(y,300);return [{closest:q=>q==='.pswp__item'?current:null}];},
   };
-  const ctx=vm.createContext({URL,location,document,getComputedStyle:()=>({opacity:'1'}),setTimeout,
+  const ctx=vm.createContext({URL,URLSearchParams,location,document,getComputedStyle:()=>({opacity:'1'}),setTimeout,
     innerWidth:800,innerHeight:600,devicePixelRatio:1,chrome:{runtime:{onMessage:{addListener:fn=>{listener=fn;}}}}});
   const manifest=JSON.parse(fs.readFileSync(ext+'/manifest.json','utf8'));
-  for(const file of manifest.content_scripts[0].js)vm.runInContext(fs.readFileSync(path.join(ext,file),'utf8'),ctx);
+  ctx.window=ctx.top=ctx;
+  ctx.addEventListener=()=>{};
+  const scripts=manifest.content_scripts.filter(script=>script.matches.includes(location.origin+'/*'));
+  assert.equal(scripts.length,1);
+  for(const file of scripts[0].js)vm.runInContext(fs.readFileSync(path.join(ext,file),'utf8'),ctx);
   assert.equal(typeof listener,'function');
   function send(message){let reply;listener(message,{id:'own'},result=>{reply=result;});return reply;}
   const binding={request_id:'r',tab_id:4,window_id:11,session_id:'s'};

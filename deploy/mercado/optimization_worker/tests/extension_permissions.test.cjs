@@ -15,8 +15,13 @@ for (const [directory, expectedHosts] of Object.entries({
     const expected = [...basePermissions, 'tabs', 'alarms'];
     assert.deepEqual([...manifest.permissions].sort(), [...expected].sort());
     assert.deepEqual([...manifest.host_permissions].sort(), [...expectedHosts].sort());
-    for (const script of manifest.content_scripts) {
-      assert.ok(script.matches.every(match => expectedHosts.includes(match)));
-    }
+    const temu = manifest.content_scripts.filter(script => script.matches.includes('https://www.temu.com/*'));
+    assert.deepEqual(temu, directory === 'chrome_extension' ? [{
+      matches: ['https://www.temu.com/*'],
+      js: ['temu_detail.js', 'detail_link_panel.js'],
+      run_at: 'document_idle',
+    }] : []);
+    const otherHosts = manifest.content_scripts.filter(script => !temu.includes(script)).flatMap(script => script.matches);
+    assert.deepEqual(otherHosts.sort(), [...expectedHosts].sort());
   });
 }
