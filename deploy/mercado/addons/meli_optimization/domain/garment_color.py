@@ -121,8 +121,20 @@ def resolve_color(target: dict, receipt: dict) -> dict:
         if parse_detail_link(collection_url(href, final)) != target:
             raise ValueError('跳转后商品或规格已变化，请重新提交带选色信息的链接')
         evidence = receipt['color_evidence']
+        if receipt['listing'] != evidence['listing']:
+            raise ValueError('商品、刊登或选中的规格无法核对')
+        result = resolve_selection(target, evidence)
+        _gallery(target, receipt['observation'], result['images'], result['color_name'], href, len(evidence['options']))
+        return result
+    except (KeyError, TypeError, AttributeError) as exc:
+        raise ValueError('缺少有效的选色证据，请重新提交带选色信息的链接') from exc
+
+
+def resolve_selection(target: dict, evidence: dict) -> dict:
+    """Derive the same identity from the stored option and selector evidence."""
+    try:
         listing, platform = evidence['listing'], target['platform']
-        if (evidence['item'] != target['item'] or receipt['listing'] != listing
+        if (evidence['item'] != target['item']
                 or (target['listing'] and listing != target['listing'])
                 or evidence['matched_selectors'] != target['selectors']):
             raise ValueError('商品、刊登或选中的规格无法核对')
@@ -137,7 +149,6 @@ def resolve_color(target: dict, receipt: dict) -> dict:
         selected = _selected(evidence)
         sku = _selectors(target['selectors'], evidence['options'], selected, images)
         name = evidence['selected_name']
-        _gallery(target, receipt['observation'], images, name, href, len(evidence['options']))
         key = 'id:' + selected['id'] if selected['id'] else 'value:' + _name(name)
         return dict(platform=platform, item_key=listing or target['item'], color_key=key,
                     color_name=name, sku=sku, images=images, evidence=evidence)

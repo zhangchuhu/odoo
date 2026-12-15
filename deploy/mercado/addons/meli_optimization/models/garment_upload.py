@@ -31,6 +31,8 @@ class GarmentUpload(models.Model):
                              required=True, default='waiting_cos')
     error_code = fields.Char()
     next_check_at = fields.Datetime(default=fields.Datetime.now)
+    cos_started_at = fields.Datetime(default=fields.Datetime.now)
+    cos_checks = fields.Integer()
     completed_version_id = fields.Many2one(PREFIX + 'garment.version', ondelete='restrict')
 
     _unique_request = models.Constraint('UNIQUE(company_id, request_key)', '重复提交')
@@ -128,7 +130,7 @@ class GarmentUploadWorkbench(models.Model):
         if action == 'cancel' and upload.state in ('waiting_cos', 'failed'):
             upload._set(dict(state='cancelled', next_check_at=False))
         elif action == 'retry' and upload.state == 'failed':
-            upload._set(dict(state='waiting_cos', error_code=False, next_check_at=fields.Datetime.now()))
+            self._garment_retry_cos(upload, 'upload')
         else:
             raise ValidationError('上传状态已变化，请刷新')
         return True
