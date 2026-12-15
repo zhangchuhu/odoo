@@ -16,13 +16,15 @@
 | 列表网络 | 首次 `workbench_garments` 响应 9,288 字节、8.5 ms，首屏 11 次缩略图请求。原条件再次查询 9,289 字节、12.2 ms，新增 0 次。滚动至全页再请求 9 次，共 20 次，均为 `/300`，无原图请求 |
 | 并发与幂等 | 日志确认 `TestGarmentGeneration.test_concurrent_duplicate` 实际执行。双游标同键提交，一次成功，一次并发冲突，重开事务得到相同任务，无重复生成 |
 | 选图和质检 | Chrome 混选 2 张原图与 10 张公司图，确认 4 个构图的顺序与任务数。worker 测试验证靠后的同色依据也计入每个构图最多 9 张的上限，错色不得借重试或人工接受放行 |
-| 回归 | Odoo 含 HTTP 与浏览器 318/318，12 次 Chrome 成功。工作台 Node 122/122，13 组 worker 209/209，三平台离线页面 8/8，模拟 COS 12/12。上述套件无失败或跳过 |
+| 回归 | Odoo 含 HTTP 与浏览器 320/320，12 次 Chrome 成功。工作台 Node 123/123，Python worker 全量 1266/1266，三平台离线页面 9/9，模拟 COS 12/12。上述套件无失败或跳过 |
 
 列表网络单独使用 Chrome 159、1280×800 窗口和新浏览器配置。共 21 条合成记录，每条 2 张采集图，首页 20 行、40 个图片元素，每行两列共用首图。按浏览器 Resource Timing 记录 `workbench_garments` 的 `decodedBodySize` 和 `duration`，每轮清空计时条目，首图可见后等待 700 ms 统计媒体请求，再逐行滚动核对。冷、热分别指首次进入和同页点击查询，各测一次，未清空数据库页缓存。热查询实测较慢，单次采样仅作复核参考。
 
 匿名记录对应 `test_rollout_disabled_mid_collection`、`test_history_survives_replacement`、`test_literal_wildcards`、`test_page_bounds_and_query_count`、`test_mixed_reference_dialog` 和 `test_nine_including_late_anchor`。用例在临时库内停止调用检查器，再通过其事务入口恢复。未操作系统服务。
 
-额外检查有已知失败。任务 2 的 worker 全量 Node `*.test.cjs` 为 288/293，5 项失败在 `13129c482` 复现。两项后台模拟缺 `runtime.getURL`，一项权限预期未计入 Temu 脚本，两项 Mercado 页面模拟按旧顺序加载内容脚本且缺 `location.hash`。单独跟踪这 5 项，不能将全量 Node 报为通过。发布前需核实真实扩展权限和选色回执。
+扩展回归用例曾有 5 项在 `13129c482` 复现失败。更新后台模拟、按域名加载 Mercado 脚本，并单独断言 Temu 内容脚本及主机权限后，worker 全量 Node `*.test.cjs` 通过 293/293。发布前仍需核实真实扩展权限和选色回执。
+
+旧版升级演练使用独立临时库，从 `500e24902` 升级到 `284b66b96`。合成的 6 条采集任务覆盖排队、运行、等待、失败、完成和取消。升级后任务编号与状态保持不变，按原请求键重放仍返回原编号。`destination` 列为非空，6 条均为 `bestseller`，公司图库为空，开关关闭。
 
 ### 复测方法
 
@@ -37,12 +39,8 @@ PY=.venv/bin/python
 export PYTHONPATH="$PWD:$PWD/$R:$PWD/$R/addons"
 "$PY" "$R/tests/run_optimization_odoo.py" --http --browser
 node --test "$R/tests/test_workbench_actions.mjs" "$R/tests/test_workbench_ui.mjs"
-for suite in test_garment_color test_garment_collect test_garment_host test_detail_link_receipt \
-    test_direct_gallery test_image_input_types test_image_adaptation test_outfit_plan \
-    test_outfit_quality test_host_session test_image_host_runner test_image_review_slots test_interactive_dispatcher
-do
-    "$PY" -m unittest discover -s "$W/tests" -p "$suite.py" -v
-done
+node --test "$W"/tests/*.test.cjs
+"$PY" -m unittest discover -s "$W/tests" -v
 "$PY" -m unittest discover -s "$R/tests" -p test_detail_link_browser.py -v
 PYTHONPATH="$PYTHONPATH:$PWD/.local/cos-venv/lib/python3.13/site-packages" \
     "$PY" -m unittest discover -s "$D/cos" -p 'test_*.py' -v
@@ -157,8 +155,9 @@ with closing(connect_checked(cfg['options'])) as db, db.cursor() as cr:
     show('图片发布', 'SELECT state, count(*) FROM meli_optimization_image_publication GROUP BY 1')
     gate = show('开关', """SELECT COALESCE((SELECT value FROM ir_config_parameter
         WHERE key='garment.enabled'),'0')""")
-    if phase != 'online' and gate != [('0',)]:
-        raise SystemExit('入口未关闭')
+    expected = '1' if phase == 'online' else '0'
+    if gate != [(expected,)]:
+        raise SystemExit(f'{phase} 阶段要求 garment.enabled={expected}')
     column = show('目的列约束', """SELECT attnotnull FROM pg_attribute
         WHERE attrelid='meli_optimization_detail_link'::regclass AND attname='destination' AND NOT attisdropped""")
     if phase == 'before' and not column:
@@ -226,6 +225,8 @@ check_garment_state after
 ### 4. 受控验收
 
 仅在以上各项通过后执行 `set_garment_entry 1`。限制窗口内的操作人员，开关对公司 1 生效，并非单用户白名单。刷新后检查 `workbench_garment_capabilities`，编辑者两个值均为真，只读用户只有 `enabled` 为真，第二公司两个值均为假。逐项登记时间、环境、匿名样本编号、前后计数、结果和复核人。下列项目均待实测，任一失败立即回退。
+
+生成前先核对当前商品的颜色变体。手动快照表单未采集颜色，快照缺少唯一可靠的目标色时，系统会阻止新版生成。请先同步能确定颜色的商品快照，再重新选图。同色依据不能代替目标商品颜色。
 
 1. 公司 1 逐站验证 Temu、SHEIN US、Mercado Libre MX 的 HTTPS 商品页。预览、提交，核对所选颜色、规格、刊登和回执图片顺序。没有选色依据或跳转丢色的样本应拒绝。检查同色不同尺码复用记录，异色独立，爆款数量不增加。
 2. 人工上传一张合规图片（JPEG、PNG、WebP，最多 8 MiB）。验证原图与独立缩略图都已关联到公司 1 的 COS 对象，摘要、大小、对象键、验证时间和权限正确。不能只凭队列变空确认。重采后人工图仍在，旧版引用可读。只读用户不能增删或生成，切到第二公司不能访问第一公司的记录和媒体。
