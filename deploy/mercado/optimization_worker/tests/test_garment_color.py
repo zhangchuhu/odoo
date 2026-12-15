@@ -142,3 +142,13 @@ class GarmentColorTests(unittest.TestCase):
         observed['variant'] = observed['variant'].replace('Botón 1 de 2', 'Talla')
         with self.assertRaises(ValueError):
             resolve_color(target, receipt)
+
+    def test_mercado_single_color_requires_complete_swatch_list(self):
+        target, receipt = sample(DIRECT)
+        receipt['color_evidence']['options'].pop()
+        observed = receipt['observation']
+        observed['variant'] = observed['variant'].replace('Color: Azul', 'Botón 1 de 2, Seleccionado, Azul')
+        with self.assertRaises(ValueError):
+            resolve_color(target, receipt)
+        observed['variant'] = observed['variant'].replace('Botón 1 de 2', 'Botón 1 de 1')
+        self.assertEqual(resolve_color(target, receipt)['color_key'], 'id:11')

@@ -77,7 +77,7 @@ def _selectors(selectors, options, selected, images):
     return sku
 
 
-def _gallery(target, observed, images, name, href):
+def _gallery(target, observed, images, name, href, option_count):
     platform = target['platform']
     if platform == 'temu':
         if (observed['item'] != target['item'] or observed['selectors'] != target['selectors']
@@ -99,11 +99,13 @@ def _gallery(target, observed, images, name, href):
         raise ValueError('图库商品或规格不匹配')
     colors = set()
     for label in labels:
-        match = re.fullmatch(r'Colou?r\s*[:：]\s*(.+)', label, re.I)
+        match = re.fullmatch(r'Colou?r\s*[:：]\s*(?P<name>.+)', label, re.I)
         if not match and platform == 'mercado-libre-mx':
-            match = re.fullmatch(r'Botón \d+ de \d+, Seleccionado, (.+)', label, re.I)
+            match = re.fullmatch(r'Botón (\d+) de (\d+), Seleccionado, (?P<name>.+)', label, re.I)
+            if match and (int(match[2]) != option_count or not 1 <= int(match[1]) <= option_count):
+                raise ValueError('美客多色板与商品颜色选项不一致')
         if match:
-            colors.add(_name(match[1]))
+            colors.add(_name(match['name']))
     if colors != {_name(name)}:
         raise ValueError('图库与所选颜色不匹配')
     validate_gallery_evidence(dict(version='gallery_evidence_v2', platform=platform, identity=identity,
@@ -135,7 +137,7 @@ def resolve_color(target: dict, receipt: dict) -> dict:
         selected = _selected(evidence)
         sku = _selectors(target['selectors'], evidence['options'], selected, images)
         name = evidence['selected_name']
-        _gallery(target, receipt['observation'], images, name, href)
+        _gallery(target, receipt['observation'], images, name, href, len(evidence['options']))
         key = 'id:' + selected['id'] if selected['id'] else 'value:' + _name(name)
         return dict(platform=platform, item_key=listing or target['item'], color_key=key,
                     color_name=name, sku=sku, images=images, evidence=evidence)
