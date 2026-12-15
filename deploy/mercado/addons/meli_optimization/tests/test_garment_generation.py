@@ -205,7 +205,7 @@ class TestGarmentGeneration(GarmentSelectionCase):
         with self.assertRaises(ValidationError):
             self.editor_ui.workbench_image_plan_propose(self.case.id, request.plan_id.id, task.ids)
 
-    def test_usage_tamper_and_wrong_color(self):
+    def _garment_review_fixture(self):
         self.cos()
         result = self.generate(self.selection(indices=[0]))
         task = self.tasks.browse(result['task_ids'])
@@ -236,9 +236,40 @@ class TestGarmentGeneration(GarmentSelectionCase):
                         image=dict(image_id='candidate', order=0, role='front', artifact_id=aid, sha256=digest,
                                    mime_type='image/png', width=24, height=24, source='fixture', evidence_ids=['e']),
                         visual_qc=dict(status='passed', candidate_sha256=digest, report=report))
+        return task, token, epoch, plan, response
+
+    def test_wrong_color_cannot_be_cleared_by_resuming_review(self):
+        task, token, epoch, plan, response = self._garment_review_fixture()
+        image = response['image']
+        report = response['visual_qc']['report']
+        wrong = dict(report, skill_report=dict(report['skill_report'], decision='reject',
+                                               critical_defects=['wrong_color'], primary_defect='wrong_color'),
+                     checks=[dict(c, status='failed', observed_color='white') if c['name'] == 'color_material' else c
+                             for c in report['checks']])
+        task.checkpoint(token, epoch, 'intent', dict(request_id='fixture', state='unknown'))
+        task.host_progress(token, epoch, 'fixture', 'review_required', review_seq=1)
+        task.host_review_evidence(token, epoch, dict(request_id='fixture', review_seq=1,
+            candidate_artifact_id=int(image['artifact_id']), candidate_sha256=image['sha256'],
+            candidate_attempt_id='a'*32, candidate_attempt_number=1, report=wrong))
+        with self.assertRaises(ValidationError):
+            self.editor_ui.workbench_image_review_decide(self.case.id, task.id, 'manual_accept', 1,
+                                                         image['sha256'], bounded(wrong), '', 'd'*32)
+        task.checkpoint(token, epoch, 'resolved', dict(request_id='fixture', state='succeeded'))
+        with self.assertRaisesRegex(ValidationError, '错色'):
+            task.complete(token, epoch, 'clean', response)
+
+    def test_usage_tamper_and_wrong_color(self):
+        task, token, epoch, plan, response = self._garment_review_fixture()
+        report = response['visual_qc']['report']
+        usage, binding = report['usage'], report['quality_binding']
+        checks, skill = report['checks'], report['skill_report']
+        first, second = task.payload['source_artifact_ids']
+        target, aid, digest = task.payload['target_artifact_id'], response['image']['artifact_id'], response['image']['sha256']
         for change in [dict(usage=None), dict(usage=dict(usage, digests={first: 'a'*64})),
                        dict(usage=dict(usage, excluded={})), dict(usage=dict(usage, target_color='white')),
                        dict(skill_report=dict(skill, primary_defect='wrong_color')),
+                       dict(comparison_report=dict(skill, primary_defect='wrong_color')),
+                       dict(comparison_report=dict(skill, candidate='candidate_2')),
                        dict(checks=[dict(c, observed_color='white') for c in checks]),
                        dict(checks=[dict(c, status='unknown') for c in checks]),
                        dict(review_image_ids=[target, second, aid]), dict(quality_binding=dict(binding, candidate_sha256='a'*64)),

@@ -414,7 +414,13 @@ def validate_garment_report(selection, report, target, candidate, digest, reques
              and isinstance(skill.get('critical_defects'), list), code, '质检项不完整')
     color = next(c for c in checks if c['name'] == 'color_material')
     observed = color.get('observed_color')
-    wrong = (observed not in (None, '', 'unknown', usage['target_color'])
+    comparison = report.get('comparison_report', {})
+    _require(isinstance(comparison, dict) and (not comparison or (
+        comparison.get('candidate') == skill.get('candidate')
+        and isinstance(comparison.get('critical_defects'), list))), code, '优选报告与质检候选不符')
+    wrong = (comparison.get('primary_defect') == 'wrong_color'
+             or 'wrong_color' in comparison.get('critical_defects', [])
+             or observed not in (None, '', 'unknown', usage['target_color'])
              or 'wrong_color' in skill['critical_defects'] or skill.get('primary_defect') == 'wrong_color')
     _require((not wrong or (color['status'] == 'failed' and 'wrong_color' in skill['critical_defects']
                             and status not in ('manual_accepted', 'passed')))

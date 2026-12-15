@@ -21,7 +21,7 @@ class GarmentHost(unittest.TestCase):
         self.chosen = list(map(str, range(1, 13)))
         self.items = {}
         self.fetched = []
-        for i in range(1, 16):
+        for i in range(1, 17):
             raw = png((0, 0, i))
             self.items[str(i)] = dict(artifact_id=i, case_id=8, company_id=1, mime_type='image/png',
                                       data=base64.b64encode(raw).decode(), digest=hashlib.sha256(raw).hexdigest())
@@ -110,14 +110,15 @@ class GarmentHost(unittest.TestCase):
             self.assertFalse(self.store.dispatch(target, caps(), {})['should_invoke'])
 
     def create_artifact(self, case_id, **values):
-        return dict(artifact_id=15, digest=self.items['15']['digest'])
+        digest = hashlib.sha256(values['data']).hexdigest()
+        return dict(artifact_id=next(i for i in (15, 16) if self.items[str(i)]['digest'] == digest), digest=digest)
 
-    def candidate(self, invocation, color):
-        path = self.root / 'out.png'
-        path.write_bytes(base64.b64decode(self.items['15']['data']))
+    def candidate(self, invocation, color, ref='15'):
+        path = self.root / f'out-{ref}.png'
+        path.write_bytes(base64.b64decode(self.items[ref]['data']))
         self.store.image('14', path, self, invocation['attempt_id'], invocation['invocation_id'])
         qc = self.store.next()
-        self.assertEqual(qc['review_image_ids'], ['14','2','1','12','15'])
+        self.assertEqual(qc['review_image_ids'], ['14','2','1','12',ref])
         return dict(viewed_digests=qc['input_digests'], quality_binding=qc['quality_binding'],
                     review_binding=qc['review_binding'], skill_report=report('candidate_' + str(qc['quality_attempt'])),
                     checks=[dict(name=n, status='passed', evidence='visible', observed_color=color) for n in QC_CHECKS])
@@ -238,3 +239,54 @@ class GarmentHost(unittest.TestCase):
         changed = dict(evidence, quality_binding=dict(evidence['quality_binding'], candidate_sha256='f'*64))
         with self.assertRaises(ValueError):
             self.store.qc('14', changed)
+
+    def test_resumed_wrong_color_requires_new_image(self):
+        _, invocation = self.generate()
+        initial = self.candidate(invocation, 'white')
+        initial['skill_report']['confidence'] = .4
+        self.store.qc('14', initial)
+        evidence = self.store.review_evidence('14')
+        self.assertIn('wrong_color', evidence['report']['skill_report']['critical_defects'])
+        self.store.consume_review_resume('14', 'resume', evidence['review_seq'])
+        self.store.acknowledge_review_resume('14', 'resume')
+        clean = dict(initial, review_binding=self.store.next()['review_binding'], skill_report=report(),
+                     checks=[dict(c, observed_color='black') for c in initial['checks']])
+        self.store.qc('14', clean)
+        self.assertIsNone(self.store.result('14'))
+        self.assertEqual(self.store.next()['action'], 'generate')
+        self.assertIn('wrong_color', self.store.inspect('14')['qc']['skill_report']['critical_defects'])
+
+        retry = self.store.dispatch('14', caps(), self.store.next()['input_digests'])
+        self.store.qc('14', self.candidate(retry, 'black', '16'))
+        self.assertEqual(self.store.result('14')['image']['artifact_id'], '16')
+
+    def test_comparison_finding_follows_selected_image(self):
+        usage, invocation = self.generate()
+        for n in range(3):
+            if n:
+                invocation = self.store.dispatch('14', caps(), self.store.next()['input_digests'])
+            initial = self.candidate(invocation, 'black', '16' if n == 1 else '15')
+            initial['skill_report'].update(decision='reject', critical_defects=['wrong_collar'],
+                                           primary_defect='wrong_collar')
+            self.store.qc('14', initial)
+        comparison = self.store.next()
+        reports = [report(f'candidate_{n}') for n in (3, 1, 2)]
+        reports[-1]['scores']['garment_construction'] = 96
+        reports[-1].update(decision='reject', primary_defect='wrong_color')
+        self.store.compare('14', dict(viewed_digests=comparison['input_digests'], usage=usage, reports=reports))
+        evidence = self.store.review_evidence('14')
+        self.assertEqual(evidence['candidate_attempt_number'], 2)
+        self.assertIn('wrong_color', evidence['report']['skill_report']['critical_defects'])
+        self.assertEqual(evidence['report']['comparison_report'], reports[-1])
+        decision = dict(evidence, intent_id='c'*32, action='manual_accept', report_hash=canonical_hash(evidence['report']))
+        with self.assertRaises(ValueError):
+            self.store.consume_image_decision('14', decision, 27)
+        selected = self.store.inspect('14')['best_of_budget']
+        self.store.consume_best_resume('14', 'review', evidence['review_seq'], selected)
+        self.store.acknowledge_review_resume('14', 'review')
+        qc = self.store.next()
+        clean = dict(initial, skill_report=report('candidate_2'), quality_binding=qc['quality_binding'],
+                     review_binding=qc['review_binding'], viewed_digests=qc['input_digests'])
+        self.store.qc('14', clean)
+        self.assertIsNone(self.store.result('14'))
+        self.assertIn('wrong_color', self.store.review_evidence('14')['report']['skill_report']['critical_defects'])

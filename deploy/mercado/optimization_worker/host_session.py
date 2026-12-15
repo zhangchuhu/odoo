@@ -85,7 +85,18 @@ def _bind_report(record, report, candidate, digest, request_id, status=None):
     report.setdefault('review_image_ids', [target, *usage['selected_reference_ids'], candidate])
     if report['usage'] != usage:
         raise ValueError('Garment evidence changed')
-    enforce_garment_color(report, usage)
+    # A later reading may settle uncertainty, but cannot clear a confirmed
+    # mismatch on the identical bytes (even if uploaded as a new artifact).
+    selection = record.get('quality_cycle', {}).get('selection')
+    if selection:
+        alias = selection['alias']
+        if (selection['candidate_digests'][alias] != digest
+                or report['skill_report']['candidate'] != alias):
+            raise ValueError('Comparison does not match selected candidate')
+        report['comparison_report'] = next(row for row in selection['reports'] if row['candidate'] == alias)
+    elif 'comparison_report' in report:
+        raise ValueError('No bound comparison for candidate')
+    enforce_garment_color(report, usage, prior_wrong=digest in record.get('wrong_color_findings', {}))
     validate_garment_report(record['context']['selection'], report, target, candidate, digest, request_id, status)
     return report
 
@@ -1390,6 +1401,8 @@ class SessionStore:
             quality = evaluate(report.get('skill_report'), f'candidate_{number}', digest, actual_digest, number, infographic=r.get('confirmed_inventory') is not None)
             # Keep the complete report with its own attempt. The latest report
             # may belong to a different image than the selected best candidate.
+            if r.get('usage') and 'wrong_color' in report['skill_report']['critical_defects']:
+                r.setdefault('wrong_color_findings', {}).setdefault(digest, copy.deepcopy(report))
             attempt['full_qc_report'] = copy.deepcopy(report)
             if best:
                 from .outfit_quality import parse_report, early_accept
@@ -1454,6 +1467,11 @@ class SessionStore:
             if not str(selected_upload.get('artifact_id', '')).isdigit() or int(selected_upload['artifact_id']) <= 0:
                 raise ValueError('Selected candidate needs a verified artifact receipt')
             selected_attempt = r['quality_cycle']['attempts'][number - 1]
+            if r.get('usage'):
+                selected_report = _bind_report(r, selected_attempt['full_qc_report'], selected_upload['artifact_id'],
+                                               selected_upload['sha256'], request_id)
+                if 'wrong_color' in selected_report['skill_report']['critical_defects']:
+                    r.setdefault('wrong_color_findings', {}).setdefault(selected_upload['sha256'], selected_report)
             r.update(state='waiting', reason='best_of_budget_review_required', review_seq=r.get('review_seq', 0)+1,
                      best_of_budget={'alias': selection['alias'], 'artifact_id': selected_upload['artifact_id'],
                                      'sha256': selected_upload['sha256'], 'attempt_number': number,

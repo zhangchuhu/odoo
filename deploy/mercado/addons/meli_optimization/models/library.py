@@ -677,6 +677,10 @@ class GalleryTaskAutomation(models.Model):
                 ('task_id', '=', self.id), ('kind', '=', 'image_review_evidence')])
             for event in events:
                 prior = event.payload
+                if (prior['candidate_sha256'] == digest
+                        and 'wrong_color' in prior['report']['skill_report']['critical_defects']
+                        and 'wrong_color' not in report['skill_report']['critical_defects']):
+                    raise ValidationError('这张候选图已确认错色，请重新生成')
                 if prior['candidate_attempt_id'] == attempt_id or str(prior['candidate_artifact_id']) == candidate:
                     if (prior['candidate_attempt_id'] != attempt_id or str(prior['candidate_artifact_id']) != candidate
                             or alias != f"candidate_{prior['candidate_attempt_number']}"

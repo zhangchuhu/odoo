@@ -381,7 +381,7 @@ def select_comparison(values, attempt_by_candidate, *, infographic=False):
     return select_best(reports, attempt_by_candidate).candidate, 'best_of_budget'
 
 
-def enforce_garment_color(report, usage):
+def enforce_garment_color(report, usage, *, prior_wrong=False):
     """Interpret only an explicit visual observation, never background color or translated labels."""
     color = next(c for c in report['checks'] if c['name'] == 'color_material')
     observed = color.get('observed_color')
@@ -389,7 +389,10 @@ def enforce_garment_color(report, usage):
     defects = skill.get('critical_defects')
     if not isinstance(defects, list):
         raise QualityError('Garment defects missing')
-    if (observed not in (None, '', 'unknown', usage['target_color'])
+    comparison = report.get('comparison_report', {})
+    if (prior_wrong or comparison.get('primary_defect') == 'wrong_color'
+            or 'wrong_color' in comparison.get('critical_defects', [])
+            or observed not in (None, '', 'unknown', usage['target_color'])
             or skill.get('primary_defect') == 'wrong_color' or 'wrong_color' in defects):
         if 'wrong_color' not in defects:
             defects.append('wrong_color')
