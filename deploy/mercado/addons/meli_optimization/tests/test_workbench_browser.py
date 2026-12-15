@@ -457,8 +457,8 @@ class WorkbenchBrowserCase(HttpCase):
                         reference_item_id:'TEST-LIBRARY-REF',selected_variant:{seller_sku:'TEST-ONLY-SKU'},observed_at:'2026-11-15T00:00:00Z',
                         gallery_manifest_hash:'a'.repeat(64),completeness_status:'complete',images:[{image_id:'TEST ONLY IMAGE',order:0,role:'front',artifact_id:String(archivedId),source:'https://example.test/fixture',evidence_ids:['fixture'],mime_type:'image/png',width:1,height:1,sha256:digest}]}]);
                     button('刷新').click();await wait(()=>!document.querySelector('.mw-loading'));button('类似爆款').click();
-                    await wait(()=>button('保存已验证图片到公司图库'));button('保存已验证图片到公司图库').click();
-                    await wait(()=>[...document.querySelectorAll('.o_notification_content')].some(n=>n.textContent.includes('已验证图片已保存')));button('公司图片库').click();
+                    await wait(()=>button('保存已验证图片到爆款图库'));button('保存已验证图片到爆款图库').click();
+                    await wait(()=>[...document.querySelectorAll('.o_notification_content')].some(n=>n.textContent.includes('已验证图片已保存')));button('爆款图库').click();
                     await wait(()=>document.querySelector('.mw-library-table tbody tr')?.textContent.includes('TEST-SOURCE-SKU'));
                     document.querySelectorAll('.o_notification_close').forEach(el=>el.click());
                     console.log('workbench-shot-persistent-library');await new Promise(r=>setTimeout(r,300));
@@ -477,7 +477,7 @@ class WorkbenchBrowserCase(HttpCase):
                     await wait(()=>document.querySelectorAll('.mw-source-images img').length===2);
                     const displayed=[...document.querySelectorAll('.mw-source-images img')].map(i=>i.getAttribute('src'));
                     if(!displayed.every((url,i)=>url.includes('/'+sourceRefs[i]+'/')))throw Error('Source gallery order changed');
-                    await wait(()=>button('图片与质检'));button('图片与质检').click();await wait(()=>button('从公司图库选择换装目标'));if(!document.body.textContent.includes('文本宿主心跳不代表图片能力可用'))throw Error('Missing image host capability guidance');button('从公司图库选择换装目标').click();
+                    await wait(()=>button('图片与质检'));button('图片与质检').click();await wait(()=>button('从爆款图库选择换装目标'));if(!document.body.textContent.includes('文本宿主心跳不代表图片能力可用'))throw Error('Missing image host capability guidance');button('从爆款图库选择换装目标').click();
                     const libraryRow=await wait(()=>[...document.querySelectorAll('.mw-library-select-table tbody tr')].find(row=>row.textContent.includes('TEST-SOURCE-SKU')));
                     libraryRow.querySelector('button').click();
                     await wait(()=>document.querySelector('.mw-library-dialog .mw-choice input'));document.querySelector('.mw-library-dialog .mw-choice input').click();
@@ -722,7 +722,7 @@ class WorkbenchBrowserCase(HttpCase):
                     };
                     const btn = label => [...document.querySelectorAll('.meli-workbench button')].find(
                         b => b.textContent.trim()===label && !b.disabled && b.getClientRects().length);
-                    (await wait(()=>btn('公司图片库'))).click();
+                    (await wait(()=>btn('爆款图库'))).click();
                     await wait(()=>document.querySelector('.mw-library-page'));
                     if (document.querySelector('.mw-library-page input[type=url]')) throw Error('Link form still in library');
                     (await wait(()=>btn('从商品链接采集'))).click();

@@ -15,7 +15,7 @@
     const button = document.createElement('button');
     const status = document.createElement('span');
     status.setAttribute('role','status');
-    button.textContent = '采集此商品到公司图库';
+    button.textContent = '采集此商品到爆款图库';
     button.onclick = async event => {
         if (!event.isTrusted || button.disabled) return;
         button.disabled = true;

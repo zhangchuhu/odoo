@@ -869,7 +869,7 @@ export class OptimizationWorkbench extends Component {
         });
     }
     async importGallery(task) {
-        return this.perform(async()=>{await this.rpc('workbench_library_import',[this.state.detail.id,task.id,task.result_hash]);}, '已验证图片已保存到公司图库');
+        return this.perform(async()=>{await this.rpc('workbench_library_import',[this.state.detail.id,task.id,task.result_hash]);}, '已验证图片已保存到爆款图库');
     }
     libraryGalleryLabel(state) { return libraryGalleryLabel(state); }
     libraryMetadataOrigin(origin) { return libraryMetadataOrigin(origin); }

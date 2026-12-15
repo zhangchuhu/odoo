@@ -52,7 +52,7 @@ def capture(job, private, check_active):
     env.update(settings['env'],PATH='/opt/homebrew/bin:/usr/bin:/bin')
     prompt = (
         '仅使用 cua_repl.js 操作 macOS 原生 Chrome。第一次调用严格为 let app = await cua.getApp("Google Chrome"); '
-        '采集扩展已经激活专用窗口与商品标签。检查当前商品 ID 和地址栏的任务标记，再点击“采集此商品到公司图库”。'
+        '采集扩展已经激活专用窗口与商品标签。检查当前商品 ID 和地址栏的任务标记，再点击“采集此商品到爆款图库”。'
         '严禁新建窗口或标签、重新导航、关闭页面、操作其他标签、注入脚本或使用 shell。'
         '如当前未聚焦正确商品，再获取 Chrome 窗口一次，仍未匹配就回复 WINDOW_UNAVAILABLE。'
         '如果看到登录或平台验证，请保留原页并回复 WAIT_VERIFICATION。'
