@@ -1092,6 +1092,22 @@ class LibraryCase(TransactionCase):
         with self.assertRaises(AccessError):
             self.env['meli.optimization.library'].browse(entry).write({'name': 'tampered'})
 
+    def test_collection_list_batches_latest_visible_snapshots(self):
+        prior = self.ui.workbench_collections()
+        cases = [self.ui.browse(self.collection()['id']) for _ in range(10)]
+        self.env['meli.optimization.snapshot'].create({'case_id': cases[0].id, 'payload': {'revision': 'new'}})
+        cases[1]._set({'collection_list_hidden': True})
+        cases[2]._set({'collection_archived': True})
+        expected = [c.id for c in reversed(cases) if c not in cases[1:3]]
+        self.env.flush_all()
+        self.env.invalidate_all(flush=False)
+        before = self.env.cr.sql_log_count
+        rows = self.ui.workbench_collections()
+        queries = self.env.cr.sql_log_count - before
+        self.assertEqual([r['id'] for r in rows], expected + [r['id'] for r in prior])
+        self.assertEqual(rows[len(expected)-1]['snapshot'], {'revision': 'new'})
+        self.assertLessEqual(queries, 8)
+
     def test_library_restores_rating_only_from_verified_evidence(self):
         detail = self.collection()
         task, _ = self.gallery(detail)

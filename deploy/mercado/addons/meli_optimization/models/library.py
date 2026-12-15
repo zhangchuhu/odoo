@@ -1324,8 +1324,12 @@ class CollectionWorkbench(models.Model):
     @api.model
     def workbench_collections(self):
         self._authorize('worker')
-        return [{'id': c.id, 'name': c.name, 'company_id': c.company_id.id, 'company_name': c.company_id.name, 'snapshot': self._wb_snapshot(c).payload}
-                for c in self.search([('collection', '=', True), ('collection_archived', '=', False), ('collection_list_hidden', '=', False)], order='id desc', limit=200)]
+        cases = self.search_fetch([
+            ('collection', '=', True), ('collection_archived', '=', False), ('collection_list_hidden', '=', False),
+        ], ['name', 'company_id'], order='id desc', limit=200)
+        snapshots = self._latest_snapshots_by_case(cases)
+        return [{'id': c.id, 'name': c.name, 'company_id': c.company_id.id, 'company_name': c.company_id.name,
+                 'snapshot': snapshots[c.id].payload if c.id in snapshots else False} for c in cases]
 
     @api.model
     def workbench_upload_garment(self, case_id, data, mime_type):
