@@ -90,6 +90,45 @@ async function readDetailLink(target) {
     return receipt;
 }
 
+// Some storefronts put "Color: <em>…</em>" immediately before the
+// swatches. No platform ID is exposed on those controls. Keep the name
+// as identity and require an independent match to the linked cover.
+function temuCaptionSelection() {
+    const captions = [...document.querySelectorAll('span > em')].filter(el =>
+        el.getClientRects().length && /^(?:colou?r|颜色)\s*[:：]\s*$/i.test(
+            el.parentElement.textContent.trim().slice(0, -el.textContent.trim().length)));
+    if (captions.length !== 1) return;
+    const caption = captions[0];
+    const name = caption.textContent.trim();
+    let heading = caption.parentElement;
+    while (heading && !heading.nextElementSibling) heading = heading.parentElement;
+    const group = heading?.nextElementSibling;
+    if (!name || !group || heading.innerText.trim() !== caption.parentElement.innerText.trim()) return;
+    const radios = [...group.querySelectorAll('[role="radio"]')];
+    if (radios.length < 2 || radios.some(el => el.parentElement !== group)) return;
+    const options = [], covers = [];
+    let index = -1;
+    for (const radio of radios) {
+        const label = radio.getAttribute('aria-label')?.trim();
+        const checked = radio.getAttribute('aria-checked');
+        const img = radio.querySelector('img');
+        if (!label || !radio.getClientRects().length || !['true', 'false'].includes(checked) ||
+            radio.matches('[data-spec-id],[data-spec-gallery-id],[data-sku-id]') ||
+            (radio.hasAttribute('aria-setsize') && Number(radio.getAttribute('aria-setsize')) !== radios.length) ||
+            !img?.complete || !img.naturalWidth || img.alt.trim() !== label) return;
+        const cover = img.currentSrc.split('?')[0];
+        if (!/^https:\/\/img\.kwcdn\.com\/product\/[\w/-]+\.(jpg|jpeg|webp|png)$/.test(cover) ||
+            covers.includes(cover) || options.some(opt => opt.name === label)) return;
+        if (checked === 'true') {
+            if (index !== -1 || label !== name) return;
+            index = options.length;
+        }
+        covers.push(cover);
+        options.push({name:label, id:'', spec_ids:[], sku_ids:[]});
+    }
+    if (index >= 0) return {options, covers, index, captionOnly:true};
+}
+
 // A gallery radio, a size radio and a colour radio can all be checked at
 // once. Only a labelled colour group establishes the colour axis.
 function temuColorSelection() {
@@ -98,6 +137,7 @@ function temuColorSelection() {
         document.getElementById(el.getAttribute('aria-labelledby'))?.textContent || '';
     const colors = groups.filter(el => /^(?:colou?r|颜色)\s*[:：]?$/i.test(groupLabel(el).trim()));
     const sizes = groups.filter(el => /^(?:size|talla|尺码)\s*[:：]?$/i.test(groupLabel(el).trim()));
+    if (!colors.length) return temuCaptionSelection();
     if (colors.length !== 1 || sizes.length > 1) return;
     const radios = [...colors[0].querySelectorAll('[role="radio"],input[type="radio"]')];
     const checked = el => el.checked || el.getAttribute('aria-checked') === 'true';
@@ -126,6 +166,16 @@ function temuColorEvidence(target, images, initial) {
     if (covers[index] !== images[0] || covers.some((url,i) => i !== index && images.includes(url))) return;
     const selectors = Object.fromEntries(target.selectors);
     const specs = selectors.spec_ids?.split(',') || [];
+    if (initial.captionOnly) {
+        // The same URL was checked before and after gallery extraction.
+        // Associate only this cover-bound link's spec, never a size or SKU.
+        if (!selectors.spec_id || !selectors.spec_gallery_id || selectors.sku_id ||
+            selectors.top_gallery_url !== covers[index] ||
+            (specs.length && !specs.includes(selectors.spec_id))) return;
+        selected.spec_ids = [selectors.spec_id, selectors.spec_gallery_id];
+        return {item:target.item, listing:'', selected_id:'', selected_name:selected.name,
+            options, matched_selectors:target.selectors, images};
+    }
     if ((selectors.spec_id && selectors.spec_id !== selected.id) ||
         (selectors.spec_gallery_id && selectors.spec_gallery_id !== selected.spec_ids[1]) ||
         (specs.length && (!specs.includes(selected.id) || specs.some(v => v !== selected.id && v !== size))) ||

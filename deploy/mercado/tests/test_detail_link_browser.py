@@ -229,6 +229,48 @@ class LinkBrowser(unittest.TestCase):
                         with self.assertRaises(ValueError):
                             resolve_color(target,receipt)
 
+    def test_temu_visible_swatch_without_spec_attributes(self):
+        # The storefront can render a separate colour caption and plain
+        # radio siblings, without a radiogroup or per-option platform IDs.
+        front = 'https://img.kwcdn.com/product/fancy/front.jpg'
+        other = 'https://img.kwcdn.com/product/fancy/other.jpg'
+        back = 'https://img.kwcdn.com/product/fancy/back.jpg'
+        query = f'spec_gallery_id=311&spec_id=11&spec_ids=11%2C90&top_gallery_url={front}'
+        body = f"""<div role="radio" aria-label="Product image 1 of 2" aria-checked="true"><img src="{front}"></div>
+            <div role="radio" aria-label="Product image 2 of 2"><img src="{back}"></div>
+            <div><div><div><span>Color<!-- -->: <em>Apricot</em></span></div></div>
+            <div><div role="radio" aria-label="White" aria-checked="false"><img alt="White" src="{other}"></div>
+            <div role="radio" aria-label="Apricot" aria-checked="true">
+            <img alt="Apricot" src="{front}?imageMogr2/thumbnail/180"></div></div></div>
+            <div>Size: Asian One-size</div>"""
+
+        def read(html, params, relay=False):
+            url = 'https://www.temu.com/mx-en/test-g-98.html?' + params + '#odoo-detail-link=' + 'f'*32
+            target = parse_detail_link(url)
+            return target, self.read(**target, url=url, body=html, relay=relay)
+
+        result = resolve_color(*read(body, query, relay=True))
+        self.assertEqual(result['color_key'], 'value:Apricot')
+        self.assertEqual(result['images'], [front, back])
+        self.assertEqual(resolve_color(*read(body, query.replace('C90', 'C91')))['color_key'], 'value:Apricot')
+        for fault, html, params in (
+            ('size', body.replace('Color', 'Size'), query),
+            ('caption', body.replace('<em>Apricot', '<em>White'), query),
+            ('multiple', body.replace('aria-checked="false"', 'aria-checked="true"'), query),
+            ('mixed', body.replace(back, other), query),
+            ('cover', body.replace(front+'?', other+'?'), query),
+            ('ambiguous', body.replace('White', 'Apricot'), query),
+            ('mismatched ID', body.replace('aria-label="Apricot"', 'aria-label="Apricot" data-spec-id="22"'), query),
+            ('no anchor', body, query.split('&top_gallery_url')[0]),
+            ('size only', body, 'spec_ids=90&top_gallery_url='+front),
+            ('unverified sku', body, query+'&sku_id=999'),
+        ):
+            with self.subTest(fault=fault):
+                target, receipt = read(html, params)
+                self.assertNotIn('color_evidence', receipt)
+                with self.assertRaises(ValueError):
+                    resolve_color(target, receipt)
+
     def test_temu_numbered_gallery_only(self):
         url = 'https://www.temu.com/mx-en/test-g-601099848512931.html'
         photos = ['https://img.kwcdn.com/product/fancy/'+str(i)+'.jpg' for i in (1,2)]
