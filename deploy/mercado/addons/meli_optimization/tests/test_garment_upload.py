@@ -99,7 +99,16 @@ class TestGarmentUpload(GarmentCase):
             [line.digest, optimization.media_store.BUCKET, len(self.png(1))])
         self.env.cr.execute('INSERT INTO mercado_cos_link VALUES (%s, 1, %s, false)',
                             [line.artifact_id.id, line.digest])
-        new_id = remove(self.garment.id, self.old.id, [line.id])
+
+        def remove_locally(version_id, line_ids):
+            # The COS integration can use either a helper process or an HTTP request.
+            with patch('subprocess.Popen') as helper, patch('requests.Session.request') as request:
+                result = remove(self.garment.id, version_id, line_ids)
+            helper.assert_not_called()
+            request.assert_not_called()
+            return result
+
+        new_id = remove_locally(self.old.id, [line.id])
         with self.assertRaises(ValidationError):
             remove(self.garment.id, self.old.id, self.old.line_ids.ids)
         with self.assertRaises(ValidationError):
@@ -111,7 +120,7 @@ class TestGarmentUpload(GarmentCase):
             ('case_id', '=', self.garment.upload_case_id.id)]), 4)
         current = self.garment.current_version_id
         self.assertEqual(len(current.line_ids), 1)
-        empty_id = remove(self.garment.id, new_id, current.line_ids.ids)
+        empty_id = remove_locally(new_id, current.line_ids.ids)
         empty = self.garment.current_version_id
         self.assertEqual(empty.id, empty_id)
         self.assertFalse(empty.line_ids)
