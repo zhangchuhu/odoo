@@ -529,15 +529,21 @@ export class OptimizationWorkbench extends Component {
         const current = () => !this.disposed && this.loadGeneration === generation && this.loadScope() === scope;
         const section = this.state.section, detailId = this.state.detail?.id;
         try {
-            const data = await this.rpc('workbench_overview', [this.state.query,this.state.page,this.state.batch || false,this.state.status,this.state.shop,this.state.site]);
+            // These lists only need the existing company and permission context.
+            const independentList = section === 'collections' || section === 'library';
+            const [data, collections, library] = await Promise.all([
+                independentList && this.state.data ? this.state.data : this.rpc('workbench_overview', [
+                    this.state.query, this.state.page, this.state.batch || false, this.state.status, this.state.shop, this.state.site,
+                ]),
+                section === 'collections' ? this.rpc('workbench_collections', []) : null,
+                section === 'library' ? this.readLibraryPage(this.state.libraryPage, this.state.libraryApplied) : null,
+            ]);
             if (!current()) return;
             const batch = Number(this.state.batch);
             const screening = section === 'cases' && !detailId && data.screening_batch_ids?.includes(batch)
                 ? await this.rpc('workbench_screening_results', [batch, this.state.screeningQuery, this.state.screeningDisposition, this.state.screeningPage])
                 : null;
             const detailLinkJobs = section === 'detailLinks' ? await this.rpc('workbench_detail_link_jobs', []) : null;
-            const collections = section === 'collections' ? await this.rpc('workbench_collections', []) : null;
-            const library = section === 'library' ? await this.readLibraryPage(this.state.libraryPage, this.state.libraryApplied) : null;
             const detail = detailId ? await this.rpc('workbench_detail',[detailId]) : null;
             if (!current()) return;
             this.state.data = data;

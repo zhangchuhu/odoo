@@ -846,3 +846,42 @@ test('recording an already matching title uses its preview digest and never requ
     assert.deepEqual(calls[1], ['workbench_title_publish_start',[1,11,'confirmed','matched']]);
     assert.equal(calls.length, 2);
 });
+
+test('collection and gallery lists reuse loaded context and skip unrelated product overview', async () => {
+    const ui = fixture(), calls = [];
+    const data = {company:'A',can_edit:true,rows:[]};
+    Object.assign(ui.state, {detail:null, data, section:'collections', libraryPage:1, libraryPageSize:20, libraryApplied:{}});
+    ui.rpc = async (method, args) => {
+        calls.push(method);
+        if (method === 'workbench_collections') return [{id:123}];
+        if (method === 'workbench_library') return {rows:[{id:456}],total:21,limit:20,offset:20};
+        return data;
+    };
+    await ui.load();
+    assert.deepEqual(ui.state.collections, [{id:123}]);
+    ui.state.section = 'library';
+    await ui.load();
+    assert.deepEqual(ui.state.libraryResults, [{id:456}]);
+    assert.equal(ui.state.data, data);
+    assert.deepEqual(calls, ['workbench_collections', 'workbench_library']);
+    ui.state.data = null;
+    await ui.load();
+    assert.equal(ui.state.data, data);
+    assert.deepEqual(calls.slice(2), ['workbench_overview', 'workbench_library']);
+});
+
+test('restored gallery requests its page without waiting for the initial overview', async () => {
+    const ui = fixture(), calls = [];
+    Object.assign(ui.state, {detail:null, data:null, section:'library', libraryPage:0, libraryPageSize:20, libraryApplied:{}});
+    let finish;
+    ui.rpc = (method) => {
+        calls.push(method);
+        if (method === 'workbench_overview') return new Promise(resolve => {finish = resolve;});
+        return Promise.resolve({rows:[], total:0, limit:20, offset:0});
+    };
+    const loaded = ui.load();
+    const requested = calls.slice();
+    finish({company:'A'});
+    await loaded;
+    assert.deepEqual(requested, ['workbench_overview','workbench_library']);
+});
