@@ -143,6 +143,15 @@ class OperationsWorkbench(models.Model):
     def _wb_snapshot(self, case):
         return self.env[PREFIX + 'snapshot'].search([('case_id', '=', case.id)], order='id desc', limit=1)
 
+    def _latest_snapshots_by_case(self, cases):
+        if not cases:
+            return {}
+        model = self.env[PREFIX + 'snapshot']
+        latest = model._read_group([('case_id', 'in', cases.ids)], ['case_id'], ['id:max'])
+        snapshots = model.browse([sid for _, sid in latest])
+        snapshots.fetch(['case_id', 'payload'])
+        return {snap.case_id.id: snap for snap in snapshots}
+
     def _wb_source_images(self, case, snapshot):
         payload = snapshot.payload if snapshot and isinstance(snapshot.payload, dict) else {}
         return self._page_source_images(case, {case.id: payload})[case.id]
@@ -185,9 +194,7 @@ class OperationsWorkbench(models.Model):
         # Snapshot scope filters are observations, never platform account access grants.
         rows = []
         cases = self.search(domain, order='id desc')
-        snapshots = self.env[PREFIX + 'snapshot']
-        latest = snapshots._read_group([('case_id', 'in', cases.ids)], ['case_id'], ['id:max'])
-        by_case = {snap.case_id.id: snap for snap in snapshots.browse([sid for _, sid in latest])}
+        by_case = self._latest_snapshots_by_case(cases)
         task_model = self.env[PREFIX + 'task']
         case_tasks = task_model.search_fetch(
             [('case_id', 'in', cases.ids)], ['case_id', 'state']).grouped(lambda t: t.case_id.id)

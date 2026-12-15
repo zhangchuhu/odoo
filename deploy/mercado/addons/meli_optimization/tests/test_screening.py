@@ -33,12 +33,13 @@ class ScreeningCase(TransactionCase):
         self.assertEqual(one['matched'], 2)
         self.assertEqual(two['matched'], 0)
         self.assertEqual(two['unknown'], [])
-        with patch.object(type(self.ui), '_local_product_prices', return_value={
-                'listing': {'mxn': 399.5}, 'buyer': {'mxn': 499.5}}), patch.object(
-                type(self.ui), '_list_metrics', return_value={
-                    'units': 0, 'days_read': 7, 'sales_scope': 'variant', 'start': '2026-11-26', 'end': '2026-12-02'}):
-            a = self.ui.workbench_screening_results(one['batch_id'])
-            b = self.ui.workbench_screening_results(two['batch_id'], query='mlm1', disposition='existing')
+        now = datetime.now()
+        self.env['meli.optimization.product.price']._observe(
+            self.shop, 'MLM1', 'listing', now, {'amount': 399.5, 'mxn': 399.5})
+        for day in self.ui._list_window(self.shop)[1]:
+            self.ui._save_list_metric(self.shop, 'MLM1', 'listing', 'orders', day, {'units': 0}, now)
+        a = self.ui.workbench_screening_results(one['batch_id'])
+        b = self.ui.workbench_screening_results(two['batch_id'], query='mlm1', disposition='existing')
         self.assertEqual(b['rows'][0]['first_image']['url'], 'https://http2.mlstatic.com/a.jpg')
         self.assertEqual(b['rows'][0]['listing_price']['mxn'], 399.5)
         self.assertEqual(b['rows'][0]['weekly_sales']['units'], 0)
@@ -55,6 +56,43 @@ class ScreeningCase(TransactionCase):
         original = self.ui.browse(one['case_ids'][0])
         self.assertEqual(original.batch_id.id, one['batch_id'])
         self.assertFalse(self.ui.bestseller_batch_details(two['batch_id'])['items'])
+
+    def test_screening_page_query_budget_and_mismatch(self):
+        preview = self.preview()
+        items, orders, source = self.collected()
+        products = [dict(items[0], id=f'MLM{i:03d}') for i in range(21)]
+        with patch.object(type(self.ui), '_screen_collect', return_value=(products, orders, source)):
+            result = self.ui.screening_execute(preview['id'], preview['digest'])
+        batch = result['batch_id']
+        load = self.ui.workbench_screening_results
+        rows = load(batch)['rows']
+        self.assertEqual(len(rows), 20)
+        first, second = rows[:2]
+        for row in (first, second):
+            self.env['meli.optimization.product.price']._observe(
+                self.shop, row['item_id'], 'listing', datetime.now(), {'amount': 19})
+        case = self.ui.browse(first['case_id'])
+        payload = dict(self.ui._wb_snapshot(case).payload, variant_scope={'variant_ids': ['changed']},
+                       thumbnail='https://example.org/other.png')
+        self.env['meli.optimization.snapshot'].create({'case_id': case.id, 'payload': payload})
+        self.env['meli.optimization.snapshot'].create({
+            'case_id': second['case_id'], 'payload': dict(payload, item_id='MLM999', id='MLM999')})
+        costs = []
+        for query, expected in [(first['item_id'].lower(), 1), ('', 20)]:
+            self.env.invalidate_all()
+            start = self.env.cr.sql_log_count
+            page = load(batch, query=query, disposition='created')
+            costs.append(self.env.cr.sql_log_count - start)
+            self.assertEqual(len(page['rows']), expected)
+            changed = page['rows'][0]
+            self.assertEqual(changed['listing_price']['amount'], 19)
+            self.assertFalse(changed['first_image'])
+            self.assertEqual(changed['weekly_sales'], {})
+            self.assertEqual(changed['stock'], 20)
+        self.assertEqual(page['rows'][1]['listing_price'], {})
+        self.assertEqual(len(load(batch, page=1)['rows']), 1)
+        self.assertEqual(load(batch, disposition='existing')['rows'], [])
+        self.assertLessEqual(max(costs), 30, costs)
 
     def test_legacy_result_list_backfill_preserves_missing_evidence_and_is_idempotent(self):
         preview = self.preview()
