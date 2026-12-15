@@ -714,7 +714,7 @@
   </div>
   <section t-if="g.jobs.length" class="mw-card mw-garment-jobs">
     <details t-att-open="garmentPolling || g.jobs[0].state === 'failed'">
-      <summary>采集进度 · 最近 <t t-esc="g.jobs.length"/> 条 <span t-if="garmentPolling"> · 每 5 秒刷新</span></summary>
+      <summary>采集进度 · 待处理及最近记录共 <t t-esc="g.jobs.length"/> 条 <span t-if="garmentPolling"> · 每 5 秒刷新</span></summary>
       <div class="mw-library-table-wrap"><table class="mw-library-table">
         <thead><tr><th>任务</th><th>平台 / 商品 ID</th><th>首图</th><th>实际选色</th><th>状态</th><th>进度</th><th>操作</th></tr></thead>
         <tbody><tr t-foreach="g.jobs" t-as="job" t-key="job.id">
@@ -727,7 +727,7 @@
             <t t-if="g.can_edit">
               <button t-if="job.state === 'waiting'" class="mw-button" t-on-click="() => this.garmentAction(job.id,'focus')">打开验证页</button>
               <button t-if="['waiting','failed'].includes(job.state)" class="mw-button" t-on-click="() => this.garmentAction(job.id,'retry')" t-esc="job.state === 'waiting' ? '验证后继续' : '重试'"/>
-              <button t-if="!['cancelled','done'].includes(job.state)" class="mw-link" t-on-click="() => this.garmentAction(job.id,'cancel')">取消</button>
+              <button t-if="canCancelGarmentJob(job.state)" class="mw-link" t-on-click="() => this.garmentAction(job.id,'cancel')">取消</button>
             </t>
           </div></td>
         </tr></tbody>

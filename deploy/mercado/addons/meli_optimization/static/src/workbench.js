@@ -987,12 +987,15 @@ export class OptimizationWorkbench extends Component {
         return ({temu:'Temu','shein-us':'SHEIN US','mercado-libre-mx':'Mercado Libre México'})[site] || '未知';
     }
     garmentStatus(status) {
-        return ({waiting:'等待验证',waiting_cos:'等待 COS 核验',done:'已完成',uploading:'上传中',pending:'等待上传'})[status]
+        return ({waiting:'等待验证',waiting_cos:'等待 COS 核验',done:'已完成',superseded:'已被新批次替代',uploading:'上传中',pending:'等待上传'})[status]
             || this.label(status) || '未知';
     }
     garmentPrice(row) { return garmentPrice(row); }
     garmentThumb(id) { return this.validImageArtifactId(id) ? `/optimization/media/${id}/300` : ''; }
     garmentZoom(line) { return this.validImageArtifactId(line?.artifact_id) ? `/optimization/media/${line.artifact_id}/800` : ''; }
+    canCancelGarmentJob(state) {
+        return ['queued','running','waiting','waiting_cos','failed'].includes(state);
+    }
     get garmentPolling() {
         const g = this.state.garments;
         return !this.disposed && this.state.section === 'garments' && (g.pending.length > 0 ||
@@ -1004,7 +1007,7 @@ export class OptimizationWorkbench extends Component {
         try {
             const jobs = await this.rpc('workbench_garment_jobs',[]);
             if (!current()) return;
-            const changed = jobs.some((job,i) => job.id !== g.jobs[i]?.id || job.state !== g.jobs[i]?.state);
+            const changed = jobs.length !== g.jobs.length || jobs.some((job,i) => job.id !== g.jobs[i]?.id || job.state !== g.jobs[i]?.state);
             g.jobs = jobs;
             return changed;
         } catch (error) { if (current()) this.garmentError(error); }

@@ -894,6 +894,18 @@ function garmentView() {
 }
 const garmentPage = (id, page=0) => ({rows:[{id}], page, total:42, limit:20});
 const garmentDetail = (id, version_id=1) => ({id, version_id, color_name:'蓝', lines:[], uploads:[]});
+test('garment jobs track an older active row until it leaves the history window', async () => {
+    const ui = garmentView(), g = ui.state.garments;
+    const history = Array.from({length:50}, (_,i) => ({id:51-i,state:'done'}));
+    g.jobs = [...history,{id:1,state:'waiting_cos'}];
+    assert.equal(ui.garmentPolling,true);
+    ui.rpc = async () => history;
+    assert.equal(await ui.loadGarmentJobs(),true);
+    assert.equal(ui.garmentPolling,false);
+    assert.equal(ui.garmentStatus('superseded'),'已被新批次替代');
+    for (const state of ['done','cancelled','superseded']) assert.equal(ui.canCancelGarmentJob(state),false);
+    for (const state of ['queued','running','waiting','waiting_cos','failed']) assert.equal(ui.canCancelGarmentJob(state),true);
+});
 test('garments skip overview and ignore stale replies', async () => {
     const view = garmentView(), calls = [];
     let finish;

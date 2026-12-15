@@ -192,7 +192,14 @@ class DetailLinkWorkbench(models.Model):
         domain = [('company_id', '=', self.env.company.id), ('destination', '=', destination)]
         if job_id is not None:
             domain.append(('id', '=', job_id))
-        return self.env[PREFIX + 'detail.link'].with_context({}).sudo().search(domain, order='id desc', limit=50)
+        jobs = self.env[PREFIX + 'detail.link'].with_context({}).sudo()
+        if destination == 'garment' and job_id is None:
+            # Keep every job that can still progress or be retried. Limit only history.
+            terminal = ('done', 'cancelled', 'superseded')
+            pending = jobs.search(domain + [('state', 'not in', terminal)], order='id desc')
+            history = jobs.search(domain + [('state', 'in', terminal)], order='id desc', limit=50)
+            return pending | history
+        return jobs.search(domain, order='id desc', limit=50)
 
     @api.model
     def workbench_detail_link_action(self, job_id, action):

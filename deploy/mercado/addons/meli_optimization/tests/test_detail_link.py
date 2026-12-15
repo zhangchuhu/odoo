@@ -92,6 +92,21 @@ class GarmentDetailLinkCase(GarmentCase):
         return dict(title='Black dress', garment=dict(self.identity, images=[self.source],
                                                       evidence={'selected_id': '7', 'images': [self.source]}))
 
+    def test_garment_progress_keeps_actionable_jobs_outside_history(self):
+        first = self.jobs.browse(self.submit(str(uuid.uuid4())))
+        states = ['waiting', 'running', 'waiting_cos', 'queued', 'failed']
+        jobs = self.jobs.create([
+            dict(company_id=first.company_id.id, request_key=str(uuid.uuid4()), url=first.url,
+                 target=first.target, destination='garment', case_id=first.case_id.id,
+                 snapshot_id=first.snapshot_id.id, state=state)
+            for state in states[1:] + ['done'] * 51])
+        first.state = states[0]
+        rows = self.editor_ui.workbench_garment_jobs()
+        self.assertEqual([r['id'] for r in rows if r['state'] != 'done'], jobs.ids[:4][::-1] + [first.id])
+        self.assertEqual([r['id'] for r in rows if r['state'] == 'done'], jobs.ids[-50:][::-1])
+        self.editor_ui.workbench_garment_action(first.id, 'focus')
+        self.assertEqual(first.message, '请求打开验证页')
+
     def test_destination_isolation(self):
         ui = self.editor_ui
         key = str(uuid.uuid4())
