@@ -27,3 +27,4 @@ from . import title_gateway
 from . import title_publish
 from . import detail_link
 from . import garment_library
+from . import garment_upload

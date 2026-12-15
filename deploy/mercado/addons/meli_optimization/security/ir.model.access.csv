@@ -31,3 +31,4 @@ access_title_publication_editor,title publication editor,model_meli_optimization
 access_garment_worker,garment worker,model_meli_optimization_garment,group_worker,1,0,0,0
 access_garment_version_worker,garment version worker,model_meli_optimization_garment_version,group_worker,1,0,0,0
 access_garment_line_worker,garment line worker,model_meli_optimization_garment_line,group_worker,1,0,0,0
+access_garment_upload_worker,garment upload worker,model_meli_optimization_garment_upload,group_worker,1,0,0,0

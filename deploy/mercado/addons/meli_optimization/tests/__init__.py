@@ -22,3 +22,4 @@ from . import test_title_publish
 from . import test_effect_sync
 from . import test_detail_link
 from . import test_garment_library
+from . import test_garment_upload
