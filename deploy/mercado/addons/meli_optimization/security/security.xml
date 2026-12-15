@@ -25,4 +25,19 @@
     <field name="model_id" ref="model_meli_optimization_title_publication"/>
     <field name="domain_force">[('company_id', 'in', company_ids)]</field>
 </record>
+<record id="rule_garment" model="ir.rule">
+    <field name="name">Optimization company: garment</field>
+    <field name="model_id" ref="model_meli_optimization_garment"/>
+    <field name="domain_force">[('company_id', '=', company_id)]</field>
+</record>
+<record id="rule_garment_version" model="ir.rule">
+    <field name="name">Optimization company: garment version</field>
+    <field name="model_id" ref="model_meli_optimization_garment_version"/>
+    <field name="domain_force">[('company_id', '=', company_id)]</field>
+</record>
+<record id="rule_garment_line" model="ir.rule">
+    <field name="name">Optimization company: garment line</field>
+    <field name="model_id" ref="model_meli_optimization_garment_line"/>
+    <field name="domain_force">[('company_id', '=', company_id)]</field>
+</record>
 </odoo>
