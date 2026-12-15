@@ -2,8 +2,9 @@
 import { Component, onWillStart, useState, useEffect, onWillUnmount } from '@odoo/owl';
 import { registry } from '@web/core/registry';
 import { useService } from '@web/core/utils/hooks';
+import { user } from '@web/core/user';
 import { session } from '@web/session';
-import { candidateRows, displayValue, moveSelection, productFactsView, libraryGalleryLabel, libraryMetadataOrigin, productSourceImages, groupResearchRetries, visibleCollectionTasks, groupImageTasks, imagePlanGroups, imageReviewWaiting, workbenchLocation, workbenchListPosition, collectionSubmission } from './workbench_helpers';
+import { garmentScope, garmentPrice, candidateRows, displayValue, moveSelection, productFactsView, libraryGalleryLabel, libraryMetadataOrigin, productSourceImages, groupResearchRetries, visibleCollectionTasks, groupImageTasks, imagePlanGroups, imageReviewWaiting, workbenchLocation, workbenchListPosition, collectionSubmission } from './workbench_helpers';
 
 const SIZE_CHART_FIELDS = ['vest_chest', 'vest_length', 'trouser_waist', 'trouser_length', 'hip'];
 
@@ -15,6 +16,11 @@ export class OptimizationWorkbench extends Component {
         const fallback = (event) => {
             const image = event.target;
             if (!(image instanceof HTMLImageElement)) return;
+            if (image.hasAttribute('data-garment')) {
+                image.hidden = true;
+                image.nextElementSibling.hidden = false;
+                return;
+            }
             const match = /^\/optimization\/media\/(\d+)\/(?:300|800|original)$/.exec(image.getAttribute('src') || '');
             if (match) image.src = `/web/image/meli.optimization.artifact/${match[1]}/data`;
         };
@@ -25,6 +31,7 @@ export class OptimizationWorkbench extends Component {
         this.navigationVersion = 0;
         this.disposed = false;
         onWillUnmount(() => { this.disposed = true; this.navigationVersion++; });
+        this.user = user;
         this.orm = useService('orm');
         this.notification = useService('notification');
         this.locationKey = `meli.optimization.workbench.location.v1:${session.uid || 'anonymous'}`;
@@ -36,7 +43,7 @@ export class OptimizationWorkbench extends Component {
         const initialList = workbenchListPosition(storedLocation?.list);
         this.initialScrollTop = initialLocation.scrollTop;
         this.locationReady = false;
-        this.state = useState({ loading: false, priceBusy: false, priceProgress: '', metricBusy: false, metricProgress: '', effects: null, effectError: '', effectDraft: {date:'', type:'price', note:''}, effectScope:'listing', error: '', data: null, detail: null, tab: 'snapshot', query: '', page: 0,
+        this.state = useState({ garments:this.newGarments(), loading: false, priceBusy: false, priceProgress: '', metricBusy: false, metricProgress: '', effects: null, effectError: '', effectDraft: {date:'', type:'price', note:''}, effectScope:'listing', error: '', data: null, detail: null, tab: 'snapshot', query: '', page: 0,
             batch: '', status: '', shop: '', site: '', section: 'cases',
             screening: null, screeningShowCases: false, screeningQuery: '', screeningDisposition: '', screeningPage: 0, modal: '', form: {}, variantShops: [], variantForm: {}, variantPreview: null, variantSelection: [], variantResults: null, taskType: 'product.facts',
             taskValues: {}, selections: {}, imagePlanSelections: {}, preview: null, imagePublishPreview: null, imagePublishVariant: '', imagePublishSkuConfirmed: false, imageDecision: null, collections: [], collectionStartStatus: null, collectionFilters: {query:'',platform:''}, collectionApplied: {}, library: [], librarySelection: null, libraryContext: null, libraryIndices: [], garmentArtifact: '', garmentUploadBusy: false, detailLinkUrl: '', detailLinkPreview: '', detailLinkJobs: [], libraryQuery: '', librarySite: '', libraryFilters: {query:'', platform:'', dateFrom:'', dateTo:''}, libraryApplied: {}, libraryPage: 0, libraryPageSize: 20, libraryTotal: 0, libraryResults: [] });
@@ -111,7 +118,22 @@ export class OptimizationWorkbench extends Component {
             dialog.addEventListener('keydown', trap);
             return () => {dialog.removeEventListener('keydown', trap); previous?.focus();};
         }, () => [this.state.modal]);
-        onWillStart(() => this.restoreWorkbenchLocation(initialLocation));
+        useEffect(() => {
+            if (!this.garmentPolling) return;
+            let active = true, timer;
+            const poll = async () => {
+                try {
+                    if (!this.state.loading && !this.state.garments.uploading) await this.pollGarments();
+                } catch (error) {
+                    if (active) this.garmentError(error);
+                } finally {
+                    if (active && this.garmentPolling) timer = setTimeout(poll,5000);
+                }
+            };
+            timer = setTimeout(poll,5000);
+            return () => { active = false; clearTimeout(timer); };
+        }, () => [this.garmentPolling, this.state.data?.company_id]);
+        onWillStart(() => this.startWorkbench(initialLocation));
     }
     saveWorkbenchLocation(scrollTop = null) {
         if (!this.locationReady) return;
@@ -140,7 +162,11 @@ export class OptimizationWorkbench extends Component {
         this.locationReady = true;
         return this.refresh();
     }
-    modalKeydown(event) { if (event.key === 'Escape') this.state.modal = ''; }
+    modalKeydown(event) {
+        if (event.key !== 'Escape') return;
+        if (this.state.modal === 'garment-detail' && this.state.garments.page.zoom) this.state.garments.page.zoom = null;
+        else if (!this.state.garments.uploading) this.state.modal = '';
+    }
     async loadEffects(publicationId = null, showFeedback = false) {
         const caseId = this.state.detail?.id;
         const request = this.effectsRequest = (this.effectsRequest || 0) + 1;
@@ -529,6 +555,7 @@ export class OptimizationWorkbench extends Component {
         const current = () => !this.disposed && this.loadGeneration === generation && this.loadScope() === scope;
         const section = this.state.section, detailId = this.state.detail?.id;
         try {
+            if (section === 'garments') return this.refreshGarments();
             // These lists only need the existing company and permission context.
             const independentList = section === 'collections' || section === 'library';
             const [data, collections, library] = await Promise.all([
@@ -818,6 +845,251 @@ export class OptimizationWorkbench extends Component {
             await this.rpc('workbench_detail_link_action', [job.id, action]);
             this.state.detailLinkJobs = await this.rpc('workbench_detail_link_jobs', []);
         });
+    }
+    newGarments() {
+        return {enabled:false, can_edit:false, page:garmentScope(), picker:garmentScope(),
+            jobs:[], files:[], uploading:false, link:null, pending:[]};
+    }
+    async startWorkbench(location) {
+        const capabilities = this.rpc('workbench_garment_capabilities', []).then(result => {
+            if (!this.disposed) Object.assign(this.state.garments, result);
+        }).catch(() => {
+            if (!this.disposed) this.notification.add('公司图库暂时不可用，请重新加载工作台。', {type:'warning'});
+        });
+        if (location.section === 'garments') {
+            await capabilities;
+            if (!this.state.garments.enabled) location = workbenchLocation(null);
+        }
+        await Promise.all([capabilities, this.restoreWorkbenchLocation(location)]);
+    }
+    // Keep independent sequences for jobs, lists and detail. A new picker instance invalidates both reads.
+    garmentRequest(scope, key) {
+        const list = this.state.garments[scope];
+        const sequence = list[key] = (list[key] || 0) + 1;
+        const context = () => JSON.stringify([this.navigationVersion, this.state.section, this.user?.activeCompany?.id,
+            this.state.data?.company_id, this.state.data?.company, this.state.detail?.id,
+            this.state.detail?.revision, this.state.detail?.snapshot?.id,
+            scope === 'picker' || key === 'detailRequest' ? this.state.modal : null]);
+        const start = context();
+        return () => !this.disposed && this.state.garments[scope] === list && list[key] === sequence && start === context();
+    }
+    garmentError(error) {
+        const message = error.data?.message || error.message || '公司图库加载失败，请重试';
+        this.notification.add(message, {type:'danger'});
+    }
+    async loadGarments(page, filters, scope='page') {
+        const list = this.state.garments[scope];
+        const current = this.garmentRequest(scope,'pageRequest');
+        const applied = {...filters};
+        list.fetching = true;
+        try {
+            const result = await this.rpc('workbench_garments',[applied,page]);
+            if (current()) Object.assign(list, result, {applied});
+        } catch (error) { if (current()) this.garmentError(error); }
+        finally { if (current()) list.fetching = false; }
+    }
+    filterGarments(scope, reset=false) {
+        const list = this.state.garments[scope];
+        if (reset) list.filters = garmentScope().filters;
+        return this.loadGarments(0,list.filters,scope);
+    }
+    garmentPages(list) {
+        const count = Math.ceil(list.total / list.limit);
+        const first = Math.max(0, Math.min(list.page - 2, count - 5));
+        return {count, numbers:Array.from({length:Math.min(5,count)}, (_,i) => first+i)};
+    }
+    async goToGarmentPage(scope,page) {
+        const list = this.state.garments[scope];
+        if (page < 0 || page >= this.garmentPages(list).count || page === list.page) return;
+        await this.loadGarments(page,list.applied,scope);
+        if (!this.disposed && list.page === page) {
+            document.querySelector(`.mw-garment-${scope}`)?.scrollIntoView({block:'start'});
+        }
+    }
+    async openGarment(id, scope='page') {
+        const g = this.state.garments, list = g[scope];
+        if (scope === 'page') {
+            if (g.uploading) return;
+            this.state.modal = 'garment-detail';
+            g.files = [];
+        }
+        Object.assign(list,{detail:null,selected:[],zoom:null});
+        await this.readGarmentDetail(id,scope);
+    }
+    async readGarmentDetail(id,scope='page') {
+        const g = this.state.garments, list = g[scope];
+        const current = this.garmentRequest(scope,'detailRequest');
+        try {
+            const detail = await this.rpc('workbench_garment_detail',[id]);
+            if (!current() || detail.id !== id) return;
+            if (list.detail?.version_id !== detail.version_id) {
+                list.selected = [];
+                list.zoom = null;
+            }
+            list.detail = detail;
+            if (scope === 'page') {
+                g.pending = g.pending.filter(other => other !== id);
+                if (detail.uploads.some(row => row.state === 'waiting_cos')) g.pending.push(id);
+            }
+            return detail;
+        } catch (error) {
+            if (current()) {
+                if (scope === 'page' && !list.detail) this.state.modal = '';
+                this.garmentError(error);
+            }
+        }
+    }
+    toggleGarmentLine(scope,id) {
+        const list = this.state.garments[scope];
+        list.selected = list.selected.includes(id) ? list.selected.filter(value => value !== id) : [...list.selected,id];
+    }
+    garmentPlatform(site) {
+        return ({temu:'Temu','shein-us':'SHEIN US','mercado-libre-mx':'Mercado Libre México'})[site] || '未知';
+    }
+    garmentStatus(status) {
+        return ({waiting:'等待验证',waiting_cos:'等待 COS 核验',done:'已完成',uploading:'上传中',pending:'等待上传'})[status]
+            || this.label(status) || '未知';
+    }
+    garmentPrice(row) { return garmentPrice(row); }
+    garmentThumb(id) { return this.validImageArtifactId(id) ? `/optimization/media/${id}/300` : ''; }
+    garmentZoom(line) { return this.validImageArtifactId(line?.artifact_id) ? `/optimization/media/${line.artifact_id}/800` : ''; }
+    get garmentPolling() {
+        const g = this.state.garments;
+        return !this.disposed && this.state.section === 'garments' && (g.pending.length > 0 ||
+            g.jobs.some(job => ['queued','running','waiting','waiting_cos'].includes(job.state)));
+    }
+    async loadGarmentJobs() {
+        const current = this.garmentRequest('page','jobsRequest');
+        const g = this.state.garments;
+        try {
+            const jobs = await this.rpc('workbench_garment_jobs',[]);
+            if (!current()) return;
+            const changed = jobs.some((job,i) => job.id !== g.jobs[i]?.id || job.state !== g.jobs[i]?.state);
+            g.jobs = jobs;
+            return changed;
+        } catch (error) { if (current()) this.garmentError(error); }
+    }
+    async pollGarments() {
+        const g = this.state.garments, list = g.page;
+        const current = this.garmentRequest('page','pollRequest');
+        const pageRequest = list.pageRequest;
+        const changed = await this.loadGarmentJobs();
+        if (!current() || this.state.loading || g.uploading) return;
+        const detail = this.state.modal === 'garment-detail' && list.detail;
+        const pending = [...g.pending];
+        if (detail && (changed || pending.includes(detail.id))) await this.readGarmentDetail(detail.id);
+        // Closed dialogs may still have files waiting for COS. Stop following each record on completion.
+        for (const id of pending) {
+            if (!current() || this.state.loading || g.uploading) return;
+            if (id === detail?.id) continue;
+            const result = await this.rpc('workbench_garment_detail',[id]);
+            if (current() && !result.uploads.some(row => row.state === 'waiting_cos')) g.pending = g.pending.filter(other => other !== id);
+        }
+        if (current() && !list.fetching && pageRequest === list.pageRequest && (changed || pending.length)) {
+            await this.loadGarments(list.page,list.applied);
+        }
+    }
+    async refreshGarments() {
+        const g = this.state.garments, list = g.page;
+        await Promise.all([this.loadGarments(list.page,list.applied), this.loadGarmentJobs(),
+            this.state.modal === 'garment-detail' && list.detail ? this.readGarmentDetail(list.detail.id) : null]);
+    }
+    garmentLinkForm(row=null) {
+        if (!this.state.garments.can_edit) return;
+        this.state.garments.link = {url:row?.url || '', row, preview:null, key:null};
+        this.state.modal = 'garment-link';
+    }
+    async previewGarmentLink() {
+        const g = this.state.garments, link = g.link;
+        if (!g.can_edit || !link?.url.trim()) return;
+        const url = link.url.trim(), current = this.garmentRequest('page','previewRequest');
+        link.preview = null;
+        try {
+            const target = await this.rpc('workbench_detail_link_preview',[url]);
+            if (current() && link === g.link && link.url.trim() === url) link.preview = {url,target};
+        } catch (error) { if (current() && link === g.link && link.url.trim() === url) this.garmentError(error); }
+    }
+    async submitGarmentLink() {
+        const g = this.state.garments, link = g.link;
+        if (this.state.loading || !g.can_edit || this.state.modal !== 'garment-link' || !link?.preview || link.preview.url !== link.url.trim()) return;
+        const current = this.garmentRequest('page','submitRequest');
+        return this.perform(async () => {
+            const url = link.preview.url;
+            if (link.sentUrl !== url) Object.assign(link,{sentUrl:url,key:crypto.randomUUID()});
+            const args = [url,link.key];
+            if (link.row) args.push(link.row.id,link.row.version_id);
+            await this.rpc('workbench_garment_collect',args);
+            if (!current()) return;
+            if (link === g.link && this.state.modal === 'garment-link') this.state.modal = '';
+            await this.refreshGarments();
+        });
+    }
+    async garmentAction(id, action, upload=false) {
+        const g = this.state.garments;
+        if (!g.can_edit || g.uploading) return;
+        return this.perform(async () => {
+            const current = this.garmentRequest('page','actionRequest');
+            await this.rpc(upload ? 'workbench_garment_upload_action' : 'workbench_garment_action',[id,action]);
+            if (current()) await this.refreshGarments();
+        });
+    }
+    confirmGarmentRemoval(count) {
+        return window.confirm(`确认删除所选的 ${count} 张图片？仅从当前图库移除，不影响历史版本。`);
+    }
+    async removeGarments(lineIds) {
+        const g = this.state.garments, detail = g.page.detail;
+        if (!g.can_edit || g.uploading || this.state.loading || !detail || !lineIds.length || !this.confirmGarmentRemoval(lineIds.length)) return;
+        return this.perform(async () => {
+            const current = this.garmentRequest('page','actionRequest');
+            try { await this.rpc('workbench_garment_remove',[detail.id,detail.version_id,[...lineIds]]); }
+            finally { if (current()) await this.refreshGarments(); }
+        });
+    }
+    async readGarmentFile(file) {
+        if (!['image/jpeg','image/png','image/webp'].includes(file.type) || file.size > 8*1024*1024) {
+            throw Error('请选择不超过 8 MiB 的 JPEG、PNG 或 WebP 图片');
+        }
+        return new Promise((resolve,reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(reader.result.split(',')[1]);
+            reader.onerror = () => reject(Error('图片读取失败，请重新选择'));
+            reader.readAsDataURL(file);
+        });
+    }
+    async uploadGarments(files, retry=null) {
+        const g = this.state.garments, list = g.page;
+        if (!g.can_edit || g.uploading || this.state.loading || !list.detail || this.state.modal !== 'garment-detail') return;
+        const id = list.detail.id, current = this.garmentRequest('page','uploadRequest');
+        g.uploading = true;
+        try {
+            const start = g.files.length;
+            for (const file of files) g.files.push({file,name:file.name,key:crypto.randomUUID(),state:'pending'});
+            for (const row of retry ? [retry] : g.files.slice(start)) {
+                if (!current()) break;
+                row.state = 'uploading';
+                try {
+                    const data = await this.readGarmentFile(row.file);
+                    for (let attempt=0; current(); attempt++) {
+                        const version = list.detail.version_id;
+                        try {
+                            const result = await this.rpc('workbench_garment_upload',[id,version,row.key,data,row.file.type]);
+                            if (!current()) return;
+                            Object.assign(row,result,{file:null});
+                            if (row.state === 'waiting_cos' && !g.pending.includes(id)) g.pending.push(id);
+                            break;
+                        } catch (error) {
+                            if (!current()) return;
+                            if (attempt >= 2 || !(error.data?.message || error.message).includes('版本已变化')) throw error;
+                            const fresh = await this.readGarmentDetail(id);
+                            if (!fresh || fresh.version_id === version) throw error;
+                        }
+                    }
+                } catch (error) {
+                    if (current()) Object.assign(row,{state:'failed',message:error.data?.message || error.message});
+                }
+            }
+            if (current()) await this.refreshGarments();
+        } finally { g.uploading = false; }
     }
     async loadLibrary() { this.state.library=(await this.rpc('workbench_library',[this.state.libraryQuery,this.state.librarySite])).rows; }
     async viewImportedCandidate(item) {

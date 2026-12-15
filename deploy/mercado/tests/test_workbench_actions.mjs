@@ -1,13 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { imageReviewWaiting, collectionSubmission } from '../addons/meli_optimization/static/src/workbench_helpers.js';
-globalThis.__imageReviewWaiting = imageReviewWaiting;
-globalThis.__collectionSubmission = collectionSubmission;
+import * as workbenchHelpers from '../addons/meli_optimization/static/src/workbench_helpers.js';
+globalThis.__workbenchHelpers = workbenchHelpers;
 const source = (await readFile(new URL('../addons/meli_optimization/static/src/workbench.js', import.meta.url), 'utf8'))
     .replace(/^import .*;$/gm, '')
     .replace("registry.category('actions').add('meli_optimization.workbench', OptimizationWorkbench);", '');
-const { OptimizationWorkbench } = await import('data:text/javascript,' + encodeURIComponent('class Component {}\nconst imageReviewWaiting=globalThis.__imageReviewWaiting;\nconst collectionSubmission=globalThis.__collectionSubmission;\n' + source));
+const { OptimizationWorkbench } = await import('data:text/javascript,' + encodeURIComponent('class Component {}\nconst { imageReviewWaiting, collectionSubmission, garmentScope, garmentPrice, workbenchLocation, displayValue }=globalThis.__workbenchHelpers;\n' + source));
 function fixture() {
     const ui = Object.create(OptimizationWorkbench.prototype);
     ui.state = {loading:false, detail:{id:1,revision:1,snapshot:{id:1},artifacts:[]}, selections:{7:[0]},modal:'',preview:null};
@@ -884,4 +883,205 @@ test('restored gallery requests its page without waiting for the initial overvie
     finish({company:'A'});
     await loaded;
     assert.deepEqual(requested, ['workbench_overview','workbench_library']);
+});
+
+function garmentView() {
+    const ui = fixture();
+    ui.navigationVersion = 1;
+    Object.assign(ui.state, {section:'garments', detail:null, data:{company_id:1}, garments:ui.newGarments()});
+    Object.assign(ui.state.garments, {enabled:true, can_edit:true});
+    return ui;
+}
+const garmentPage = (id, page=0) => ({rows:[{id}], page, total:42, limit:20});
+const garmentDetail = (id, version_id=1) => ({id, version_id, color_name:'蓝', lines:[], uploads:[]});
+test('garments skip overview and ignore stale replies', async () => {
+    const view = garmentView(), calls = [];
+    let finish;
+    view.rpc = async (method, args) => {
+        calls.push(method);
+        if (method === 'workbench_garment_jobs') return [];
+        if (method === 'workbench_garments' && args[1] === 1) return garmentPage(22,1);
+        return new Promise(resolve => {finish = resolve;});
+    };
+    const first = view.load();
+    assert.equal(calls.includes("workbench_overview"), false);
+    assert.deepEqual(calls.sort(), ['workbench_garment_jobs','workbench_garments']);
+    await view.loadGarments(1,{query:'new'},'page');
+    finish(garmentPage(11));
+    await first;
+    assert.equal(view.state.garments.page.rows[0].id, 22);
+    assert.equal(view.state.garments.page.applied.query,'new');
+    const oldCompany = view.loadGarments(0,{},'page');
+    view.state.data.company_id = 2;
+    finish(garmentPage(33));
+    await oldCompany;
+    assert.equal(view.state.garments.page.rows[0].id,22);
+    const oldSection = view.loadGarments(0,{},'page');
+    view.back();
+    finish(garmentPage(44));
+    await oldSection;
+    assert.equal(view.state.garments.page.rows[0].id,22);
+});
+test('picker and page have independent records, filters and detail requests', async () => {
+    const ui = garmentView(), g = ui.state.garments;
+    let finish;
+    ui.rpc = async (method, [arg, page]) => {
+        if (method === 'workbench_garments') return garmentPage(10 + page,page);
+        return arg === 33 ? garmentDetail(arg) : new Promise(resolve => {finish = resolve;});
+    };
+    await ui.loadGarments(1,{query:'a'},'page');
+    await ui.loadGarments(2,{query:'b'},'picker');
+    const stale = ui.openGarment(11,'picker');
+    await ui.openGarment(33,'picker');
+    finish(garmentDetail(11));
+    await stale;
+    assert.equal(g.picker.detail.id,33);
+    assert.equal(g.page.detail,null);
+    assert.equal(g.page.page,1);
+    assert.equal(g.picker.page,2);
+    await ui.filterGarments('picker',true);
+    assert.equal(g.picker.page,0);
+    assert.equal(g.picker.applied.query,'');
+    assert.equal(g.page.applied.query,'a');
+});
+test('manual file failure preserves siblings', async () => {
+    const ui = garmentView(), calls = [], detail = garmentDetail(7);
+    ui.readGarmentFile = async file => file.name;
+    ui.rpc = async (method, args) => {
+        if (method === 'workbench_garment_detail') return structuredClone(detail);
+        if (method === 'workbench_garments') return garmentPage(7);
+        if (method === 'workbench_garment_jobs') return [];
+        assert.equal(method,'workbench_garment_upload');
+        calls.push(args);
+        if (args[3] === '2') throw Error('损坏的图片');
+        if (args[3] === '3' && args[1] === 1) {
+            detail.version_id = 2;
+            throw {data:{message:'公司图库版本已变化，请刷新后重试'}};
+        }
+        const row = {id:Number(args[3]), state:'waiting_cos'};
+        detail.uploads.push(row);
+        return row;
+    };
+    await ui.openGarment(7);
+    await ui.uploadGarments(['1','2','3'].map(name => ({name,type:'image/png'})));
+    const states = ui.state.garments.files.map(row => row.state);
+    assert.deepEqual(states, ["waiting_cos", "failed", "waiting_cos"]);
+    assert.deepEqual(calls.map(c => [c[1],c[3]]),[[1,'1'],[1,'2'],[1,'3'],[2,'3']]);
+    assert.equal(calls[2][2],calls[3][2]);
+    assert.equal(ui.garmentPolling,true);
+    ui.back(); ui.state.section = 'library';
+    assert.equal(ui.garmentPolling,false);
+});
+test('empty garment can be replenished', async t => {
+    const ui = garmentView(), g = ui.state.garments, calls = [];
+    let detail = {...garmentDetail(7),lines:[{id:12},{id:14}]};
+    ui.rpc = async (method,args) => {
+        if (method === 'workbench_garment_detail') return detail;
+        if (method === 'workbench_garments') return garmentPage(7);
+        if (method === 'workbench_garment_jobs') return [];
+        calls.push([method,args]);
+        if (method === 'workbench_garment_remove') { detail = garmentDetail(7,2); return 2; }
+        return {id:34,state:'waiting_cos'};
+    };
+    await ui.openGarment(7);
+    let ok = false;
+    t.mock.method(ui,'confirmGarmentRemoval',count => {assert.equal(count,2);return ok;});
+    await ui.removeGarments([12,14]);
+    assert.deepEqual(calls,[]);
+    ok = true;
+    await ui.removeGarments([12,14]);
+    assert.deepEqual(calls,[['workbench_garment_remove',[7,1,[12,14]]]]);
+    assert.deepEqual(g.page.detail.lines,[]);
+    ui.readGarmentFile = async () => 'data';
+    await ui.uploadGarments([{name:'blue',type:'image/webp'}]);
+    assert.deepEqual(calls[1][1].slice(0,2),[7,2]);
+    g.can_edit = false;
+    await ui.uploadGarments([{name:'red',type:'image/webp'}]);
+    await ui.removeGarments([12,14]);
+    await ui.garmentAction(7,'retry');
+    assert.equal(calls.length,2);
+});
+test('garment submission requires a matching link preview and reuses key after transport errors', async () => {
+    const ui = garmentView(), g = ui.state.garments, calls = [];
+    ui.rpc = async (method,args) => {
+        if (method === 'workbench_detail_link_preview') return {item:'7',platform:'temu',selectors:[['spec_id','8']]};
+        if (method === 'workbench_garment_collect') {
+            calls.push(args);
+            if(calls.length === 1) throw Error('connection');
+        }
+        if (method === 'workbench_garments') return garmentPage(7);
+        if (method === 'workbench_garment_jobs') return [{id:10,state:'queued'}];
+    };
+    ui.garmentLinkForm({id:7,version_id:2,url:'https://www.temu.com/goods.html?goods_id=7&spec_id=8'});
+    await ui.previewGarmentLink();
+    const url = g.link.url;
+    g.link.url += '&sku_id=1';
+    await ui.submitGarmentLink();
+    assert.equal(calls.length,0);
+    g.link.url = url;
+    await ui.submitGarmentLink();
+    await ui.submitGarmentLink();
+    assert.deepEqual(calls[0],[url,calls[0][1],7,2]);
+    assert.deepEqual(calls[1],calls[0]);
+    assert.equal(ui.garmentPolling,true);
+    g.jobs = [{state:'done'}];
+    assert.equal(ui.garmentPolling,false);
+});
+
+test('restored garments check the switch, unavailable companies return to cases', async () => {
+    const ui = garmentView(), calls = [];
+    ui.state.data = null;
+    ui.rpc = async method => {
+        calls.push(method);
+        if (method === 'workbench_garment_capabilities') return {enabled:false,can_edit:false};
+        if (method === 'workbench_overview') return {company:'A'};
+        assert.fail(method);
+    };
+    await ui.startWorkbench({section:'garments'});
+    assert.equal(ui.state.section,'cases');
+    assert.deepEqual(calls,['workbench_garment_capabilities','workbench_overview']);
+});
+test('garment job completion cannot overwrite a pending filter request', async () => {
+    const ui = garmentView(), g = ui.state.garments;
+    let finish;
+    g.jobs = [{id:8,state:'waiting_cos'}];
+    ui.rpc = async (method,args) => {
+        if (method === 'workbench_garment_jobs') return [{id:8,state:'done'}];
+        if (args[0].query === 'new') return new Promise(resolve => {finish=resolve;});
+        return garmentPage(1);
+    };
+    const applying = ui.loadGarments(0,{query:'new'});
+    await ui.pollGarments();
+    finish(garmentPage(22));
+    await applying;
+    assert.equal(g.page.rows[0].id,22);
+    assert.equal(ui.garmentPolling,false);
+});
+test('company gallery reports a failed detail read without keeping a loading dialog', async () => {
+    const ui = garmentView();
+    ui.rpc = async () => {throw Error('access');};
+    await ui.openGarment(9);
+    assert.equal(ui.state.modal,'');
+});
+
+test('manual retry reuses the uncertain upload key without repeating accepted files', async () => {
+    const ui = garmentView(), sent = [];
+    ui.readGarmentFile = async file => file.name;
+    ui.rpc = async (method,args) => {
+        if (method === 'workbench_garment_detail') return garmentDetail(7);
+        if (method === 'workbench_garments') return garmentPage(7);
+        if (method === 'workbench_garment_jobs') return [];
+        assert.equal(method,'workbench_garment_upload');
+        sent.push(args);
+        if (sent.length === 1) throw Error('timeout');
+        return {id:sent.length,state:'done'};
+    };
+    await ui.openGarment(7);
+    await ui.uploadGarments(['a','b'].map(name=>({name,type:'image/png'})));
+    const failed = ui.state.garments.files[0];
+    await ui.uploadGarments([],failed);
+    assert.equal(failed.state,'done');
+    assert.deepEqual(sent.map(row=>row[3]),['a','b','a']);
+    assert.deepEqual(sent[0],sent[2]);
+    assert.notEqual(sent[1][2],sent[0][2]);
 });

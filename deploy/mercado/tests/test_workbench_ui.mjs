@@ -194,3 +194,19 @@ test('collection and library list thumbnails defer offscreen media requests', ()
     assert.equal(images.length, 3);
     for (const image of images) assert.match(image, /loading="lazy"/);
 });
+
+test('company garments have gated navigation, lazy previews, scoped paging and manual controls', () => {
+    const xml = readFileSync(new URL('../addons/meli_optimization/static/src/workbench.xml', import.meta.url), 'utf8');
+    assert.match(xml,/爆款图库<\/button>\s*<button t-if="state.garments.enabled"[^>]*>.*公司图库/);
+    assert.equal(helpers.workbenchLocation({section:'garments'}).section,'garments');
+    assert.equal(xml.match(/t-call="meli_optimization.GarmentPagination"/g)?.length,2);
+    assert.match(xml,/<img [^>]*data-garment[^>]*loading="lazy"/);
+    assert.match(xml,/accept="image\/jpeg,image\/png,image\/webp" multiple=/);
+    for (const label of ['采集首图','服装参考图','人工上传','暂无可用图片','重新采集','查看上版']) assert.ok(xml.includes(label));
+});
+
+test('company garment price preserves zero and existing display currency', () => {
+    assert.equal(helpers.garmentPrice({price:0,currency:'MXN'}),'0 MXN');
+    assert.equal(helpers.garmentPrice({price:'USD 9.90',currency:'USD'}),'USD 9.90');
+    assert.equal(helpers.garmentPrice({price:null,currency:'USD'}),'未知');
+});

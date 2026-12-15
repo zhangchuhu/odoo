@@ -178,3 +178,55 @@
     padding: 16px 20px 20px;
     .mw-screening-diagnostics { margin-top: 16px; }
 }
+
+.meli-workbench {
+  .mw-garment-page, .mw-garment-picker {
+    .mw-library-filters {padding:18px;gap:12px;}
+    .mw-library-filters label {min-width:122px;}
+    .mw-library-filters label:first-child {min-width:260px;}
+    .mw-library-pages {flex-wrap:wrap;padding:14px 18px;}
+    .mw-library-pages span {margin-right:auto;}
+    .mw-library-pages button {padding:6px 10px;}
+  }
+  .mw-garment-table {
+    min-width:1430px;
+    th, td {padding:10px;font-size:12px;}
+    th:last-child, td:last-child {position:sticky;right:0;box-shadow:-5px 0 9px -7px #8290a3;text-align:center;}
+    td:last-child {background:white;width:112px;}
+    td:last-child button {display:block;margin:auto;}
+    td:first-child {width:150px;}
+    td:nth-child(7), td:nth-child(11) {min-width:150px;}
+    tr:hover td {background:#f8fbfe;}
+  }
+  .mw-garment-picker .mw-garment-table {min-width:660px;}
+  .mw-garment-table small, .mw-garment-jobs small {display:block;color:#62748d;margin-top:6px;}
+  .mw-garment-jobs {
+    margin-bottom:18px;
+    details {margin:10px 18px;}
+    summary {font-weight:600;color:#50607a;}
+    .mw-library-table-wrap {max-height:250px;}
+    .mw-library-table {min-width:800px;color:var(--mw-ink);}
+    td, th {padding:8px;}
+    .mw-actions {flex-wrap:wrap;}
+  }
+  .mw-garment-thumb {display:inline-grid;place-items:center;background:#f6f8fa;border-radius:5px;color:#71819a;font-size:11px;white-space:normal;}
+  .mw-garment-thumb, .mw-garment-thumb img {width:72px;height:82px;object-fit:contain;}
+  .mw-garment-url {display:grid;gap:8px;input {width:100%;padding:10px;border:1px solid #dce2eb;border-radius:4px;}}
+  .mw-garment-detail {
+    .mw-actions {flex-wrap:wrap;gap:12px;margin-bottom:12px;overflow-wrap:anywhere;}
+    .mw-garment-upload {display:flex;gap:12px;align-items:center;margin:14px 0;}
+    small {display:block;color:#62748d;margin-bottom:16px;}
+  }
+  .mw-garment-detail h3, .mw-garment-picker h3 {font-size:15px;margin:18px 0 10px;}
+  .mw-garment-grid {
+    display:grid;grid-template-columns:repeat(auto-fill,minmax(110px,1fr));gap:14px;text-align:center;
+    .mw-garment-thumb, img {width:106px;height:127px;}
+    label {display:block;cursor:pointer;}
+    input {accent-color:var(--mw-blue);}
+  }
+  .mw-garment-zoom {
+    position:fixed;inset:0;display:grid;place-items:center;background:#152239db;color:white;z-index:1;cursor:zoom-out;
+    button {position:absolute;top:18px;right:24px;}
+    img {max-width:90vw;max-height:86vh;object-fit:contain;}
+  }
+}

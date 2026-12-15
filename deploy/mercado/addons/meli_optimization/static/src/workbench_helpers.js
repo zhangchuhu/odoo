@@ -194,7 +194,7 @@ function sizeChartReviewWaiting(task) {
 }
 export function workbenchLocation(value) {
     value = value && typeof value === 'object' && !Array.isArray(value) ? value : {};
-    const section = ['cases','batches','collections','library'].includes(value.section) ? value.section : 'cases';
+    const section = ['cases','batches','collections','library','garments'].includes(value.section) ? value.section : 'cases';
     const caseId = ['cases','collections'].includes(section) && Number.isSafeInteger(value.caseId) && value.caseId > 0 ? value.caseId : null;
     const tabs = ['snapshot','facts','tasks','titles','research','gallery','images','proposals','activity','effects','audit'];
     const tab = caseId && tabs.includes(value.tab) ? value.tab : 'snapshot';
@@ -208,4 +208,15 @@ export function workbenchListPosition(value) {
     return {query:text('query'),page:Number.isSafeInteger(value.page) && value.page >= 0 ? Math.min(value.page,100000) : 0,
         batch:Number.isSafeInteger(batch) && batch > 0 ? batch : '',
         status:text('status'),shop:text('shop'),site:text('site')};
+}
+
+export function garmentScope() {
+    return {
+        filters:{query:'', platform:'', dateFrom:'', dateTo:''}, applied:{},
+        page:0, limit:20, total:0, rows:[], detail:null, selected:[], zoom:null,
+    };
+}
+export function garmentPrice({price, currency}) {
+    if (price == null || price === '') return '未知';
+    return currency && /^[\d.,\s]+$/.test(price) ? `${price} ${currency}` : String(price);
 }
