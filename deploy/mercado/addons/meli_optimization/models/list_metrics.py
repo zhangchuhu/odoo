@@ -3,6 +3,7 @@ from datetime import datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from odoo import api, fields, models
+from odoo.fields import Domain
 from odoo.exceptions import AccessError, ValidationError
 
 from ..domain import canonical_hash
@@ -82,13 +83,56 @@ class ListMetrics(models.Model):
         daily = self.env['meli.optimization.effect.daily'].sudo()
         sales = daily.search(base + [('day', 'in', days), ('source', '=', 'orders'), ('scope', '=', 'listing')])
         stock = daily.search(base + [('scope', '=', scope), ('source', '=', 'stock')], order='day desc', limit=1)
-        snapshot_stock = payload.get('available_quantity')
-        has_snapshot_stock = type(snapshot_stock) is int and snapshot_stock >= 0
-        return dict(**weekly_sales([r.values for r in sales], payload.get('variant_scope')),
-                    stock=stock.values['stock'] if stock else snapshot_stock if has_snapshot_stock else None,
-                    stock_snapshot=not stock and has_snapshot_stock,
-                    stock_at=fields.Datetime.to_string(stock.pulled_at) if stock else payload.get('observed_at'),
-                    start=str(days[0]), end=str(days[-1]))
+        return self._metric_summary(payload, days, [r.values for r in sales], stock)
+
+    def _metric_summary(self, payload, days, sales, stock=None):
+        result = dict(**weekly_sales(sales, payload.get('variant_scope')), start=str(days[0]), end=str(days[-1]))
+        if stock is None:  # Screening rows use their own frozen stock.
+            return result
+        quantity = payload.get('available_quantity')
+        valid = type(quantity) is int and quantity >= 0
+        result.update(stock=stock.values['stock'] if stock else quantity if valid else None,
+                      stock_snapshot=not stock and valid,
+                      stock_at=fields.Datetime.to_string(stock.pulled_at) if stock else payload.get('observed_at'))
+        return result
+
+    def _page_metrics(self, bindings, payloads, *, include_stock=True):
+        if not bindings:
+            return {}
+        daily = self.env['meli.optimization.effect.daily'].sudo()
+        windows = {shop.id: self._list_window(shop)[1] for shop in {s for s, _ in bindings.values()}}
+        keys = {cid: (shop.company_id.id, shop.id, item) for cid, (shop, item) in bindings.items()}
+        columns = ['company_id', 'shop_id', 'item_id']
+        valid = Domain('policy_version', '=', 2) & Domain('state', '=', 'ok')
+
+        def match(key):
+            return [(field, '=', value) for field, value in zip(columns + ['scope', 'day'], key)]
+
+        order_domain = Domain.OR([match(key) + [('day', 'in', windows[key[1]])]
+                                  for key in set(keys.values())])
+        sales = {}
+        for row in daily.search_fetch(valid & order_domain & Domain('source', '=', 'orders')
+                                      & Domain('scope', '=', 'listing'), columns + ['values']):
+            sales.setdefault((row.company_id.id, row.shop_id.id, row.item_id), []).append(row.values)
+
+        stocks = {}
+        if include_stock:
+            scopes = {cid: key + (stock_scope(payloads[cid].get('variant_scope')),)
+                      for cid, key in keys.items()}
+            stock_domain = valid & Domain('source', '=', 'stock')
+            # The newest valid observation can predate the sales window or have a lower id.
+            latest = daily._read_group(
+                stock_domain & Domain.OR([match(key) for key in set(scopes.values())]),
+                columns + ['scope'], ['day:max'])
+            if latest:
+                selected = Domain.OR([match((company.id, shop.id, item, scope, day))
+                                      for company, shop, item, scope, day in latest])
+                for row in daily.search_fetch(stock_domain & selected, columns + ['scope', 'values', 'pulled_at']):
+                    stocks[row.company_id.id, row.shop_id.id, row.item_id, row.scope] = row
+
+        return {cid: self._metric_summary(payloads[cid], windows[key[1]], sales.get(key, []),
+                                          stocks.get(scopes[cid], daily) if include_stock else None)
+                for cid, key in keys.items()}
 
     def _save_list_metric(self, shop, item, scope, source, day, values, observed):
         from psycopg2.extras import Json

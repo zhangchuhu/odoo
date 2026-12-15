@@ -201,10 +201,11 @@ class OperationsWorkbench(models.Model):
         page_cases = cases.browse(list(payloads))
         bindings = self._page_bindings(page_cases, payloads)
         prices = self._page_prices(bindings)
+        metrics = self._page_metrics(bindings, payloads)
         for row in visible_rows:
             row['source_images'] = self._wb_source_images(self.browse(row['id']), by_case.get(row['id']))
             row['prices'] = prices.get(row['id'], dict(listing={}, buyer={}))
-            row['metrics'] = self._list_metrics(self.browse(row['id']), row['product'])
+            row['metrics'] = metrics.get(row['id'], {})
             product = row['product']
             variant = product.get('variant_scope') or {}
             row['storefront_url'] = screening_storefront_url(

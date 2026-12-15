@@ -179,3 +179,44 @@ class ProductPrices(TransactionCase):
             self.assertEqual(prices.get(case.id, dict(listing={}, buyer={})), expected[case.id])
         self.shop.create(dict(name=self.shop.name, site='MLM', marketplace_seller_id='99'))
         self.assertEqual(set(self.ui._page_bindings(cases, payloads)), {first.id, second.id})
+
+    def test_page_metrics_by_variant_and_day(self):
+        cases, payloads = self._page_cases(4)
+        for index, case in enumerate(cases):
+            payloads[case.id]['variant_scope'] = {'key': str(index), 'site_variant_ids': [str(index)]}
+        bindings = self.ui._page_bindings(cases, payloads)
+        _, days = self.ui._list_window(self.shop)
+        for day in days[:6]:
+            self.ui._save_list_metric(self.shop, 'MLM1', 'listing', 'orders', day, {'units': 0}, datetime.now())
+        incomplete = self.ui._page_metrics(bindings, payloads)
+        self.assertTrue(all(m['units'] is None and m['days_read'] == 6 for m in incomplete.values()))
+        self.ui._save_list_metric(self.shop, 'MLM1', 'listing', 'orders', days[-1],
+                                  {'units': 6, 'by_site_id': {'0': 1, '1': 3}, 'unassigned': 2}, datetime.now())
+        metrics = self.ui._page_metrics(bindings, payloads)
+        self.assertEqual([metrics[c.id]['units'] for c in cases], [1, 3, 0, 0])
+        for c in cases:
+            self.assertEqual(metrics[c.id]['unassigned'], 2)
+            self.assertEqual(metrics[c.id]['end'], str(days[-1]))
+            self.assertEqual(metrics[c.id], self.ui._list_metrics(c, payloads[c.id]))
+
+    def test_page_metrics_latest_valid_stock(self):
+        from ..models.list_metrics import stock_scope
+        cases, payloads = self._page_cases(2)
+        first, second = cases
+        payloads[first.id]['variant_scope'] = {'site_variant_ids': ['100']}
+        payloads[second.id].update(variant_scope={'site_variant_ids': ['200']}, available_quantity=0)
+        bindings = self.ui._page_bindings(cases, payloads)
+        for day, state, units in [(2, 'ok', 11), (1, 'ok', 9), (3, 'partial', 19)]:
+            self.env['meli.optimization.effect.daily'].create(dict(
+                company_id=self.shop.company_id.id, shop_id=self.shop.id, item_id='MLM1',
+                day=datetime(2025, 1, day).date(), source='stock', state=state, policy_version=2,
+                scope=stock_scope(payloads[first.id]['variant_scope']), values={'stock': units},
+                pulled_at=datetime(2025, 1, day)))
+        result = self.ui._page_metrics(bindings, payloads)
+        self.assertEqual(result[first.id]['stock'], 11)
+        self.assertEqual(result[second.id]['stock'], 0)
+        self.assertTrue(result[second.id]['stock_snapshot'])
+        for c in cases:
+            self.assertEqual(result[c.id], self.ui._list_metrics(c, payloads[c.id]))
+        without_stock = self.ui._page_metrics(bindings, payloads, include_stock=False)
+        self.assertNotIn('stock', without_stock[first.id])
