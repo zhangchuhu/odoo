@@ -29,3 +29,4 @@ from . import detail_link
 from . import garment_library
 from . import garment_upload
 from . import garment_finalize
+from . import garment_read

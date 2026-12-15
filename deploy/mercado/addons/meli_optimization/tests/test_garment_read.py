@@ -1,0 +1,184 @@
+import logging
+from unittest.mock import patch
+import uuid
+
+from odoo import Command
+from odoo.exceptions import AccessError, ValidationError
+from odoo.tests import HttpCase, tagged
+from odoo.tests.common import new_test_user
+
+from .garment_common import GarmentCase
+from ..domain import media_store
+from ..models import optimization
+from ..models.optimization import PREFIX
+
+
+@tagged('post_install', '-at_install')
+class TestGarmentRead(GarmentCase):
+    def test_page_bounds_and_query_count(self):
+        reader = self.ui.with_user(self.reader)
+        counts = {}
+
+        def measure(total, page=0):
+            reader.workbench_garments({}, page)
+            self.env.invalidate_all()
+            before = self.cr.sql_log_count
+            result = reader.workbench_garments({}, page)
+            counts[total] = self.cr.sql_log_count - before
+            self.assertEqual((result['limit'], result['total']), (20, total))
+            return result
+
+        def add_until(total):
+            for index in range(len(ids), total):
+                self.identity = dict(self.identity, item_key=str(419690883 + index))
+                version = self.collect([1, 2])
+                record = version.garment_id
+                version.job_id.write(dict(destination='garment', garment_id=record.id, state='done'))
+                record._set(dict(changed_at='2026-12-14 00:00:00'))
+                ids.append(record.id)
+
+        ids = []
+        with patch.object(media_store, 'read', side_effect=AssertionError('COS fetch')) as cos_reads:
+            empty = measure(0, 999)
+            self.assertEqual((empty['page'], empty['rows']), (0, []))
+            for size in (1, 20):
+                add_until(size)
+                with patch.object(optimization, '_image_mode', return_value='cos_direct'):
+                    rows = measure(size)['rows']
+                self.assertEqual([r['id'] for r in rows], ids[::-1])
+                self.assertTrue(all(r['count'] == 2 and r['state'] == 'done' and r['cover_id'] for r in rows))
+            self.assertLessEqual(counts[20] - counts[1], 3)
+            add_until(21)
+            last = measure(21, 999)
+            self.assertEqual((last['page'], [r['id'] for r in last['rows']]), (1, ids[:1]))
+            add_until(365)
+            last = measure(365, 999)
+            self.assertEqual((last['page'], last['total'], len(last['rows'])), (18, 365, 5))
+            self.assertEqual([r['id'] for r in last['rows']], ids[4::-1])
+            self.garments.browse(ids[0])._set(dict(changed_at='2026-12-15 00:00:00'))
+            self.assertEqual(reader.workbench_garments({})['rows'][0]['id'], ids[0])
+            self.assertEqual(cos_reads.call_count, 0)
+        logging.getLogger(__name__).info('Garment page SQL counts %s', counts)
+
+    def test_filters_preview_and_hidden_cases(self):
+        version = self.collect([1, 2, 2], title='Seamless', listed_at='2026-12-14', visual_features='蕾丝',
+                               sales=0, review_count=0, price_display='USD 9.90', currency='USD')
+        garment = version.garment_id
+        version.job_id.write(dict(destination='garment', garment_id=garment.id, state='done'))
+        failed = self.job(self.ui)
+        failed.write(dict(destination='garment', garment_id=garment.id, state='failed'))
+        self.job(self.ui).write(dict(garment_id=garment.id, state='cancelled'))
+        manual = self.manual(garment, 1, 1)
+        current = self.ui._garment_apply(self.identity, 'upload', [manual], self.editor.id)
+        reader = self.ui.with_user(self.reader)
+        filters = dict(platform='shein-us', dateFrom='2026-12-14', dateTo='2026-12-14')
+        for query in ('419690883', 'sku-7', 'seamless', 'color_id=7', 'Black', '蕾丝'):
+            row, = reader.workbench_garments(dict(filters, query=query))['rows']
+            self.assertEqual((row['id'], row['version_id']), (garment.id, current))
+        for values in (dict(query='Blue'), dict(platform='temu'), dict(dateFrom='2026-12-15'),
+                       dict(dateTo='2026-12-13')):
+            self.assertEqual(reader.workbench_garments(values)['total'], 0)
+        line = garment.current_version_id.line_ids[0]
+        self.assertEqual((row['count'], row['manual_count'], row['state']), (2, 1, 'failed'))
+        self.assertEqual((row['collect_cover_id'], row['cover_id']), (line.thumb_id.id, line.thumb_id.id))
+        self.assertNotEqual(row['cover_id'], line.artifact_id.id)
+        self.assertEqual((row['sales'], row['reviews'], row['rating']), (0, 0, None))
+        self.assertIsNot(row['sales'], False)
+        self.assertEqual((row['price'], row['currency'], row['listed_on']), ('USD 9.90', 'USD', '2026-12-14'))
+        self.assertEqual((row['item_key'], row['sku'], row['color_name']), ('419690883', 'SKU-7', 'Black'))
+        self.assertEqual((row['title'], row['visual_features'], row['url']), ('Seamless', '蕾丝', version.job_id.url))
+        self.assertNotIn('lines', row)
+        self.assertNotIn('artifact_id', row)
+        self.assertNotIn(garment.upload_case_id.id, [r['id'] for r in reader.workbench_collections()])
+
+        uploads = self.env[PREFIX + 'garment.upload']._append([
+            dict(self.pair(garment.upload_case_id, i), garment_id=garment.id, submitted_version_id=current,
+                 request_key=str(uuid.uuid4()), uploader_id=self.editor.id, state=state)
+            for i, state in enumerate(('waiting_cos', 'cancelled', 'failed', 'done'))])
+        detail = reader.workbench_garment_detail(garment.id)
+        self.assertEqual((detail['version_id'], detail['color_name']), (current, 'Black'))
+        self.assertEqual(detail['lines'][0], dict(id=line.id, origin='collect', position=1, digest=line.digest,
+                                                artifact_id=line.artifact_id.id, thumb_id=line.thumb_id.id))
+        self.assertEqual(detail['lines'][1]['origin'], 'upload')
+        self.assertEqual([u['id'] for u in detail['uploads']], [uploads[0].id, uploads[2].id])
+        current = self.ui._garment_apply(self.identity, 'remove', [dict(line_id=line.id)], self.editor.id,
+                                          expected_version=current)
+        row, = reader.workbench_garments({})['rows']
+        self.assertEqual((row['collect_cover_id'], row['cover_id']), (None, manual['thumb_id']))
+        self.ui._garment_apply(self.identity, 'remove', [dict(line_id=garment.current_version_id.line_ids.id)],
+                               self.editor.id, expected_version=current)
+        row, = reader.workbench_garments({})['rows']
+        self.assertEqual((row['count'], row['manual_count'], row['cover_id']), (0, 0, None))
+        self.assertEqual(reader.workbench_garment_detail(garment.id)['lines'], [])
+
+    def test_current_company_and_capabilities(self):
+        version = self.collect()
+        self.reader.write(dict(company_ids=[Command.link(self.other.id)]))
+        reader = self.ui.with_user(self.reader).with_context(allowed_company_ids=[self.company.id, self.other.id])
+        other = reader.with_company(self.other)
+        editor = self.ui.with_user(self.editor)
+        self.assertEqual(editor.workbench_garment_capabilities(), dict(enabled=False, can_edit=False))
+        self.assertEqual(reader.workbench_garments({})['total'], 1)
+        self.assertEqual(other.workbench_garments({})['total'], 0)
+        with self.assertRaises(ValidationError):
+            other.workbench_garment_detail(version.garment_id.id)
+        for record in (version.garment_id, version, version.line_ids):
+            record.with_env(reader.env).check_access('read')
+            with self.assertRaises(AccessError):
+                record.with_env(other.env).check_access('read')
+        self.enable_cos()
+        self.assertFalse(editor.workbench_garment_capabilities()['can_edit'])
+        with patch.object(optimization, '_image_mode', return_value='cos_direct'):
+            self.assertEqual(reader.workbench_garment_capabilities(), dict(enabled=True, can_edit=False))
+            self.assertEqual(editor.workbench_garment_capabilities(), dict(enabled=True, can_edit=True))
+            self.assertEqual(other.workbench_garment_capabilities(), dict(enabled=False, can_edit=False))
+        ordinary = self.ui.with_user(new_test_user(self.env, 'ordinary'))
+        for method, args in (('workbench_garment_capabilities', ()), ('workbench_garments', ({},)),
+                             ('workbench_garment_detail', (version.garment_id.id,))):
+            with self.assertRaises(AccessError):
+                getattr(ordinary, method)(*args)
+
+    def test_invalid_filters_and_ids(self):
+        for filters in (None, [], dict(company_id=1), dict(platform='unknown'), dict(query=True),
+                        dict(dateFrom='20261214'), dict(dateTo='2026-02-30'), dict(dateFrom=False),
+                        dict(dateFrom='2026-12-14', dateTo='2026-12-13')):
+            with self.assertRaises(ValidationError):
+                self.ui.workbench_garments(filters)
+        for value in (True, '1', -1):
+            with self.assertRaises(ValidationError):
+                self.ui.workbench_garment_detail(value)
+            with self.assertRaises(ValidationError):
+                self.ui.workbench_garments({}, value)
+
+    def test_unusable_thumbnail_never_exposes_original(self):
+        version = self.collect()
+        line = version.line_ids
+        line._set(dict(thumb_id=line.artifact_id.id))
+        with self.assertLogs('odoo.addons.meli_optimization.models.garment_read', level='WARNING'):
+            row, = self.ui.workbench_garments({})['rows']
+            self.assertIsNone(row['cover_id'])
+            self.assertIsNone(row['collect_cover_id'])
+            detail = self.ui.workbench_garment_detail(version.garment_id.id)
+            self.assertIsNone(detail['lines'][0]['thumb_id'])
+
+
+@tagged('post_install', '-at_install', 'optimization_http')
+class TestGarmentMedia(GarmentCase, HttpCase):
+    def test_media_follows_company_switch_for_garment_only(self):
+        version = self.collect()
+        version.job_id.write(dict(destination='garment', garment_id=version.garment_id.id))
+        manual = self.manual(version.garment_id, 3, 1)
+        old = self.pair(self.job(self.ui).case_id, 4)
+        self.reader.write(dict(company_ids=[Command.link(self.other.id)]))
+        self.authenticate(self.reader.login, self.reader.login)
+        active = f'{self.company.id}-{self.other.id}'
+        switched = f'{self.other.id}-{self.company.id}'
+        for thumb in (version.line_ids.thumb_id.id, manual['thumb_id']):
+            url = f'/optimization/media/{thumb}/300'
+            self.assertEqual(self.url_open(url, cookies={'cids': active}).status_code, 200)
+            self.assertEqual(self.url_open(url, cookies={'cids': switched}).status_code, 404)
+        self.assertEqual(self.url_open(f"/optimization/media/{old['thumb_id']}/300",
+                                       cookies={'cids': switched}).status_code, 200)
+        limited = new_test_user(self.env, 'other_reader', 'meli_optimization.group_worker', company_id=self.other.id)
+        self.authenticate(limited.login, limited.login)
+        self.assertIn(self.url_open(url, cookies={'cids': active}).status_code, (403, 404))
