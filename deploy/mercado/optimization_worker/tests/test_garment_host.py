@@ -260,7 +260,7 @@ class GarmentHost(unittest.TestCase):
         self.store.qc('14', self.candidate(retry, 'black', '16'))
         self.assertEqual(self.store.result('14')['image']['artifact_id'], '16')
 
-    def test_comparison_finding_follows_selected_image(self):
+    def _comparison_inputs(self):
         usage, invocation = self.generate()
         for n in range(3):
             if n:
@@ -271,6 +271,10 @@ class GarmentHost(unittest.TestCase):
             self.store.qc('14', initial)
         comparison = self.store.next()
         reports = [report(f'candidate_{n}') for n in (3, 1, 2)]
+        return usage, initial, comparison, reports
+
+    def test_comparison_finding_follows_selected_image(self):
+        usage, initial, comparison, reports = self._comparison_inputs()
         reports[-1]['scores']['garment_construction'] = 96
         reports[-1].update(decision='reject', primary_defect='wrong_color')
         self.store.compare('14', dict(viewed_digests=comparison['input_digests'], usage=usage, reports=reports))
@@ -290,3 +294,34 @@ class GarmentHost(unittest.TestCase):
         self.store.qc('14', clean)
         self.assertIsNone(self.store.result('14'))
         self.assertIn('wrong_color', self.store.review_evidence('14')['report']['skill_report']['critical_defects'])
+
+    def test_comparison_mismatch_follows_identical_bytes_across_aliases(self):
+        usage, _, comparison, reports = self._comparison_inputs()
+        reports[0]['scores']['garment_construction'] = 96  # candidate_3 uses image 15
+        reports[1].update(decision='reject', critical_defects=['wrong_color'])  # candidate_1 also uses 15
+        self.store.compare('14', dict(viewed_digests=comparison['input_digests'], usage=usage, reports=reports))
+        evidence = self.store.review_evidence('14')
+        self.assertEqual(evidence['candidate_attempt_number'], 3)
+        self.assertEqual(evidence['report']['comparison_report'], reports[0])
+        self.assertIn('wrong_color', evidence['report']['skill_report']['critical_defects'])
+        decision = dict(evidence, intent_id='d'*32, action='manual_accept', report_hash=canonical_hash(evidence['report']))
+        with self.assertRaises(ValueError):
+            self.store.consume_image_decision('14', decision, 28)
+
+    def test_successful_best_review_replays_original_submission(self):
+        usage, initial, comparison, reports = self._comparison_inputs()
+        reports[-1]['scores']['garment_construction'] = 96  # candidate_2 uses image 16
+        reports[1].update(decision='reject', primary_defect='wrong_color')
+        self.store.compare('14', dict(viewed_digests=comparison['input_digests'], usage=usage, reports=reports))
+        selected = self.store.inspect('14')['best_of_budget']
+        self.store.consume_best_resume('14', 'review', self.store.review_evidence('14')['review_seq'], selected)
+        self.store.acknowledge_review_resume('14', 'review')
+        qc = self.store.next()
+        clean = dict(initial, skill_report=report('candidate_2'), quality_binding=qc['quality_binding'],
+                     review_binding=qc['review_binding'], viewed_digests=qc['input_digests'])
+        self.store.qc('14', clean)
+        self.assertEqual(self.store.result('14')['visual_qc']['report']['comparison_report'], reports[-1])
+        self.store.qc('14', clean)
+        with self.assertRaises(ValueError):
+            self.store.qc('14', dict(clean, comparison_report=reports[1]))
+        self.assertIn(self.items['15']['digest'], self.store.inspect('14')['wrong_color_findings'])

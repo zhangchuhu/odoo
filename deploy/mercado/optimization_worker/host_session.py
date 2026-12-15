@@ -93,7 +93,9 @@ def _bind_report(record, report, candidate, digest, request_id, status=None):
         if (selection['candidate_digests'][alias] != digest
                 or report['skill_report']['candidate'] != alias):
             raise ValueError('Comparison does not match selected candidate')
-        report['comparison_report'] = next(row for row in selection['reports'] if row['candidate'] == alias)
+        comparison = next(row for row in selection['reports'] if row['candidate'] == alias)
+        if report.setdefault('comparison_report', comparison) != comparison:
+            raise ValueError('Comparison report changed')
     elif 'comparison_report' in report:
         raise ValueError('No bound comparison for candidate')
     enforce_garment_color(report, usage, prior_wrong=digest in record.get('wrong_color_findings', {}))
@@ -1366,8 +1368,9 @@ class SessionStore:
                 if r.get('usage') and r.get('qc'):
                     # The caller may replay the original report before server-added fields.
                     report = dict(report)
-                    for field in ('usage', 'review_image_ids'):
-                        report.setdefault(field, r['qc'][field])
+                    for field in ('usage', 'review_image_ids', 'comparison_report'):
+                        if field in r['qc']:
+                            report.setdefault(field, r['qc'][field])
                 if r.get('qc') == report:
                     return
             best = r['state'] == 'best_qc_pending'
@@ -1468,10 +1471,14 @@ class SessionStore:
                 raise ValueError('Selected candidate needs a verified artifact receipt')
             selected_attempt = r['quality_cycle']['attempts'][number - 1]
             if r.get('usage'):
-                selected_report = _bind_report(r, selected_attempt['full_qc_report'], selected_upload['artifact_id'],
-                                               selected_upload['sha256'], request_id)
-                if 'wrong_color' in selected_report['skill_report']['critical_defects']:
-                    r.setdefault('wrong_color_findings', {}).setdefault(selected_upload['sha256'], selected_report)
+                # Different attempts may have identical bytes. Index every verified
+                # mismatch before binding the winner, regardless of report order.
+                for row in selection['reports']:
+                    if row['primary_defect'] == 'wrong_color' or 'wrong_color' in row['critical_defects']:
+                        digest = selection['candidate_digests'][row['candidate']]
+                        r.setdefault('wrong_color_findings', {}).setdefault(digest, {'comparison_report': row})
+                _bind_report(r, selected_attempt['full_qc_report'], selected_upload['artifact_id'],
+                             selected_upload['sha256'], request_id)
             r.update(state='waiting', reason='best_of_budget_review_required', review_seq=r.get('review_seq', 0)+1,
                      best_of_budget={'alias': selection['alias'], 'artifact_id': selected_upload['artifact_id'],
                                      'sha256': selected_upload['sha256'], 'attempt_number': number,
