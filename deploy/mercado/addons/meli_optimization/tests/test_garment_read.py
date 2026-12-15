@@ -138,6 +138,23 @@ class TestGarmentRead(GarmentCase):
             with self.assertRaises(AccessError):
                 getattr(ordinary, method)(*args)
 
+    def test_image_bytes_follow_current_company_with_both_allowed(self):
+        version = self.collect()
+        version.job_id.destination = 'garment'
+        manual = self.manual(version.garment_id, 3, 1)
+        old = self.pair(self.job(self.ui).case_id, 4)
+        self.reader.write(dict(company_ids=[Command.link(self.other.id)]))
+        artifacts = self.env[PREFIX + 'artifact'].with_user(self.reader)
+        active = artifacts.with_context(allowed_company_ids=[self.company.id, self.other.id])
+        switched = artifacts.with_context(allowed_company_ids=[self.other.id, self.company.id])
+        for artifact_id in (version.line_ids.artifact_id.id, manual['artifact_id']):
+            self.assertTrue(active.browse(artifact_id).data)
+            with self.assertRaises(AccessError):
+                switched.browse(artifact_id).read(['data'])
+            with self.assertRaises(AccessError):
+                _ = switched.browse(artifact_id).data
+        self.assertEqual(active.browse(old['artifact_id']).data, switched.browse(old['artifact_id']).data)
+
     def test_invalid_filters_and_ids(self):
         for filters in (None, [], dict(company_id=1), dict(platform='unknown'), dict(query=True),
                         dict(dateFrom='20261214'), dict(dateTo='2026-02-30'), dict(dateFrom=False),
@@ -173,12 +190,24 @@ class TestGarmentMedia(GarmentCase, HttpCase):
         self.authenticate(self.reader.login, self.reader.login)
         active = f'{self.company.id}-{self.other.id}'
         switched = f'{self.other.id}-{self.company.id}'
-        for thumb in (version.line_ids.thumb_id.id, manual['thumb_id']):
-            url = f'/optimization/media/{thumb}/300'
-            self.assertEqual(self.url_open(url, cookies={'cids': active}).status_code, 200)
-            self.assertEqual(self.url_open(url, cookies={'cids': switched}).status_code, 404)
-        self.assertEqual(self.url_open(f"/optimization/media/{old['thumb_id']}/300",
-                                       cookies={'cids': switched}).status_code, 200)
+        collected = version.line_ids.thumb_id.id
+        for thumb, number in ((collected, 1), (manual['thumb_id'], 3), (old['thumb_id'], 4)):
+            expected = self.png(number, 12)
+            for url in (f'/optimization/media/{thumb}/300', f'/web/image/{PREFIX}artifact/{thumb}/data',
+                        f'/web/content/{PREFIX}artifact/{thumb}/data'):
+                with self.subTest(url=url):
+                    self.assertEqual(self.url_open(url, cookies={'cids': active}).content, expected)
+                    response = self.url_open(url, cookies={'cids': switched})
+                    if thumb == old['thumb_id']:
+                        self.assertEqual(response.content, expected)
+                    else:
+                        self.assertNotEqual(response.content, expected)
+                        if url.startswith('/optimization/'):
+                            self.assertEqual(response.status_code, 404)
         limited = new_test_user(self.env, 'other_reader', 'meli_optimization.group_worker', company_id=self.other.id)
         self.authenticate(limited.login, limited.login)
-        self.assertIn(self.url_open(url, cookies={'cids': active}).status_code, (403, 404))
+        self.assertIn(self.url_open(f'/optimization/media/{collected}/300',
+                                    cookies={'cids': active}).status_code, (403, 404))
+        for route in ('image', 'content'):
+            url = f'/web/{route}/{PREFIX}artifact/{collected}/data'
+            self.assertNotEqual(self.url_open(url, cookies={'cids': active}).content, self.png(1, 12))

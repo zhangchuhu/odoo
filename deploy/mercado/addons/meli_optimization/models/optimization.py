@@ -6,6 +6,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 from odoo import api, fields, models
+from odoo.http import request
 from ..domain import media_store
 from odoo.exceptions import AccessError, ValidationError
 from ..domain.title_suggestions import STRATEGY, validate_keywords, validate_candidate
@@ -1364,14 +1365,16 @@ def _image_mode(cr):
 class ImageBinary(fields.Binary):
     """Preserve the existing Base64 interface, including ir.binary and worker reads."""
     def __get__(self, record, owner=None):
+        # Check even cached values and database-backed images, including
+        # /web/image and /web/content which read this field via ir.binary.
+        if record and record.id and not record.env.su and not record._media_company_allowed():
+            raise AccessError('Company access denied')
         if not record or not record.id or record.company_id.id != 1 or record.mime_type not in media_store.TYPES:
             return super().__get__(record, owner)
         mode = _image_mode(record.env.cr)
         if mode == 'database':
             return super().__get__(record, owner)
         record.check_access('read')
-        if record.company_id not in record.env.companies and not record.env.su:
-            raise AccessError('Company access denied')
         def legacy():
             raw = super(ImageBinary, self).__get__(record.with_context(bin_size=False, bin_size_data=False), owner)
             return base64.b64decode(raw or b'', validate=True)
@@ -1395,6 +1398,24 @@ class Artifact(models.Model):
     case_id = fields.Many2one(PREFIX + 'case', required=True, ondelete='restrict')
     payload = ExactJson()
     data = ImageBinary(attachment=False)
+
+    def _media_company_allowed(self):
+        self.ensure_one()
+        company = self.company_id
+        if company not in self.env.companies:
+            return False
+        # Browser image GETs lack the RPC company context. The cids cookie
+        # can narrow the allowed companies, never grant access to one.
+        cids = request.cookies.get('cids') if request else None
+        active = cids.split('-')[0] if cids else str(self.env.company.id)
+        if active == str(company.id) and (not self.env.context.get('allowed_company_ids')
+                                          or company == self.env.company):
+            return True
+        scope = [('company_id', '=', company.id)]
+        return not (self.env[PREFIX + 'garment'].sudo().search_count(
+            scope + [('upload_case_id', '=', self.case_id.id)], limit=1)
+            or self.env[PREFIX + 'detail.link'].sudo().search_count(
+                scope + [('destination', '=', 'garment'), ('case_id', '=', self.case_id.id)], limit=1))
 
     def _create(self, data_list):
         # Both user create() and internal _append() reach this hook after validation.

@@ -19,18 +19,8 @@ class CosImages(http.Controller):
         if not art:
             raise request.not_found()
         art.check_access("read")
-        if art.company_id not in request.env.companies or not (art.mime_type or "").startswith("image/"):
+        if not art._media_company_allowed() or not (art.mime_type or "").startswith("image/"):
             raise request.not_found()
-        # HTTP image requests carry the web client's active company in cids.
-        # It can only narrow the authorized set checked above.
-        current = request.cookies.get("cids", str(request.env.company.id)).split("-")[0]
-        if current != str(art.company_id.id):
-            scope = [("company_id", "=", art.company_id.id)]
-            if (request.env["meli.optimization.garment"].sudo().search_count(
-                    scope + [("upload_case_id", "=", art.case_id.id)], limit=1)
-                    or request.env["meli.optimization.detail.link"].sudo().search_count(
-                        scope + [("destination", "=", "garment"), ("case_id", "=", art.case_id.id)], limit=1)):
-                raise request.not_found()
         cr = request.env.cr
         cr.execute("SELECT to_regclass('mercado_cos_link')")
         if cr.fetchone()[0]:
