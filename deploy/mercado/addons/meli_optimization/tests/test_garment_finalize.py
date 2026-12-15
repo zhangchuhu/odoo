@@ -6,7 +6,7 @@ from unittest.mock import patch
 import uuid
 
 from odoo import api, fields, sql_db, SUPERUSER_ID
-from odoo.exceptions import ValidationError
+from odoo.exceptions import AccessError, ValidationError
 from odoo.tests import tagged
 from odoo.tools import mute_logger
 
@@ -24,10 +24,15 @@ class FinalizeCase(GarmentCase):
         self.enterContext(patch.object(media_store, 'BASE', Path(location)))
         self.enterContext(patch.object(optimization, '_image_mode', return_value='cos_direct'))
 
-    def batch(self, numbers=(2,), ui=None, item='419690883', evidence_changes=None):
+    def batch(self, numbers=(2,), ui=None, item='419690883', evidence_changes=None, review=False, requested=None, url=None):
         ui = self.ui if ui is None else ui
-        job = self.job(ui, item)
-        job.destination = 'garment'
+        if url:
+            job_id = ui.workbench_garment_collect(url, str(uuid.uuid4()))
+            job = ui.env[PREFIX + 'detail.link'].sudo().browse(job_id)
+            item = job.target['item']
+        else:
+            job = self.job(ui, item)
+            job.destination = 'garment'
         images = []
         for index, number in enumerate(numbers):
             pair = job.case_id._garment_stage(self.png(number), 'image/png')
@@ -35,6 +40,9 @@ class FinalizeCase(GarmentCase):
                 image_id=f'{item}:{index}', order=index, role='primary' if not index else 'gallery',
                 source=f'https://img.ltwebstatic.com/image/{number}.png', width=24, height=24,
                 mime_type='image/png', sha256=pair['digest'], evidence_ids=['detail']))
+        if job.target['platform'] == 'temu':
+            for image in images:
+                image['source'] = f"https://img.kwcdn.com/product/{image['order']}.png"
         sources = [i['source'] for i in images]
         evidence = dict(item=item, listing='', matched_selectors=[['color_id', '7']],
                         selected_id='7', selected_name='Black', images=sources,
@@ -42,6 +50,13 @@ class FinalizeCase(GarmentCase):
         evidence.update(evidence_changes or {})
         selected = dict(self.identity, item_key=item, sku='', images=sources, evidence=evidence)
         variant = dict(scope='variant', listing='', options=['Color: Black'])
+        if requested:
+            job.write(dict(requested_garment_id=requested.id, garment_id=requested.id))
+        if review:
+            variant['options'] = []
+            job.write(dict(images=images, manifest=canonical_hash([variant, sources])))
+            job._finish(variant, {'title':'Dress'}, '2026-12-12T00:00:00+00:00')
+            return job
         job.write(dict(images=images, manifest=canonical_hash([variant, sources, ['shein-us', item, 'id:7']])))
         job._finish(variant, {'garment': selected}, '2026-12-12T00:00:00+00:00')
         return job
@@ -79,6 +94,72 @@ class TestGarmentFinalize(FinalizeCase):
             garment.id, garment.current_version_id.id, str(uuid.uuid4()),
             base64.b64encode(self.png(number)).decode(), 'image/png')
         return self.env[PREFIX + 'garment.upload'].browse(result['id'])
+
+    def test_color_review_reuses_verified_photos(self):
+        job = self.batch((1, 2), review=True)
+        self.assertEqual(job.state, 'waiting_cos')
+        self.assertFalse(job.garment_id)
+        self.acknowledge(self.artifacts(job))
+        self.assertTrue(self.ui._garment_finalize_one('collect'))
+        self.assertEqual(job.state, 'waiting_color')
+        self.assertFalse(job.garment_id)
+        row = self.editor_ui.workbench_garment_jobs()[0]
+        self.assertEqual(row['review_thumbs'], [int(i['thumb_id']) for i in job.images])
+        confirm = self.editor_ui.workbench_garment_confirm_color
+        args = [job.id, row['review_key'], ' Black ']
+        with self.assertRaises(AccessError):
+            self.ui.with_user(self.reader).workbench_garment_confirm_color(*args)
+        for token, color in [('stale','Black'), (row['review_key'],'  '), (row['review_key'],'x'*81)]:
+            with self.assertRaises(ValidationError):
+                confirm(job.id, token, color)
+        with self.assertRaises(ValidationError):
+            self.editor_ui.workbench_garment_action(job.id, 'retry')
+        confirm(*args)
+        self.assertEqual(job.state, 'done')
+        self.assertEqual(job.garment_id.color_name, 'Black')
+        self.assertEqual(job.color_evidence['confirmed_by'], self.editor.id)
+        self.assertEqual(job.garment_id.current_version_id.actor_id, self.editor)
+        self.assertFalse(job.library_id)
+        self.assertEqual(len(self.artifacts(job)), 4)
+        with self.assertRaises(ValidationError):
+            confirm(*args)
+
+    def test_temu_review_preserves_uploads_and_separates_colors(self):
+        url = 'https://www.temu.com/goods.html?goods_id=123456'
+        def review(number, name):
+            job = self.batch((number,), ui=self.editor_ui, review=True, url=url)
+            self.acknowledge(self.artifacts(job))
+            self.ui._garment_finalize_one('collect')
+            self.assertEqual(job.state, 'waiting_color')
+            self.editor_ui.workbench_garment_confirm_color(job.id, job.cos_manifest_hash, name)
+            return job.garment_id
+
+        original = review(1, 'Apricot')
+        upload = self.upload(original, 2)
+        self.acknowledge(upload.artifact_id | upload.thumb_id)
+        self.ui._garment_finalize_one('upload')
+        self.assertEqual(upload.state, 'done')
+        self.assertNotEqual(review(3, 'Blue'), original)
+        self.assertEqual(review(4, 'Apricot'), original)
+        self.assertCountEqual(original.current_version_id.line_ids.mapped('origin'), ['collect', 'upload'])
+
+    def test_color_review_cancel_and_recollect(self):
+        previous = self.collect().garment_id
+        for cancel in (True, False):
+            job = self.batch((3 + int(cancel),), review=True, requested=previous)
+            self.acknowledge(self.artifacts(job))
+            self.ui._garment_finalize_one('collect')
+            row = self.editor_ui.workbench_garment_jobs()[0]
+            confirm = self.editor_ui.workbench_garment_confirm_color
+            with self.assertRaises(ValidationError):
+                confirm(job.id, row['review_key'], 'White')
+            if cancel:
+                self.editor_ui.workbench_garment_action(job.id, 'cancel')
+                with self.assertRaises(ValidationError):
+                    confirm(job.id, row['review_key'], 'Black')
+            else:
+                confirm(job.id, row['review_key'], 'Black')
+                self.assertEqual(previous.last_collect_id, job)
 
     def test_verified_link_not_queue_absence(self):
         job = self.batch((1, 2))

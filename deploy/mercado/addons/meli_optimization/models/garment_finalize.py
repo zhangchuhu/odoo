@@ -2,6 +2,7 @@
 from datetime import timedelta
 import logging
 import re
+import unicodedata
 
 from psycopg2 import DataError, Error as DatabaseError, IntegrityError
 from psycopg2.errors import LockNotAvailable
@@ -99,17 +100,37 @@ def _inputs(job, kind):
         return garment.upload_case_id, garment._identity_values(), [image]
 
     target = parse_detail_link(job.url)
-    selected = resolve_selection(target, job.color_evidence)
     photos = job.images
     requested = job.requested_garment_id
-    if (job.target != target or not job.submitted_by or job.garment_id != requested
-            or job.observed_metadata['garment'] != selected
-            or (requested and (requested.company_id != job.company_id or
-                any(selected[k] != value for k, value in requested._identity_values().items())))
-            or not photos or len(photos) != job.expected_count
-            or [photo['source'] for photo in photos] != selected['images']
-            or not job.manifest or canonical_hash([job.manifest, photos, selected]) != job.cos_manifest_hash):
+    if (job.destination != 'garment' or job.target != target or not job.submitted_by
+            or job.garment_id != requested or not photos or len(photos) != job.expected_count
+            or not job.manifest or (requested and requested.company_id != job.company_id)):
         raise ValueError
+    sources = [photo['source'] for photo in photos]
+    if not job.color_evidence:
+        variant = job.observed_metadata['review_variant']
+        listing = variant['listing']
+        selectors = {}
+        for key, value in target['selectors']:
+            if selectors.setdefault(key.lower(), value) != value:
+                raise ValueError
+        if (job.observed_metadata.get('garment') is not None
+                or selectors.get('top_gallery_url', sources[0]) != sources[0]
+                or (target['listing'] and listing != target['listing'])
+                or (target['platform'] == 'mercado-libre-mx' and not re.fullmatch(r'MLM[0-9]+', listing))
+                or (target['platform'] != 'mercado-libre-mx' and listing != '')
+                or job.manifest != canonical_hash([variant, sources])
+                or job.cos_manifest_hash != canonical_hash([job.manifest, photos, target, requested.id])):
+            raise ValueError
+        selected = dict(platform=target['platform'], item_key=listing or target['item'], images=sources)
+        if requested and (requested.platform != selected['platform'] or requested.item_key != selected['item_key']):
+            raise ValueError
+    else:
+        selected = resolve_selection(target, job.color_evidence)
+        if (job.observed_metadata['garment'] != selected or sources != selected['images']
+                or (requested and any(selected[k] != value for k, value in requested._identity_values().items()))
+                or canonical_hash([job.manifest, photos, selected]) != job.cos_manifest_hash):
+            raise ValueError
     for photo in photos:
         if any(not isinstance(photo[key], str) for key in ('artifact_id', 'thumb_id')):
             raise ValueError
@@ -204,6 +225,11 @@ class GarmentFinalize(models.Model):
             _reschedule(job, kind)
             return
 
+        if kind == 'collect' and not job.color_evidence:
+            job.write(dict(state='waiting_color', next_check_at=False,
+                           message=f'已保存 {len(images)} 张，请核对图片并确认颜色'))
+            return
+
         # Acquire the identity and current row only for a complete, verified batch.
         garment = self._garment_lock(identity)
         if fields.Datetime.now() >= job.cos_started_at + _TIMEOUT:
@@ -214,17 +240,62 @@ class GarmentFinalize(models.Model):
                 raise ValueError
             version = self._garment_apply(identity, kind, images, job.uploader_id.id)
             job._set(dict(state='done', next_check_at=False, completed_version_id=version))
-        elif garment.last_collect_id.id > job.id:
+        else:
+            self._publish_collection(job, garment, identity, images, job.submitted_by.id)
+
+    def _publish_collection(self, job, garment, identity, images, actor_id):
+        if garment.last_collect_id.id > job.id:
             job.write(dict(state='superseded', garment_id=garment.id, next_check_at=False,
                            message='已有更新的采集结果'))
-        else:
-            pairs = [dict(image, artifact_id=int(image['artifact_id']), thumb_id=int(image['thumb_id']))
-                     for image in images]
-            version = self._garment_apply(identity, kind, pairs, job.submitted_by.id,
-                                         job_id=job.id, metadata=job.observed_metadata)
-            garment = self.env[PREFIX + 'garment.version'].browse(version).garment_id
-            job.write(dict(state='done', garment_id=garment.id, next_check_at=False,
-                           message=f'已入库 · {len(images)} 张'))
+            return
+        pairs = [dict(image, artifact_id=int(image['artifact_id']), thumb_id=int(image['thumb_id']))
+                 for image in images]
+        version = self._garment_apply(identity, 'collect', pairs, actor_id,
+                                     job_id=job.id, metadata=job.observed_metadata)
+        garment = self.env[PREFIX + 'garment.version'].browse(version).garment_id
+        job.write(dict(state='done', garment_id=garment.id, next_check_at=False,
+                       message=f'已入库 · {len(images)} 张'))
+
+    @api.model
+    def workbench_garment_confirm_color(self, job_id, review_key, color):
+        self._garment_access(write=True)
+        job = self._locked_detail_job('garment', job_id)
+        if job.state != 'waiting_color' or job.color_evidence or not review_key or review_key != job.cos_manifest_hash:
+            raise ValidationError('采集批次已变化，请刷新后查看')
+        name = unicodedata.normalize('NFC', color.strip()) if isinstance(color, str) else ''
+        if not name or len(name) > 80 or not name.isprintable():
+            raise ValidationError('请填写 1 至 80 个字符的颜色名称')
+        try:
+            case, selected, photos = _inputs(job, 'collect')
+            if not case._garment_ready(photos, job.company_id.id):
+                raise ValueError
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValidationError('采集图片或商品已变化，请重新核对') from exc
+
+        ui = self.with_context({}, allowed_company_ids=[job.company_id.id]).sudo()
+        existing = ui.env[PREFIX + 'garment'].search([
+            ('company_id', '=', job.company_id.id), ('platform', '=', selected['platform']),
+            ('item_key', '=', selected['item_key'])])
+        matches = existing.filtered(lambda g: unicodedata.normalize('NFC', g.color_name.strip()).casefold() == name.casefold())
+        if len(matches) > 1 or (job.requested_garment_id and matches != job.requested_garment_id):
+            raise ValidationError('请核对商品颜色，不能覆盖其他颜色的记录')
+        selectors = {k.lower(): v for k, v in job.target['selectors']}
+        if selectors.get('color', name).strip().casefold() != name.casefold():
+            raise ValidationError('颜色与链接指定的颜色不符')
+        color_key = matches.color_key or 'value:' + name
+        if selectors.get('color_id'):
+            color_key = 'id:' + selectors['color_id']
+            if matches and matches.color_key != color_key:
+                raise ValidationError('颜色与链接指定的颜色编号不符')
+        evidence = dict(selected_name=name, confirmed_by=self.env.uid, review_key=review_key,
+                        confirmed_at=fields.Datetime.to_string(fields.Datetime.now()))
+        selected.update(color_key=color_key, color_name=name, sku='', evidence=evidence)
+        garment = ui._garment_lock(selected)
+        if garment != matches:
+            raise ValidationError('该颜色已关联其他记录，请核对后重试')
+        job.write(dict(color_evidence=evidence, observed_metadata=dict(job.observed_metadata, garment=selected)))
+        ui._publish_collection(job, garment, selected, photos, self.env.uid)
+        return True
 
     @api.model
     def _garment_finalize_one(self, kind: str, *, on_claim=None) -> bool:

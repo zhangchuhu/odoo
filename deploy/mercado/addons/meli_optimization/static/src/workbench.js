@@ -854,7 +854,7 @@ export class OptimizationWorkbench extends Component {
     }
     newGarments() {
         return {enabled:false, can_edit:false, page:garmentScope(), picker:garmentScope(),
-            jobs:[], files:[], uploading:false, link:null, pending:[]};
+            jobs:[], files:[], uploading:false, draft:{url:''}, link:null, review:null, pending:[]};
     }
     async startWorkbench(location) {
         const capabilities = this.rpc('workbench_garment_capabilities', []).then(result => {
@@ -987,14 +987,14 @@ export class OptimizationWorkbench extends Component {
         return ({temu:'Temu','shein-us':'SHEIN US','mercado-libre-mx':'Mercado Libre México'})[site] || '未知';
     }
     garmentStatus(status) {
-        return ({waiting:'等待验证',waiting_cos:'等待 COS 核验',done:'已完成',superseded:'已被新批次替代',uploading:'上传中',pending:'等待上传'})[status]
+        return ({waiting_color:'待确认颜色',waiting:'等待验证',waiting_cos:'等待 COS 核验',done:'已完成',superseded:'已被新批次替代',uploading:'上传中',pending:'等待上传'})[status]
             || this.label(status) || '未知';
     }
     garmentPrice(row) { return garmentPrice(row); }
     garmentThumb(id) { return this.validImageArtifactId(id) ? `/optimization/media/${id}/300` : ''; }
     garmentZoom(line) { return this.validImageArtifactId(line?.artifact_id) ? `/optimization/media/${line.artifact_id}/800` : ''; }
     canCancelGarmentJob(state) {
-        return ['queued','running','waiting','waiting_cos','failed'].includes(state);
+        return ['queued','running','waiting','waiting_cos','waiting_color','failed'].includes(state);
     }
     get garmentPolling() {
         const g = this.state.garments;
@@ -1045,32 +1045,44 @@ export class OptimizationWorkbench extends Component {
         await Promise.all([this.loadGarments(list.page,list.applied), this.loadGarmentJobs(),
             this.state.modal === 'garment-detail' && list.detail ? this.readGarmentDetail(list.detail.id) : null]);
     }
-    garmentLinkForm(row=null) {
-        if (!this.state.garments.can_edit) return;
-        this.state.garments.link = {url:row?.url || '', row, preview:null, key:null};
+    openGarmentColor(job) {
+        const g = this.state.garments;
+        if (!g.can_edit || job.state !== 'waiting_color' || !job.review_key) return;
+        const linked = job.target?.selectors?.find(([key]) => key.toLowerCase() === 'color');
+        g.review = {job, color:job.requested_color || linked?.[1] || ''};
+        this.state.modal = 'garment-color';
+    }
+    async confirmGarmentColor() {
+        const g = this.state.garments, review = g.review;
+        if (this.state.loading || !g.can_edit || this.state.modal !== 'garment-color' || !review?.color.trim()) return;
+        const current = this.garmentRequest('page','actionRequest');
+        return this.perform(async () => {
+            await this.rpc('workbench_garment_confirm_color',[review.job.id,review.job.review_key,review.color.trim()]);
+            if (!current()) return;
+            if (g.review === review && this.state.modal === 'garment-color') this.state.modal = '';
+            await this.refreshGarments();
+        });
+    }
+    garmentLinkForm(row) {
+        if (!this.state.garments.can_edit || !row?.url) return;
+        this.state.garments.link = {url:row.url, row, key:null};
         this.state.modal = 'garment-link';
     }
-    async previewGarmentLink() {
-        const g = this.state.garments, link = g.link;
-        if (!g.can_edit || !link?.url.trim()) return;
-        const url = link.url.trim(), current = this.garmentRequest('page','previewRequest');
-        link.preview = null;
-        try {
-            const target = await this.rpc('workbench_detail_link_preview',[url]);
-            if (current() && link === g.link && link.url.trim() === url) link.preview = {url,target};
-        } catch (error) { if (current() && link === g.link && link.url.trim() === url) this.garmentError(error); }
-    }
     async submitGarmentLink() {
-        const g = this.state.garments, link = g.link;
-        if (this.state.loading || !g.can_edit || this.state.modal !== 'garment-link' || !link?.preview || link.preview.url !== link.url.trim()) return;
+        const g = this.state.garments;
+        if (this.state.loading || !g.can_edit || this.state.section !== 'garments') return;
+        const link = this.state.modal === 'garment-link' ? g.link : !this.state.modal && g.draft;
+        if (!link || !link.url.trim()) return;
+        const url = link.url.trim();
+        if (link.row && url !== link.row.url) return;
         const current = this.garmentRequest('page','submitRequest');
         return this.perform(async () => {
-            const url = link.preview.url;
             if (link.sentUrl !== url) Object.assign(link,{sentUrl:url,key:crypto.randomUUID()});
             const args = [url,link.key];
             if (link.row) args.push(link.row.id,link.row.version_id);
             await this.rpc('workbench_garment_collect',args);
             if (!current()) return;
+            if (link === g.draft && link.url.trim() === url) g.draft = {url:''};
             if (link === g.link && this.state.modal === 'garment-link') this.state.modal = '';
             await this.refreshGarments();
         });

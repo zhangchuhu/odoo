@@ -37,14 +37,35 @@ class GarmentCollectionTests(unittest.TestCase):
         data = self.receipt()
         del data['color_evidence']
         with patch.object(worker, 'capture', return_value=data):
-            with self.assertRaisesRegex(ValueError, '选色'):
-                worker.observe(self.job, None)
+            with patch.object(worker, 'checkpoint'), patch.object(worker, 'fetch_verified_source', return_value=self.raw):
+                worker.collect(self.job, None)
+            self.assertEqual([i['source'] for i in self.job.images], self.sources)
+            self.assertEqual(self.job.case_id._garment_stage.call_count, 2)
+            self.assertNotIn('garment', self.job._finish.call_args.args[1])
+            self.job.case_id._garment_stage.reset_mock()
+            self.job.images = []
+            self.job.manifest = False
             self.job.destination = 'bestseller'
             with patch.object(worker, 'checkpoint'), patch.object(worker, 'fetch_verified_source', return_value=self.raw):
                 worker.collect(self.job, None)
         self.job.case_id._garment_stage.assert_not_called()
         self.assertEqual(self.job.case_id.workbench_upload_garment.call_count, 2)
         self.assertNotIn('thumb_id', self.job.images[0])
+
+    def test_no_manual_fallback_for_conflicts(self):
+        for fault in ('item', 'selectors', 'evidence', 'redirect'):
+            data = self.receipt()
+            if fault == 'evidence':
+                data['color_evidence']['selected_name'] = 'White'
+            else:
+                del data['color_evidence']
+                if fault == 'redirect':
+                    data['href'] += '?spec_id=99'
+                else:
+                    data['observation'][fault] = 'changed'
+            with self.subTest(fault=fault), patch.object(worker, 'capture', return_value=data):
+                with self.assertRaises(ValueError):
+                    worker.observe(self.job, None)
 
     def test_recollect_wrong_color(self):
         self.job.requested_garment_id = Mock()

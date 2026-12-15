@@ -3,8 +3,9 @@ from unittest.mock import patch
 from pathlib import Path
 from odoo.tests import HttpCase, tagged
 from odoo.tests.common import ChromeBrowser
-from ..domain import canonical_hash
+from ..domain import canonical_hash, media_store
 from .test_garment_selection import GarmentSelectionCase
+from .test_garment_finalize import FinalizeCase
 
 
 @tagged('post_install', '-at_install', 'optimization_browser')
@@ -749,25 +750,7 @@ class MixedReferenceBrowserCase(GarmentSelectionCase, HttpCase):
     browser_size = '1280x800'
 
     def _generate_in_dialog(self, mixed):
-        import time
-        import urllib.request
-
-        self.env.ref('base.user_admin').write({'group_ids': [(4, self.env.ref('meli_optimization.group_editor').id)]})
-        spawn = ChromeBrowser._spawn_chrome
-
-        def fixed_port_spawn(browser, cmd):
-            Path(browser.user_data_dir, 'DevToolsActivePort').write_text('55441\n/devtools/browser\n')
-            process, port = spawn(browser, cmd)
-            for _ in range(100):
-                try:
-                    with urllib.request.urlopen('http://127.0.0.1:55441/json/version', timeout=1):
-                        return process, port
-                except OSError:
-                    time.sleep(.1)
-            raise AssertionError('Chrome debugger did not become ready')
-
-        self.enterContext(patch.object(ChromeBrowser, 'remote_debugging_port', 55441))
-        self.enterContext(patch.object(ChromeBrowser, '_spawn_chrome', fixed_port_spawn))
+        _prepare_gallery_browser(self)
         action = self.env.ref('meli_optimization.workbench_action').id
         self.browser_js(f'/odoo/action-{action}', """
             (async mixed => {
@@ -872,3 +855,72 @@ class MixedReferenceBrowserCase(GarmentSelectionCase, HttpCase):
 
     def test_legacy_reference_dialog(self):
         self._generate_in_dialog(False)
+
+
+def _prepare_gallery_browser(self):
+    import time
+    import urllib.request
+
+    self.env.ref('base.user_admin').write({'group_ids': [(4, self.env.ref('meli_optimization.group_editor').id)]})
+    spawn = ChromeBrowser._spawn_chrome
+
+    def fixed_port_spawn(browser, cmd):
+        Path(browser.user_data_dir, 'DevToolsActivePort').write_text('55441\n/devtools/browser\n')
+        process, port = spawn(browser, cmd)
+        for _ in range(100):
+            try:
+                with urllib.request.urlopen('http://127.0.0.1:55441/json/version', timeout=1):
+                    return process, port
+            except OSError:
+                time.sleep(.1)
+        raise AssertionError('Chrome debugger did not become ready')
+
+    self.enterContext(patch.object(ChromeBrowser, 'remote_debugging_port', 55441))
+    self.enterContext(patch.object(ChromeBrowser, '_spawn_chrome', fixed_port_spawn))
+
+
+@tagged('post_install', '-at_install', 'optimization_browser')
+class GarmentLinkBrowserCase(FinalizeCase, HttpCase):
+    def test_inline_link_and_manual_color(self):
+        self.enable_cos()
+        job = self.batch((1, 2), review=True)
+        artifacts = self.artifacts(job)
+        self.acknowledge(artifacts)
+        self.ui._garment_finalize_one('collect')
+        self.assertEqual(job.state, 'waiting_color')
+        self.enterContext(patch.object(media_store, 'read', return_value=self.png(1)))
+        _prepare_gallery_browser(self)
+        action = self.env.ref('meli_optimization.workbench_action').id
+        self.browser_js(f'/odoo/action-{action}', """
+            (async () => {
+                const first = selector => document.querySelector('.meli-workbench ' + selector);
+                const wait = async fn => {
+                    for (let n = 0; n < 120; n++) {
+                        const found = fn();
+                        if (found) return found;
+                        await new Promise(resolve => setTimeout(resolve,100));
+                    }
+                    throw Error('Timeout ' + fn + ' ' + first('.mw-error')?.innerText);
+                };
+                const click = async text => (await wait(() => [...document.querySelectorAll('.meli-workbench button')]
+                    .find(b => b.textContent.trim() === text && !b.disabled && b.getClientRects().length))).click();
+                const set = (input, value) => {
+                    input.value = value;
+                    input.dispatchEvent(new Event('input', {bubbles:true}));
+                };
+                await click('公司图库');
+                await click('确认颜色');
+                await wait(() => document.querySelectorAll('.mw-modal .mw-garment-grid img').length === 2
+                    && first('.mw-modal .mw-garment-grid img').naturalWidth > 0);
+                set(first('.mw-modal input[type=text]'), 'Black');
+                await click('确认颜色并入库');
+                await wait(() => !first('.mw-modal') && first('.mw-garment-table tbody')?.innerText.includes('Black'));
+                const input = first('.mw-garment-jobs input[type=url]');
+                set(input, 'https://us.shein.com/Test-p-419690884.html');
+                await click('开始采集');
+                await wait(() => !input.value && first('.mw-garment-jobs tbody')?.innerText.includes('419690884'));
+                await click('取消');
+                await wait(() => first('.mw-garment-jobs tbody')?.textContent.includes('已取消'));
+                console.log('test successful');
+            })().catch(err => console.error(err));
+        """, login='admin', timeout=75)

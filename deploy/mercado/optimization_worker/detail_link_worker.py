@@ -52,12 +52,18 @@ def observe(job, private):
     if not isinstance(data['metadata'],dict) or not data['metadata'].get('title'):
         raise ValueError('商品标题不可核对')
     metadata = dict(data['metadata'])
-    if job.destination == 'garment':
+    # Only the validated receipt may supply a colour. An ordinary detail
+    # receipt without that extra field can still supply a verified gallery.
+    metadata.pop('garment', None)
+    if job.destination == 'garment' and 'color_evidence' in data:
         garment = resolve_color(target, data)
         requested = job.requested_garment_id
         if requested and any(garment[k] != v for k, v in requested._identity_values().items()):
             raise ValueError('重采商品或颜色与指定记录不符')
         metadata['garment'] = garment
+    elif job.destination == 'garment':
+        if final != target or (target['platform'] != 'mercado-libre-mx' and data['listing']):
+            raise ValueError('商品或规格已变化，请重新核对链接')
     if target['platform'] == 'temu':
         observation = data['observation']
         sources = observation['images']
@@ -82,7 +88,7 @@ def collect(job, private):
     job.env.cr.commit()
     sources, variant, metadata = observe(job, private)
     signature_parts = [variant, sources]
-    if job.destination == 'garment':
+    if job.destination == 'garment' and metadata.get('garment'):
         selected = metadata['garment']
         signature_parts.append([selected[k] for k in ('platform', 'item_key', 'color_key')])
     signature = canonical_hash(signature_parts)
@@ -126,7 +132,7 @@ def collect(job, private):
 def reconcile_tabs(jobs, private):
     for job in jobs.browse(tabs.tracked(private)).exists():
         binding = tabs.row(private,job.id)
-        release = job.state in ('done', 'cancelled', 'waiting_cos', 'superseded')
+        release = job.state in ('done', 'cancelled', 'waiting_cos', 'waiting_color', 'superseded')
         if binding.get('command') and (not release or binding['command'] == 'close'):
             continue
         if release:

@@ -30,7 +30,7 @@ class DetailLink(models.Model):
     cos_started_at = fields.Datetime()
     cos_checks = fields.Integer()
     cos_manifest_hash = fields.Char()
-    state = fields.Selection([(s, s) for s in ('queued', 'running', 'waiting', 'waiting_cos', 'failed',
+    state = fields.Selection([(s, s) for s in ('queued', 'running', 'waiting', 'waiting_cos', 'waiting_color', 'failed',
                                                'done', 'cancelled', 'superseded')], default='queued', index=True)
     message = fields.Char(default='排队中')
     case_id = fields.Many2one(PREFIX + 'case', required=True)
@@ -79,27 +79,37 @@ class DetailLink(models.Model):
     def _wait_for_garment(self, variant, metadata, observed_at):
         if self.state not in ('queued', 'running'):
             raise ValidationError('采集任务已停止')
-        selected = metadata.get('garment') or {}
-        evidence = selected.get('evidence') or {}
-        requested = self.requested_garment_id
-        if requested and (requested.company_id != self.company_id or
-                          any(selected.get(k) != v for k, v in requested._identity_values().items())):
-            raise ValidationError('重采商品或颜色与指定记录不符')
         sources = [photo['source'] for photo in self.images]
-        if (not selected.get('color_key') or selected.get('platform') != self.target['platform']
-                or not selected.get('item_key') or selected.get('images') != sources
-                or evidence.get('images') != sources
-                or any(photo['order'] != index or photo.get('digest') != photo['sha256']
-                       or not photo.get('thumb_id') or not photo.get('thumb_digest')
-                       for index, photo in enumerate(self.images))):
-            raise ValidationError('采集图片或选色证据不完整')
-        signature = canonical_hash([variant, sources, [selected[k] for k in ('platform', 'item_key', 'color_key')]])
+        if any(photo['order'] != index or photo.get('digest') != photo['sha256']
+               or not photo.get('thumb_id') or not photo.get('thumb_digest')
+               for index, photo in enumerate(self.images)):
+            raise ValidationError('采集图片不完整')
+        selected = metadata.get('garment')
+        if selected is None:
+            # Keep the exact verified batch. Only an editor can assign it to a
+            # colour after COS verification, never the incoming page metadata.
+            evidence = False
+            metadata['review_variant'] = variant
+            signature = canonical_hash([variant, sources])
+            digest = canonical_hash([signature, self.images, self.target, self.requested_garment_id.id])
+        else:
+            evidence = selected.get('evidence') or {}
+            requested = self.requested_garment_id
+            if requested and (requested.company_id != self.company_id or
+                              any(selected.get(k) != v for k, v in requested._identity_values().items())):
+                raise ValidationError('重采商品或颜色与指定记录不符')
+            if (not selected.get('color_key') or selected.get('platform') != self.target['platform']
+                    or not selected.get('item_key') or selected.get('images') != sources
+                    or evidence.get('images') != sources):
+                raise ValidationError('采集图片或选色证据不完整')
+            signature = canonical_hash([variant, sources, [selected[k] for k in ('platform', 'item_key', 'color_key')]])
+            digest = canonical_hash([signature, self.images, selected])
         if self.manifest and self.manifest != signature:
             raise ValidationError('选色或采集清单已变化')
         now = fields.Datetime.now()
         self.write(dict(state='waiting_cos', color_evidence=evidence, expected_count=len(sources),
                         observed_metadata=dict(metadata, observed_at=observed_at),
-                        cos_manifest_hash=canonical_hash([signature, self.images, selected]), manifest=signature,
+                        cos_manifest_hash=digest, manifest=signature,
                         cos_started_at=now, cos_checks=0, next_check_at=now, message=f'等待 COS 核验 · {len(sources)} 张'))
 
 
@@ -185,7 +195,10 @@ class DetailLinkWorkbench(models.Model):
         jobs = self._detail_jobs('garment')
         return [dict(id=j.id, target=j.target, state=j.state, message=j.message, url=j.url,
                      garment_id=j.garment_id.id, color_name=(j.color_evidence or {}).get('selected_name'),
-                     thumb_id=int(j.images[0]['thumb_id']) if j.color_evidence and j.images else False)
+                     thumb_id=int(j.images[0]['thumb_id']) if j.expected_count and j.images else False,
+                     review_key=j.cos_manifest_hash if j.state == 'waiting_color' else False,
+                     review_thumbs=[int(i['thumb_id']) for i in j.images] if j.state == 'waiting_color' else [],
+                     requested_color=j.requested_garment_id.color_name if j.state == 'waiting_color' else False)
                 for j in jobs]
 
     def _detail_jobs(self, destination, job_id=None):
@@ -211,7 +224,7 @@ class DetailLinkWorkbench(models.Model):
         self._authorize('editor')
         return self._detail_action('garment', job_id, action)
 
-    def _detail_action(self, destination, job_id, action):
+    def _locked_detail_job(self, destination, job_id):
         if type(job_id) is not int or job_id <= 0:
             raise ValidationError('采集任务编号无效')
         job = self._detail_jobs(destination, job_id)
@@ -219,6 +232,10 @@ class DetailLinkWorkbench(models.Model):
             raise ValidationError('采集任务不存在')
         self.env.cr.execute('SELECT id FROM meli_optimization_detail_link WHERE id=%s FOR UPDATE', [job.id])
         job.invalidate_recordset()
+        return job
+
+    def _detail_action(self, destination, job_id, action):
+        job = self._locked_detail_job(destination, job_id)
         if action == 'retry' and destination == 'garment' and job.state == 'failed' and job.cos_started_at:
             self._garment_retry_cos(job, 'collect')
         elif action == 'retry' and job.state in ('failed','waiting'):
@@ -227,7 +244,7 @@ class DetailLinkWorkbench(models.Model):
             job.write({'message':'请求打开验证页'})
         elif action=='retry' and job.state in ('queued','running'):
             return True
-        elif action == 'cancel' and job.state in ('queued', 'running', 'waiting', 'waiting_cos', 'failed'):
+        elif action == 'cancel' and job.state in ('queued', 'running', 'waiting', 'waiting_cos', 'waiting_color', 'failed'):
             job.write(dict(state='cancelled', message='已取消', next_check_at=False))
         else:
             raise ValidationError('任务状态已变化，请刷新')

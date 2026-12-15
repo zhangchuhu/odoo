@@ -496,8 +496,9 @@
       </t>
     </main>
   </div>
-  <div t-if="state.modal" class="mw-modal-backdrop" t-on-keydown="modalKeydown"><section t-att-class="'mw-modal mw-card' + (['library-select','garment-detail','garment-picker'].includes(state.modal) ? ' mw-library-select-modal' : '')" role="dialog" aria-modal="true" aria-labelledby="mw-dialog-title"><div class="mw-card-heading"><h2 id="mw-dialog-title" t-esc="state.modal === 'garment-picker' ? '从公司图库选择' : state.modal === 'garment-link' ? '从商品链接采集' : state.modal === 'garment-detail' ? '服装参考图' : state.modal === 'variant-create' ? '新建商品优化' : state.modal === 'expired-image' ? '重新生成图片' : state.modal === 'title-publish-preview' ? '核验并发布标题' : state.modal === 'image-publish-preview' ? '平台发布范围核验' : state.modal === 'size-chart' ? '补做尺码表' : state.modal === 'image-decision' ? (state.imageDecision?.action === 'regenerate' ? '重新生成候选图' : '人工确认使用候选图') : state.modal === 'snapshot-image' ? '上传源图并创建新快照' : state.modal === 'collection' ? '新建独立采集' : state.modal === 'library-select' ? '选择换装目标与源服装' : state.modal === 'library-detail' ? '图库来源与图片' : state.modal === 'task' ? '创建执行任务' : state.modal === 'preview' ? '确切变更预览' : state.modal === 'create' ? '新建商品优化' : '新增快照版本'"/><button class="mw-button" t-on-click="closeWorkbenchDialog" t-att-disabled="state.garments.uploading || (state.modal === 'library-select' and state.loading)" aria-label="关闭对话框">×</button></div>
+  <div t-if="state.modal" class="mw-modal-backdrop" t-on-keydown="modalKeydown"><section t-att-class="'mw-modal mw-card' + (['library-select','garment-detail','garment-picker'].includes(state.modal) ? ' mw-library-select-modal' : '')" role="dialog" aria-modal="true" aria-labelledby="mw-dialog-title"><div class="mw-card-heading"><h2 id="mw-dialog-title" t-esc="state.modal === 'garment-picker' ? '从公司图库选择' : state.modal === 'garment-color' ? '确认服装颜色' : state.modal === 'garment-link' ? '重新采集' : state.modal === 'garment-detail' ? '服装参考图' : state.modal === 'variant-create' ? '新建商品优化' : state.modal === 'expired-image' ? '重新生成图片' : state.modal === 'title-publish-preview' ? '核验并发布标题' : state.modal === 'image-publish-preview' ? '平台发布范围核验' : state.modal === 'size-chart' ? '补做尺码表' : state.modal === 'image-decision' ? (state.imageDecision?.action === 'regenerate' ? '重新生成候选图' : '人工确认使用候选图') : state.modal === 'snapshot-image' ? '上传源图并创建新快照' : state.modal === 'collection' ? '新建独立采集' : state.modal === 'library-select' ? '选择换装目标与源服装' : state.modal === 'library-detail' ? '图库来源与图片' : state.modal === 'task' ? '创建执行任务' : state.modal === 'preview' ? '确切变更预览' : state.modal === 'create' ? '新建商品优化' : '新增快照版本'"/><button class="mw-button" t-on-click="closeWorkbenchDialog" t-att-disabled="state.garments.uploading || (state.modal === 'library-select' and state.loading)" aria-label="关闭对话框">×</button></div>
     <t t-if="state.modal === 'garment-link'" t-call="meli_optimization.GarmentLink"/>
+    <t t-elif="state.modal === 'garment-color'" t-call="meli_optimization.GarmentColor"/>
     <t t-elif="state.modal === 'garment-picker'" t-call="meli_optimization.GarmentPicker"/>
     <t t-elif="state.modal === 'garment-detail'" t-call="meli_optimization.GarmentDetail"/>
     <div t-elif="state.modal === 'variant-create'" class="mw-form">
@@ -709,11 +710,16 @@
 <t t-name="meli_optimization.GarmentPage">
   <t t-set="g" t-value="state.garments"/>
   <div class="mw-heading">
-    <div><div class="mw-eyebrow">运营管理 / 公司图库</div><h1>公司图库</h1><p>按颜色管理服装参考图。每条记录对应一款商品的一种颜色。</p></div>
-    <button t-if="g.can_edit" class="mw-button primary" t-on-click="() => this.garmentLinkForm()">从商品链接采集</button>
+    <div><div class="mw-eyebrow">运营管理 / 公司图库</div><h1>公司图库</h1><p>只采集链接选中的颜色，每种颜色单独入库。无法识别时，可看图确认颜色。</p></div>
   </div>
-  <section t-if="g.jobs.length" class="mw-card mw-garment-jobs">
-    <details t-att-open="garmentPolling || g.jobs[0].state === 'failed'">
+  <section t-if="g.can_edit || g.jobs.length" class="mw-card mw-garment-jobs">
+    <form t-if="g.can_edit" class="mw-library-filters" t-on-submit.prevent="submitGarmentLink">
+      <label>商品详情链接
+        <input type="url" required="required" maxlength="2048" t-model="g.draft.url" placeholder="粘贴 Temu、SHEIN 美国站或美客多墨西哥站的商品链接" t-att-disabled="state.loading"/>
+      </label>
+      <button type="submit" class="mw-button primary" t-att-disabled="state.loading || !g.draft.url.trim()">开始采集</button>
+    </form>
+    <details t-if="g.jobs.length" t-att-open="garmentPolling || g.jobs[0].state === 'failed' || g.jobs.some(j => j.state === 'waiting_color')">
       <summary>采集进度 · 待处理及最近记录共 <t t-esc="g.jobs.length"/> 条 <span t-if="garmentPolling"> · 每 5 秒刷新</span></summary>
       <div class="mw-library-table-wrap"><table class="mw-library-table">
         <thead><tr><th>任务</th><th>平台 / 商品 ID</th><th>首图</th><th>实际选色</th><th>状态</th><th>进度</th><th>操作</th></tr></thead>
@@ -725,6 +731,7 @@
           <td><div class="mw-actions">
             <button t-if="job.garment_id" class="mw-button" t-on-click="() => this.openGarment(job.garment_id)" t-esc="job.state === 'done' ? '查看图片' : '查看上版'"/>
             <t t-if="g.can_edit">
+              <button t-if="job.state === 'waiting_color'" class="mw-button primary" t-on-click="() => this.openGarmentColor(job)">确认颜色</button>
               <button t-if="job.state === 'waiting'" class="mw-button" t-on-click="() => this.garmentAction(job.id,'focus')">打开验证页</button>
               <button t-if="['waiting','failed'].includes(job.state)" class="mw-button" t-on-click="() => this.garmentAction(job.id,'retry')" t-esc="job.state === 'waiting' ? '验证后继续' : '重试'"/>
               <button t-if="canCancelGarmentJob(job.state)" class="mw-link" t-on-click="() => this.garmentAction(job.id,'cancel')">取消</button>
@@ -740,19 +747,28 @@
 </t>
 <t t-name="meli_optimization.GarmentLink">
   <t t-set="link" t-value="state.garments.link"/>
-  <form class="mw-preview" t-on-submit.prevent="() => link.preview ? this.submitGarmentLink() : this.previewGarmentLink()">
-    <label class="mw-garment-url">商品详情链接
-      <input type="url" maxlength="2048" required="required" t-model="link.url" t-on-input="() => link.preview = null" t-att-disabled="state.loading || !!link.row" placeholder="粘贴 Temu、SHEIN 美国站或美客多墨西哥站的 HTTPS 商品链接"/>
-    </label>
-    <p class="mw-note">请先在商品页选好颜色。实际选色和首图会在采集器读取商品后显示。重采成功后替换该色的采集图，保留人工上传图。</p>
-    <p t-if="link.row">重新采集 <strong t-esc="link.row.item_key"/> · <t t-esc="link.row.color_name"/></p>
-    <div t-if="link.preview" class="mw-selection" role="status">
-      <t t-set="target" t-value="link.preview.target"/>
-      <strong t-esc="garmentPlatform(target.platform)"/> · 商品 <t t-esc="target.item"/>
-      <t t-if="target.listing and target.listing !== target.item"> · 刊登 <t t-esc="target.listing"/></t>
-      <div t-foreach="target.selectors" t-as="spec" t-key="spec_index"><t t-esc="spec[0]"/> = <t t-esc="spec[1]"/></div>
+  <form class="mw-preview" t-on-submit.prevent="submitGarmentLink">
+    <p>重新采集 <strong t-esc="link.row.item_key"/> · <t t-esc="link.row.color_name"/>，替换该色采集图，保留人工上传图。</p>
+    <p class="mw-note" t-esc="link.url"/>
+    <button type="submit" class="mw-button primary" t-att-disabled="state.loading || !link.url.trim()">开始采集</button>
+  </form>
+</t>
+<t t-name="meli_optimization.GarmentColor">
+  <t t-set="review" t-value="state.garments.review"/>
+  <t t-set="job" t-value="review.job"/>
+  <form class="mw-preview" t-on-submit.prevent="confirmGarmentColor">
+    <strong>任务 #<t t-esc="job.id"/> · <t t-esc="garmentPlatform(job.target.platform)"/> · <t t-esc="job.target.item"/></strong>
+    <p class="mw-note">请核对这 <t t-esc="job.review_thumbs.length"/> 张图是否为同一颜色。确认后会替换同色采集图，保留人工上传图。</p>
+    <div class="mw-garment-grid">
+      <t t-foreach="job.review_thumbs" t-as="thumb" t-key="thumb_index">
+        <t t-call="meli_optimization.GarmentThumbnail"/>
+      </t>
     </div>
-    <button type="submit" class="mw-button primary" t-att-disabled="state.loading || !link.url.trim()" t-esc="link.preview ? '确认采集' : '预览链接'"/>
+    <p t-if="job.requested_color">本次重采仅可更新「<t t-esc="job.requested_color"/>」。</p>
+    <label class="mw-garment-url">服装颜色
+      <input type="text" required="required" maxlength="80" t-model="review.color" placeholder="填写图片中的颜色，如杏色" t-att-disabled="state.loading"/>
+    </label>
+    <button type="submit" class="mw-button primary" t-att-disabled="state.loading || !review.color.trim()">确认颜色并入库</button>
   </form>
 </t>
 <t t-name="meli_optimization.GarmentPicker">

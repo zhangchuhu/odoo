@@ -1013,10 +1013,28 @@ test('empty garment can be replenished', async t => {
     await ui.garmentAction(7,'retry');
     assert.equal(calls.length,2);
 });
-test('garment submission requires a matching link preview and reuses key after transport errors', async () => {
+test('inline garment form submits a link once and clears it only on success', async () => {
+    const ui = garmentView(), g = ui.state.garments, calls = [];
+    ui.refreshGarments = async () => {};
+    ui.rpc = async (method,args) => {
+        calls.push([method,args]);
+        if (calls.length === 1) throw Error('connection');
+    };
+    const url = 'https://us.shein.com/Test-p-419690883.html';
+    g.draft.url = url;
+    await ui.submitGarmentLink();
+    assert.equal(g.draft.url,url);
+    await ui.submitGarmentLink();
+    await ui.submitGarmentLink();
+    assert.equal(g.draft.url,'');
+    assert.equal(calls.length,2);
+    assert.deepEqual(calls[0],['workbench_garment_collect',[url,calls[0][1][1]]]);
+    assert.deepEqual(calls[1],calls[0]);
+});
+
+test('garment submission starts directly and reuses key after transport errors', async () => {
     const ui = garmentView(), g = ui.state.garments, calls = [];
     ui.rpc = async (method,args) => {
-        if (method === 'workbench_detail_link_preview') return {item:'7',platform:'temu',selectors:[['spec_id','8']]};
         if (method === 'workbench_garment_collect') {
             calls.push(args);
             if(calls.length === 1) throw Error('connection');
@@ -1025,12 +1043,7 @@ test('garment submission requires a matching link preview and reuses key after t
         if (method === 'workbench_garment_jobs') return [{id:10,state:'queued'}];
     };
     ui.garmentLinkForm({id:7,version_id:2,url:'https://www.temu.com/goods.html?goods_id=7&spec_id=8'});
-    await ui.previewGarmentLink();
     const url = g.link.url;
-    g.link.url += '&sku_id=1';
-    await ui.submitGarmentLink();
-    assert.equal(calls.length,0);
-    g.link.url = url;
     await ui.submitGarmentLink();
     await ui.submitGarmentLink();
     assert.deepEqual(calls[0],[url,calls[0][1],7,2]);
@@ -1038,6 +1051,25 @@ test('garment submission requires a matching link preview and reuses key after t
     assert.equal(ui.garmentPolling,true);
     g.jobs = [{state:'done'}];
     assert.equal(ui.garmentPolling,false);
+});
+
+test('manual colour confirmation submits the displayed batch without re-collecting', async () => {
+    const ui = garmentView(), g = ui.state.garments, calls = [];
+    g.jobs = [{id:20,state:'waiting_color',review_key:'batch',review_thumbs:[9]}];
+    assert.equal(ui.garmentPolling,false);
+    assert.equal(ui.canCancelGarmentJob('waiting_color'),true);
+    ui.rpc = async (method,args) => {
+        if (method === 'workbench_garments') return garmentPage(3);
+        if (method === 'workbench_garment_jobs') return [{id:20,state:'done'}];
+        calls.push([method,args]);
+    };
+    ui.openGarmentColor(g.jobs[0]);
+    await ui.confirmGarmentColor();
+    assert.equal(calls.length,0);
+    g.review.color = '  杏色 ';
+    await ui.confirmGarmentColor();
+    assert.deepEqual(calls,[['workbench_garment_confirm_color',[20,'batch','杏色']]]);
+    assert.equal(g.jobs[0].state,'done');
 });
 
 test('restored garments check the switch, unavailable companies return to cases', async () => {
