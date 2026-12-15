@@ -296,3 +296,58 @@ class WorkbenchCase(TransactionCase):
         self.assertEqual([r['id'] for r in self.ui.workbench_overview(query='Current Unique')['rows']], [detail['id']])
         self.assertEqual([r['id'] for r in self.ui.workbench_overview(query='CURRENT-ITEM')['rows']], [detail['id']])
         self.assertFalse(self.ui.workbench_overview(query='Obsolete Unique')['rows'])
+
+    def _page_image(self, case_id):
+        data = io.BytesIO()
+        Image.new('RGB', (2, 2), 'green').save(data, 'PNG')
+        return self.ui.workbench_upload_garment(case_id, base64.b64encode(data.getvalue()).decode(), 'image/png')
+
+    def test_page_images_keep_order_and_case_scope(self):
+        first, second = [self.create_case()['id'] for _ in range(2)]
+        a, b, foreign = [self._page_image(cid) for cid in (first, first, second)]
+        payloads = {first: {'source_image_artifact_ids': [str(b), foreign, None, 'bad', a, b]},
+                    second: {}}
+        cases = self.ui.browse([first, second])
+        images = self.ui._page_source_images(cases, payloads)
+        self.assertEqual([r['artifact_id'] for r in images[first]], [b, a, b])
+        self.assertEqual(images[second], [])
+        self.assertEqual(images[first][0]['url'], f'/web/image/meli.optimization.artifact/{b}/data')
+        self.assertEqual(self.ui._page_source_images(self.ui, {}), {})
+
+    def test_full_overview_query_budget(self):
+        from datetime import datetime
+        from ..models.list_metrics import stock_scope
+        shop = self.env['meli.independent.store'].create(dict(name='Budget', marketplace_seller_id='9', site='MLM'))
+        batch = self.env['meli.optimization.batch'].create({'name': 'Full page'})
+        _, days = self.ui._list_window(shop)
+        now = datetime.now()
+        for i in range(21):
+            item = f'MLM{i + 1}'
+            title = ' '.join(key for key, limit in [('all', 21), ('twenty', 20), ('four', 4), ('single', 1)] if i < limit)
+            record = self.create_case(batch_id=batch.id, shop=shop.name, item_id=item, title=title)
+            image = self._page_image(record['id'])
+            payload = dict(record['snapshot']['payload'], source_image_artifact_ids=[image])
+            self.env['meli.optimization.snapshot'].create({'case_id': record['id'], 'payload': payload})
+            self.env['meli.optimization.product.price']._observe(shop, item, 'listing', now, {'amount': i + 1})
+            self.ui._save_list_metric(shop, item, stock_scope(None), 'stock', days[-1], {'stock': i}, now)
+            for day in days:
+                self.ui._save_list_metric(shop, item, 'listing', 'orders', day, {'units': i}, now)
+        self.ui.workbench_overview(batch_id=batch.id)
+        costs = []
+        for query, count in [('single', 1), ('four', 4), ('twenty', 20)]:
+            self.env.invalidate_all()
+            start = self.env.cr.sql_log_count
+            page = self.ui.workbench_overview(query, 0, batch.id)
+            costs.append(self.env.cr.sql_log_count - start)
+            self.assertEqual(len(page['rows']), count)
+            for row in page['rows']:
+                i = int(row['product']['item_id'][3:]) - 1
+                self.assertEqual(row['metrics']['units'], 7 * i)
+                self.assertEqual(row['metrics']['stock'], i)
+                self.assertEqual(row['prices']['listing']['amount'], i + 1)
+                self.assertEqual(len(row['source_images']), 1)
+        self.assertLessEqual(max(costs), 30, costs)
+        self.assertLessEqual(max(costs) - min(costs), 3, costs)
+        last = self.ui.workbench_overview('', 1, batch.id)
+        self.assertEqual((last['total'], len(last['rows'])), (21, 1))
+        self.assertEqual(last['rows'][0]['product']['item_id'], 'MLM1')

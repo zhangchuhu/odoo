@@ -145,16 +145,34 @@ class OperationsWorkbench(models.Model):
 
     def _wb_source_images(self, case, snapshot):
         payload = snapshot.payload if snapshot and isinstance(snapshot.payload, dict) else {}
-        refs = payload.get('source_image_artifact_ids') or []
-        if not isinstance(refs, list):
-            return []
-        ids = [int(ref) for ref in refs if type(ref) in (str, int) and str(ref).isdigit()]
-        records = self.env[PREFIX + 'artifact'].search([
-            ('id', 'in', ids), ('case_id', '=', case.id), ('company_id', '=', case.company_id.id),
-            ('mime_type', 'in', ['image/png', 'image/jpeg', 'image/webp'])])
-        available = set(records.ids)
-        return [{'artifact_id': ref, 'url': '/web/image/meli.optimization.artifact/%s/data' % ref}
-                for ref in ids if ref in available]
+        return self._page_source_images(case, {case.id: payload})[case.id]
+
+    def _page_source_images(self, cases, payloads):
+        references = {}
+        for case in cases:
+            refs = payloads[case.id].get('source_image_artifact_ids')
+            references[case.id] = ([int(ref) for ref in refs
+                                    if type(ref) in (str, int) and str(ref).isdigit()]
+                                   if isinstance(refs, list) else [])
+        ids = {ref for refs in references.values() for ref in refs}
+        if not ids:
+            return references
+        artifacts = self.env[PREFIX + 'artifact'].search_fetch([
+            ('id', 'in', list(ids)), ('case_id', 'in', cases.ids),
+            ('company_id', 'in', cases.mapped('company_id').ids),
+            ('mime_type', 'in', ['image/png', 'image/jpeg', 'image/webp'])], ['case_id', 'company_id'])
+        available = {(a.company_id.id, a.case_id.id, a.id) for a in artifacts}
+        return {c.id: [{'artifact_id': ref, 'url': '/web/image/meli.optimization.artifact/%s/data' % ref}
+                       for ref in references[c.id] if (c.company_id.id, c.id, ref) in available]
+                for c in cases}
+
+    def _page_display(self, cases, payloads, *, include_stock=True):
+        bindings = self._page_bindings(cases, payloads)
+        prices = self._page_prices(bindings)
+        metrics = self._page_metrics(bindings, payloads, include_stock=include_stock)
+        images = self._page_source_images(cases, payloads)
+        return {c.id: dict(source_images=images[c.id], prices=prices.get(c.id, dict(listing={}, buyer={})),
+                           metrics=metrics.get(c.id, {})) for c in cases}
 
     @api.model
     def workbench_overview(self, query='', page=0, batch_id=False, state='', shop='', site=''):
@@ -199,13 +217,9 @@ class OperationsWorkbench(models.Model):
         visible_rows = rows[page * 20:(page + 1) * 20]
         payloads = {row['id']: row['product'] for row in visible_rows}
         page_cases = cases.browse(list(payloads))
-        bindings = self._page_bindings(page_cases, payloads)
-        prices = self._page_prices(bindings)
-        metrics = self._page_metrics(bindings, payloads)
+        display = self._page_display(page_cases, payloads)
         for row in visible_rows:
-            row['source_images'] = self._wb_source_images(self.browse(row['id']), by_case.get(row['id']))
-            row['prices'] = prices.get(row['id'], dict(listing={}, buyer={}))
-            row['metrics'] = metrics.get(row['id'], {})
+            row.update(display[row['id']])
             product = row['product']
             variant = product.get('variant_scope') or {}
             row['storefront_url'] = screening_storefront_url(
