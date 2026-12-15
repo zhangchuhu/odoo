@@ -30,3 +30,4 @@ from . import garment_library
 from . import garment_upload
 from . import garment_finalize
 from . import garment_read
+from . import garment_generation
