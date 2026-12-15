@@ -129,7 +129,14 @@ async function readDetailLink(target) {
 // Verify the complete numbered swatch set before and after PhotoSwipe.
 // A searchVariation in the address bar alone cannot establish a mapping.
 function mercadoColorSelection(visible) {
-    const swatches = [...document.querySelectorAll('.ui-pdp-outside_variations__thumbnails__item, .ui-pdp-outside_variations__thumbnails__item--SELECTED')];
+    const groups = [...document.querySelectorAll('.ui-pdp-outside_variations')].filter(el => {
+        const axis = el.getAttribute('aria-label') ||
+            document.getElementById(el.getAttribute('aria-labelledby'))?.textContent ||
+            el.querySelector('.ui-pdp-outside_variations__title')?.innerText;
+        return visible(el) && /^Color\s*:?$/i.test(axis?.trim());
+    });
+    if (groups.length !== 1) return;
+    const swatches = [...groups[0].querySelectorAll('.ui-pdp-outside_variations__thumbnails__item, .ui-pdp-outside_variations__thumbnails__item--SELECTED')];
     const options = [], covers = [];
     let label, index;
     for (const [i,el] of swatches.entries()) {

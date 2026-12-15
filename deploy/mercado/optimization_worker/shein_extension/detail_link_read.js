@@ -150,7 +150,9 @@ function sheinColorEvidence(target, observation, visible) {
     const variants = group.hasVariant.filter(v => !size || v.size === size);
     if (!variants.length) return;
     selected.sku_ids = variants.map(v => v.sku).filter(s => typeof s === 'string' && s.trim());
-    if (options.length > 1 && !target.selectors.some(([key]) => /^color(?:_id)?$|^sku(?:_id|_code)?$/i.test(key))) return;
+    const explicit = target.selectors.some(([key]) => /^color(?:_id)?$|^sku(?:_id|_code)?$/i.test(key));
+    // A selector can render just its active swatch before loading the rest.
+    if (!explicit && (options.length > 1 || (controls.length && controls[0].getAttribute('aria-setsize') !== '1'))) return;
     for (const [key,value] of target.selectors) {
         switch (key.toLowerCase()) {
             case 'color': if (value !== name) return; break;

@@ -118,7 +118,7 @@ class LinkBrowser(unittest.TestCase):
                 <div class="product-intro__size"><button role="radio" aria-checked="true">{size}</button></div>'''
             body += '<div class="product-intro__color">'+''.join(
                 f'<button role="radio" aria-label="{name}" aria-checked="{checked(key)}" '
-                f'data-color-id="{key}"><img src="{image(key)}"></button>' for key,name in colors)+'</div>'
+                f'aria-setsize="{len(colors)}" data-color-id="{key}"><img src="{image(key)}"></button>' for key,name in colors)+'</div>'
         else:
             url = 'https://www.mercadolibre.com.mx/test/up/MLMU998'
             default = f'wid=MLM2450456013&searchVariation={sku}&size={size}'
@@ -133,11 +133,13 @@ class LinkBrowser(unittest.TestCase):
                 <span class="pswp__counter">1 / 2</span>
                 <button class="pswp__button--arrow--next" onclick="document.querySelector('.pswp__counter').textContent='2 / 2';
                     document.querySelector('.pswp__img').src='{back}'">Next</button></div>'''
+            body += '<div class="ui-pdp-outside_variations" aria-label="Color">'
             for i,(key,name) in enumerate(colors,1):
                 selected = checked(key)=='true'
                 body += f'''<a class="ui-pdp-outside_variations__thumbnails__item{'--SELECTED' if selected else ''}"
                     aria-label="Botón {i} de {len(colors)}, {'Seleccionado, ' if selected else ''}{name}"
                     data-variation-id="{key}{size_id}" data-color-id="{key}"><img src="{image(key)}"></a>'''
+            body += '</div>'
         if fault == 'mixed':
             body = body.replace(back,image(other))
         url += '?' + (default if query is None else query) + '#odoo-detail-link='+'f'*32
@@ -167,6 +169,19 @@ class LinkBrowser(unittest.TestCase):
                 receipt = self.read(**target,url=url,body=body)
                 self.assertIn('color_evidence',receipt)
                 self.assertEqual(resolve_color(target,receipt)['images'],images)
+
+    def test_unverified_axis_or_count(self):
+        url,body,_,_ = self.color_page('mercado-libre-mx')
+        sizes = body.replace('aria-label="Color"', 'aria-label="Talla"').replace('Azul','M').replace('Negro','L')
+        sizes = sizes.replace('data-color-id','data-size-id')
+        with self.subTest(platform='mercado-libre-mx'):
+            self.assertNotIn('color_evidence',self.read(**parse_detail_link(url),url=url,body=sizes))
+
+        url,body,_,_ = self.color_page('shein-us',query='',fault='single')
+        for count in ('', 'aria-setsize="2"'):
+            with self.subTest(platform='shein-us',count=count):
+                truncated = body.replace('aria-setsize="1"',count)
+                self.assertNotIn('color_evidence',self.read(**parse_detail_link(url),url=url,body=truncated))
 
     def test_conflicting_dom_and_navigation(self):
         url,body,images,other = self.color_page('shein-us',query='color=Azul')
