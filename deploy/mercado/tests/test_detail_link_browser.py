@@ -170,6 +170,23 @@ class LinkBrowser(unittest.TestCase):
                 self.assertIn('color_evidence',receipt)
                 self.assertEqual(resolve_color(target,receipt)['images'],images)
 
+    def test_shein_waits_for_color_controls(self):
+        url,body,_,_ = self.color_page('shein-us',query='')
+        before,swatches = body.split('<div class="product-intro__color">')
+        alternate = before.replace('<div class="product-intro__color-title">Color: Azul</div>',
+            '<div class="main-sales-attr__header"><h2 class="color-block">'
+            '<span class="title">Color:</span><span class="sub-title">Azul</span></h2></div>')
+        layout = alternate.replace('</h2></div>', '</h2>' + swatches)
+        for phase,html in [('delayed',before), ('heading',alternate), ('multiple',layout)]:
+            with self.subTest(phase=phase):
+                receipt = self.read(**parse_detail_link(url),url=url,body=html)
+                self.assertNotIn('color_evidence',receipt)
+        selected = url.replace('?#','?color_id=11#')
+        target = parse_detail_link(selected)
+        receipt = self.read(**target,url=selected,body=layout)
+        self.assertEqual(resolve_color(target,receipt)['color_key'],'id:11')
+        self.assertEqual(len(receipt['color_evidence']['options']),2)
+
     def test_unverified_axis_or_count(self):
         url,body,_,_ = self.color_page('mercado-libre-mx')
         sizes = body.replace('aria-label="Color"', 'aria-label="Talla"').replace('Azul','M').replace('Negro','L')

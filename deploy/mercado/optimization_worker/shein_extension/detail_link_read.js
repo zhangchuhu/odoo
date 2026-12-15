@@ -123,7 +123,12 @@ function sheinColorEvidence(target, observation, visible) {
     const labels = JSON.parse(observation.variant)[2];
     if (!name || !labels.includes('Color: ' + name)) return;
     const images = observation.photos.map(p => p.source);
-    const controls = [...document.querySelectorAll('.product-intro__color [role="radio"], .product-intro__color-block, [data-testid="color-selector"] [role="radio"]')];
+    // ProductGroup can enumerate only sizes of the default colour, even
+    // before a multi-colour picker mounts. Never invent a swatch from it.
+    const controls = [...document.querySelectorAll(
+        '.product-intro__color [role="radio"], .product-intro__color-block, ' +
+        '[data-testid="color-selector"] [role="radio"], ' +
+        '.main-sales-attr__header:has(h2.color-block) [role="radio"]')];
     const options = [];
     let selected;
     for (const el of controls) {
@@ -140,11 +145,6 @@ function sheinColorEvidence(target, observation, visible) {
             selected = option;
         } else if (img && images.includes(img.currentSrc)) return;
     }
-    if (!controls.length) {
-        if (document.querySelector('.product-intro__color, [data-testid="color-selector"]')) return;
-        selected = {id:'',name,sku_ids:[],spec_ids:[]};
-        options.push(selected);
-    }
     if (!selected) return;
     const size = labels.find(label => label.startsWith('Size: '))?.slice(6);
     const variants = group.hasVariant.filter(v => !size || v.size === size);
@@ -152,7 +152,7 @@ function sheinColorEvidence(target, observation, visible) {
     selected.sku_ids = variants.map(v => v.sku).filter(s => typeof s === 'string' && s.trim());
     const explicit = target.selectors.some(([key]) => /^color(?:_id)?$|^sku(?:_id|_code)?$/i.test(key));
     // A selector can render just its active swatch before loading the rest.
-    if (!explicit && (options.length > 1 || (controls.length && controls[0].getAttribute('aria-setsize') !== '1'))) return;
+    if (!explicit && (options.length > 1 || controls[0].getAttribute('aria-setsize') !== '1')) return;
     for (const [key,value] of target.selectors) {
         switch (key.toLowerCase()) {
             case 'color': if (value !== name) return; break;
