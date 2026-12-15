@@ -12,7 +12,7 @@ from odoo.tools import mute_logger
 
 from . import test_garment_library
 from .garment_common import GarmentCase
-from ..models import optimization
+from ..models import garment_finalize, optimization
 from ..models.optimization import PREFIX
 from ..domain import canonical_hash, media_store
 
@@ -195,6 +195,25 @@ class TestGarmentFinalize(FinalizeCase):
         self.assertTrue(self.ui._garment_finalize_one('collect'))
         self.assertEqual(good.state, 'done')
         self.assertEqual(previous.garment_id.last_collect_id, good)
+
+    def test_commit_failure_logs_claimed_task_and_sqlstate(self):
+        class FailedCommit(Exception):
+            pgcode = '40001'
+
+        job = self.batch()
+        self.acknowledge(self.artifacts(job))
+        cr = self.env.cr
+        # Keep fixture setup outside the simulated worker transaction.
+        with cr.savepoint() as transaction, patch.object(cr, 'rollback', transaction.rollback), \
+                patch.object(cr, 'commit', side_effect=FailedCommit('private detail')), \
+                self.assertLogs(garment_finalize.__name__, level='WARNING') as log:
+            self.assertFalse(garment_finalize.finalize_transaction(self.ui, 'collect'))
+        self.assertTrue(any(f'collect {job.id} ' in line and '40001' in line for line in log.output))
+        self.assertNotIn('private detail', str(log.output))
+        self.assertEqual(job.state, 'waiting_cos')
+        self.assertFalse(job.garment_id)
+        self.assertTrue(self.ui._garment_finalize_one('collect'))
+        self.assertEqual(job.state, 'done')
 
     def test_recapture_after_upload_failure(self):
         previous = self.collect()

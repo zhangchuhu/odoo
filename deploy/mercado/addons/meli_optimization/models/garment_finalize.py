@@ -143,6 +143,27 @@ def _fail(job, kind, code):
         job._set(dict(state='failed', next_check_at=False, error_code=code))
 
 
+def finalize_transaction(ui, kind):
+    """One worker transaction, retaining only the claimed ID across a rollback."""
+    cr = ui.env.cr
+    job_id = None
+
+    def remember_claim(ident):
+        nonlocal job_id
+        job_id = ident
+
+    try:
+        cr.execute("SET LOCAL lock_timeout = '5s'")
+        found = ui._garment_finalize_one(kind, on_claim=remember_claim)
+        cr.commit()
+        return found
+    except Exception as exc:
+        cr.rollback()
+        code = getattr(exc, 'pgcode', None) or type(exc).__name__
+        _logger.warning('Garment %s %s transaction rolled back: %s', kind, job_id, code)
+        return False
+
+
 class GarmentFinalize(models.Model):
     _inherit = PREFIX + 'case'
 
@@ -206,7 +227,7 @@ class GarmentFinalize(models.Model):
                            message=f'已入库 · {len(images)} 张'))
 
     @api.model
-    def _garment_finalize_one(self, kind: str) -> bool:
+    def _garment_finalize_one(self, kind: str, *, on_claim=None) -> bool:
         if kind not in ('collect', 'upload'):
             raise ValueError('Invalid garment task kind')
         ui = self.sudo().with_context({}, allowed_company_ids=[1])
@@ -221,6 +242,8 @@ class GarmentFinalize(models.Model):
         row = self.env.cr.fetchone()
         if not row:
             return False
+        if on_claim:
+            on_claim(row[0])
         job = jobs.browse(row[0])
         job.invalidate_recordset()
         if job.state != 'waiting_cos' or not job.next_check_at or job.next_check_at > now:
@@ -234,9 +257,8 @@ class GarmentFinalize(models.Model):
             _reschedule(job, kind)
         except (DataError, IntegrityError) as exc:
             _fail(job, kind, exc.pgcode or 'finalize_failed')
-        except (ConcurrencyError, DatabaseError) as exc:
+        except (ConcurrencyError, DatabaseError):
             # A fresh snapshot is required. Leave the task due for the next transaction.
-            _logger.warning('Garment %s %s rollback: %s', kind, job.id, type(exc).__name__)
             raise
         except (KeyError, ValueError, TypeError, ValidationError):
             _fail(job, kind, 'invalid_manifest_or_cos')
