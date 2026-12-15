@@ -350,3 +350,88 @@ def validate_result(task_type, result):
                  (status == 'failed' and 'failed' in statuses) or
                  (status == 'review' and 'unknown' in statuses), 'invalid_result', 'QC outcome contradicts checks')
     return result
+
+
+def validate_garment_usage(selection: dict, usage: dict, target_id: str) -> None:
+    """Bind an ordered per-composition subset to a frozen plan and its local ID."""
+    code = 'invalid_result'
+    keys = {'generation_plan_id', 'target_artifact_id', 'selected_reference_ids', 'digests',
+            'excluded', 'roles', 'target_color', 'anchor_artifact_id'}
+    _require(isinstance(selection, dict) and selection.get('selection_version') == 2
+             and isinstance(usage, dict) and set(usage) == keys, code, '缺少实际用图记录')
+    sources = selection.get('source_artifact_ids')
+    _strings(sources, code)
+    rows = selection.get('source_manifest')
+    _require(isinstance(rows, list) and len(rows) == len(sources)
+             and all(isinstance(row, dict) and row.get('artifact_id') == ref and row.get('order') == i
+                     and _hash(row.get('digest')) for i, (ref, row) in enumerate(zip(sources, rows))),
+             code, '服装候选图清单无效')
+    manifest = {row['artifact_id']: row['digest'] for row in rows}
+    selected = usage['selected_reference_ids']
+    _strings(selected, code)
+    anchor = selection.get('anchor_artifact_id')
+    _require(_text(selection.get('generation_plan_id')) and usage['generation_plan_id'] == selection['generation_plan_id']
+             and isinstance(selection.get('target_artifact_ids'), list)
+             and target_id in selection['target_artifact_ids'] and usage['target_artifact_id'] == target_id
+             and _text(selection.get('target_color')) and usage['target_color'] == selection['target_color']
+             and usage['anchor_artifact_id'] == anchor and (anchor is None or anchor in selected)
+             and len(selected) <= 9 and set(selected) <= set(sources)
+             and usage['digests'] == {ref: manifest[ref] for ref in selected}
+             and len(set(usage['digests'].values())) == len(selected), code, '实际用图、构图或目标颜色与计划不符')
+    excluded, roles = usage['excluded'], usage['roles']
+    _require(isinstance(excluded, dict) and set(excluded) == set(sources) - set(selected)
+             and all(_text(reason) for reason in excluded.values())
+             and isinstance(roles, dict) and set(roles) == set(selected)
+             and all(role == 'color_anchor' if ref == anchor else
+                     role == 'same_color' or (anchor is not None and role == 'structure_only')
+                     for ref, role in roles.items()), code, '参考图用途或排除原因不完整')
+
+
+def validate_garment_report(selection, report, target, candidate, digest, request_id, status):
+    """Recompute the generation input binding without relying on host-local file names."""
+    code = 'invalid_result'
+    _require(isinstance(report, dict), code, '缺少质检证据')
+    usage = report.get('usage')
+    validate_garment_usage(selection, usage, target)
+    binding = report.get('quality_binding')
+    views = report.get('viewed_digests')
+    expected = [target, *usage['selected_reference_ids'], candidate]
+    _require(isinstance(binding, dict) and _text(request_id) and binding.get('request_id') == request_id
+             and binding.get('candidate_sha256') == digest and _hash(binding.get('plan_digest'))
+             and binding.get('input_digest') == canonical_hash(dict(usage=usage, plan_digest=selection['plan_digest']))
+             and report.get('review_image_ids') == expected and isinstance(views, dict)
+             and all(_hash(value) for value in views.values())
+             and set(views.values()) == {selection['target_digests'][target], *usage['digests'].values(), digest},
+             code, '质检证据与实际输入或候选图不符')
+    names = {'garment_construction', 'color_material', 'garment_details', 'identity_pose',
+             'accessories', 'scene_lighting_framing', 'text_layout'}
+    checks, skill = report.get('checks'), report.get('skill_report')
+    _require(isinstance(checks, list) and len(checks) == len(names)
+             and all(isinstance(c, dict) and _text(c.get('name')) and c['name'] in names
+                     and c.get('status') in ('passed', 'failed', 'unknown')
+                     and (c.get('evidence') or c.get('evidence_ids')) for c in checks)
+             and {c['name'] for c in checks} == names and isinstance(skill, dict)
+             and isinstance(skill.get('critical_defects'), list), code, '质检项不完整')
+    color = next(c for c in checks if c['name'] == 'color_material')
+    observed = color.get('observed_color')
+    wrong = (observed not in (None, '', 'unknown', usage['target_color'])
+             or 'wrong_color' in skill['critical_defects'] or skill.get('primary_defect') == 'wrong_color')
+    _require((not wrong or (color['status'] == 'failed' and 'wrong_color' in skill['critical_defects']
+                            and status not in ('manual_accepted', 'passed')))
+             and (color['status'] != 'passed' or observed == usage['target_color']),
+             code, '服装颜色与目标颜色不符或未核实')
+    if status == 'passed':
+        scores = skill.get('scores')
+        thresholds = dict(garment_construction=90, color_material=88, garment_details=88, target_preservation=90)
+        _require(all(c['status'] == 'passed' for c in checks) and skill.get('decision') == 'accept'
+                 and not skill['critical_defects'] and skill.get('primary_defect') is None
+                 and type(skill.get('confidence')) in (float, int) and .85 <= skill['confidence'] <= 1
+                 and isinstance(scores, dict) and all(_integer(scores.get(k), v) and scores[k] <= 100
+                                                      for k, v in thresholds.items()),
+                 code, '服装质检未通过')
+        if scores.get('text_layout') is not None:
+            _require(_integer(scores['text_layout'], 95) and scores['text_layout'] <= 100
+                     and all(skill.get(key) is True for key in ('exact_text', 'instances_exact',
+                                                                'panel_count_exact', 'panel_layout_exact'))
+                     and skill.get('added_text') == [] and skill.get('missing_text') == [],
+                     code, '图文排版质检未通过')

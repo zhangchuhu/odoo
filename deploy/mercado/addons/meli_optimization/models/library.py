@@ -629,6 +629,76 @@ class GalleryTaskAutomation(models.Model):
         return ref.isdigit() and self.env[PREFIX + 'garment.request'].sudo().search_count(
             [('plan_id', '=', int(ref)), ('case_id', '=', self.case_id.id)], limit=1)
 
+    def _garment_selection(self):
+        """Only case-local, immutable v2 plans have a per-composition usage contract."""
+        ref = self.payload.get('generation_plan_id')
+        if not isinstance(ref, str) or not re.fullmatch('[1-9][0-9]{0,9}', ref):
+            return
+        plan = self.env[PREFIX + 'artifact'].browse(int(ref)).exists()
+        p = plan.payload if plan else None
+        if not isinstance(p, dict) or 'selection_version' not in p:
+            return
+        if (p['selection_version'] != 2 or plan.case_id != self.case_id or plan.company_id != self.company_id
+                or plan.digest != canonical_hash(p) or p.get('case_id') != self.case_id.id
+                or p.get('snapshot_id') != self.snapshot_id.id or p.get('operation') != 'garment_swap'
+                or (self.task_type == 'image.generate' and p.get('source_artifact_ids') != self.payload['source_artifact_ids'])
+                or not self.env[PREFIX + 'garment.request'].sudo().search_count(
+                    [('plan_id', '=', plan.id), ('case_id', '=', self.case_id.id)], limit=1)):
+            raise ValidationError('生成计划或选图已失效')
+        return dict(p, generation_plan_id=ref, plan_digest=plan.digest)
+
+    def _check_garment_report(self, report, candidate, digest, request, status=None, *, attempt=None, number=None):
+        from ..domain import validate_garment_report, DomainError
+        selection = self._garment_selection()
+        if not selection:
+            return
+        if self.task_type == 'image.qc':
+            envelope = self._envelope()
+            target = envelope.get('generation_target_artifact_id')
+            if (not target or not envelope.get('generation_usage') or report.get('usage') != envelope['generation_usage']
+                    or candidate != self.payload['image_artifact_id']):
+                raise ValidationError('独立质检与生成用图不符')
+        else:
+            target = self.payload['target_artifact_id']
+        try:
+            validate_garment_report(selection, report, target, candidate, digest, request, status)
+        except DomainError as exc:
+            raise ValidationError(str(exc)) from exc
+        if self.task_type == 'image.generate':
+            round_binding = report.get('review_binding')
+            attempt_id = round_binding.get('attempt_id') if isinstance(round_binding, dict) else None
+            alias = report['skill_report'].get('candidate')
+            if (not isinstance(attempt_id, str) or not re.fullmatch('[0-9a-f]{32}', attempt_id)
+                    or alias not in ('candidate_1', 'candidate_2', 'candidate_3')
+                    or (attempt and (attempt_id != attempt or alias != f'candidate_{number}'))):
+                raise ValidationError('质检报告与候选尝试不符')
+            # A resumed review can revise observations but cannot exchange its inputs or output.
+            events = self.env[PREFIX + 'event'].sudo().search([
+                ('task_id', '=', self.id), ('kind', '=', 'image_review_evidence')])
+            for event in events:
+                prior = event.payload
+                if prior['candidate_attempt_id'] == attempt_id or str(prior['candidate_artifact_id']) == candidate:
+                    if (prior['candidate_attempt_id'] != attempt_id or str(prior['candidate_artifact_id']) != candidate
+                            or alias != f"candidate_{prior['candidate_attempt_number']}"
+                            or prior['report']['quality_binding'] != report['quality_binding']
+                            or prior['report']['usage'] != report['usage']):
+                        raise ValidationError('复核用图、计划或候选已更改')
+        return report['usage']
+
+    def _check_garment_result(self, result, *, proposal=False):
+        qc = result.get('visual_qc') or {}
+        report = qc.get('report') or {}
+        image = result['image']
+        if proposal and report.get('renderer') == 'size-chart-v1':
+            # Internal replacements never run a host. Only their own audit event can exempt them.
+            event = self.env[PREFIX + 'event'].sudo().search([
+                ('task_id', '=', self.id), ('kind', '=', 'size_chart_review'),
+                ('submission_key', '=', result['request_id'])], limit=1)
+            if (event and event.digest == canonical_hash(report)
+                    and event.receipt == dict(task_id=self.id, artifact_id=int(image['artifact_id']))):
+                return
+        return self._check_garment_report(report, image['artifact_id'], image['sha256'], result.get('request_id'), qc.get('status'))
+
     def _validate_manual_review_decision(self, result, *, snapshot=None):
         self.ensure_one()
         qc = result.get('visual_qc') if isinstance(result, dict) else None
@@ -679,6 +749,7 @@ class GalleryTaskAutomation(models.Model):
                 or any(not isinstance(c, dict) or c.get('status') not in ('passed','failed','unknown') or not c.get('evidence') for c in checks)
                 or {c.get('name') for c in checks} != names):
             raise ValidationError('质检报告缺失或与候选不匹配')
+        self._check_garment_report(report, str(aid), digest, evidence['request_id'], attempt=attempt, number=number)
         bounded(evidence)
         existing = current.get('review_evidence')
         if existing and existing != evidence:
@@ -716,6 +787,8 @@ class GalleryTaskAutomation(models.Model):
                 or str(target) not in [str(x) for x in plan.payload.get('target_artifact_ids', [])]
                 or image.digest != (generated.result or {}).get('image', {}).get('sha256')):
             return envelope
+        if plan.payload.get('selection_version') == 2:
+            envelope['generation_usage'] = generated._check_garment_result(generated.result, proposal=True)
         envelope.update(generation_task_id=generated.id, generation_target_artifact_id=str(target))
         return envelope
 
@@ -735,7 +808,8 @@ class GalleryTaskAutomation(models.Model):
             if current.get('code') in ('host_review_required', 'host_resume_requested', 'host_review_resumed', 'host_color_required'):
                 raise ValidationError('当前任务已存在未解决的宿主状态')
             self._set({'status_detail': {'code': 'host_color_required', 'request_id': request_id,
-                'message': '目标 SKU 或颜色无法确认。请核对商品规格，选择单一颜色的参考图后新建生成任务。'}})
+                'message': ('无可用服装图或无法确认目标色。请核对商品颜色，重选有效参考图和同色依据后新建任务。'
+                            if self._garment_selection() else '目标 SKU 或颜色无法确认。请核对商品规格，选择单一颜色的参考图后新建生成任务。')}})
             return self._envelope()
         if current.get('code') in ('host_review_required', 'host_resume_requested', 'host_review_resumed', 'image_decision_requested') and current.get('request_id') != request_id:
             raise ValidationError('复核请求与当前任务不匹配')
@@ -957,6 +1031,9 @@ class CollectionWorkbench(models.Model):
                 or str(task.payload.get('target_artifact_id')) not in [str(i) for i in p.get('target_artifact_ids',[])]
                 or [str(i) for i in p.get('source_artifact_ids',[])] != [str(i) for i in task.payload.get('source_artifact_ids',[])]):
             raise ValidationError('生成计划、图片或原请求无效')
+        task._check_garment_report(evidence['report'], str(evidence['candidate_artifact_id']), candidate_sha256,
+                                   evidence['request_id'], 'manual_accepted' if action == 'manual_accept' else None,
+                                   attempt=evidence['candidate_attempt_id'], number=evidence['candidate_attempt_number'])
         payload = {'action':action,'intent_id':intent_id,'case_id':case.id,'snapshot_id':task.snapshot_id.id,
                    'generation_plan_id':plan.id,'request_id':evidence['request_id'],'review_seq':review_seq,
                    'candidate_artifact_id':evidence['candidate_artifact_id'],'candidate_sha256':candidate_sha256,

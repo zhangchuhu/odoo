@@ -303,6 +303,9 @@ class OperationsWorkbench(models.Model):
                 'lease_expired': bool(t.state == 'running' and t.lease_expires_at and t.lease_expires_at <= fields.Datetime.now()),
                 'snapshot_id': t.snapshot_id.id, 'result': t.result,
                 'generation_plan_id': t.payload.get('generation_plan_id') if t.task_type == 'image.generate' else False,
+                'usage': (((t.result or {}).get('visual_qc') or {}).get('report') or
+                          ((t.status_detail or {}).get('review_evidence') or {}).get('report') or {}).get('usage')
+                         if t.task_type == 'image.generate' else None,
                 'target_artifact_id': t.payload.get('target_artifact_id') if t.task_type == 'image.generate' else False,
                 'result_hash': canonical_hash(t.result), 'status_detail': t.status_detail, 'shein_home':t.task_type=='research.bestseller' and ((t.snapshot_id.payload or {}).get('collection_config') or {}).get('strategy')=='shein-home-v1',
                 'gallery_counts':gallery_counts.get(t.id),
@@ -591,6 +594,7 @@ class OperationsWorkbench(models.Model):
             raise ValidationError('生成任务或商品快照无效')
         try:
             validate_internal_image_qc(task.result, allow_legacy=True)
+            task._check_garment_result(task.result, proposal=True)
             task._validate_manual_review_decision(task.result, snapshot=snapshot)
         except DomainError as exc:
             raise ValidationError('图片需要通过当前任务的内部质检') from exc

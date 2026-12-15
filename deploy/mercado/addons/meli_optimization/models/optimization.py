@@ -814,7 +814,14 @@ class Task(models.Model):
                         validate_result(self.task_type, body)
                 except (ValueError, DomainError) as exc:
                     raise ValidationError(str(exc)) from exc
+            if self.task_type == 'image.qc' and self._garment_selection():
+                artifact = self.env[PREFIX + 'artifact'].browse(int(self.payload['image_artifact_id'])).exists()
+                binding = body.get('quality_binding')
+                if not artifact or not isinstance(binding, dict):
+                    raise ValidationError('缺少独立质检候选或报告')
+                self._check_garment_report(body, body['image_artifact_id'], artifact.digest, binding.get('request_id'), body['status'])
             if self.task_type == 'image.generate':
+                self._check_garment_result(body)
                 self._validate_manual_review_decision(body)
                 image = body['image']
                 ref = str(image.get('artifact_id') or '')

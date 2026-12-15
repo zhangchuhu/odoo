@@ -205,6 +205,75 @@ class TestGarmentGeneration(GarmentSelectionCase):
         with self.assertRaises(ValidationError):
             self.editor_ui.workbench_image_plan_propose(self.case.id, request.plan_id.id, task.ids)
 
+    def test_usage_tamper_and_wrong_color(self):
+        self.cos()
+        result = self.generate(self.selection(indices=[0]))
+        task = self.tasks.browse(result['task_ids'])
+        plan = self.artifacts.browse(result['generation_plan_id'])
+        claim = task.claim(['image.generate'])
+        token, epoch = claim['lease_token'], claim['lease_epoch']
+        candidate = self.pair(self.case, 22)
+        aid, digest = str(candidate['artifact_id']), candidate['digest']
+        first, second = task.payload['source_artifact_ids']
+        target = task.payload['target_artifact_id']
+        usage = dict(generation_plan_id=str(plan.id), target_artifact_id=target, selected_reference_ids=[first],
+                     digests={first: plan.payload['source_manifest'][0]['digest']}, excluded={second: 'size_chart'},
+                     roles={first: 'same_color'}, anchor_artifact_id=None, target_color='black')
+        names = ('garment_construction', 'color_material', 'garment_details', 'identity_pose', 'accessories',
+                 'scene_lighting_framing', 'text_layout')
+        checks = [dict(name=n, status='passed', evidence='visible', observed_color='black') for n in names]
+        binding = dict(request_id='fixture', candidate_sha256=digest, plan_digest='a'*64,
+                       input_digest=bounded(dict(usage=usage, plan_digest=plan.digest)))
+        skill = dict(candidate='candidate_1', decision='accept', critical_defects=[], primary_defect=None,
+                     confidence=.9, scores=dict(garment_construction=90, color_material=90, garment_details=90,
+                                                target_preservation=90, text_layout=None))
+        report = dict(usage=usage, review_image_ids=[target, first, aid], skill_report=skill, checks=checks,
+                      quality_binding=binding, review_binding=dict(attempt_id='a'*32, review_seq=0, intent_id=None),
+                      viewed_digests=dict(target=plan.payload['target_digests'][target], first=usage['digests'][first],
+                                          candidate=digest))
+        response = dict(schema_version='1', request_id='fixture',
+                        evidence=[dict(id='e', source='fixture', observed_at='2026-11-15T00:00:00Z')],
+                        image=dict(image_id='candidate', order=0, role='front', artifact_id=aid, sha256=digest,
+                                   mime_type='image/png', width=24, height=24, source='fixture', evidence_ids=['e']),
+                        visual_qc=dict(status='passed', candidate_sha256=digest, report=report))
+        for change in [dict(usage=None), dict(usage=dict(usage, digests={first: 'a'*64})),
+                       dict(usage=dict(usage, excluded={})), dict(usage=dict(usage, target_color='white')),
+                       dict(skill_report=dict(skill, primary_defect='wrong_color')),
+                       dict(checks=[dict(c, observed_color='white') for c in checks]),
+                       dict(checks=[dict(c, status='unknown') for c in checks]),
+                       dict(review_image_ids=[target, second, aid]), dict(quality_binding=dict(binding, candidate_sha256='a'*64)),
+                       dict(renderer='size-chart-v1', usage=None)]:
+            bad = dict(response, visual_qc=dict(response['visual_qc'], report=dict(report, **change)))
+            with self.subTest(change=change), self.assertRaises(ValidationError):
+                task.complete(token, epoch, 'bad', bad)
+        task.checkpoint(token, epoch, 'intent', dict(request_id='fixture', state='unknown'))
+        task.host_progress(token, epoch, 'fixture', 'review_required', review_seq=1)
+        pending = dict(report, checks=[dict(c, status='unknown') for c in checks])
+        evidence = dict(request_id='fixture', review_seq=1, candidate_artifact_id=int(aid), candidate_sha256=digest,
+                        candidate_attempt_id='a'*32, candidate_attempt_number=1, report=pending)
+        with self.assertRaises(ValidationError):
+            task.host_review_evidence(token, epoch, dict(evidence, report=dict(pending, usage={})))
+        task.host_review_evidence(token, epoch, evidence)
+        self.assertEqual(self.editor_ui.workbench_detail(self.case.id)['tasks'][0]['usage'], usage)
+        task.checkpoint(token, epoch, 'resolved', dict(request_id='fixture', state='succeeded'))
+        changed = dict(usage, excluded={second: 'altered'})
+        altered = dict(report, usage=changed, quality_binding=dict(binding, input_digest=bounded(
+            dict(usage=changed, plan_digest=plan.digest))))
+        with self.assertRaises(ValidationError):
+            task.complete(token, epoch, 'changed', dict(response, visual_qc=dict(response['visual_qc'], report=altered)))
+        task.complete(token, epoch, 'ok', response)
+        self.editor_ui.workbench_image_plan_propose(self.case.id, plan.id, task.ids)
+        detail = self.editor_ui.workbench_detail(self.case.id)
+        self.assertEqual(next(t for t in detail['tasks'] if t['id'] == task.id)['usage'], usage)
+        payload = dict(schema_version='1', generation_plan_id=str(plan.id), image_artifact_id=aid)
+        # Independent QC is read-only compatibility. New tasks remain disabled.
+        values = dict(case_id=self.case.id, company_id=self.case.company_id.id,
+                      snapshot_id=self.snap.id, task_type='image.qc', payload=payload)
+        with self.assertRaises(ValidationError):
+            self.tasks.create(values)
+        qc = self.tasks.new(values)
+        self.assertEqual(qc._envelope()['generation_usage'], usage)
+
     def test_old_plan_task_binding(self):
         old = self.ui.workbench_library_generate(self.case.id, self.library.id, [0], [], self.case.revision)
         task = self.tasks.browse(old['task_ids'])

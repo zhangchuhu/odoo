@@ -379,3 +379,21 @@ def select_comparison(values, attempt_by_candidate, *, infographic=False):
         if type(attempt) is not int or not 1 <= attempt <= 3 or alias != f'candidate_{attempt}':
             raise QualityError('Invalid attempt number')
     return select_best(reports, attempt_by_candidate).candidate, 'best_of_budget'
+
+
+def enforce_garment_color(report, usage):
+    """Interpret only an explicit visual observation, never background color or translated labels."""
+    color = next(c for c in report['checks'] if c['name'] == 'color_material')
+    observed = color.get('observed_color')
+    skill = report['skill_report']
+    defects = skill.get('critical_defects')
+    if not isinstance(defects, list):
+        raise QualityError('Garment defects missing')
+    if (observed not in (None, '', 'unknown', usage['target_color'])
+            or skill.get('primary_defect') == 'wrong_color' or 'wrong_color' in defects):
+        if 'wrong_color' not in defects:
+            defects.append('wrong_color')
+        color['status'] = 'failed'
+        skill.update(decision='reject', primary_defect='wrong_color')
+    elif observed != usage['target_color'] and color['status'] == 'passed':
+        color['status'] = 'unknown'

@@ -21,7 +21,8 @@ import uuid
 
 from PIL import Image
 
-from .domain import canonical_hash, is_size_chart, validate_result, verify_size_chart_draft
+from .color_guard import ColorUncertain
+from .domain import validate_garment_usage, validate_garment_report, canonical_hash, is_size_chart, validate_result, verify_size_chart_draft
 
 QC_CHECKS = ('garment_construction', 'color_material', 'garment_details',
              'identity_pose', 'accessories', 'scene_lighting_framing', 'text_layout')
@@ -44,6 +45,50 @@ CORRECTIONS = {
     'text_changed': 'Preserve the target text exactly.',
     'layout_changed': 'Preserve the target layout exactly.',
 }
+
+def _input_digest(record):
+    selection = record['context'].get('selection')
+    if selection:
+        return canonical_hash(dict(usage=record['usage'], plan_digest=selection['plan_digest']))
+    return canonical_hash(record['generation_digests'])
+
+
+def _check_usage(record):
+    """An attempt may resume only with the original ordered files, color and plan."""
+    selection = record['context'].get('selection')
+    if not selection or record['task_type'] != 'image.generate':
+        return
+    target = record['payload']['target_artifact_id']
+    usage = record.get('usage')
+    validate_garment_usage(selection, usage, target)
+    paths = [record['images'][ref] for ref in [target, *usage['selected_reference_ids']]]
+    cycle = record.get('quality_cycle')
+    if (record['plan'].get('usage') != usage or paths != record['ordered_image_paths']
+            or paths != record['invocation']['referenced_image_paths']
+            or (record.get('generation_retry') and record['generation_retry'].get('usage') != usage)
+            or (cycle and (cycle['plan_digest'] != canonical_hash(record['plan'])
+                           or cycle['input_digest'] != _input_digest(record)
+                           or any(a.get('usage') != usage or a['invocation']['referenced_image_paths'] != paths
+                                  for a in cycle['attempts'])))):
+        raise ValueError('Garment attempt inputs changed')
+
+
+def _bind_report(record, report, candidate, digest, request_id, status=None):
+    if not record['context'].get('selection'):
+        return report
+    from .outfit_quality import enforce_garment_color
+    _check_usage(record)
+    usage = record['usage']
+    target = usage['target_artifact_id']
+    report = copy.deepcopy(report)
+    report.setdefault('usage', usage)
+    report.setdefault('review_image_ids', [target, *usage['selected_reference_ids'], candidate])
+    if report['usage'] != usage:
+        raise ValueError('Garment evidence changed')
+    enforce_garment_color(report, usage)
+    validate_garment_report(record['context']['selection'], report, target, candidate, digest, request_id, status)
+    return report
+
 
 def _review_round(record, attempt, best=False):
     if record.get('active_review_binding'):
@@ -248,6 +293,9 @@ class SessionStore:
                 target = context.get('qc_target_artifact_id')
                 plan = context.get('artifacts', {}).get(payload.get('generation_plan_id'), {}).get('payload', {})
                 sources = plan.get('source_artifact_ids', []) if isinstance(plan, dict) else []
+                if context.get('selection'):
+                    validate_garment_usage(context['selection'], context.get('usage'), target)
+                    sources = context['usage']['selected_reference_ids']
                 targets = plan.get('target_artifact_ids', []) if isinstance(plan, dict) else []
                 if (not isinstance(target, str) or type(context.get('generation_task_id')) is not int or context['generation_task_id'] <= 0 or not isinstance(targets, list) or target not in targets or
                         not isinstance(sources, list) or not sources or any(not isinstance(x, str) for x in sources)):
@@ -271,6 +319,8 @@ class SessionStore:
             record = {'request_id': request_id, 'task_type': kind, 'payload': payload,
                       'context': {**context, 'artifacts': {k: {f: v for f, v in a.items() if f != 'data'} for k, a in context['artifacts'].items()}},
                       'binding': binding, 'images': images, 'state': 'waiting' if qc_unverified else 'planning' if kind == 'image.generate' else 'prepared'}
+            if context.get('usage'):
+                record['usage'] = context['usage']
             if qc_unverified:
                 record.update(reason='qc_target_unverified', resume_state='prepared')
             self._put(db, record)
@@ -445,6 +495,9 @@ class SessionStore:
             action = {'request_id': r['request_id'], 'task_type': r['task_type'], 'payload': r['payload'],
                       'context': r['context'], 'image_paths': r['images'], 'input_digests': self._digests(paths),
                       'state': r['state']}
+            if r.get('usage'):
+                _check_usage(r)
+                action['usage'] = r['usage']
             if r['task_type'] == 'research.bestseller' and isinstance(r.get('collector_plan'), dict):
                 binding = r['collector_plan']
                 action['collector_plan'] = copy.deepcopy(binding.get('plan'))
@@ -488,6 +541,12 @@ class SessionStore:
                 attempt = attempts[r['best_of_budget']['attempt_number'] - 1] if best else attempts[-1]
                 number = attempt.get('number', 1)
                 key = 'candidate' if number == 1 else f'candidate_{number}'
+                if r.get('usage'):
+                    candidate = r['uploads'][key]['artifact_id']
+                    action['review_image_ids'] = [r['payload']['target_artifact_id'], *r['usage']['selected_reference_ids'], candidate]
+                    action['image_paths'] = {**r['images'], candidate: r['candidate_path']}
+                    if action.get('adaptation_report'):
+                        action['adaptation_report'].pop('viewed_digests', None)
                 action['quality_attempt'] = number
                 action['attempt_id'] = attempt.get('attempt_id')
                 try:
@@ -499,7 +558,7 @@ class SessionStore:
                             current.update(state='waiting', reason='manual_review_binding_required', resume_state=r['state'])
                             self._put(db, current)
                     continue
-                action['quality_binding'] = {'request_id': r['request_id'], 'input_digest': canonical_hash(r['generation_digests']),
+                action['quality_binding'] = {'request_id': r['request_id'], 'input_digest': _input_digest(r),
                     'plan_digest': canonical_hash(r['plan']), 'candidate_sha256': r['uploads'][key]['sha256']}
             elif r['state'] == 'comparison_pending':
                 action['action'] = 'compare_candidates'
@@ -508,6 +567,9 @@ class SessionStore:
                     action['inventory'] = copy.deepcopy((r.get('expected_inventory') if not r.get('adaptation_inventory') else None) or r['confirmed_inventory'])
                 action['candidate_paths'] = {f'candidate_{n}': r['uploads']['candidate' if n == 1 else f'candidate_{n}']['path'] for n in range(1, 4)}
                 action['input_digests'] = self._digests(r['ordered_image_paths'] + list(action['candidate_paths'].values()))
+                if r.get('usage'):
+                    candidates = [r['uploads'][k]['artifact_id'] for k in ('candidate', 'candidate_2', 'candidate_3')]
+                    action['review_image_ids'] = [r['payload']['target_artifact_id'], *r['usage']['selected_reference_ids'], *candidates]
             elif r['state'] in ('waiting', 'unknown'):
                 action['action'] = 'waiting'
                 action['reason'] = r.get('reason', 'Host capability or result unavailable')
@@ -538,10 +600,11 @@ class SessionStore:
                     target = r['context']['qc_target_artifact_id']
                     plan = r['context']['artifacts'][r['payload']['generation_plan_id']]['payload']
                     candidate = r['payload']['image_artifact_id']
-                    action['review_image_ids'] = [target] + plan['source_artifact_ids'] + [candidate]
+                    sources = r['usage']['selected_reference_ids'] if r.get('usage') else plan['source_artifact_ids']
+                    action['review_image_ids'] = [target, *sources, candidate]
                     action['required_checks'] = list(QC_CHECKS)
                     action['quality_attempt'] = 1
-                    action['quality_binding'] = {'request_id': r['request_id'], 'input_digest': canonical_hash(action['input_digests']),
+                    action['quality_binding'] = {'request_id': r['request_id'], 'input_digest': _input_digest(r) if r.get('usage') else canonical_hash(action['input_digests']),
                         'plan_digest': canonical_hash(plan), 'candidate_sha256': r['context']['artifacts'][candidate]['digest']}
             return action
         return {'action': 'idle'}
@@ -633,7 +696,14 @@ class SessionStore:
             if inventory is not None and not infographic:
                 raise ValueError('Confirmed infographic cannot change classification')
             effective_inventory = r.get('expected_inventory') if inventory is not None and r.get('adaptation_report') is not None else inventory
-            validated, prompt = validate_and_render(plan, source_ids, source_digests, inventory=effective_inventory, tentative=infographic and inventory is None)
+            selection = r['context'].get('selection')
+            try:
+                validated, prompt = validate_and_render(plan, source_ids, source_digests, inventory=effective_inventory,
+                                                        tentative=infographic and inventory is None, selection=selection)
+            except ColorUncertain:
+                r.update(state='waiting', reason='target_color_unconfirmed', resume_state='planning')
+                self._put(db, r)
+                return
             if infographic and inventory is None:
                 r.update(plan=plan, state='inventory', inventory_readings=[], target_digest=r['context']['artifacts'][r['payload']['target_artifact_id']]['digest'])
                 self._put(db, r)
@@ -663,7 +733,12 @@ class SessionStore:
             refs = validated['selected_reference_ids']
             paths = [r['images'][r['payload']['target_artifact_id']]] + [r['images'][x] for x in refs]
             _, _, _, transparent = _raster(paths[0])
-            stored_plan = copy.deepcopy(plan)
+            stored_plan = validated
+            if selection:
+                from .outfit_plan import garment_usage
+                target = r['payload']['target_artifact_id']
+                stored_plan['usage'] = r['usage'] = garment_usage(selection, validated, target)
+                r['images'] = {ref: r['images'][ref] for ref in [target, *refs]}
             if r.get('adaptation_report') is not None:
                 stored_plan['_adaptation_digest'] = canonical_hash(r['adaptation_report'])
             r.update(plan=stored_plan, state='prepared', ordered_image_paths=paths,
@@ -671,7 +746,7 @@ class SessionStore:
                          'referenced_image_paths': paths, 'transparent_background': transparent})
             r['generation_digests'] = self._digests(paths)
             from .outfit_attempts import bind
-            r = bind(r, request_id, canonical_hash(r['generation_digests']), canonical_hash(r['plan']))
+            r = bind(r, request_id, _input_digest(r), canonical_hash(r['plan']))
             self._put(db, r)
 
     def inventory(self, request_id, submission):
@@ -735,6 +810,7 @@ class SessionStore:
             if r.get('retired') or r.get('resume_ack_pending') or r['state'] != 'prepared' or r['task_type'] != 'image.generate':
                 return {'should_invoke': False, 'request_id': request_id, 'state': r['state']}
             _capabilities(capabilities, 'image.generate')
+            _check_usage(r)
             self._verify_views(r, viewed_digests, r['ordered_image_paths'])
             if viewed_digests != r['generation_digests']:
                 raise ValueError('Generation bytes changed')
@@ -746,7 +822,7 @@ class SessionStore:
                 self._put(db, r)
                 return {'should_invoke': False, 'request_id': request_id, 'state': 'waiting', 'reason': 'capacity_insufficient'}
             from .outfit_attempts import bind, start
-            r = bind(r, request_id, canonical_hash(r['generation_digests']), canonical_hash(r['plan']))
+            r = bind(r, request_id, _input_digest(r), canonical_hash(r['plan']))
             r, number = start(r)
             attempt_id = uuid.uuid4().hex
             invocation = copy.deepcopy(r['invocation'])
@@ -758,10 +834,16 @@ class SessionStore:
                     raise ValueError('A known primary defect is required for a retry')
                 invocation['prompt'] += '\nCorrection: ' + CORRECTIONS[defect]
             r['quality_cycle']['attempts'][-1].update(attempt_id=attempt_id, invocation=invocation)
+            if r.get('usage'):
+                r['quality_cycle']['attempts'][-1]['usage'] = r['usage']
+                if number > 1 or r.get('manual_retry_correction'):
+                    invocation['prompt'] += ' Keep garment color ' + json.dumps(r['usage']['target_color'], ensure_ascii=False) + ' using the confirmed color evidence only.'
             if r.get('generation_retry'):
                 r.setdefault('generation_retry_history', []).append(r.pop('generation_retry'))
             from .outfit_retry import bind as bind_retry
             r = bind_retry(r, number, time.time())
+            if r.get('usage'):
+                r['generation_retry']['usage'] = r['usage']
             r['generation_retry']['invocation_id'] = attempt_id
             r['active_review_binding'] = {'attempt_id': attempt_id, 'review_seq': 0, 'intent_id': None}
             r.pop('image_result_path', None)
@@ -799,6 +881,7 @@ class SessionStore:
             _capabilities(capabilities, 'image.generate')
             if capabilities != r['capabilities']:
                 raise ValueError('Original capability binding required')
+            _check_usage(r)
             self._verify_views(r, viewed_digests, r['ordered_image_paths'])
             if viewed_digests != r['generation_digests']:
                 raise ValueError('Generation bytes changed')
@@ -939,6 +1022,7 @@ class SessionStore:
                     or (selected and (str(selected.get('artifact_id')) != str(upload['artifact_id'])
                                       or selected.get('sha256') != digest or selected.get('attempt_id') != attempt['attempt_id']))):
                 raise ValueError('Candidate and QC report are not bound')
+            report = _bind_report(r, report, upload['artifact_id'], digest, request_id)
             return {'request_id': request_id, 'review_seq': r.get('review_seq'),
                     'candidate_artifact_id': int(upload['artifact_id']), 'candidate_sha256': digest,
                     'candidate_attempt_id': attempt['attempt_id'], 'candidate_attempt_number': number,
@@ -973,6 +1057,7 @@ class SessionStore:
             r.update(decision_intent_id=intent, decision_event_id=event_id, decision_digest=canonical_hash(decision),
                      resume_intent_id=intent, resume_ack_pending=True)
             if decision['action'] == 'manual_accept':
+                _bind_report(r, evidence['report'], upload['artifact_id'], upload['sha256'], request_id, 'manual_accepted')
                 image = {k:v for k,v in upload.items() if k != 'path'}
                 image.update(image_id='candidate',order=0,role='generated',source='codex-session:'+request_id,evidence_ids=['host'])
                 r.update(state='resolved', result={'schema_version':'1','request_id':request_id,'image':image,
@@ -1055,9 +1140,11 @@ class SessionStore:
                 candidate = r['payload']['image_artifact_id']
                 digest = r['context']['artifacts'][candidate]['digest']
                 plan = r['context']['artifacts'][r['payload']['generation_plan_id']]['payload']
-                binding = {'request_id': request_id, 'input_digest': canonical_hash(result['viewed_digests']),
+                binding = {'request_id': request_id, 'input_digest': _input_digest(r) if r.get('usage') else canonical_hash(result['viewed_digests']),
                            'plan_digest': canonical_hash(plan), 'candidate_sha256': digest}
                 validate_binding(binding, result.get('quality_binding'))
+                result = _bind_report(r, result, candidate, digest, request_id, result.get('status'))
+                checks = result['checks']
                 quality = evaluate(result.get('skill_report'), 'candidate_1', digest,
                                    hashlib.sha256(Path(r['images'][candidate]).read_bytes()).hexdigest(), 1)
                 expected = ('failed' if any(c.get('status') == 'failed' for c in checks) or quality == 'reject'
@@ -1264,8 +1351,14 @@ class SessionStore:
     def qc(self, request_id, report):
         with self._db() as db:
             r = self._get(db, request_id)
-            if r['state'] == 'resolved' and r.get('qc') == report:
-                return
+            if r['state'] == 'resolved':
+                if r.get('usage') and r.get('qc'):
+                    # The caller may replay the original report before server-added fields.
+                    report = dict(report)
+                    for field in ('usage', 'review_image_ids'):
+                        report.setdefault(field, r['qc'][field])
+                if r.get('qc') == report:
+                    return
             best = r['state'] == 'best_qc_pending'
             if r['state'] not in ('qc_pending', 'best_qc_pending'):
                 raise ValueError('Candidate not pending QC')
@@ -1287,9 +1380,12 @@ class SessionStore:
             number = attempt.get('number', 1)
             key = 'candidate' if number == 1 else f'candidate_{number}'
             digest = r['uploads'][key]['sha256']
-            binding = {'request_id': request_id, 'input_digest': canonical_hash(r['generation_digests']),
+            binding = {'request_id': request_id, 'input_digest': _input_digest(r),
                        'plan_digest': canonical_hash(r['plan']), 'candidate_sha256': digest}
             validate_binding(binding, report.get('quality_binding'))
+            if r.get('usage'):
+                report = _bind_report(r, report, r['uploads'][key]['artifact_id'], digest, request_id)
+                checks = report['checks']
             actual_digest = hashlib.sha256(Path(r['candidate_path']).read_bytes()).hexdigest()
             quality = evaluate(report.get('skill_report'), f'candidate_{number}', digest, actual_digest, number, infographic=r.get('confirmed_inventory') is not None)
             # Keep the complete report with its own attempt. The latest report
@@ -1300,6 +1396,8 @@ class SessionStore:
                 parsed = parse_report(json.dumps(report['skill_report'], allow_nan=False), infographic=r.get('confirmed_inventory') is not None)
                 quality = 'early_qc_pass' if parsed.decision == 'accept' and early_accept(parsed, infographic=r.get('confirmed_inventory') is not None) else 'review'
                 r.setdefault('best_review_history', []).append(copy.deepcopy(report))
+            if r.get('usage') and quality == 'early_qc_pass' and report['skill_report'].get('primary_defect'):
+                quality = 'review'
             r['qc'] = report
             if (quality == 'reject' and not any(c['status'] == 'unknown' for c in checks)
                     and r.get('quality_cycle') and (number == 3 or report['skill_report'].get('primary_defect') in CORRECTIONS)):
@@ -1343,6 +1441,9 @@ class SessionStore:
                 raise ValueError('Fresh comparison unavailable')
             uploads = [r['uploads']['candidate' if n == 1 else f'candidate_{n}'] for n in range(1, 4)]
             paths = r['ordered_image_paths'] + [u['path'] for u in uploads]
+            _check_usage(r)
+            if r.get('usage') and evidence.get('usage') != r['usage']:
+                raise ValueError('Comparison requires the same garment usage')
             self._verify_views(r, evidence.get('viewed_digests'), paths)
             digests = {f'candidate_{n}': u['sha256'] for n, u in enumerate(uploads, 1)}
             from .outfit_attempts import compare

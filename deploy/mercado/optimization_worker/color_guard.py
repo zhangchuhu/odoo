@@ -45,3 +45,13 @@ def validate_colors(snapshot, plan):
         raise ValueError('Invalid reference selection')
     if any(evidence[ref].get('observed_color') != target for ref in selected):
         raise ColorUncertain('Selected references do not match target color')
+
+
+def validate_garment_colors(selection: dict, plan: dict) -> None:
+    """Use visual observations of the garment itself, never title or alias translations."""
+    target, anchor = selection['target_color'], selection['anchor_artifact_id']
+    refs = plan['selected_reference_ids']
+    observations = {e['source_id']: e.get('observed_color') for e in plan['source_evidence']}
+    if (plan.get('target_color') != target or not refs or (anchor is not None and anchor not in refs)
+            or any(observations.get(ref) != target for ref in ([anchor] if anchor else refs))):
+        raise ColorUncertain('请重选有效服装图并核对目标颜色与同色依据')

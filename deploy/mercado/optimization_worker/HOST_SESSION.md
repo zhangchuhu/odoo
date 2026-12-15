@@ -177,10 +177,20 @@ means the repository virtual environment with the PYTHONPATH above.
    `source_evidence` (source ID, angle, visual roles and information score for
    every source), `garment_facts` (`required` and `forbidden` bounded codes),
    `garment_instances`, target-angle `classification`, and `viewed_digests` (the
-   complete `input_digests` returned by next). The edit prompt is code-owned;
-   Color metadata does not gate image generation; inspect the actual originals
-   and preserve visible garment evidence without inventing details.
-   do not submit free-form instructions as garment facts. Target first is code-owned.
+   complete `input_digests` returned by next). The host builds the edit prompt.
+   Legacy plans do not gate on color metadata. When `context.selection.selection_version`
+   is 2, use the frozen `target_color` and include it in the plan. Inspect each
+   actual garment. Give each source an `observed_color` and unused sources an
+   `excluded_reason`. Use the target literal only for a visually confirmed
+   match, another color for a visible mismatch and `unknown` when uncertain.
+   Translation, background color and titles cannot confirm a match. Exclude
+   size charts and unusable inputs. Order the 1–9 references by closest angle
+   first, breaking ties by highest information score. Include the designated
+   `anchor_artifact_id` in this limit. If it is unusable, submit the actual
+   observations for a color review. When none are usable, submit an empty
+   selection with the observations. Only the confirmed anchor sets the color
+   when using other colors for construction. Omit color codes from facts.
+   Do not submit free-form instructions as garment facts. Target first is code-owned.
    The first plan is tentative for every image. For an ordinary target, `next`
    returns a second `select_references` with `adaptation_required` and an inventory
    describing the target view; inspect and submit its assessment before the plan.
@@ -234,6 +244,13 @@ means the repository virtual environment with the PYTHONPATH above.
    `viewed_digests`, `quality_binding`, and `review_binding` from that action, plus `checks`, exactly one per returned
    `required_checks`. Each check has `name`, `status` (`passed`, `failed`, `unknown`)
    and concrete visible-region `evidence`. Every check must pass to complete.
+   For v2 candidate, best and standalone reviews, inspect `review_image_ids`
+   in order. Compare the candidate garment itself to `usage.target_color` and
+   the designated color anchor, ignoring colors of structure-only sources.
+   Include `observed_color` in the `color_material` check using the same literal
+   rule as for planning. Mark uncertainty unknown. Mark any mismatch failed
+   with `wrong_color` in critical defects. For comparison, echo `usage` and
+   score each candidate against that same color and reference set.
    If `adaptation_report` is present, validate source garment fidelity and each
    replacement against that report; target-only garment details may change.
    For infographic exactness, compare text against `inventory.visible_text`,
