@@ -1108,7 +1108,7 @@ class LibraryCase(TransactionCase):
         self.assertEqual(rows[len(expected)-1]['snapshot'], {'revision': 'new'})
         self.assertLessEqual(queries, 8)
 
-    def test_library_restores_rating_only_from_verified_evidence(self):
+    def _rated_entry(self):
         detail = self.collection()
         task, _ = self.gallery(detail)
         entry = self.env['meli.optimization.library'].search([('task_id', '=', task.id)], limit=1)
@@ -1119,10 +1119,62 @@ class LibraryCase(TransactionCase):
         evidence = [{'id':'collector','source':f'odoo-artifact:{artifact.id}:sha256:{digest}','observed_at':'2026-11-27T22:32:53Z'}]
         task._set({'task_type':'research.bestseller','state':'succeeded','result':{'candidates':[candidate],'evidence':evidence}})
         entry._set({'payload':dict(entry.payload, research_candidate=candidate)})
+        return entry
+
+    def test_library_rating_queries_are_page_scoped_and_bounded(self):
+        entries = [self._rated_entry() for _ in range(7)]
+        costs = []
+        for size in (1, 7):
+            self.env.flush_all()
+            self.env.invalidate_all(flush=False)
+            before = self.env.cr.sql_log_count
+            page = self.ui.workbench_library('', '', {}, 0, size)
+            costs.append(self.env.cr.sql_log_count - before)
+            self.assertEqual(page['total'], 7)
+            self.assertEqual([r['id'] for r in page['rows']], [e.id for e in reversed(entries)][:size])
+            self.assertEqual([r['rating_text'] for r in page['rows']], [4.7] * size)
+        self.assertLessEqual(max(costs), 14, costs)
+        self.assertLessEqual(abs(costs[0] - costs[1]), 2, costs)
+        with patch('odoo.addons.meli_optimization.models.library.historical_rating', return_value=4.7) as rating:
+            page = self.ui.workbench_library('', '', {'platform':'mercado-libre-mx'}, 2, 1)
+            self.assertEqual(page['total'], 7)
+            self.assertEqual(page['rows'][0]['id'], entries[4].id)
+            self.assertEqual(rating.call_count, 1)
+
+    def test_library_restores_rating_only_from_verified_evidence(self):
+        entry = self._rated_entry()
         row = next(r for r in self.ui.workbench_library()['rows'] if r['id'] == entry.id)
         self.assertEqual(row['rating_text'], 4.7)
         self.assertEqual(row['rating_source'], 'verified_historical_evidence')
         self.assertIsNone(entry.payload['research_candidate']['rating'])
+
+    def test_library_resolves_replacements_before_count_and_page_cut(self):
+        task, _ = self.gallery(self.collection())
+        library = self.env['meli.optimization.library']
+        original = library.search([('task_id', '=', task.id)], limit=1)
+        other_task, _ = self.gallery(self.collection())
+        other = library.search([('task_id', '=', other_task.id)], limit=1)
+        other._set({'payload': dict(other.payload, selected_variant={'library_id': original.id})})
+        self.assertEqual(self.ui.workbench_library('', '', {}, 0, 1)['total'], 2)
+        replacement = library._append({
+            'case_id': original.case_id.id, 'snapshot_id': original.snapshot_id.id, 'task_id': task.id,
+            'company_id': original.company_id.id, 'name': original.name, 'site_id': original.site_id,
+            'result_hash': 'new', 'payload': dict(original.payload, selected_variant={'library_id': str(original.id)}),
+        })
+        page = self.ui.workbench_library('', '', {}, 100, 1)
+        self.assertEqual((page['total'], page['offset']), (2, 1))
+        self.assertEqual([row['id'] for row in page['rows']], [other.id])
+        self.assertEqual([row['id'] for row in self.ui.workbench_library()['rows']], [replacement.id, other.id])
+        replacement._set({'collection_archived': True})
+        self.assertEqual(self.ui.workbench_library('', '', {}, 1, 1)['rows'][0]['id'], original.id)
+
+    def test_library_rating_respects_artifact_case_even_with_same_digest(self):
+        first, second = self._rated_entry(), self._rated_entry()
+        second.task_id._set({'result': first.task_id.result})
+        rows = self.ui.workbench_library('', '', {}, 0, 2)['rows']
+        self.assertEqual([r['id'] for r in rows], [second.id, first.id])
+        self.assertIs(rows[0]['rating_text'], False)
+        self.assertEqual(rows[1]['rating_text'], 4.7)
 
     def test_import_rejects_wrong_hash_stale_missing_and_wrong_sku(self):
         detail = self.collection()

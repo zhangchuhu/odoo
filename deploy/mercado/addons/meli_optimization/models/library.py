@@ -1653,6 +1653,86 @@ class CollectionWorkbench(models.Model):
                            if isinstance(c, dict) and str(c.get('item_id') or '') == str(reference))
         return matches
 
+    def _visible_library_entries(self, domain):
+        """Resolve replacements before pagination, without fetching every frozen gallery."""
+        entries = self.env[PREFIX + 'library'].search_fetch(
+            domain, ['company_id', 'case_id', 'snapshot_id', 'name', 'task_id'], order='id desc')
+        # Only a later entry with the same identity can supersede an earlier one.
+        identities = {}
+        possible = []
+        seen = set()
+        for entry in reversed(entries):
+            key = (entry.company_id.id, entry.case_id.id, entry.snapshot_id.id, entry.name)
+            identities[entry.id] = key
+            if key in seen:
+                possible.append(entry.id)
+            seen.add(key)
+        replacements = entries.browse(possible)
+        replacements.fetch(['payload'])
+        replacements.mapped('task_id').fetch(['task_type'])
+        superseded = set()
+        for entry in replacements:
+            variant = (entry.payload or {}).get('selected_variant') or {}
+            ref = str(variant.get('library_id') or '') if isinstance(variant, dict) else ''
+            if (ref.isdigit() and int(ref) < entry.id and identities.get(int(ref)) == identities[entry.id]
+                    and entry.task_id.task_type == 'gallery.collect'):
+                superseded.add(int(ref))
+        return entries.browse([i for i in entries.ids if i not in superseded])
+
+    def _restore_library_ratings(self, entries, rows, candidates):
+        """Check collector evidence only for missing ratings on the returned page."""
+        missing = [row for row in rows if row['rating_text'] is False]
+        if not missing:
+            return
+        selected = entries.browse([row['id'] for row in missing])
+        tasks = selected.mapped('task_id')
+        tasks.fetch(['task_type', 'state'])
+        research = tasks.filtered(lambda t: t.task_type == 'research.bestseller' and t.state == 'succeeded')
+        research.fetch(['result'])
+        results = {t.id: t.result or {} for t in research}
+        pending = []
+        for entry, row in zip(selected, missing):
+            result = results.get(entry.task_id.id)
+            if not result:
+                continue
+            candidate = candidates[entry.id]
+            platform, item = candidate.get('platform'), candidate.get('item_id')
+            if not isinstance(platform, str) or not isinstance(item, str):
+                continue
+            matches = [c for c in (result.get('candidates') or []) + (result.get('supplemental_candidates') or [])
+                       if c.get('platform') == platform and c.get('item_id') == item]
+            if len(matches) != 1 or matches[0].get('rating') is not None:
+                continue
+            evidence = [x for x in result.get('evidence', []) if x.get('id') == 'collector']
+            source = evidence[0].get('source', '') if len(evidence) == 1 else ''
+            match = re.fullmatch(r'odoo-artifact:(\d+):sha256:([0-9a-f]{64})', source)
+            if match:
+                pending.append((entry, row, int(match[1]), match[2], evidence[0].get('observed_at')))
+        if not pending:
+            return
+        artifacts = self.env[PREFIX + 'artifact'].search_fetch(
+            [('id', 'in', list({p[2] for p in pending}))], ['company_id', 'case_id', 'digest', 'mime_type'])
+        allowed = {(a.id, a.company_id.id, a.case_id.id, a.digest): a for a in artifacts}
+        verified = []
+        for entry, row, ref, digest, observed in pending:
+            artifact = allowed.get((ref, entry.company_id.id, entry.case_id.id, digest))
+            if artifact:
+                verified.append((artifact, row, digest, observed))
+        artifacts.browse(list({a.id for a, *_ in verified})).fetch(['data'])
+        decoded = {}
+        for artifact, row, digest, observed in verified:
+            if artifact.id not in decoded:
+                try:
+                    decoded[artifact.id] = base64.b64decode(artifact.data or b'', validate=True)
+                except (ValueError, TypeError):
+                    decoded[artifact.id] = None
+            raw = decoded[artifact.id]
+            candidate = candidates[row['id']]
+            rating = historical_rating(raw, digest, candidate['platform'], candidate['item_id']) if raw else None
+            if rating is not None:
+                row.update(rating_text=rating, rating_observed_at=observed,
+                           rating_source='verified_historical_evidence')
+
     @api.model
     def workbench_library(self, query='', site='', filters=None, offset=0, page_size=50):
         self._authorize('worker')
@@ -1661,12 +1741,33 @@ class CollectionWorkbench(models.Model):
             domain += [('site_id', '=', site)]
         if query:
             domain += [('name', 'ilike', str(query)[:200])]
-        entries = self.env[PREFIX + 'library'].search(domain, order='id desc')
+        entries = self._visible_library_entries(domain)
+        paginated = filters is not None
+        filters = filters if isinstance(filters, dict) else {}
+        query_text = str(filters.get('query') or '').strip().casefold()
+        platform = platform_key(filters.get('platform'))
+        start = str(filters.get('dateFrom') or '')
+        end = str(filters.get('dateTo') or '')
+        if paginated:
+            if type(page_size) is not int or not 1 <= page_size <= 50:
+                raise ValidationError('图库每页条数无效')
+            offset = max(0, int(offset or 0))
+
+        def page_offset(total):
+            return offset if offset < total else max(0, (total - 1) // page_size) * page_size
+
+        # For an unfiltered page, fetch full payloads and supplements only for its rows.
+        filtered = bool(query_text or platform or start or end)
+        total = len(entries)
+        if paginated and not filtered:
+            offset = page_offset(total)
+            entries = entries.browse(entries.ids[offset:offset + page_size])
+        entries.fetch(['payload', 'site_id', 'result_hash', 'gallery_state'])
         # Repeat link collections can add observations without rewriting frozen galleries.
         supplements = {}
-        links = self.env[PREFIX+'detail.link'].sudo().search([
+        links = self.env[PREFIX+'detail.link'].sudo().search_fetch([
             ('company_id', '=', self.env.company.id), ('state', '=', 'done'),
-            ('library_id', 'in', entries.ids)], order='write_date, id')
+            ('library_id', 'in', entries.ids)], ['library_id', 'observed_metadata'], order='write_date, id')
         for link in links:
             values = supplements.setdefault(link.library_id.id, {})
             for key in ('price_display', 'price_observed_at', 'sold_display', 'rating_display',
@@ -1674,53 +1775,9 @@ class CollectionWorkbench(models.Model):
                 field = (link.observed_metadata or {}).get(key)
                 if field is not None and field != '':
                     values[key] = field
-        by_id = {e.id: e for e in entries}
-        superseded = set()
-        for entry in entries:
-            variant = (entry.payload or {}).get('selected_variant') or {}
-            ref = str(variant.get('library_id') or '') if isinstance(variant, dict) else ''
-            original = by_id.get(int(ref)) if ref.isdigit() else None
-            if (original and original.id < entry.id and entry.task_id.task_type == 'gallery.collect'
-                    and entry.case_id == original.case_id and entry.snapshot_id == original.snapshot_id
-                    and entry.company_id == original.company_id and entry.name == original.name):
-                superseded.add(original.id)
         rows = []
-        historical_evidence = {}
-
-        def verified_historical_rating(entry, candidate):
-            task = entry.task_id
-            if task.task_type != 'research.bestseller' or task.state != 'succeeded':
-                return None
-            platform, item = candidate.get('platform'), candidate.get('item_id')
-            if not isinstance(platform, str) or not isinstance(item, str):
-                return None
-            result = task.result or {}
-            matches = [c for c in (result.get('candidates') or []) + (result.get('supplemental_candidates') or [])
-                       if c.get('platform') == platform and c.get('item_id') == item]
-            if len(matches) != 1 or matches[0].get('rating') is not None:
-                return None
-            if task.id not in historical_evidence:
-                evidence = [x for x in result.get('evidence', []) if x.get('id') == 'collector']
-                source = evidence[0].get('source', '') if len(evidence) == 1 else ''
-                match = re.fullmatch(r'odoo-artifact:(\d+):sha256:([0-9a-f]{64})', source)
-                value = None
-                if match:
-                    artifact = self.env[PREFIX + 'artifact'].browse(int(match.group(1))).exists()
-                    if artifact and artifact.case_id == entry.case_id and artifact.company_id == entry.company_id and artifact.digest == match.group(2) and artifact.data:
-                        try:
-                            value = (base64.b64decode(artifact.data, validate=True), match.group(2), evidence[0].get('observed_at'))
-                        except (ValueError, TypeError):
-                            pass
-                historical_evidence[task.id] = value
-            evidence = historical_evidence[task.id]
-            if not evidence:
-                return None
-            rating = historical_rating(evidence[0], evidence[1], platform, item)
-            return (rating, evidence[2]) if rating is not None else None
-
+        candidates = {}
         for e in entries:
-            if e.id in superseded:
-                continue
             payload = e.payload or {}
             source = payload.get('source_snapshot') or {}
             candidate = payload.get('research_candidate') or {}
@@ -1740,7 +1797,7 @@ class CollectionWorkbench(models.Model):
             if value('platform') == 'temu' and isinstance(title, str):
                 # The shipping badge can be rendered inside the product heading.
                 title = re.sub(r'^Fastest delivery:\s*\d+\s+BUSINESS DAYS?\s*', '', title)
-            restored_rating = verified_historical_rating(e, candidate) if value('rating_display', 'rating') is False else None
+            candidates[e.id] = candidate
             rows.append({'id': e.id, 'name': e.name, 'site_id': e.site_id, 'result_hash': e.result_hash,
                 'payload': payload, 'company_id': e.company_id.id, 'gallery_state': e.gallery_state or 'legacy',
                 'research_metadata_origin': origin,
@@ -1749,29 +1806,24 @@ class CollectionWorkbench(models.Model):
                 'price': value('price_display', 'price'), 'listed_at': value('listed_at', 'listing_date'),
                 'platform': value('platform'), 'title': title, 'url': value('url'),
                 'sales_text': value('sold_display'), 'reviews_text': value('reviews_display', 'review_count'),
-                'rating_text': restored_rating[0] if restored_rating else value('rating_display', 'rating'),
-                'rating_observed_at': restored_rating[1] if restored_rating else candidate.get('rating_observed_at') or candidate.get('observed_at'),
+                'rating_text': value('rating_display', 'rating'),
+                'rating_observed_at': candidate.get('rating_observed_at') or candidate.get('observed_at'),
                 'price_observed_at': candidate.get('price_observed_at'),
-                'rating_source': 'verified_historical_evidence' if restored_rating else candidate.get('rating_source'),
+                'rating_source': candidate.get('rating_source'),
                 'feature_source': value('feature_source'), 'visual_features': value('visual_features', 'visual_category')})
-        if filters is None:
+        if filtered:
+            rows = [r for r in rows if (not query_text or any(query_text in str(r.get(k) or '').casefold()
+                        for k in ('source_sku', 'title', 'url', 'visual_features'))) and
+                    (not platform or platform == platform_key(r.get('platform'))) and
+                    (not start or (r['listed_at'] and str(r['listed_at'])[:10] >= start)) and
+                    (not end or (r['listed_at'] and str(r['listed_at'])[:10] <= end))]
+            total = len(rows)
+            offset = page_offset(total)
+            rows = rows[offset:offset + page_size]
+        self._restore_library_ratings(entries, rows, candidates)
+        if not paginated:
             return {'rows': rows}
-        filters = filters if isinstance(filters, dict) else {}
-        query_text = str(filters.get('query') or '').strip().casefold()
-        platform = platform_key(filters.get('platform'))
-        start = str(filters.get('dateFrom') or '')
-        end = str(filters.get('dateTo') or '')
-        rows = [r for r in rows if (not query_text or any(query_text in str(r.get(k) or '').casefold()
-                    for k in ('source_sku', 'title', 'url', 'visual_features'))) and
-                (not platform or platform == platform_key(r.get('platform'))) and
-                (not start or (r['listed_at'] and str(r['listed_at'])[:10] >= start)) and
-                (not end or (r['listed_at'] and str(r['listed_at'])[:10] <= end))]
-        if type(page_size) is not int or not 1 <= page_size <= 50:
-            raise ValidationError('图库每页条数无效')
-        offset = max(0, int(offset or 0))
-        if offset >= len(rows):
-            offset = max(0, (len(rows) - 1) // page_size) * page_size
-        return {'rows': rows[offset:offset + page_size], 'total': len(rows), 'limit': page_size, 'offset': offset}
+        return {'rows': rows, 'total': total, 'limit': page_size, 'offset': offset}
 
     @api.model
     def workbench_library_generate(self, case_id, library_id, indices, source_artifact_ids, expected_revision=None):
