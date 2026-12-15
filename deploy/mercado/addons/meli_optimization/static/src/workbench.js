@@ -951,6 +951,11 @@ export class OptimizationWorkbench extends Component {
                 const company = g.mix?.company;
                 list.browsing = false;
                 list.changed = company?.id === id && company.version_id !== detail.version_id;
+                if (list.changed) {
+                    // Cancel restores the confirmed choices, but cannot make their old version current.
+                    company.expired = true;
+                    Object.assign(g.mix,{preview:null,busy:false,retry:''});
+                }
                 if (list.detail?.id !== id || list.detail.version_id !== detail.version_id) {
                     list.selected = company?.id === id && !list.changed ? company.lines.map(line => line.id) : [];
                 }
@@ -1246,7 +1251,9 @@ export class OptimizationWorkbench extends Component {
     selectOriginals(ids) {
         if (this.state.loading) return;
         const mix = this.state.garments.mix;
-        mix.selected = mix.originals.filter(id => ids.includes(id));
+        const selected = mix.originals.filter(id => ids.includes(id));
+        if (selected.length === mix.selected.length && selected.every((id,i) => mix.selected[i] === id)) return;
+        mix.selected = selected;
         return this.setGarmentAnchor(null);
     }
     toggleOriginal(id) {
@@ -1275,6 +1282,11 @@ export class OptimizationWorkbench extends Component {
         const g = this.state.garments, list = g.picker, detail = list.detail;
         if (this.state.modal !== 'garment-picker' || !this.garmentContextCurrent || !detail || list.reading) return;
         const lines = detail.lines.filter(row => list.selected.includes(row.id));
+        const company = g.mix.company;
+        const unchanged = company ? company.id === detail.id && company.version_id === detail.version_id
+            && company.lines.length === lines.length && lines.every((row,i) => company.lines[i].id === row.id)
+            : !lines.length;
+        if (unchanged) return this.cancelGarmentPicker();
         g.mix.company = lines.length ? {id:detail.id,version_id:detail.version_id,color_name:detail.color_name,lines} : null;
         g.picker = garmentScope();
         this.state.modal = 'library-select';
@@ -1299,7 +1311,9 @@ export class OptimizationWorkbench extends Component {
     }
     async previewGarmentSelection() {
         if (!this.garmentContextCurrent || this.state.modal !== 'library-select' || !this.state.librarySelection) return;
-        const mix = this.state.garments.mix, selection = this.buildGarmentSelection();
+        const mix = this.state.garments.mix;
+        if (mix.company?.expired) return;
+        const selection = this.buildGarmentSelection();
         const signature = JSON.stringify(selection);
         if (signature !== mix.signature) Object.assign(mix,{signature,key:null,retry:''});
         Object.assign(mix,{preview:null,error:'',busy:true});
@@ -1316,6 +1330,7 @@ export class OptimizationWorkbench extends Component {
     get garmentBlockers() {
         const {mix,can_edit} = this.state.garments;
         if (!this.garmentContextCurrent || this.state.modal !== 'library-select') return ['商品、快照或公司已变化，请重新打开选图窗口'];
+        if (mix.company?.expired) return ['公司图库版本已变化，请重新选择或清空公司图'];
         if (mix.error) return [mix.error];
         if (mix.busy) return ['正在核对图片和颜色…'];
         if (!mix.preview || mix.signature !== JSON.stringify(this.buildGarmentSelection())) return ['请重新预览选图'];

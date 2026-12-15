@@ -1279,6 +1279,7 @@ test('a version changed while opening a confirmed record clears only the draft a
     ui.toggleGarmentLine('picker',90);
     await ui.confirmGarmentPicker();
     assert.deepEqual(ui.buildGarmentSelection().garment,{id:6,version_id:11,line_ids:[90]});
+    assert.deepEqual(ui.garmentBlockers,[]);
 });
 test('confirmed company images can be removed when their source record is no longer available', async () => {
     const ui = await mixedView();
@@ -1310,4 +1311,58 @@ test('a second record cannot replace the first while its confirmed details are l
     await opening;
     assert.equal(ui.state.garments.picker.detail.id,6);
     assert.deepEqual(ui.state.garments.picker.selected,[64]);
+});
+
+for (const operation of ['select all originals', 'confirm unchanged company images']) {
+    test(operation + ' preserves the color anchor and retry key after an unknown result', async () => {
+        const ui = await mixedView(), sent = [];
+        await ui.openGarmentPicker();
+        await ui.openGarment(6,'picker');
+        ui.toggleGarmentLine('picker',64);
+        await ui.confirmGarmentPicker();
+        await ui.setGarmentAnchor('snapshot:16');
+        const read = ui.rpc;
+        ui.rpc = async (method,args) => {
+            if (method !== 'workbench_garment_generate') return read(method,args);
+            sent.push(args);
+            throw Error('network unavailable');
+        };
+        await ui.submitGarmentGeneration();
+        if (operation === 'select all originals') await ui.selectOriginals([16,12]);
+        else {
+            await ui.openGarmentPicker();
+            await ui.confirmGarmentPicker();
+        }
+        assert.equal(ui.buildGarmentSelection().anchor_ref,'snapshot:16');
+        assert.equal(ui.state.garments.mix.preview.anchor_ref,'snapshot:16');
+        await ui.submitGarmentGeneration();
+        assert.equal(sent.length,2);
+        assert.deepEqual(sent[1],sent[0]);
+    });
+}
+test('cancel after discovering a new company version retains choices but blocks stale submission', async () => {
+    const ui = await mixedView(), writes = [];
+    await ui.openGarmentPicker();
+    await ui.openGarment(6,'picker');
+    ui.toggleGarmentLine('picker',64);
+    await ui.confirmGarmentPicker();
+    await ui.setGarmentAnchor('garment:64');
+    const confirmed = structuredClone(ui.buildGarmentSelection());
+    const read = ui.rpc;
+    ui.rpc = (method,args) => {
+        if (method === 'workbench_garment_detail') return {...garmentDetail(6,11), lines:[{id:90}]};
+        if (method === 'workbench_garment_generate') return writes.push(args);
+        return read(method,args);
+    };
+    await ui.openGarmentPicker();
+    await ui.cancelGarmentPicker();
+    assert.deepEqual(ui.buildGarmentSelection(),confirmed);
+    assert.match(ui.garmentBlockers.join(''),/版本已变化/);
+    await ui.previewGarmentSelection();
+    await ui.toggleLibrary(0);
+    await ui.submitGarmentGeneration();
+    assert.deepEqual(writes,[]);
+    assert.match(ui.garmentBlockers.join(''),/版本已变化/);
+    await ui.clearCompanyImages();
+    assert.deepEqual(ui.garmentBlockers,[]);
 });
