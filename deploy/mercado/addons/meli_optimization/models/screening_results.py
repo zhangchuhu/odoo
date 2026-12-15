@@ -113,9 +113,14 @@ class ScreeningResultWorkbench(models.Model):
         visible_ids = set(visible_cases.ids)
         snapshots = self._latest_snapshots_by_case(visible_cases)
         requested = {(line.case_id.id, line.item_id) for line in lines}
-        payloads = {cid: snap.payload for cid, snap in snapshots.items()
-                    if isinstance(snap.payload, dict)
-                    and (cid, snap.payload.get('item_id') or snap.payload.get('id')) in requested}
+        payloads = {}
+        for cid, snapshot in snapshots.items():
+            payload = snapshot.payload
+            if not isinstance(payload, dict):
+                continue
+            item = payload.get('item_id') or payload.get('id')
+            if isinstance(item, str) and (cid, item) in requested:
+                payloads[cid] = payload
         display = self._page_display(visible_cases.browse(list(payloads)), payloads, include_stock=False)
         diagnostics = screen._result_diagnostics()
         return {

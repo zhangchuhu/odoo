@@ -93,6 +93,34 @@ class ScreeningCase(TransactionCase):
         self.assertEqual(len(load(batch, page=1)['rows']), 1)
         self.assertEqual(load(batch, disposition='existing')['rows'], [])
         self.assertLessEqual(max(costs), 30, costs)
+        self.assertLessEqual(max(costs) - min(costs), 3, costs)
+
+    def test_same_screening_case_matches_each_line_separately(self):
+        from ..models.screening import result_line
+        preview = self.preview()
+        with patch.object(type(self.ui), '_screen_collect', self.collected):
+            result = self.ui.screening_execute(preview['id'], preview['digest'])
+        screen = self.env['meli.optimization.screening'].browse(preview['id'])
+        screen._save_result_list([result_line('MLM1', {'label': 'Other', 'variant_ids': ['x']},
+                                             8, 'existing', result['case_ids'][0])], 'saved')
+        first, other = self.ui.workbench_screening_results(result['batch_id'])['rows']
+        self.assertEqual(first['case_id'], other['case_id'])
+        self.assertEqual(first['weekly_sales']['days_read'], 0)
+        self.assertEqual(other['weekly_sales'], {})
+        self.assertEqual(other['stock'], 8)
+
+    def test_screening_skips_malformed_legacy_item(self):
+        preview = self.preview()
+        with patch.object(type(self.ui), '_screen_collect', self.collected):
+            result = self.ui.screening_execute(preview['id'], preview['digest'])
+        for item in (['MLM1'], {'id': 'MLM1'}):
+            self.env['meli.optimization.snapshot'].create({
+                'case_id': result['case_ids'][0], 'payload': {'item_id': item}})
+            row = self.ui.workbench_screening_results(result['batch_id'])['rows'][0]
+            self.assertEqual(row['item_id'], 'MLM1')
+            self.assertFalse(row['first_image'])
+            self.assertEqual(row['weekly_sales'], {})
+            self.assertEqual(row['listing_price'], {})
 
     def test_legacy_result_list_backfill_preserves_missing_evidence_and_is_idempotent(self):
         preview = self.preview()

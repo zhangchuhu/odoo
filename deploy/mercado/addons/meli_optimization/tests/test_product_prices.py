@@ -180,6 +180,23 @@ class ProductPrices(TransactionCase):
         self.shop.create(dict(name=self.shop.name, site='MLM', marketplace_seller_id='99'))
         self.assertEqual(set(self.ui._page_bindings(cases, payloads)), {first.id, second.id})
 
+    def test_invisible_explicit_shop_does_not_fall_back_to_namesake(self):
+        cases, payloads = self._page_cases(2)
+        cases[0]._set({'shop_id': self.shop.id})
+        other = self.shop.create(dict(name=self.shop.name, site='MLM', marketplace_seller_id='99'))
+        self.env['ir.rule'].create({
+            'name': 'Exclude one shop', 'model_id': self.env['ir.model']._get_id('meli.independent.store'),
+            'domain_force': "[('id', '!=', %d)]" % self.shop.id})
+        bindings = self.ui._page_bindings(cases, payloads)
+        self.assertNotIn(cases[0].id, bindings)
+        self.assertEqual(bindings[cases[1].id][0].id, other.id)
+
+    def test_page_skips_malformed_legacy_shop(self):
+        cases, payloads = self._page_cases(3)
+        payloads[cases[0].id]['shop'] = ['Prices']
+        payloads[cases[1].id]['shop'] = {'name': 'Prices'}
+        self.assertEqual(set(self.ui._page_bindings(cases, payloads)), {cases[2].id})
+
     def test_page_metrics_by_variant_and_day(self):
         cases, payloads = self._page_cases(4)
         for index, case in enumerate(cases):

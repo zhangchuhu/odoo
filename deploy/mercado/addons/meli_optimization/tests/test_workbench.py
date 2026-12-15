@@ -305,7 +305,13 @@ class WorkbenchCase(TransactionCase):
     def test_page_images_keep_order_and_case_scope(self):
         first, second = [self.create_case()['id'] for _ in range(2)]
         a, b, foreign = [self._page_image(cid) for cid in (first, first, second)]
-        payloads = {first: {'source_image_artifact_ids': [str(b), foreign, None, 'bad', a, b]},
+        artifacts = self.env['meli.optimization.artifact']
+        other = self.env['res.company'].create({'name': 'Different image owner'})
+        wrong_owner = artifacts._append(dict(case_id=first, company_id=other.id, mime_type='image/png', digest='x'))
+        document = artifacts._append(dict(case_id=first, company_id=self.env.company.id,
+                                          mime_type='application/json', digest='y'))
+        refs = [str(b), foreign, None, 'bad', a, wrong_owner.id, document.id, b]
+        payloads = {first: {'source_image_artifact_ids': refs},
                     second: {}}
         cases = self.ui.browse([first, second])
         images = self.ui._page_source_images(cases, payloads)

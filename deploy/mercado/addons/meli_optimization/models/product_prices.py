@@ -85,7 +85,9 @@ class PriceWorkbench(models.Model):
         shop = case.shop_id
         if page_shops is not None:
             # Explicit bindings never fall back to a visible namesake.
-            key = shop.id if shop else (case.company_id.id, payload.get('shop'))
+            if not shop and not isinstance(payload.get('shop'), str):
+                raise ValidationError('无法唯一确定店铺')
+            key = shop.id if shop else (case.company_id.id, payload['shop'])
             shop = page_shops.get(key, self.env['meli.independent.store'])
         elif not shop:
             shop = self.env['meli.independent.store'].search([
