@@ -6,7 +6,7 @@ globalThis.__workbenchHelpers = workbenchHelpers;
 const source = (await readFile(new URL('../addons/meli_optimization/static/src/workbench.js', import.meta.url), 'utf8'))
     .replace(/^import .*;$/gm, '')
     .replace("registry.category('actions').add('meli_optimization.workbench', OptimizationWorkbench);", '');
-const { OptimizationWorkbench } = await import('data:text/javascript,' + encodeURIComponent('class Component {}\nconst { imageReviewWaiting, collectionSubmission, garmentScope, garmentPrice, workbenchLocation, displayValue }=globalThis.__workbenchHelpers;\n' + source));
+const { OptimizationWorkbench } = await import('data:text/javascript,' + encodeURIComponent('class Component {}\nconst { imageReviewWaiting, collectionSubmission, productSourceImages, garmentUsage, garmentScope, garmentPrice, workbenchLocation, displayValue }=globalThis.__workbenchHelpers;\n' + source));
 function fixture() {
     const ui = Object.create(OptimizationWorkbench.prototype);
     ui.state = {loading:false, detail:{id:1,revision:1,snapshot:{id:1},artifacts:[]}, selections:{7:[0]},modal:'',preview:null};
@@ -1112,4 +1112,202 @@ test('manual retry reuses the uncertain upload key without repeating accepted fi
     assert.deepEqual(sent.map(row=>row[3]),['a','b','a']);
     assert.deepEqual(sent[0],sent[2]);
     assert.notEqual(sent[1][2],sent[0][2]);
+});
+
+async function mixedView(originals=[16,12]) {
+    const ui = garmentView();
+    ui.state.section = 'cases';
+    ui.state.detail = {id:3, revision:4, snapshot:{id:7, source_images:originals.map(artifact_id => ({artifact_id}))}};
+    ui.rpc = async (method,[id]) => {
+        if (method === 'workbench_library') return {rows:[{id:5}]};
+        if (method === 'workbench_garments') return garmentPage(6);
+        if (method === 'workbench_garment_detail') return {...garmentDetail(id,9),
+            lines:Array.from({length:10},(_,i)=>({id:id*10+i}))};
+        if (method === 'workbench_garment_preview') return {
+            blockers:id.indices.length && (id.garment || id.snapshot_ids.length) ? [] : ['请选择图片'],
+            task_count:id.indices.length, anchor_ref:id.anchor_ref, max_per_target:9,
+        };
+        throw Error(method);
+    };
+    await ui.selectLibrary();
+    await ui.chooseLibrary(ui.state.library[0]);
+    await ui.toggleLibrary(3);
+    return ui;
+}
+test('switch and cancel retain confirmed selection', async () => {
+    const ui = await mixedView();
+    await ui.selectOriginals([16]);
+    await ui.openGarmentPicker();
+    await ui.openGarment(6,'picker');
+    ui.toggleGarmentLine('picker',64);
+    ui.toggleGarmentLine('picker',60);
+    await ui.confirmGarmentPicker();
+    const confirmed = structuredClone(ui.buildGarmentSelection());
+    assert.deepEqual(confirmed,{case_id:3, snapshot_id:7, expected_revision:4, indices:[3], library_id:5,
+        snapshot_ids:[16], garment:{id:6, version_id:9, line_ids:[60,64]}, anchor_ref:null});
+    await ui.openGarmentPicker();
+    let prompts = 0;
+    ui.confirmGarmentSwitch = () => ++prompts > 1;
+    await ui.openGarment(8,'picker');
+    assert.deepEqual(ui.state.garments.picker.selected,[60,64]);
+    await ui.openGarment(8,'picker');
+    assert.deepEqual(ui.state.garments.picker.selected,[]);
+    ui.toggleGarmentLine('picker',80);
+    ui.modalKeydown({key:'Escape'});
+    assert.equal(ui.state.modal,'library-select');
+    assert.deepEqual(ui.buildGarmentSelection(),confirmed);
+    await ui.openGarmentPicker();
+    await ui.openGarment(8,'picker');
+    ui.toggleGarmentLine('picker',80);
+    await ui.confirmGarmentPicker();
+    assert.deepEqual(ui.buildGarmentSelection(),{...confirmed,garment:{id:8,version_id:9,line_ids:[80]}});
+});
+test('empty selection stays empty', async () => {
+    for (const originals of [[],[1,2]]) {
+        const ui = await mixedView(originals);
+        assert.deepEqual(ui.buildGarmentSelection().snapshot_ids,originals);
+        await ui.selectOriginals([]);
+        assert.ok(ui.garmentBlockers.length);
+        await ui.openGarmentPicker();
+        await ui.openGarment(6,'picker');
+        ui.toggleGarmentLine('picker',60);
+        await ui.confirmGarmentPicker();
+        const companyOnly = ui.buildGarmentSelection();
+        assert.deepEqual(companyOnly.snapshot_ids,[]);
+        assert.deepEqual(companyOnly.garment.line_ids,[60]);
+        assert.deepEqual(ui.garmentBlockers,[]);
+    }
+});
+test('late previews and picker reads cannot cross product, snapshot, company or modal boundaries', async () => {
+    for (const change of [s=>s.detail.id++,s=>s.detail.snapshot.id++,s=>s.data.company_id++,s=>s.modal='']) {
+        const ui = await mixedView();
+        let finish;
+        ui.rpc = () => new Promise(resolve => {finish=resolve;});
+        const pending = ui.toggleLibrary(0);
+        change(ui.state);
+        finish({task_count:99,blockers:[]});
+        await pending;
+        assert.notEqual(ui.state.garments.mix.preview?.task_count,99);
+        assert.ok(ui.garmentBlockers.length);
+    }
+    const ui = await mixedView();
+    await ui.openGarmentPicker();
+    let finish;
+    ui.rpc = () => new Promise(resolve => {finish=resolve;});
+    const pending = ui.openGarment(8,'picker');
+    ui.cancelGarmentPicker();
+    finish(garmentDetail(8));
+    await pending;
+    assert.equal(ui.state.garments.picker.detail,null);
+    assert.equal(ui.buildGarmentSelection().garment,null);
+});
+test('double click keeps request key and edits invalidate it', async () => {
+    const ui = await mixedView(), sent = [];
+    await ui.openGarmentPicker();
+    await ui.openGarment(6,'picker');
+    for (let i=60;i<70;i++) ui.toggleGarmentLine('picker',i);
+    await ui.confirmGarmentPicker();
+    for (const index of [0,2,1]) await ui.toggleLibrary(index);
+    assert.equal(ui.state.garments.mix.preview.task_count,4);
+    const read = ui.rpc;
+    ui.rpc = async (method,args) => {
+        if (method === 'workbench_garment_generate') {
+            sent.push(args);
+            throw Error('network unavailable');
+        }
+        return read(method,args);
+    };
+    await Promise.all([ui.submitGarmentGeneration(),ui.submitGarmentGeneration()]);
+    assert.equal(sent.length,1);
+    await ui.submitGarmentGeneration();
+    assert.equal(sent.length,2);
+    assert.match(sent[0][1],/^[0-9a-f-]{36}$/);
+    assert.deepEqual(sent[1],sent[0]);
+    assert.deepEqual(sent[0][0].indices,[3,0,2,1]);
+    assert.equal(sent[0][0].garment.line_ids.length,10);
+    await ui.selectOriginals([12]);
+    await ui.submitGarmentGeneration();
+    assert.equal(sent.length,3);
+    assert.notEqual(sent[2][1],sent[0][1]);
+});
+test('stale version and unconfirmed colors block generation', async () => {
+    const ui = await mixedView(), writes = [];
+    ui.rpc = async (method,[selection]) => {
+        if (method !== 'workbench_garment_preview') return writes.push(method);
+        if (!selection.snapshot_ids.length) throw {data:{message:'公司图库版本已变化'}};
+        return {needs_anchor:true, target_color:'black', anchor_ref:selection.anchor_ref,
+            blockers:selection.anchor_ref ? [] : ['请确认同色图']};
+    };
+    await ui.previewGarmentSelection();
+    assert.deepEqual(ui.garmentBlockers,['请确认同色图']);
+    await ui.submitGarmentGeneration();
+    await ui.setGarmentAnchor('snapshot:16');
+    assert.deepEqual(ui.garmentBlockers,[]);
+    await ui.selectOriginals([]);
+    assert.deepEqual(ui.garmentBlockers,['公司图库版本已变化']);
+    assert.equal(ui.buildGarmentSelection().anchor_ref,null);
+    await ui.submitGarmentGeneration();
+    assert.deepEqual(writes,[]);
+});
+test('cancelled picker leaves an earlier pending preview unable to replace the fresh preview', async () => {
+    const ui = await mixedView();
+    const read = ui.rpc;
+    let finish;
+    ui.rpc = (method,args) => method === 'workbench_garment_preview'
+        ? new Promise(resolve => {finish=resolve;}) : read(method,args);
+    const pending = ui.toggleLibrary(2);
+    ui.rpc = read;
+    await ui.openGarmentPicker();
+    await ui.cancelGarmentPicker();
+    finish({task_count:1,blockers:[]});
+    await pending;
+    assert.equal(ui.state.garments.mix.preview.task_count,2);
+});
+test('a version changed while opening a confirmed record clears only the draft and allows reselecting', async () => {
+    const ui = await mixedView();
+    await ui.openGarmentPicker();
+    await ui.openGarment(6,'picker');
+    ui.toggleGarmentLine('picker',60);
+    await ui.confirmGarmentPicker();
+    const read = ui.rpc;
+    ui.rpc = (method,args) => method === 'workbench_garment_detail'
+        ? {...garmentDetail(6,11),lines:[{id:90}]} : read(method,args);
+    await ui.openGarmentPicker();
+    assert.equal(ui.state.garments.picker.changed,true);
+    assert.deepEqual(ui.state.garments.picker.selected,[]);
+    assert.deepEqual(ui.buildGarmentSelection().garment.line_ids,[60]);
+    ui.toggleGarmentLine('picker',90);
+    await ui.confirmGarmentPicker();
+    assert.deepEqual(ui.buildGarmentSelection().garment,{id:6,version_id:11,line_ids:[90]});
+});
+test('confirmed company images can be removed when their source record is no longer available', async () => {
+    const ui = await mixedView();
+    await ui.openGarmentPicker();
+    await ui.openGarment(6,'picker');
+    ui.toggleGarmentLine('picker',64);
+    await ui.confirmGarmentPicker();
+    await ui.setGarmentAnchor('garment:64');
+    await ui.clearCompanyImages();
+    const selection = ui.buildGarmentSelection();
+    assert.equal(selection.garment,null);
+    assert.equal(selection.anchor_ref,null);
+    assert.deepEqual(selection.snapshot_ids,[16,12]);
+});
+test('a second record cannot replace the first while its confirmed details are loading without warning', async () => {
+    const ui = await mixedView();
+    await ui.openGarmentPicker();
+    await ui.openGarment(6,'picker');
+    ui.toggleGarmentLine('picker',64);
+    await ui.confirmGarmentPicker();
+    let finish;
+    const read = ui.rpc;
+    ui.rpc = (method,args) => method === 'workbench_garment_detail' && args[0] === 6
+        ? new Promise(resolve => {finish=resolve;}) : read(method,args);
+    const opening = ui.openGarmentPicker();
+    ui.confirmGarmentSwitch = () => false;
+    await ui.openGarment(8,'picker');
+    finish(await read('workbench_garment_detail',[6]));
+    await opening;
+    assert.equal(ui.state.garments.picker.detail.id,6);
+    assert.deepEqual(ui.state.garments.picker.selected,[64]);
 });

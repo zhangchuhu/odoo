@@ -55,12 +55,14 @@ export function imagePlanRows(plan, tasks) {
     if (!Array.isArray(indices) || !Array.isArray(targets) || !indices.length || indices.length !== targets.length
         || indices.some(i => !Number.isSafeInteger(i) || i < 0) || new Set(indices).size !== indices.length
         || targets.some(id => typeof id !== 'string' || !id) || new Set(targets).size !== targets.length) return null;
-    return indices.map((libraryIndex, i) => {
+    const rows = indices.map((libraryIndex, i) => {
         const targetId = targets[i];
         const matches = (tasks || []).filter(t => String(t.target_artifact_id) === targetId && t.snapshot_id === plan.snapshot_id);
         const task = matches.sort((a,b) => b.id - a.id).find(t => t.state === 'succeeded') || matches[0] || null;
         return {libraryIndex, targetId, task};
-    }).sort((a,b) => a.libraryIndex - b.libraryIndex);
+    });
+    // Mixed submissions preview the operator's order. Keep the original library order for old plans.
+    return plan.selection_version === 2 ? rows : rows.sort((a,b) => a.libraryIndex - b.libraryIndex);
 }
 
 export function imagePlanGroups(tasks, artifacts, snapshotId) {
@@ -79,7 +81,13 @@ export function imagePlanGroups(tasks, artifacts, snapshotId) {
             const failed = selected.filter(t => ['failed','cancelled'].includes(t?.state)).length;
             const done = completed + skipped + failed;
             const summary = done < total ? '处理中' : failed ? '部分失败' : completed ? '已完成' : '已结束，无可用图片';
-            return {...group, planId, rows, total, completed, skipped, failed, done, summary};
+            const references = rows && payload.selection_version === 2 && Array.isArray(payload.source_manifest)
+                ? payload.source_manifest.map(row => ({
+                    id:row.artifact_id,anchor:row.artifact_id === payload.anchor_artifact_id,
+                    source:row.origins.map(origin => origin.snapshot_id ? '商品原图' : '公司图 ' + origin.color_name).join(' / '),
+                })) : [];
+            return {...group, planId, rows, total, completed, skipped, failed, done, summary,
+                references, targetColor:payload?.target_color};
         });
 }
 
@@ -219,4 +227,22 @@ export function garmentScope() {
 export function garmentPrice({price, currency}) {
     if (price == null || price === '') return '未知';
     return currency && /^[\d.,\s]+$/.test(price) ? `${price} ${currency}` : String(price);
+}
+
+// Only case-local IDs from the frozen usage may be used for QC image requests.
+export function garmentUsage(task) {
+    const usage = task?.usage;
+    if (!Array.isArray(usage?.selected_reference_ids)) return null;
+    const report = task.result?.visual_qc?.report || task.status_detail?.review_evidence?.report;
+    const color = report?.checks?.find(check => check.name === 'color_material');
+    const wrongColor = [report?.comparison_report, report?.skill_report].some(row =>
+        row?.primary_defect === 'wrong_color' || row?.critical_defects?.includes('wrong_color'));
+    const roles = {structure_only:'仅结构与细节', color_anchor:'同色依据', same_color:'同色参考'};
+    const reasons = {size_chart:'尺码表', unusable:'图片不可用', limit:'超过上限', less_relevant:'构图匹配度较低'};
+    return {
+        used:usage.selected_reference_ids.map(id => ({id,role:roles[usage.roles[id]]})),
+        excluded:Object.entries(usage.excluded).map(([id,reason]) =>
+            ({id,reason:Object.hasOwn(reasons,reason) ? reasons[reason] : reason})),
+        target:usage.target_color, observed:color?.observed_color, status:color?.status || 'unknown', wrongColor,
+    };
 }

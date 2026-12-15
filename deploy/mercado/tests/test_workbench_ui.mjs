@@ -210,3 +210,34 @@ test('company garment price preserves zero and existing display currency', () =>
     assert.equal(helpers.garmentPrice({price:'USD 9.90',currency:'USD'}),'USD 9.90');
     assert.equal(helpers.garmentPrice({price:null,currency:'USD'}),'未知');
 });
+
+test('garment QC separates actual inputs in usage order from excluded frozen candidates', () => {
+    const usage = {generation_plan_id:'23', selected_reference_ids:['8','3'], excluded:{5:'size_chart'},
+        roles:{8:'structure_only',3:'color_anchor'}, anchor_artifact_id:'3', target_color:'black'};
+    const report = {checks:[{name:'color_material', observed_color:'white', status:'failed'}],
+        comparison_report:{critical_defects:['wrong_color']}};
+    const task = {usage,status_detail:{review_evidence:{report}}};
+    const view = helpers.garmentUsage(task);
+    assert.deepEqual(view.used,[{id:'8',role:'仅结构与细节'},{id:'3',role:'同色依据'}]);
+    assert.deepEqual(view.excluded,[{id:'5',reason:'尺码表'}]);
+    assert.equal(view.wrongColor,true);
+    assert.equal(view.observed,'white');
+    const passed = helpers.garmentUsage({usage,result:{visual_qc:{report:{
+        checks:[{name:'color_material',observed_color:'black',status:'passed'}]}}}});
+    assert.equal(passed.wrongColor,false);
+    assert.equal(passed.status,'passed');
+    assert.equal(helpers.garmentUsage({}),null);
+});
+
+test('mixed plans retain confirmed composition order and show all frozen candidates with local IDs', () => {
+    const plan = {operation:'garment_swap',snapshot_id:3,selection_version:2,target_artifact_ids:['9','12'],
+        selected_indices:[3,0],anchor_artifact_id:'8',target_color:'black',
+        source_manifest:[{artifact_id:'8',origins:[{snapshot_id:3},{color_name:'Blue',artifact_id:'812'}]},
+            {artifact_id:'16',origins:[{color_name:'Blue',artifact_id:'817'}]}]};
+    const tasks = [{id:1,task_type:'image.generate',generation_plan_id:'8',snapshot_id:3,target_artifact_id:'12',state:'queued'}];
+    const group = helpers.imagePlanGroups(tasks,[{id:8,payload:plan}],3)[0];
+    assert.deepEqual(group.rows.map(r => r.libraryIndex),[3,0]);
+    assert.deepEqual(group.references,[{id:'8',source:'商品原图 / 公司图 Blue',anchor:true},
+        {id:'16',source:'公司图 Blue',anchor:false}]);
+    assert.equal(group.targetColor,'black');
+});

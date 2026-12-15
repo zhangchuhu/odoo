@@ -4,7 +4,7 @@ import { registry } from '@web/core/registry';
 import { useService } from '@web/core/utils/hooks';
 import { user } from '@web/core/user';
 import { session } from '@web/session';
-import { garmentScope, garmentPrice, candidateRows, displayValue, moveSelection, productFactsView, libraryGalleryLabel, libraryMetadataOrigin, productSourceImages, groupResearchRetries, visibleCollectionTasks, groupImageTasks, imagePlanGroups, imageReviewWaiting, workbenchLocation, workbenchListPosition, collectionSubmission } from './workbench_helpers';
+import { garmentUsage, garmentScope, garmentPrice, candidateRows, displayValue, moveSelection, productFactsView, libraryGalleryLabel, libraryMetadataOrigin, productSourceImages, groupResearchRetries, visibleCollectionTasks, groupImageTasks, imagePlanGroups, imageReviewWaiting, workbenchLocation, workbenchListPosition, collectionSubmission } from './workbench_helpers';
 
 const SIZE_CHART_FIELDS = ['vest_chest', 'vest_length', 'trouser_waist', 'trouser_length', 'hip'];
 
@@ -164,8 +164,14 @@ export class OptimizationWorkbench extends Component {
     }
     modalKeydown(event) {
         if (event.key !== 'Escape') return;
-        if (this.state.modal === 'garment-detail' && this.state.garments.page.zoom) this.state.garments.page.zoom = null;
-        else if (!this.state.garments.uploading) this.state.modal = '';
+        this.closeWorkbenchDialog();
+    }
+    closeWorkbenchDialog() {
+        const g = this.state.garments;
+        const scope = {'garment-detail':g.page,'garment-picker':g.picker,'library-select':g.mix}[this.state.modal];
+        if (scope?.zoom) scope.zoom = null;
+        else if (this.state.modal === 'garment-picker') this.cancelGarmentPicker();
+        else if (!g.uploading && !(this.state.loading && this.state.modal === 'library-select')) this.state.modal = '';
     }
     async loadEffects(publicationId = null, showFeedback = false) {
         const caseId = this.state.detail?.id;
@@ -869,7 +875,7 @@ export class OptimizationWorkbench extends Component {
         const context = () => JSON.stringify([this.navigationVersion, this.state.section, this.user?.activeCompany?.id,
             this.state.data?.company_id, this.state.data?.company, this.state.detail?.id,
             this.state.detail?.revision, this.state.detail?.snapshot?.id,
-            scope === 'picker' || key === 'detailRequest' ? this.state.modal : null]);
+            scope !== 'page' || key === 'detailRequest' ? this.state.modal : null]);
         const start = context();
         return () => !this.disposed && this.state.garments[scope] === list && list[key] === sequence && start === context();
     }
@@ -919,7 +925,11 @@ export class OptimizationWorkbench extends Component {
             this.state.modal = 'garment-detail';
             g.files = [];
         }
-        Object.assign(list,{detail:null,selected:[],zoom:null});
+        if (scope === 'picker') {
+            const previous = list.detail ? (list.selected.length && list.detail.id) : g.mix?.company?.id;
+            if (previous && previous !== id && !this.confirmGarmentSwitch()) return;
+            list.reading = true;
+        } else Object.assign(list,{detail:null,selected:[],zoom:null});
         await this.readGarmentDetail(id,scope);
     }
     stopTrackingUnavailableGarment(id,error) {
@@ -937,7 +947,15 @@ export class OptimizationWorkbench extends Component {
         try {
             const detail = await this.rpc('workbench_garment_detail',[id]);
             if (!current() || detail.id !== id) return;
-            if (list.detail?.version_id !== detail.version_id) {
+            if (scope === 'picker') {
+                const company = g.mix?.company;
+                list.browsing = false;
+                list.changed = company?.id === id && company.version_id !== detail.version_id;
+                if (list.detail?.id !== id || list.detail.version_id !== detail.version_id) {
+                    list.selected = company?.id === id && !list.changed ? company.lines.map(line => line.id) : [];
+                }
+                list.zoom = null;
+            } else if (list.detail?.version_id !== detail.version_id) {
                 list.selected = [];
                 list.zoom = null;
             }
@@ -952,6 +970,8 @@ export class OptimizationWorkbench extends Component {
                 if (scope === 'page' && (this.stopTrackingUnavailableGarment(id,error) || !list.detail)) this.state.modal = '';
                 this.garmentError(error);
             }
+        } finally {
+            if (scope === 'picker' && current()) list.reading = false;
         }
     }
     toggleGarmentLine(scope,id) {
@@ -1114,7 +1134,7 @@ export class OptimizationWorkbench extends Component {
             if (current()) await this.refreshGarments();
         } finally { g.uploading = false; }
     }
-    async loadLibrary() { this.state.library=(await this.rpc('workbench_library',[this.state.libraryQuery,this.state.librarySite])).rows; }
+    async loadLibrary() { return (await this.rpc('workbench_library',[this.state.libraryQuery,this.state.librarySite])).rows; }
     async viewImportedCandidate(item) {
         return this.perform(async()=>{
             const rows=(await this.rpc('workbench_library',[item.identity.split(':').slice(1).join(':'),''])).rows;
@@ -1161,7 +1181,14 @@ export class OptimizationWorkbench extends Component {
         if (page < 0 || page >= this.libraryPageCount || page === this.state.libraryPage) return;
         return this.perform(() => this.fetchLibraryPage(page, this.state.libraryApplied, true));
     }
-    async filterLibrary() { return this.perform(()=>this.loadLibrary()); }
+    async filterLibrary() {
+        const context = this.state.libraryContext;
+        return this.perform(async () => {
+            const rows = await this.loadLibrary();
+            if (this.state.modal === 'library-select' && context === this.state.libraryContext
+                && this.contextMatches(context) && context.scope === this.libraryScope()) this.state.library = rows;
+        });
+    }
     async recollectLibrary(entry) {
         return this.perform(async()=>{
             const result = await this.rpc('workbench_library_recollect',[entry.id]);
@@ -1178,12 +1205,145 @@ export class OptimizationWorkbench extends Component {
         const size = this.state.modal === 'library-detail' || this.state.librarySelection || this.state.detail ? 800 : 300;
         return `/optimization/media/${image.artifact_id}/${size}`;
     }
-    async selectLibrary() {
-        const context={version:this.navigationVersion,case_id:this.state.detail.id,revision:this.state.detail.revision};
-        return this.perform(async()=>{await this.loadLibrary();if(!this.contextMatches(context)) return;this.state.libraryContext=context;this.state.librarySelection=null;this.state.libraryIndices=[];this.state.garmentArtifact='';this.state.modal='library-select';});
+    libraryScope() {
+        return JSON.stringify([this.state.section,this.user?.activeCompany?.id,this.state.data?.company_id,
+            this.state.data?.company,this.state.detail?.snapshot?.id]);
     }
-    chooseLibrary(entry) { this.state.librarySelection=entry;this.state.libraryIndices=[]; }
-    toggleLibrary(index) { const list=this.state.libraryIndices;this.state.libraryIndices=list.includes(index)?list.filter(i=>i!==index):[...list,index]; }
+    async selectLibrary() {
+        const context = {version:this.navigationVersion,case_id:this.state.detail.id,revision:this.state.detail.revision,
+            snapshot_id:this.state.detail.snapshot?.id,scope:this.libraryScope()};
+        const modal = this.state.modal;
+        return this.perform(async () => {
+            const rows = await this.loadLibrary();
+            if (!this.contextMatches(context) || context.scope !== this.libraryScope() || modal !== this.state.modal) return;
+            Object.assign(this.state,{library:rows,libraryContext:context,librarySelection:null,libraryIndices:[],
+                garmentArtifact:'',modal:'library-select'});
+            const g = this.state.garments;
+            if (!g?.enabled) return;
+            const originals = [...new Set(this.productImages(this.state.detail.snapshot)
+                .map(image => Number(image.artifact_id)).filter(id => this.validImageArtifactId(id)))];
+            g.mix = {originals,selected:originals,company:null,anchor:null,preview:null,zoom:null,
+                key:null,error:'',retry:'',busy:false,previewRequest:0};
+        });
+    }
+    chooseLibrary(entry) {
+        if (this.state.loading || this.state.librarySelection?.id === entry.id) return;
+        this.state.librarySelection = entry;
+        this.state.libraryIndices = [];
+        if (this.state.garments?.enabled) return this.previewGarmentSelection();
+    }
+    toggleLibrary(index) {
+        if (this.state.loading) return;
+        const list = this.state.libraryIndices;
+        this.state.libraryIndices = list.includes(index) ? list.filter(i => i !== index) : [...list,index];
+        if (this.state.garments?.enabled) return this.previewGarmentSelection();
+    }
+    get garmentContextCurrent() {
+        const context = this.state.libraryContext;
+        return this.state.garments.enabled && context && this.contextMatches(context)
+            && context.scope === this.libraryScope();
+    }
+    selectOriginals(ids) {
+        if (this.state.loading) return;
+        const mix = this.state.garments.mix;
+        mix.selected = mix.originals.filter(id => ids.includes(id));
+        return this.setGarmentAnchor(null);
+    }
+    toggleOriginal(id) {
+        const ids = this.state.garments.mix.selected;
+        return this.selectOriginals(ids.includes(id) ? ids.filter(value => value !== id) : [...ids,id]);
+    }
+    async openGarmentPicker() {
+        if (this.state.loading || !this.garmentContextCurrent || this.state.modal !== 'library-select') return;
+        const g = this.state.garments, company = g.mix.company;
+        g.mix.previewRequest++;
+        g.picker = garmentScope();
+        this.state.modal = 'garment-picker';
+        await Promise.all([this.loadGarments(0,g.picker.filters,'picker'),
+            company ? this.openGarment(company.id,'picker') : null]);
+    }
+    confirmGarmentSwitch() {
+        return window.confirm('切换颜色记录将清除上一条公司图的勾选，商品原图保持不变。继续吗？');
+    }
+    cancelGarmentPicker() {
+        const g = this.state.garments;
+        g.picker = garmentScope();
+        this.state.modal = 'library-select';
+        if (g.mix.busy) return this.previewGarmentSelection();
+    }
+    confirmGarmentPicker() {
+        const g = this.state.garments, list = g.picker, detail = list.detail;
+        if (this.state.modal !== 'garment-picker' || !this.garmentContextCurrent || !detail || list.reading) return;
+        const lines = detail.lines.filter(row => list.selected.includes(row.id));
+        g.mix.company = lines.length ? {id:detail.id,version_id:detail.version_id,color_name:detail.color_name,lines} : null;
+        g.picker = garmentScope();
+        this.state.modal = 'library-select';
+        return this.setGarmentAnchor(null);
+    }
+    clearCompanyImages() {
+        if (this.state.loading) return;
+        this.state.garments.mix.company = null;
+        return this.setGarmentAnchor(null);
+    }
+    setGarmentAnchor(ref) {
+        if (this.state.loading) return;
+        this.state.garments.mix.anchor = ref;
+        return this.previewGarmentSelection();
+    }
+    buildGarmentSelection() {
+        const {case_id,revision,snapshot_id} = this.state.libraryContext;
+        const {selected,company,anchor} = this.state.garments.mix;
+        return {case_id,snapshot_id,expected_revision:revision,library_id:this.state.librarySelection.id,
+            indices:[...this.state.libraryIndices],snapshot_ids:[...selected],anchor_ref:anchor,
+            garment:company ? {id:company.id,version_id:company.version_id,line_ids:company.lines.map(row => row.id)} : null};
+    }
+    async previewGarmentSelection() {
+        if (!this.garmentContextCurrent || this.state.modal !== 'library-select' || !this.state.librarySelection) return;
+        const mix = this.state.garments.mix, selection = this.buildGarmentSelection();
+        const signature = JSON.stringify(selection);
+        if (signature !== mix.signature) Object.assign(mix,{signature,key:null,retry:''});
+        Object.assign(mix,{preview:null,error:'',busy:true});
+        const current = this.garmentRequest('mix','previewRequest');
+        try {
+            const preview = await this.rpc('workbench_garment_preview',[selection]);
+            if (current()) mix.preview = preview;
+        } catch (error) {
+            if (current()) mix.error = error.data?.message || error.message || '预览失败，请重试';
+        } finally {
+            if (current()) mix.busy = false;
+        }
+    }
+    get garmentBlockers() {
+        const {mix,can_edit} = this.state.garments;
+        if (!this.garmentContextCurrent || this.state.modal !== 'library-select') return ['商品、快照或公司已变化，请重新打开选图窗口'];
+        if (mix.error) return [mix.error];
+        if (mix.busy) return ['正在核对图片和颜色…'];
+        if (!mix.preview || mix.signature !== JSON.stringify(this.buildGarmentSelection())) return ['请重新预览选图'];
+        if (!can_edit) return ['当前账号或公司无法提交换装任务，请核对权限和图片存储配置'];
+        return mix.preview.blockers;
+    }
+    async submitGarmentGeneration() {
+        if (this.state.loading || this.garmentBlockers.length) return;
+        const mix = this.state.garments.mix, selection = this.buildGarmentSelection();
+        const current = this.garmentRequest('mix','submitRequest');
+        return this.perform(async () => {
+            mix.key ||= crypto.randomUUID();
+            try {
+                await this.rpc('workbench_garment_generate',[selection,mix.key]);
+            } catch (error) {
+                if (!current()) return;
+                if (error.data?.message) mix.error = error.data.message;
+                else mix.retry = '提交结果未知。请保留当前选图并重试，系统将复用本次请求。';
+                return;
+            }
+            if (!current()) return;
+            this.state.modal = '';
+            this.state.tab = 'tasks';
+            this.notification.add('所选目标图已冻结计划并逐图加入队列',{type:'success'});
+            await this.load();
+        });
+    }
+    garmentUsage(task) { return garmentUsage(task); }
     get garmentArtifacts() { return (this.state.detail?.artifacts || []).filter(a=>a.mime_type?.startsWith('image/') && !a.library_origin_id); }
     async uploadGarment(event) {
         if (this.state.garmentUploadBusy || this.state.loading) return;
@@ -1282,6 +1442,7 @@ export class OptimizationWorkbench extends Component {
     reviewCheckStatus(status) { return ({failed:'未通过',unknown:'无法确定',passed:'通过'})[status] || status; }
     openImageDecision(task, action) {
         if (!this.imageDecisionAvailable(task) || !['regenerate','manual_accept'].includes(action)) return;
+        if (action === 'manual_accept' && garmentUsage(task)?.wrongColor) return;
         this.state.imageDecision = {task, action, note:'', intent_id:crypto.randomUUID().replaceAll('-', '')};
         this.state.modal = 'image-decision';
     }

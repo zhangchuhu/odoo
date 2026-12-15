@@ -4,6 +4,7 @@ from pathlib import Path
 from odoo.tests import HttpCase, tagged
 from odoo.tests.common import ChromeBrowser
 from ..domain import canonical_hash
+from .test_garment_selection import GarmentSelectionCase
 
 
 @tagged('post_install', '-at_install', 'optimization_browser')
@@ -741,3 +742,127 @@ class WorkbenchBrowserCase(HttpCase):
                     console.log('test successful');
                 })().catch(err=>console.error(err));
             """, login='admin', timeout=90)
+
+
+@tagged('post_install', '-at_install', 'optimization_browser')
+class MixedReferenceBrowserCase(GarmentSelectionCase, HttpCase):
+    browser_size = '1280x800'
+
+    def _generate_in_dialog(self, mixed):
+        import time
+        import urllib.request
+
+        self.env.ref('base.user_admin').write({'group_ids': [(4, self.env.ref('meli_optimization.group_editor').id)]})
+        spawn = ChromeBrowser._spawn_chrome
+
+        def fixed_port_spawn(browser, cmd):
+            Path(browser.user_data_dir, 'DevToolsActivePort').write_text('55441\n/devtools/browser\n')
+            process, port = spawn(browser, cmd)
+            for _ in range(100):
+                try:
+                    with urllib.request.urlopen('http://127.0.0.1:55441/json/version', timeout=1):
+                        return process, port
+                except OSError:
+                    time.sleep(.1)
+            raise AssertionError('Chrome debugger did not become ready')
+
+        self.enterContext(patch.object(ChromeBrowser, 'remote_debugging_port', 55441))
+        self.enterContext(patch.object(ChromeBrowser, '_spawn_chrome', fixed_port_spawn))
+        action = self.env.ref('meli_optimization.workbench_action').id
+        self.browser_js(f'/odoo/action-{action}', """
+            (async mixed => {
+                const all = s => [...document.querySelectorAll('.meli-workbench ' + s)];
+                const first = s => all(s)[0];
+                const wait = async find => {
+                    for (let i = 0; i < 100; i++) {
+                        const result = find();
+                        if (result) return result;
+                        await new Promise(resolve => setTimeout(resolve, 100));
+                    }
+                    throw Error('Timeout ' + find + ' ' + first('.mw-modal')?.innerText.slice(-600));
+                };
+                const click = async text => (await wait(() => all('button').find(b =>
+                    b.textContent.trim() === text && !b.disabled && b.getClientRects().length))).click();
+                const row = await wait(() => all('.mw-table tbody tr').find(r => r.textContent.includes('MLM123')));
+                row.querySelector('.mw-link').click();
+                await click('图片与质检');
+                await click('从爆款图库选择换装目标');
+                await click('选择图库');
+                await wait(() => all('.mw-library-dialog .mw-candidate input').length === 4);
+                for (const index of [3, 1, 0, 2]) all('.mw-library-dialog .mw-candidate input')[index].click();
+                if (mixed) {
+                    await wait(() => all('.mw-originals input:checked').length === 2);
+                    first('.mw-originals .mw-link').click();
+                    await wait(() => first('.mw-garment-zoom img')?.src.endsWith('/800'));
+                    await click('关闭预览');
+                    await click('清空原图');
+                    await wait(() => first('.mw-modal').innerText.includes('请至少选择一张服装参考图'));
+                    await click('从公司图库选择');
+                    const table = () => first('.mw-garment-picker tbody');
+                    await wait(() => table()?.innerText.includes('419690903'));
+                    if (first('.mw-modal').scrollWidth > first('.mw-modal').clientWidth + 1) throw Error('picker overflow');
+                    await click('下一页');
+                    await wait(() => table()?.innerText.includes('419690883'));
+                    await click('选择图片');
+                    await wait(() => all('.mw-garment-picker .mw-garment-grid input').length === 10);
+                    all('.mw-garment-picker .mw-garment-grid input').forEach(el => el.click());
+                    await click('确认选图');
+                    await wait(() => all('.mw-mixed-preview input[type=radio]').length === 10);
+                    await click('全选原图');
+                    await wait(() => all('.mw-mixed-preview input[type=radio]').length === 12);
+                    await click('从公司图库选择');
+                    await wait(() => all('.mw-garment-picker input:checked').length === 10);
+                    first('.mw-garment-picker input:checked').click();
+                    await click('取消选图');
+                    await wait(() => all('.mw-mixed-preview input[type=radio]').length === 12);
+                    if (!first('.mw-generate').disabled) throw Error('Unconfirmed color');
+                    first('.mw-mixed-preview input[type=radio]').click();
+                    await wait(() => first('.mw-mixed-preview')?.innerText.includes('已确认同色'));
+                    const summary = first('.mw-mixed-preview').innerText;
+                    if (!['black', '4 个任务', '最多 9 张'].every(s => summary.includes(s))) throw Error(summary);
+                } else if (first('.mw-originals') || !first('.mw-modal').innerText.includes('自动使用')) {
+                    throw Error('Legacy mode lost');
+                }
+                const button = await wait(() => all('.mw-modal button').find(b =>
+                    b.textContent.includes('冻结计划并创建换装任务') && !b.disabled));
+                button.click();
+                button.click();
+                await wait(() => !first('.mw-modal') && first('.mw-tabs .active')?.textContent.includes('任务队列'));
+                await click('图片与质检');
+                await wait(() => all('img[alt="目标构图"]').length === 4);
+                if (mixed) {
+                    const frozen = first('.mw-frozen-references');
+                    if (frozen.querySelectorAll('figure').length !== 12 || !frozen.textContent.includes('同色依据'))
+                        throw Error('Missing frozen references');
+                    if (!first('.mw-image-plan .mw-candidate').textContent.includes('目标图第 4 张'))
+                        throw Error('Confirmed order lost');
+                }
+                console.log('test successful');
+            })(%s).catch(error => console.error(error));
+        """ % ('true' if mixed else 'false'), login='admin', timeout=55)
+        tasks = self.env['meli.optimization.task'].search([('case_id', '=', self.case.id)])
+        self.assertEqual(len(tasks), 4)
+        plans = {task.payload['generation_plan_id'] for task in tasks}
+        self.assertEqual(len(plans), 1)
+        plan = self.env['meli.optimization.artifact'].browse(int(plans.pop())).payload
+        self.assertEqual(plan['selected_indices'], [3, 1, 0, 2])
+        self.assertEqual(len(plan['source_artifact_ids']), 12 if mixed else 2)
+        self.assertEqual(plan.get('selection_version'), 2 if mixed else None)
+        if mixed:
+            self.assertEqual(plan['anchor_artifact_id'], str(self.originals[0]))
+
+    def test_mixed_reference_dialog(self):
+        from tempfile import TemporaryDirectory
+        from ..models import optimization
+
+        for index in range(21):
+            self.identity = dict(self.identity, item_key=str(419690883 + index), color_name='Blue')
+            self.collect([3] if index else range(3, 13))
+        self.enable_cos()
+        location = self.enterContext(TemporaryDirectory())
+        self.enterContext(patch.object(optimization.media_store, 'BASE', Path(location)))
+        self.enterContext(patch.object(optimization, '_image_mode', return_value='cos_direct'))
+        self._generate_in_dialog(True)
+
+    def test_legacy_reference_dialog(self):
+        self._generate_in_dialog(False)
