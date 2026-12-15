@@ -826,6 +826,10 @@
     <t t-if="preview and garmentContextCurrent">
       <h3>去重后参考图 · <t t-esc="preview.sources.length"/> 张</h3>
       <p>目标色为 <strong t-esc="preview.target_color || '未知'"/>。每张构图最多 <t t-esc="preview.max_per_target"/> 张参考图，含同色依据。</p>
+      <p t-if="preview.target_color and !preview.needs_anchor and preview.sources.length" class="mw-note">
+        同色依据可选。若参考图中有其他颜色，请指定一张与目标商品同色的图，异色图仅用于结构与细节。
+        <button t-if="preview.anchor_ref" class="mw-link" t-att-disabled="state.loading" t-on-click="() => this.setGarmentAnchor(null)">取消同色依据</button>
+      </p>
       <p t-if="preview.needs_anchor" class="mw-color-warning">参考图颜色可能不同。请核对服装本身，选择一张与目标商品同色的图。异色图仅用于结构与细节。</p>
       <div class="mw-garment-grid">
         <div t-foreach="preview.sources" t-as="source" t-key="source.ref">
@@ -837,7 +841,7 @@
           </button>
           <div t-foreach="source.origins" t-as="from" t-key="from.ref"
             t-esc="from.snapshot_id ? '商品原图' : from.color_name + (from.origin === 'upload' ? ' · 人工上传' : ' · 链接采集')"/>
-          <label t-if="preview.needs_anchor and preview.target_color">
+          <label t-if="preview.target_color">
             <input type="radio" name="garment-anchor" t-att-checked="preview.anchor_ref === source.ref" t-att-disabled="state.loading"
               t-on-change="() => this.setGarmentAnchor(source.ref)"/>
             <t t-esc="preview.anchor_ref === source.ref ? '已确认同色' : '设为同色依据'"/>

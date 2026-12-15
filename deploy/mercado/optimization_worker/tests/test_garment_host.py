@@ -187,6 +187,27 @@ class GarmentHost(unittest.TestCase):
         for value in ('black', '12', 'observed_color', 'wrong_color', 'color_material'):
             self.assertIn(value, prompts[0])
 
+    def test_originals_only_black_front_can_anchor_white_back(self):
+        from optimization_worker.color_guard import ColorUncertain
+        from optimization_worker.outfit_plan import garment_usage, validate_and_render
+
+        plan = self.start('14')
+        originals = self.chosen[:2]
+        plan.update(selected_reference_ids=['2'], source_evidence=plan['source_evidence'][:2])
+        manifest = [dict(row, origins=[dict(snapshot_id=6)]) for row in self.plan['source_manifest'][:2]]
+        selection = dict(self.plan, generation_plan_id='20', source_artifact_ids=originals,
+                         source_manifest=manifest, anchor_artifact_id=None)
+        digests = {ref: self.items[ref]['digest'] for ref in originals}
+        with self.assertRaises(ColorUncertain):
+            validate_and_render(plan, originals, digests, selection=selection)
+        selection['anchor_artifact_id'] = '1'
+        validated, prompt = validate_and_render(plan, originals, digests, selection=selection)
+        usage = garment_usage(selection, validated, '14')
+        self.assertEqual(usage['selected_reference_ids'], ['2', '1'])
+        self.assertEqual(usage['roles'], {'1': 'color_anchor', '2': 'structure_only'})
+        self.assertEqual(usage['target_color'], 'black')
+        self.assertIn('Match only the garment in Image 3', prompt)
+
     def test_nine_including_late_anchor(self):
         from optimization_worker.outfit_plan import validate_and_render
         plan = self.start()

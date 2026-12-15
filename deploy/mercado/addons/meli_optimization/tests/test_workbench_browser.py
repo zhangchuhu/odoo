@@ -792,6 +792,12 @@ class MixedReferenceBrowserCase(GarmentSelectionCase, HttpCase):
                 for (const index of [3, 1, 0, 2]) all('.mw-library-dialog .mw-candidate input')[index].click();
                 if (mixed) {
                     await wait(() => all('.mw-originals input:checked').length === 2);
+                    await wait(() => first('.mw-mixed-preview')?.innerText.includes('4 个任务')
+                        && all('.mw-mixed-preview input[type=radio]').length === 2 && !first('.mw-generate').disabled);
+                    first('.mw-mixed-preview input[type=radio]').click();
+                    await wait(() => first('.mw-mixed-preview')?.innerText.includes('已确认同色'));
+                    await click('取消同色依据');
+                    await wait(() => all('.mw-mixed-preview input[type=radio]:not(:checked)').length === 2);
                     first('.mw-originals .mw-link').click();
                     await wait(() => first('.mw-garment-zoom img')?.src.endsWith('/800'));
                     await click('关闭预览');
