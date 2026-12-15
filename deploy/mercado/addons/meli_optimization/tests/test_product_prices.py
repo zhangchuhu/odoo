@@ -146,3 +146,36 @@ class ProductPrices(TransactionCase):
         self.assertEqual(weekly_sales(days, None)['units'], 14)
         self.assertIsNone(weekly_sales([{'units': 1}] + days[1:], {'site_variant_ids': ['11']})['units'])
         self.assertEqual(weekly_sales([{'units': 0}] * 7, {'site_variant_ids': ['11']})['units'], 0)
+
+    def _page_cases(self, count):
+        rows = [self.ui.workbench_create(dict(shop=self.shop.name, item_id='MLM1', site_id='MLM', title=str(i)))
+                for i in range(count)]
+        return self.ui.browse([r['id'] for r in rows]), {r['id']: r['snapshot']['payload'] for r in rows}
+
+    def test_page_prices_exact_identity_and_bounded_reads(self):
+        other = self.shop.create(dict(name='Second', site='MLM', marketplace_seller_id='90'))
+        cases, payloads = self._page_cases(20)
+        first, second, invalid, wrong = cases[:4]
+        first._set(dict(shop_id=self.shop.id))
+        payloads[second.id] = dict(payloads[second.id], shop=other.name)
+        payloads[invalid.id] = dict(payloads[invalid.id], seller_id='90')
+        payloads[wrong.id] = dict(payloads[wrong.id], company_id=-1)
+        when = datetime(2026, 1, 1)
+        self.prices._observe(self.shop, 'MLM1', 'listing', when, self.amount)
+        self.prices._observe(self.shop, 'MLM1', 'listing', when + timedelta(days=1), self.fail)
+        self.prices._observe(other, 'MLM1', 'listing', when, dict(self.amount, amount=23))
+        expected = {c.id: self.ui._local_product_prices(c, payloads[c.id]) for c in cases}
+        self.env.invalidate_all()
+        start = self.env.cr.sql_log_count
+        bindings = self.ui._page_bindings(cases, payloads)
+        prices = self.ui._page_prices(bindings)
+        self.assertLessEqual(self.env.cr.sql_log_count - start, 9)
+        self.assertEqual(prices[first.id]['listing']['amount'], 10)
+        self.assertEqual(prices[first.id]['listing']['reason'], self.fail['reason'])
+        self.assertEqual(prices[second.id]['listing']['amount'], 23)
+        self.assertNotIn(invalid.id, bindings)
+        self.assertNotIn(wrong.id, bindings)
+        for case in cases:
+            self.assertEqual(prices.get(case.id, dict(listing={}, buyer={})), expected[case.id])
+        self.shop.create(dict(name=self.shop.name, site='MLM', marketplace_seller_id='99'))
+        self.assertEqual(set(self.ui._page_bindings(cases, payloads)), {first.id, second.id})

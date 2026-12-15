@@ -6,6 +6,7 @@ from decimal import Decimal
 from email.utils import parsedate_to_datetime
 
 from odoo import api, fields, models, tools
+from odoo.fields import Domain
 from odoo.exceptions import AccessError, UserError, ValidationError
 from odoo.addons.meli_bff import service
 from odoo.addons.meli_platform_adapter import transport
@@ -74,7 +75,7 @@ class ProductPrice(models.Model):
 class PriceWorkbench(models.Model):
     _inherit = 'meli.optimization.case'
 
-    def _price_binding(self, case, payload, *, sync=False):
+    def _price_binding(self, case, payload, *, sync=False, page_shops=None):
         if case.collection or not isinstance(payload, dict) or payload.get('site_id') != 'MLM':
             raise ValidationError('仅支持墨西哥站商品')
         item = case.variant_item_id or payload.get('item_id') or payload.get('id')
@@ -82,12 +83,17 @@ class PriceWorkbench(models.Model):
                 payload.get(k) not in (None, False, item) for k in ('item_id', 'id')):
             raise ValidationError('商品身份不匹配')
         shop = case.shop_id
-        if not shop:
+        if page_shops is not None:
+            # Explicit bindings never fall back to a visible namesake.
+            key = shop.id if shop else (case.company_id.id, payload.get('shop'))
+            shop = page_shops.get(key, self.env['meli.independent.store'])
+        elif not shop:
             shop = self.env['meli.independent.store'].search([
                 ('company_id', '=', case.company_id.id), ('name', '=', payload.get('shop')), ('site', '=', 'MLM')], limit=2)
         if len(shop) != 1:
             raise ValidationError('无法唯一确定店铺')
-        shop.check_access('read')
+        if page_shops is None:
+            shop.check_access('read')
         if (shop.company_id != case.company_id or shop.site != 'MLM'
                 or (payload.get('shop') and payload['shop'] != shop.name)
                 or payload.get('shop_id', shop.id) != shop.id
@@ -97,6 +103,48 @@ class PriceWorkbench(models.Model):
         if sync:
             self._screen_shop(shop.id)
         return shop, item
+
+    def _page_bindings(self, cases, payloads):
+        """Resolve explicit and legacy shop references under the caller's record rules."""
+        stores = self.env['meli.independent.store']
+        if not cases or not stores.has_access('read'):
+            return {}
+        cases.fetch(['company_id', 'shop_id', 'variant_item_id', 'collection'])
+        names = {(c.company_id.id, payloads[c.id].get('shop')) for c in cases
+                 if not c.shop_id and isinstance(payloads[c.id].get('shop'), str)}
+        domain = Domain.OR([[('id', 'in', cases.mapped('shop_id').ids)]] + [
+            [('company_id', '=', company), ('name', '=', name)] for company, name in names])
+        shops = stores.search_fetch(domain & Domain('site', '=', 'MLM'),
+                                    ['company_id', 'name', 'site', 'marketplace_seller_id'])
+        lookup = {shop.id: shop for shop in shops}
+        lookup.update(shops.grouped(lambda shop: (shop.company_id.id, shop.name)))
+        result = {}
+        for case in cases:
+            try:
+                result[case.id] = self._price_binding(case, payloads[case.id], page_shops=lookup)
+            except (ValidationError, AccessError):
+                continue
+        return result
+
+    def _page_prices(self, bindings):
+        if not bindings:
+            return {}
+
+        def identity(shop, item):
+            return (shop.company_id.id, shop.id, shop.site, shop.marketplace_seller_id, item)
+
+        keys = {cid: identity(shop, item) for cid, (shop, item) in bindings.items()}
+        columns = ['company_id', 'shop_id', 'site', 'seller_id', 'item_id']
+        domain = Domain.OR([[(field, '=', value) for field, value in zip(columns, key)]
+                            for key in set(keys.values())])
+        rows = self.env['meli.optimization.product.price'].sudo().search_fetch(
+            domain & Domain('scope', '=', 'item'),
+            columns + ['kind', 'scope', 'evidence', 'success_at', 'attempt_at', 'reason'])
+        prices = {}
+        for row in rows:
+            key = (row.company_id.id, row.shop_id.id, row.site, row.seller_id, row.item_id)
+            prices.setdefault(key, {})[row.kind] = row._summary()
+        return {cid: {'listing': {}, 'buyer': {}, **prices.get(key, {})} for cid, key in keys.items()}
 
     def _local_product_prices(self, case, payload):
         summary = dict(listing={}, buyer={})

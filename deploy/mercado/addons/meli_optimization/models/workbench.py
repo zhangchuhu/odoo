@@ -197,9 +197,13 @@ class OperationsWorkbench(models.Model):
         proposals = self.env[PREFIX + 'proposal'].search([])
         confirmed = self.env[PREFIX + 'confirmation'].search([]).mapped('proposal_id')
         visible_rows = rows[page * 20:(page + 1) * 20]
+        payloads = {row['id']: row['product'] for row in visible_rows}
+        page_cases = cases.browse(list(payloads))
+        bindings = self._page_bindings(page_cases, payloads)
+        prices = self._page_prices(bindings)
         for row in visible_rows:
             row['source_images'] = self._wb_source_images(self.browse(row['id']), by_case.get(row['id']))
-            row['prices'] = self._local_product_prices(self.browse(row['id']), row['product'])
+            row['prices'] = prices.get(row['id'], dict(listing={}, buyer={}))
             row['metrics'] = self._list_metrics(self.browse(row['id']), row['product'])
             product = row['product']
             variant = product.get('variant_scope') or {}
