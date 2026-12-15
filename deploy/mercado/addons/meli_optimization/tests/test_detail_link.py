@@ -2,8 +2,15 @@ import base64
 import hashlib
 import io
 import uuid
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
 from PIL import Image
+from odoo.exceptions import AccessError, ValidationError
 from odoo.tests import TransactionCase, tagged
+
+from .garment_common import GarmentCase
+from ..models import optimization
 from ..domain.detail_link import parse_detail_link
 
 
@@ -53,3 +60,140 @@ class DetailLinkCase(TransactionCase):
         job._finish({'scope':'product'}, {'title':'测试套装'}, '2026-12-12T00:00:01+00:00')
         self.assertEqual(job.library_id,entry)
         self.assertEqual(job.state,'done')
+
+
+@tagged('post_install', '-at_install')
+class GarmentDetailLinkCase(GarmentCase):
+    url = 'https://us.shein.com/Test-p-419690883.html?color_id=7'
+    source = 'https://img.sheincdn.com/one.png'
+    observed = '2026-12-12T00:00:00+00:00'
+
+    def setUp(self):
+        super().setUp()
+        self.enable_cos()
+        location = self.enterContext(TemporaryDirectory())
+        self.enterContext(patch.object(optimization.media_store, 'BASE', Path(location)))
+        self.enterContext(patch.object(optimization, '_image_mode', return_value='cos_direct'))
+        self.editor_ui = self.ui.with_user(self.editor)
+        self.jobs = self.env['meli.optimization.detail.link']
+
+    def submit(self, *args):
+        return self.editor_ui.workbench_garment_collect(self.url, *args)
+
+    def staged(self, job):
+        raw = self.png(2)
+        pair = job.case_id._garment_stage(raw, 'image/png')
+        self.assertTrue(pair['thumb_id'])
+        self.assertEqual(pair['digest'], hashlib.sha256(raw).hexdigest())
+        job.images = [dict(pair, artifact_id=str(pair['artifact_id']), thumb_id=str(pair['thumb_id']),
+                           image_id='419690883:0', order=0, role='primary', source=self.source,
+                           width=24, height=24, mime_type='image/png', sha256=pair['digest'],
+                           evidence_ids=['detail'])]
+        return dict(title='Black dress', garment=dict(self.identity, images=[self.source],
+                                                      evidence={'selected_id': '7', 'images': [self.source]}))
+
+    def test_destination_isolation(self):
+        ui = self.editor_ui
+        key = str(uuid.uuid4())
+        old = self.job(ui).sudo()
+        self.assertEqual(old.destination, 'bestseller')
+        job = self.jobs.browse(self.submit(key))
+        self.assertEqual(job.id, self.submit(key))
+        with self.assertRaises(ValidationError):
+            ui.workbench_garment_collect(self.url.replace('color_id=7', 'color_id=8'), key)
+        self.assertEqual(job.submitted_by, self.editor)
+        self.assertTrue(job.case_id.collection_list_hidden)
+        with self.assertRaises(ValidationError):
+            ui.workbench_detail_link_submit(self.url, key)
+        with self.assertRaises(ValidationError):
+            self.submit(old.request_key)
+        self.assertNotIn(job.id, [row['id'] for row in ui.workbench_detail_link_jobs()])
+        self.assertNotIn(old.id, [row['id'] for row in ui.workbench_garment_jobs()])
+        for action in ('retry', 'focus', 'cancel'):
+            with self.assertRaises(ValidationError):
+                ui.workbench_detail_link_action(job.id, action)
+            with self.assertRaises(ValidationError):
+                ui.workbench_garment_action(old.id, action)
+        library = self.env['meli.optimization.library']
+        before = library.search_count([])
+        metadata = self.staged(job)
+        job._finish({'scope': 'variant'}, metadata, self.observed)
+        self.assertEqual(job.state, 'waiting_cos')
+        self.assertEqual(job.expected_count, 1)
+        self.assertTrue(job.next_check_at)
+        self.assertFalse(job.library_id)
+        self.assertEqual(library.search_count([]), before)
+        self.assertEqual(job.color_evidence, metadata['garment']['evidence'])
+        self.assertEqual(job.observed_metadata['garment'], metadata['garment'])
+        self.env['ir.config_parameter'].set_param('garment.enabled', '0')
+        progress = self.ui.with_user(self.reader).workbench_garment_jobs()[0]
+        self.assertEqual(progress['id'], job.id)
+        self.assertEqual(progress['thumb_id'], int(job.images[0]['thumb_id']))
+        with self.assertRaises(AccessError):
+            self.ui.with_user(self.reader).workbench_garment_action(job.id, 'cancel')
+        self.assertFalse(self.ui.with_company(self.other).workbench_garment_jobs())
+        with self.assertRaises(ValidationError):
+            self.ui.with_company(self.other).workbench_garment_action(job.id, 'cancel')
+        with self.assertRaises(ValidationError):
+            ui.workbench_garment_action(job.id, 'retry')
+        ui.workbench_garment_action(job.id, 'cancel')
+        with self.assertRaises(ValidationError):
+            ui.workbench_garment_action(job.id, 'retry')
+        with self.assertRaises(ValidationError):
+            job._finish({'scope': 'variant'}, metadata, self.observed)
+        self.assertEqual(job.state, 'cancelled')
+
+    def test_history_actions_after_switch_off(self):
+        job = self.jobs.browse(self.submit(str(uuid.uuid4())))
+        self.env['ir.config_parameter'].set_param('garment.enabled', '0')
+        with self.assertRaises(AccessError):
+            self.submit(str(uuid.uuid4()))
+        action = self.editor_ui.workbench_garment_action
+        with self.assertRaises(ValidationError):
+            action(True, 'cancel')
+        with self.assertRaises(ValidationError):
+            action(job.id, 'focus')
+        job.state = 'waiting'
+        action(job.id, 'focus')
+        self.assertEqual(job.message, '请求打开验证页')
+        action(job.id, 'retry')
+        self.assertEqual(job.state, 'queued')
+        action(job.id, 'cancel')
+        self.assertEqual(job.state, 'cancelled')
+
+    def test_recollect_wrong_color(self):
+        version = self.collect()
+        garment = version.garment_id
+        key = str(uuid.uuid4())
+        job = self.jobs.browse(self.submit(key, garment.id, version.id))
+        self.assertEqual(job.requested_garment_id, garment)
+        self.assertEqual(job.garment_id, garment)
+        self.ui._garment_apply(self.identity, 'upload', [self.manual(garment, 3, 1)], self.editor.id)
+        self.assertEqual(job.id, self.submit(key, garment.id, version.id))
+        with self.assertRaises(ValidationError):
+            self.submit(key)
+        for gid, vid in ((True, version.id), (garment.id, True), (garment.id, None),
+                         (garment.id, version.id), (None, version.id)):
+            with self.assertRaises(ValidationError):
+                self.submit(str(uuid.uuid4()), gid, vid)
+        metadata = self.staged(job)
+        wrong = dict(metadata, garment=dict(metadata['garment'], color_key='id:8'))
+        with self.assertRaises(ValidationError):
+            job._finish({'scope': 'variant'}, wrong, self.observed)
+        job._finish({'scope': 'variant'}, metadata, self.observed)
+        self.assertEqual(job.state, 'waiting_cos')
+        self.assertEqual(garment.current_version_id.operation, 'upload')
+
+    def test_thumbnail_orientation(self):
+        stream = io.BytesIO()
+        exif = Image.Exif()
+        exif[274] = 6
+        Image.new('RGB', (600, 400)).save(stream, 'JPEG', exif=exif)
+        case = self.job(self.ui).case_id
+        pair = case._garment_stage(stream.getvalue(), 'image/jpeg')
+        thumb = self.env['meli.optimization.artifact'].browse(pair['thumb_id'])
+        self.assertEqual(thumb.case_id, case)
+        self.assertEqual(thumb.digest, pair['thumb_digest'])
+        with Image.open(io.BytesIO(base64.b64decode(thumb.data))) as image:
+            self.assertEqual(image.format, 'WEBP')
+            self.assertEqual(image.size, (200, 300))

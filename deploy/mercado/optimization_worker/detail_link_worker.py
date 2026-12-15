@@ -12,8 +12,8 @@ import time
 from PIL import Image
 from . import detail_link_tabs as tabs
 from .detail_link_codex import capture, Verification, WindowUnavailable
-from odoo.addons.meli_optimization.domain import canonical_hash
-from odoo.addons.meli_optimization.domain.detail_link import parse_detail_link
+from .domain import canonical_hash
+from .detail_link_receipt import parse_detail_link, resolve_color
 from .collector_progress import CollectorProgressError
 from .direct_gallery import gallery_event
 from .gallery_download import fetch_verified_source, supported_url
@@ -51,6 +51,13 @@ def observe(job, private):
         raise ValueError('指定刊登未匹配')
     if not isinstance(data['metadata'],dict) or not data['metadata'].get('title'):
         raise ValueError('商品标题不可核对')
+    metadata = dict(data['metadata'])
+    if job.destination == 'garment':
+        garment = resolve_color(target, data)
+        requested = job.requested_garment_id
+        if requested and any(garment[k] != v for k, v in requested._identity_values().items()):
+            raise ValueError('重采商品或颜色与指定记录不符')
+        metadata['garment'] = garment
     if target['platform'] == 'temu':
         observation = data['observation']
         sources = observation['images']
@@ -62,11 +69,11 @@ def observe(job, private):
                 or len(set(sources)) != len(sources)):
             raise ValueError('Temu 商品、规格或原图清单不匹配')
         attrs = [f'{k}={v}' for k,v in target['selectors'] if k != 'top_gallery_url']
-        return sources, dict(listing='', options=attrs, scope='variant' if attrs else 'product'), data['metadata']
+        return sources, dict(listing='', options=attrs, scope='variant' if attrs else 'product'), metadata
     event = gallery_event(target['platform']+':'+target['item'], data['observation'])
     attrs = json.loads(data['observation']['variant'])[2]
     variant = {'listing':data['listing'],'options':attrs,'scope':'variant' if attrs else 'product'}
-    return event['manifest']['images'], variant, data['metadata']
+    return event['manifest']['images'], variant, metadata
 
 
 def collect(job, private):
@@ -74,7 +81,11 @@ def collect(job, private):
     job.write({'state':'running','message':'Codex 正在操作原生 Chrome 核对详情页和款式'})
     job.env.cr.commit()
     sources, variant, metadata = observe(job, private)
-    signature = canonical_hash([variant,sources])
+    signature_parts = [variant, sources]
+    if job.destination == 'garment':
+        selected = metadata['garment']
+        signature_parts.append([selected[k] for k in ('platform', 'item_key', 'color_key')])
+    signature = canonical_hash(signature_parts)
     checkpoint(job)
     images = list(job.images or []) if job.manifest == signature else []
     job.write({'manifest':signature,'images':images,'message':f'正在保存原图 {len(images)}/{len(sources)}'})
@@ -94,10 +105,17 @@ def collect(job, private):
             width,height=image.size
             mime=Image.MIME[image.format]
         checkpoint(job)
-        artifact = job.case_id.workbench_upload_garment(job.case_id.id,base64.b64encode(raw).decode(),mime)
-        images.append(dict(image_id=f'{job.target["item"]}:{index}',order=index,role='primary' if index==0 else 'gallery',
-                           artifact_id=str(artifact),source=source,width=width,height=height,mime_type=mime,
-                           sha256=hashlib.sha256(raw).hexdigest(),evidence_ids=['detail']))
+        if job.destination == 'garment':
+            pair = job.case_id._garment_stage(raw, mime)
+            refs = dict(pair, artifact_id=str(pair['artifact_id']), thumb_id=str(pair['thumb_id']))
+            digest = pair['digest']
+        else:
+            artifact = job.case_id.workbench_upload_garment(job.case_id.id,base64.b64encode(raw).decode(),mime)
+            refs = dict(artifact_id=str(artifact))
+            digest = hashlib.sha256(raw).hexdigest()
+        images.append(dict(refs, image_id=f'{job.target["item"]}:{index}',order=index,role='primary' if index==0 else 'gallery',
+                           source=source,width=width,height=height,mime_type=mime,
+                           sha256=digest,evidence_ids=['detail']))
         job.write({'images':images,'message':f'已保存原图 {len(images)}/{len(sources)}'})
         job.env.cr.commit()
     checkpoint(job)
@@ -108,10 +126,10 @@ def collect(job, private):
 def reconcile_tabs(jobs, private):
     for job in jobs.browse(tabs.tracked(private)).exists():
         binding = tabs.row(private,job.id)
-        if binding.get('command'):
-            if job.state not in ('done','cancelled') or binding['command']=='close':
-                continue
-        if job.state in ('done','cancelled'):
+        release = job.state in ('done', 'cancelled', 'waiting_cos', 'superseded')
+        if binding.get('command') and (not release or binding['command'] == 'close'):
+            continue
+        if release:
             if binding['result'] in ('closed','released'):
                 if not job.message.endswith(binding['reason']):
                     job.write({'message':job.message.removesuffix(' · 采集页待清理')+' · '+binding['reason']})

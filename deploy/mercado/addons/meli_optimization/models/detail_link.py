@@ -1,7 +1,12 @@
 """Company-scoped direct gallery jobs. Only the local worker can write checkpoints."""
 import uuid
+
+from psycopg2.errors import UniqueViolation
+
 from odoo import api, fields, models
-from odoo.exceptions import ValidationError
+from odoo.exceptions import ConcurrencyError, ValidationError
+
+from .garment_media import stage_pair
 from .optimization import PREFIX
 from ..domain import canonical_hash, validate_gallery
 from ..domain.detail_link import collection_url, parse_detail_link, title_features
@@ -14,7 +19,16 @@ class DetailLink(models.Model):
     request_key = fields.Char(required=True)
     url = fields.Char(required=True)
     target = fields.Json(required=True)
-    state = fields.Selection([(s, s) for s in ('queued','running','waiting','failed','done','cancelled')], default='queued', index=True)
+    destination = fields.Selection([('bestseller', '爆款图库'), ('garment', '公司图库')],
+                                   required=True, default='bestseller')
+    requested_garment_id = fields.Many2one(PREFIX + 'garment', ondelete='restrict')
+    garment_id = fields.Many2one(PREFIX + 'garment', ondelete='restrict', index=True)
+    submitted_by = fields.Many2one('res.users', ondelete='restrict')
+    color_evidence = fields.Json()
+    expected_count = fields.Integer()
+    next_check_at = fields.Datetime()
+    state = fields.Selection([(s, s) for s in ('queued', 'running', 'waiting', 'waiting_cos', 'failed',
+                                               'done', 'cancelled', 'superseded')], default='queued', index=True)
     message = fields.Char(default='排队中')
     case_id = fields.Many2one(PREFIX + 'case', required=True)
     snapshot_id = fields.Many2one(PREFIX + 'snapshot', required=True)
@@ -22,6 +36,7 @@ class DetailLink(models.Model):
     observed_metadata = fields.Json()
     manifest = fields.Char()
     images = fields.Json()
+    _pending_idx = models.Index('(destination, state, next_check_at, id)')
     _unique_request = models.Constraint('UNIQUE(company_id, request_key)', '重复提交')
 
     def _finish(self, variant, metadata, observed_at):
@@ -41,6 +56,9 @@ class DetailLink(models.Model):
                        reference_item_id=item, selected_variant=variant, images=photos,
                        gallery_manifest_hash=canonical_hash(photos), completeness_status='complete')
         validate_gallery(gallery)
+        if self.destination == 'garment':
+            self._wait_for_garment(metadata, observed_at)
+            return
         for photo in photos:
             self.case_id._library_image(self.case_id, photo)
         key = canonical_hash(['detail_link', self.company_id.id, self.target['platform'], item,
@@ -54,6 +72,27 @@ class DetailLink(models.Model):
                 site_id=source['site_id'], gallery_state='complete',
                 payload=dict(gallery, source_snapshot=source, research_candidate=candidate)))
         self.write(dict(state='done', library_id=entry.id, observed_metadata=dict(metadata, observed_at=observed_at), message=f'已入库 · {len(photos)} 张'))
+
+    def _wait_for_garment(self, metadata, observed_at):
+        if self.state not in ('queued', 'running'):
+            raise ValidationError('采集任务已停止')
+        selected = metadata.get('garment') or {}
+        evidence = selected.get('evidence') or {}
+        requested = self.requested_garment_id
+        if requested and (requested.company_id != self.company_id or
+                          any(selected.get(k) != v for k, v in requested._identity_values().items())):
+            raise ValidationError('重采商品或颜色与指定记录不符')
+        sources = [photo['source'] for photo in self.images]
+        if (not selected.get('color_key') or selected.get('platform') != self.target['platform']
+                or not selected.get('item_key') or selected.get('images') != sources
+                or evidence.get('images') != sources
+                or any(photo['order'] != index or photo.get('digest') != photo['sha256']
+                       or not photo.get('thumb_id') or not photo.get('thumb_digest')
+                       for index, photo in enumerate(self.images))):
+            raise ValidationError('采集图片或选色证据不完整')
+        self.write(dict(state='waiting_cos', color_evidence=evidence, expected_count=len(sources),
+                        observed_metadata=dict(metadata, observed_at=observed_at),
+                        next_check_at=fields.Datetime.now(), message=f'等待 COS 核验 · {len(sources)} 张'))
 
 
 class DetailLinkWorkbench(models.Model):
@@ -70,6 +109,20 @@ class DetailLinkWorkbench(models.Model):
     @api.model
     def workbench_detail_link_submit(self, url, request_key):
         self._authorize()
+        return self._detail_submit('bestseller', url, request_key)
+
+    @api.model
+    def workbench_garment_collect(self, url, request_key, garment_id=None, expected_version=None):
+        self._garment_access(write=True)
+        if garment_id is not None or expected_version is not None:
+            if any(type(value) is not int or value <= 0 for value in (garment_id, expected_version)):
+                raise ValidationError('请指定公司图库记录和当前版本')
+        return self._detail_submit('garment', url, request_key, garment_id, expected_version)
+
+    def _garment_stage(self, raw, mime):
+        return stage_pair(self, raw, mime)
+
+    def _detail_submit(self, destination, url, request_key, garment_id=None, expected_version=None):
         try:
             target = parse_detail_link(url)
             url = collection_url(url, target)
@@ -77,32 +130,76 @@ class DetailLinkWorkbench(models.Model):
         except (ValueError, AttributeError, TypeError) as err:
             raise ValidationError(str(err)) from err
         company = self.env.company
-        jobs = self.env[PREFIX+'detail.link'].with_context({}).sudo()
-        existing = jobs.search([('company_id','=',company.id),('request_key','=',request_key)], limit=1)
+        ui = self.with_context({}, allowed_company_ids=[company.id])
+        jobs = ui.env[PREFIX + 'detail.link'].sudo()
+        existing = jobs.search([('company_id', '=', company.id), ('request_key', '=', request_key)], limit=1)
         if existing:
-            if existing.url != url:
-                raise ValidationError('请求标识已被其他链接使用')
+            if (existing.url != url or existing.destination != destination
+                    or existing.requested_garment_id.id != (garment_id or False)):
+                raise ValidationError('请求标识已被其他链接、图库或重采目标使用')
             return existing.id
-        batch = self.env[PREFIX+'batch'].create({'name':'商品链接采集 · '+target['item']})
-        case = self.create({'name':target['item'], 'batch_id':batch.id, 'collection':True})
-        case._set({'collection_list_hidden':True})
-        snapshot = self.env[PREFIX+'snapshot'].create({'case_id':case.id,'payload':dict(
-            source='detail_link', source_sku=target['item'], url=url, site_id={'shein-us':'US','temu':'TEMU','mercado-libre-mx':'MLM'}[target['platform']],
-            target=target, submitted_by=self.env.uid)})
-        return jobs.create(dict(company_id=company.id, case_id=case.id, snapshot_id=snapshot.id,
-                                request_key=request_key, url=url, target=target)).id
+        if garment_id:
+            garment = ui.env[PREFIX + 'garment'].search([
+                ('company_id', '=', company.id), ('id', '=', garment_id)], limit=1)
+            if not garment:
+                raise ValidationError('公司图库记录不存在')
+            garment = ui.sudo()._garment_lock(garment._identity_values())
+            if garment.current_version_id.id != expected_version:
+                raise ValidationError('公司图库版本已变化，请刷新后重试')
+        try:
+            with self.env.cr.savepoint():
+                batch = ui.env[PREFIX + 'batch'].create({'name': '商品链接采集 · ' + target['item']})
+                case = ui.create({'name': target['item'], 'batch_id': batch.id, 'collection': True})
+                case._set({'collection_list_hidden': True})
+                sites = {'shein-us': 'US', 'temu': 'TEMU', 'mercado-libre-mx': 'MLM'}
+                snapshot = ui.env[PREFIX + 'snapshot'].create({'case_id': case.id, 'payload': dict(
+                    source='detail_link', source_sku=target['item'], url=url, site_id=sites[target['platform']],
+                    target=target, submitted_by=self.env.uid)})
+                return jobs.create(dict(company_id=company.id, case_id=case.id, snapshot_id=snapshot.id,
+                                        request_key=request_key, url=url, target=target, destination=destination,
+                                        requested_garment_id=garment_id, garment_id=garment_id,
+                                        submitted_by=self.env.uid)).id
+        except UniqueViolation as exc:
+            if exc.diag.constraint_name != jobs._unique_request.full_name(jobs):
+                raise
+            raise ConcurrencyError('该请求已同时提交，请重试') from exc
 
     @api.model
     def workbench_detail_link_jobs(self):
         self._authorize('worker')
-        jobs = self.env[PREFIX+'detail.link'].with_context({}).sudo().search([('company_id','=',self.env.company.id)],order='id desc',limit=50)
+        jobs = self._detail_jobs('bestseller')
         return [dict(id=j.id, target=j.target, state=j.state, message=j.message,
                      library_id=j.library_id.id, url=j.url) for j in jobs]
 
     @api.model
+    def workbench_garment_jobs(self):
+        self._garment_access()
+        jobs = self._detail_jobs('garment')
+        return [dict(id=j.id, target=j.target, state=j.state, message=j.message, url=j.url,
+                     garment_id=j.garment_id.id, color_name=(j.color_evidence or {}).get('selected_name'),
+                     thumb_id=int(j.images[0]['thumb_id']) if j.color_evidence and j.images else False)
+                for j in jobs]
+
+    def _detail_jobs(self, destination, job_id=None):
+        domain = [('company_id', '=', self.env.company.id), ('destination', '=', destination)]
+        if job_id is not None:
+            domain.append(('id', '=', job_id))
+        return self.env[PREFIX + 'detail.link'].with_context({}).sudo().search(domain, order='id desc', limit=50)
+
+    @api.model
     def workbench_detail_link_action(self, job_id, action):
         self._authorize()
-        job = self.env[PREFIX+'detail.link'].sudo().search([('company_id','=',self.env.company.id),('id','=',job_id)])
+        return self._detail_action('bestseller', job_id, action)
+
+    @api.model
+    def workbench_garment_action(self, job_id, action):
+        self._authorize('editor')
+        return self._detail_action('garment', job_id, action)
+
+    def _detail_action(self, destination, job_id, action):
+        if type(job_id) is not int or job_id <= 0:
+            raise ValidationError('采集任务编号无效')
+        job = self._detail_jobs(destination, job_id)
         if not job:
             raise ValidationError('采集任务不存在')
         self.env.cr.execute('SELECT id FROM meli_optimization_detail_link WHERE id=%s FOR UPDATE', [job.id])
@@ -113,7 +210,7 @@ class DetailLinkWorkbench(models.Model):
             job.write({'message':'请求打开验证页'})
         elif action=='retry' and job.state in ('queued','running'):
             return True
-        elif action == 'cancel' and job.state in ('queued','running','waiting','failed'):
+        elif action == 'cancel' and job.state in ('queued', 'running', 'waiting', 'waiting_cos', 'failed'):
             job.write({'state':'cancelled','message':'已取消'})
         else:
             raise ValidationError('任务状态已变化，请刷新')
