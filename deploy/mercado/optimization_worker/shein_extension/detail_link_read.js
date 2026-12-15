@@ -14,7 +14,7 @@ async function readDetailLink(target) {
     const firstText = selector => [...document.querySelectorAll(selector)].find(visible)?.innerText?.trim();
     const title = await wait(() => firstText('h1') || firstText('[role="heading"][aria-level="1"]') || (target.platform === 'shein-us' && document.title.includes(' | SHEIN') && document.title.split(' | SHEIN')[0].trim()));
     const href = location.href;
-    let observation;
+    let observation, evidence;
     let listing = '';
     if (target.platform === 'shein-us') {
         const canonical = document.querySelector('link[rel="canonical"]')?.href;
@@ -59,6 +59,7 @@ async function readDetailLink(target) {
         if (initial.variant !== observation.variant ||
             JSON.stringify(initial.photos.map(p=>p.thumbnail)) !== JSON.stringify(observation.photos.map(p=>p.thumbnail)))
             throw Error('采集期间款式或图库已变化');
+        evidence = sheinColorEvidence(target, observation, visible);
     } else {
         const readListing = () => {
             const ids = new Set();
@@ -88,7 +89,7 @@ async function readDetailLink(target) {
     const selected = JSON.parse(observation.variant)[2];
     // A URL option alone is not evidence that the page applied it.
     for (const [,value] of target.selectors) {
-        if (!selected.some(text => text.toLowerCase().split(/[:：]/).at(-1).trim() === value.toLowerCase()))
+        if (!evidence && !selected.some(text => text.toLowerCase().split(/[:：]/).at(-1).trim() === value.toLowerCase()))
             throw Error('无法从页面核对链接指定的规格');
     }
     const metadata = {title};
@@ -108,5 +109,59 @@ async function readDetailLink(target) {
     if (reviews) metadata.reviews_display = reviews;
     if (rating) metadata.rating_display = rating;
     if (sold && /sold/i.test(sold)) metadata.sold_display = sold;
-    return {observation, metadata, listing, href};
+    const receipt = {observation, metadata, listing, href};
+    if (evidence) receipt.color_evidence = evidence;
+    return receipt;
+}
+
+// The product group binds the page URL, colour and ordered thumbnails to
+// its size variants. Colour controls may still offer other colourways.
+function sheinColorEvidence(target, observation, visible) {
+    const group = sheinProductGroup(document);
+    const thumbnails = observation.photos.map(p => p.thumbnail);
+    const name = singleGalleryColor(group, thumbnails);
+    const labels = JSON.parse(observation.variant)[2];
+    if (!name || !labels.includes('Color: ' + name)) return;
+    const images = observation.photos.map(p => p.source);
+    const controls = [...document.querySelectorAll('.product-intro__color [role="radio"], .product-intro__color-block, [data-testid="color-selector"] [role="radio"]')];
+    const options = [];
+    let selected;
+    for (const el of controls) {
+        const value = (el.getAttribute('aria-label') || el.title || el.innerText).replace(/^colou?r\s*:\s*/i,'').trim();
+        const count = el.getAttribute('aria-setsize');
+        if (!value || (count && Number(count) !== controls.length)) return;
+        const option = {id:el.dataset.colorId || '',name:value,sku_ids:[],spec_ids:[]};
+        options.push(option);
+        const img = el.querySelector('img');
+        const active = el.matches('[aria-checked="true"],.product-intro__color-block_active');
+        if (active) {
+            if (selected || !visible(el) || value !== name || (el.dataset.goodsId && el.dataset.goodsId !== target.item)) return;
+            if (img && !singleGalleryColor(group, [img.currentSrc, ...thumbnails.slice(1)])) return;
+            selected = option;
+        } else if (img && images.includes(img.currentSrc)) return;
+    }
+    if (!controls.length) {
+        if (document.querySelector('.product-intro__color, [data-testid="color-selector"]')) return;
+        selected = {id:'',name,sku_ids:[],spec_ids:[]};
+        options.push(selected);
+    }
+    if (!selected) return;
+    const size = labels.find(label => label.startsWith('Size: '))?.slice(6);
+    const variants = group.hasVariant.filter(v => !size || v.size === size);
+    if (!variants.length) return;
+    selected.sku_ids = variants.map(v => v.sku).filter(s => typeof s === 'string' && s.trim());
+    if (options.length > 1 && !target.selectors.some(([key]) => /^color(?:_id)?$|^sku(?:_id|_code)?$/i.test(key))) return;
+    for (const [key,value] of target.selectors) {
+        switch (key.toLowerCase()) {
+            case 'color': if (value !== name) return; break;
+            case 'color_id': if (value !== selected.id) return; break;
+            case 'size': if (value !== size) return; break;
+            case 'sku': case 'sku_id': case 'sku_code':
+                if (!selected.sku_ids.includes(value)) return;
+                break;
+            default: return;
+        }
+    }
+    return {item:target.item, listing:'', selected_id:selected.id, selected_name:name,
+        options, matched_selectors:target.selectors, images};
 }

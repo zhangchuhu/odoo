@@ -30,7 +30,10 @@ class DetailLinkReceiptTests(unittest.TestCase):
                         url.replace('product','other'),url.replace('https','http')):
             self.assertFalse(supported_url(invalid,'temu'))
 
-    def check_receipt(self, source, selector):
+    def test_evidence_bound_to_attempt(self):
+        self.check_receipt('https://www.temu.com/dress-g-98.html?spec_id=11','11',color=True)
+
+    def check_receipt(self, source, selector, color=False):
         with tempfile.TemporaryDirectory() as tmp:
             private=Path(tmp)
             nonce='f'*32
@@ -50,6 +53,17 @@ class DetailLinkReceiptTests(unittest.TestCase):
             self.assertFalse(receive(private,msg,'shein-us')['ok'])
             self.assertEqual(receive(private,msg,platform)['target'],target)
             msg.update(operation='detail_link_receipt',epoch=nonce,data={'href':url})
+            if color:
+                images = ['https://img.kwcdn.com/product/front.jpg']
+                evidence = dict(item='98',listing='',selected_name='Azul',selected_id='11',
+                                options=[dict(name='Azul',id='11',sku_ids=[],spec_ids=['11'])],
+                                matched_selectors=[['spec_id','11']],images=images)
+                msg['data'].update(listing='',color_evidence=evidence,
+                                   observation=dict(item='98',selectors=[['spec_id','11']],images=images))
+                for fault in (dict(item='99'),dict(matched_selectors=[]),dict(images=[])):
+                    data = dict(msg['data'],color_evidence=dict(evidence,**fault))
+                    self.assertEqual(receive(private,dict(msg,data=data),platform),{'ok':False})
+            self.assertEqual(receive(private,dict(msg,window_id=3),platform),{'ok':False})
             self.assertFalse(receive(private,dict(msg,tab_id=5),platform)['ok'])
             self.assertFalse(receive(private,dict(msg,href=url.replace(selector,'777')),platform)['ok'])
             self.assertFalse(receive(private,dict(msg,epoch='expired'),platform)['ok'])

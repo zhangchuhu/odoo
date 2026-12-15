@@ -1,4 +1,5 @@
 """Offline Chrome gallery integration: real DOM, synthetic listings, no marketplace requests."""
+from importlib import import_module
 import io
 import json
 from pathlib import Path
@@ -6,6 +7,11 @@ import unittest
 from PIL import Image
 from playwright.sync_api import sync_playwright, Error
 
+from optimization_worker.detail_link_receipt import parse_detail_link
+from optimization_worker.direct_gallery import gallery_event
+from optimization_worker.domain import _domain
+
+resolve_color = import_module(_domain.__name__ + '.garment_color').resolve_color
 WORKER = Path(__file__).resolve().parents[1]/'optimization_worker'
 
 
@@ -23,7 +29,7 @@ class LinkBrowser(unittest.TestCase):
         cls.browser.close()
         cls.api.stop()
 
-    def read(self, platform, url, item, body, listing='', selectors=None):
+    def read(self, platform, url, item, body, listing='', selectors=None, relay=False):
         folder = WORKER/('shein_extension' if platform=='shein-us' else 'chrome_extension')
         script='\n'.join(p.read_text() for p in (folder/'gallery_visible.js',folder/'direct_gallery.js',folder/'detail_link_read.js'))
         if platform == 'shein-us':
@@ -34,15 +40,162 @@ class LinkBrowser(unittest.TestCase):
         try:
             def route(r):
                 if r.request.resource_type=='document':
-                    r.fulfill(body='<h1>Test item</h1>'+body,content_type='text/html')
+                    r.fulfill(body='<h1>Test item</h1>'+body,content_type='text/html; charset=utf-8')
                 else:
                     r.fulfill(body=self.photo,content_type='image/png')
             page.route('**/*',route)
             page.goto(url)
+            if relay:
+                return self.relay(page,folder,script,dict(platform=platform,item=item,listing=listing,selectors=selectors))
             return page.evaluate('async t=>{'+script+'\nreturn readDetailLink(t)}',
                                  dict(platform=platform,item=item,listing=listing,selectors=selectors or []))
         finally:
             page.close()
+
+    def relay(self, page, folder, script, target):
+        # Exercise the trusted panel click and the real background relay. Only
+        # Chrome's extension transport and native host are replaced.
+        page.evaluate("""target => {
+            let listener;
+            chrome.runtime = {
+                id:'collector', onMessage:{addListener:fn => listener=fn},
+                sendMessage:msg => new Promise(resolve => listener(msg, {
+                    id:'collector', frameId:0, tab:{id:4,windowId:2}, url:location.href
+                },resolve)),
+                sendNativeMessage: async (_,msg) => {
+                    if (msg.operation==='detail_link_target') return {ok:true,target,epoch:'abc'};
+                    window.receipt=msg;
+                    return {ok:true};
+                }
+            };
+        }""", target)
+        page.add_script_tag(content=script+'\n'+(folder/'detail_link_background.js').read_text()
+                            +'\n'+(folder/'detail_link_panel.js').read_text())
+        page.locator('aside').click(position={'x':10, 'y':10})
+        page.wait_for_function('window.receipt',timeout=4000)
+        receipt = page.evaluate('window.receipt')
+        self.assertEqual((receipt['epoch'],receipt['tab_id'],receipt['window_id']),('abc',4,2))
+        self.assertEqual(receipt['attempt'],'f'*32)
+        return receipt['data']
+
+    def color_page(self, platform, color='Azul', size='M', query=None, fault=None):
+        code = '11' if color == 'Azul' else '22'
+        other = '22' if code == '11' else '11'
+        size_id = '90' if size == 'M' else '91'
+        sku = code + size_id
+        host = {'temu':'img.kwcdn.com','shein-us':'img.sheincdn.com',
+                'mercado-libre-mx':'http2.mlstatic.com'}[platform]
+        def image(key, side='front'):
+            return f'https://{host}/product/{key}/{side}.jpg'
+        front,back = image(code),image(code,'back')
+        colors = [('11','Azul'),('22','Negro')]
+        if fault == 'single':
+            colors = colors[:1]
+        def checked(key):
+            return 'true' if key == code and fault != 'lost' else 'false'
+        if platform == 'temu':
+            url = 'https://www.temu.com/test-g-98.html'
+            default = f'spec_ids={code},{size_id}&spec_gallery_id=1{code}&sku_id={sku}&top_gallery_url={front}'
+            body = ''.join(f'<div role="radio" aria-label="Product image {i} of 2"><img src="{src}"></div>'
+                           for i,src in enumerate([front,back],1))
+            body += '<div role="radiogroup" aria-label="Color">'+''.join(
+                f'<div role="radio" aria-label="{name}" aria-checked="{checked(key)}" '
+                f'aria-setsize="{len(colors)}" data-spec-id="{key}" data-spec-gallery-id="1{key}" '
+                f'data-sku-id="{key}{size_id}"><img src="{image(key)}"></div>' for key,name in colors)+'</div>'
+            body += f'''<div role="radiogroup" aria-label="Size"><button role="radio"
+                aria-checked="true" data-spec-id="{size_id}">{size}</button></div>'''
+        elif platform == 'shein-us':
+            url = 'https://us.shein.com/Test-p-801.html'
+            default = f'color_id={code}&sku_code={sku}&size={size}'
+            group = {'@type':'ProductGroup','url':url,'color':color,'image':[front,back],
+                     'variesBy':['https://schema.org/size'],
+                     'hasVariant':[{'@type':'Product','size':size,'sku':sku}]}
+            body = f'''<script type="application/ld+json">{json.dumps(group)}</script>
+                <div class="product-intro__color-title">Color: {color}</div>
+                <div class="product-intro__gallery"><img src="{front}"><img src="{back}">
+                <ul class="one-picture__thumbs"><li><img width="40" src="{front}"></li>
+                <li><img width="40" src="{back}"></li></ul></div>
+                <div class="product-intro__size"><button role="radio" aria-checked="true">{size}</button></div>'''
+            body += '<div class="product-intro__color">'+''.join(
+                f'<button role="radio" aria-label="{name}" aria-checked="{checked(key)}" '
+                f'data-color-id="{key}"><img src="{image(key)}"></button>' for key,name in colors)+'</div>'
+        else:
+            url = 'https://www.mercadolibre.com.mx/test/up/MLMU998'
+            default = f'wid=MLM2450456013&searchVariation={sku}&size={size}'
+            body = f'''<meta itemprop="sku" content="MLM2450456013">
+                <div class="ui-pdp-variations"><button aria-checked="true" aria-label="Talla: {size}"></button></div>
+                <div class="ui-pdp-gallery"><button aria-label="Imagen 1 de 2"><img src="{front}"></button>
+                <button aria-label="Imagen 2 de 2"><img src="{back}"></button>
+                <div class="ui-pdp-gallery__figure"><img class="ui-pdp-gallery__figure__image" src="{front}"
+                onclick="document.querySelector('.pswp').style.display='block'"></div></div>
+                <div class="pswp pswp--open" style="display:none;position:fixed;inset:0;background:white">
+                <div class="pswp__item" style="position:absolute;inset:0"><img class="pswp__img" src="{front}"></div>
+                <span class="pswp__counter">1 / 2</span>
+                <button class="pswp__button--arrow--next" onclick="document.querySelector('.pswp__counter').textContent='2 / 2';
+                    document.querySelector('.pswp__img').src='{back}'">Next</button></div>'''
+            for i,(key,name) in enumerate(colors,1):
+                selected = checked(key)=='true'
+                body += f'''<a class="ui-pdp-outside_variations__thumbnails__item{'--SELECTED' if selected else ''}"
+                    aria-label="Botón {i} de {len(colors)}, {'Seleccionado, ' if selected else ''}{name}"
+                    data-variation-id="{key}{size_id}" data-color-id="{key}"><img src="{image(key)}"></a>'''
+        if fault == 'mixed':
+            body = body.replace(back,image(other))
+        url += '?' + (default if query is None else query) + '#odoo-detail-link='+'f'*32
+        return url,body,[front,back],image(other)
+
+    def test_selected_color_receipts(self):
+        for platform in ('temu','shein-us','mercado-libre-mx'):
+            for color,size,key in [('Azul','M','11'),('Azul','L','11'),('Negro','M','22')]:
+                with self.subTest(platform=platform,color=color,size=size):
+                    url,body,images,other = self.color_page(platform,color,size)
+                    target = parse_detail_link(url)
+                    receipt = self.read(**target,url=url,body=body,relay=True)
+                    self.assertIn('color_evidence',receipt)
+                    evidence = receipt['color_evidence']
+                    self.assertEqual(evidence['images'],images)
+                    self.assertNotIn(other,evidence['images'])
+                    self.assertEqual([o['name'] for o in evidence['options']],['Azul','Negro'])
+                    resolved = resolve_color(target,receipt)
+                    self.assertEqual(resolved['color_key'],'id:'+key)
+                    self.assertEqual(resolved['color_name'],color)
+                    if platform!='temu':
+                        event = gallery_event(platform+':'+target['item'],receipt['observation'])
+                        self.assertEqual(event['manifest']['images'],images)
+            with self.subTest(platform=platform,only_color=True):
+                url,body,images,_ = self.color_page(platform,query='',fault='single')
+                target = parse_detail_link(url)
+                receipt = self.read(**target,url=url,body=body)
+                self.assertIn('color_evidence',receipt)
+                self.assertEqual(resolve_color(target,receipt)['images'],images)
+
+    def test_conflicting_dom_and_navigation(self):
+        url,body,images,other = self.color_page('shein-us',query='color=Azul')
+        body = body.replace(f'data-color-id="11"><img src="{images[0]}"', f'data-color-id="11"><img src="{other}"')
+        with self.subTest(platform='shein-us'):
+            self.assertNotIn('color_evidence',self.read(**parse_detail_link(url),url=url,body=body))
+
+        url,body,_,_ = self.color_page('mercado-libre-mx')
+        with self.assertRaisesRegex(Error,'无法从页面核对'):
+            self.read(**parse_detail_link(url),url=url.replace('searchVariation=1190','searchVariation=2290'),body=body)
+
+    def test_unverified_colors(self):
+        for platform,conflict,size_only in (
+            ('temu','spec_id=11&sku_id=2290','spec_ids=90'),
+            ('shein-us','color=Azul&sku_code=2290','size=M'),
+            ('mercado-libre-mx','searchVariation=2290','size=M'),
+        ):
+            for query,fault in [('',None),(size_only,None),(None,'lost'),(conflict,None),(None,'mixed')]:
+                with self.subTest(platform=platform,query=query,fault=fault):
+                    url,body,_,_ = self.color_page(platform,query=query,fault=fault)
+                    target = parse_detail_link(url)
+                    try:
+                        receipt = self.read(**target,url=url,body=body)
+                    except Error as exc:
+                        self.assertRegex(str(exc),'无法从页面核对|当前选中规格无法核对')
+                    else:
+                        self.assertNotIn('color_evidence',receipt)
+                        with self.assertRaises(ValueError):
+                            resolve_color(target,receipt)
 
     def test_temu_numbered_gallery_only(self):
         url = 'https://www.temu.com/mx-en/test-g-601099848512931.html'

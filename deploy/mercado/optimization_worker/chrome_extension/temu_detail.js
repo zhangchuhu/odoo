@@ -26,6 +26,7 @@ async function readDetailLink(target) {
         }
         return src;
     };
+    const selection = temuColorSelection();
     const images = [];
     for (const control of controls) {
         if (location.href !== href || !control.isConnected) throw Error('Temu 商品页已变化');
@@ -83,5 +84,53 @@ async function readDetailLink(target) {
     if (sold) metadata.sold_display = sold;
     if (rating) metadata.rating_display = rating.getAttribute('aria-label').split(' ')[0];
     if (reviews) metadata.reviews_display = reviews;
-    return {href, metadata, listing:'', observation:{item, selectors:target.selectors, images}};
+    const receipt = {href, metadata, listing:'', observation:{item, selectors:target.selectors, images}};
+    const evidence = temuColorEvidence(target,images,selection);
+    if (evidence) receipt.color_evidence = evidence;
+    return receipt;
+}
+
+// A gallery radio, a size radio and a colour radio can all be checked at
+// once. Only a labelled colour group establishes the colour axis.
+function temuColorSelection() {
+    const groups = [...document.querySelectorAll('[role="radiogroup"]')];
+    const groupLabel = el => el.getAttribute('aria-label') ||
+        document.getElementById(el.getAttribute('aria-labelledby'))?.textContent || '';
+    const colors = groups.filter(el => /^(?:colou?r|颜色)\s*[:：]?$/i.test(groupLabel(el).trim()));
+    const sizes = groups.filter(el => /^(?:size|talla|尺码)\s*[:：]?$/i.test(groupLabel(el).trim()));
+    if (colors.length !== 1 || sizes.length > 1) return;
+    const radios = [...colors[0].querySelectorAll('[role="radio"],input[type="radio"]')];
+    const checked = el => el.checked || el.getAttribute('aria-checked') === 'true';
+    const selected = radios.filter(checked);
+    if (selected.length !== 1 || !selected[0].getClientRects().length) return;
+    const size = sizes[0] ? [...sizes[0].querySelectorAll('[role="radio"],input[type="radio"]')].filter(checked) : [];
+    if (size.length > 1) return;
+    const options = [], covers = [];
+    for (const radio of radios) {
+        const count = radio.getAttribute('aria-setsize');
+        if ((count || radios.length === 1) && Number(count) !== radios.length) return;
+        const {specId, specGalleryId, skuId} = radio.dataset;
+        const name = radio.getAttribute('aria-label') || radio.innerText.trim();
+        const img = radio.querySelector('img');
+        if (!name || !img?.complete || !img.naturalWidth || !/^\d+$/.test(specId)) return;
+        covers.push(img.currentSrc.split('?')[0]);
+        options.push({name, id:specId, spec_ids:[specId,specGalleryId].filter(Boolean), sku_ids:skuId ? [skuId] : []});
+    }
+    return {options, covers, index:radios.indexOf(selected[0]), size:size[0]?.dataset.specId};
+}
+
+function temuColorEvidence(target, images, initial) {
+    if (!initial || JSON.stringify(initial) !== JSON.stringify(temuColorSelection())) return;
+    const {options, covers, index, size} = initial;
+    const selected = options[index];
+    if (covers[index] !== images[0] || covers.some((url,i) => i !== index && images.includes(url))) return;
+    const selectors = Object.fromEntries(target.selectors);
+    const specs = selectors.spec_ids?.split(',') || [];
+    if ((selectors.spec_id && selectors.spec_id !== selected.id) ||
+        (selectors.spec_gallery_id && selectors.spec_gallery_id !== selected.spec_ids[1]) ||
+        (specs.length && (!specs.includes(selected.id) || specs.some(v => v !== selected.id && v !== size))) ||
+        (selectors.sku_id && !selected.sku_ids.includes(selectors.sku_id))) return;
+    if (options.length > 1 && !selectors.spec_id && !specs.length && !selectors.spec_gallery_id && !selectors.sku_id) return;
+    return {item:target.item, listing:'', selected_id:selected.id, selected_name:selected.name,
+        options, matched_selectors:target.selectors, images};
 }

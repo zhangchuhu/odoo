@@ -1,4 +1,5 @@
 """One-time native extension receipts, bound to the worker attempt and Chrome tab."""
+from importlib import import_module
 import json
 import os
 from pathlib import Path
@@ -6,9 +7,9 @@ import re
 from urllib.parse import parse_qs, parse_qsl, urlsplit
 
 from .domain import _domain
-from importlib import import_module
 
 parse_detail_link = import_module(_domain.__name__ + '.detail_link').parse_detail_link
+resolve_color = import_module(_domain.__name__ + '.garment_color').resolve_color
 
 
 def product_url(value, platform):
@@ -52,6 +53,8 @@ def receive(private, message, platform):
             data=message['data']
             if not isinstance(data,dict) or product_url(data['href'],platform)!=product_url(href,platform):
                 return {'ok':False}
+            if 'color_evidence' in data:
+                resolve_color(grant, data)
             with (directory/'pending').open('x') as out:
                 json.dump(data,out)
             os.link(directory/'pending',directory/'receipt')

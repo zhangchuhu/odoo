@@ -14,7 +14,7 @@ async function readDetailLink(target) {
     const firstText = selector => [...document.querySelectorAll(selector)].find(visible)?.innerText?.trim();
     const title = await wait(() => firstText('h1'));
     const href = location.href;
-    let observation;
+    let observation, evidence;
     let searchColor = null;
     const selectedColor = () => {
         const swatches = [...document.querySelectorAll('.ui-pdp-outside_variations__thumbnails__item--SELECTED[aria-label]')]
@@ -70,6 +70,7 @@ async function readDetailLink(target) {
         if (target.selectors.some(([key]) => key.toLowerCase() === 'searchvariation')) {
             searchColor = selectedColor();
         }
+        const selection = mercadoColorSelection(visible);
         figure.click();
         const read = () => ({...readVisibleGallery(target.platform, document, visible, {includeVideo:true}),page_url:href});
         await wait(() => read().sourceArea === 'viewer');
@@ -78,6 +79,7 @@ async function readDetailLink(target) {
         if (readListing() !== listing) throw Error('采集期间刊登已变化');
         if (!JSON.parse(observation.variant)[2].length && document.querySelector('.ui-pdp-variations, .ui-pdp-outside_variations'))
             throw Error('有多个规格，当前选中规格无法核对');
+        evidence = mercadoColorEvidence(target, listing, observation, selection, visible);
     }
     const productUrl = value => {
         const url = new URL(value);
@@ -102,7 +104,7 @@ async function readDetailLink(target) {
                 && searchColor.id === MercadoDirectGallery.imageId(observation.photos[0].source)) continue;
             throw Error('无法从页面核对链接指定的规格');
         }
-        if (!selected.some(text => text.toLowerCase().split(/[:：]/).at(-1).trim() === value.toLowerCase()))
+        if (!evidence && !selected.some(text => text.toLowerCase().split(/[:：]/).at(-1).trim() === value.toLowerCase()))
             throw Error('无法从页面核对链接指定的规格');
     }
     const metadata = {title};
@@ -119,5 +121,63 @@ async function readDetailLink(target) {
     if (rating) metadata.rating_display = rating;
     const reviews = firstText('.ui-pdp-review__amount');
     if (reviews) metadata.reviews_display = reviews;
-    return {observation, metadata, listing, href};
+    const receipt = {observation, metadata, listing, href};
+    if (evidence) receipt.color_evidence = evidence;
+    return receipt;
+}
+
+// Verify the complete numbered swatch set before and after PhotoSwipe.
+// A searchVariation in the address bar alone cannot establish a mapping.
+function mercadoColorSelection(visible) {
+    const swatches = [...document.querySelectorAll('.ui-pdp-outside_variations__thumbnails__item, .ui-pdp-outside_variations__thumbnails__item--SELECTED')];
+    const options = [], covers = [];
+    let label, index;
+    for (const [i,el] of swatches.entries()) {
+        const text = el.getAttribute('aria-label');
+        const match = /^Botón (\d+) de (\d+), (Seleccionado, )?(.+)$/i.exec(text);
+        const active = el.classList.contains('ui-pdp-outside_variations__thumbnails__item--SELECTED');
+        const img = el.querySelector('img');
+        if (!match || +match[1] !== i+1 || +match[2] !== swatches.length || active !== !!match[3] ||
+            !img?.complete || !img.naturalWidth) return;
+        if (active) {
+            if (label || !visible(el)) return;
+            label = text;
+            index = i;
+        }
+        const {colorId,variationId} = el.dataset;
+        options.push({name:match[4],id:colorId || '',spec_ids:[],sku_ids:variationId ? [variationId] : []});
+        try { covers.push(MercadoDirectGallery.imageId(img.currentSrc)); }
+        catch { return; }
+    }
+    if (!label) return;
+    const gallery = document.querySelector('.ui-pdp-gallery');
+    const thumbs = mercadoPhotoOrder(gallery,visible);
+    if (!thumbs) return;
+    return {options,covers,index,label,thumbs};
+}
+
+function mercadoColorEvidence(target, listing, observation, initial, visible) {
+    if (!listing || !initial || JSON.stringify(initial) !== JSON.stringify(mercadoColorSelection(visible))) return;
+    const {options,covers,index,label,thumbs} = initial;
+    const selected = options[index];
+    const labels = JSON.parse(observation.variant)[2];
+    const images = observation.photos.map(p => p.source);
+    const ids = images.map(MercadoDirectGallery.imageId);
+    if (!labels.includes(label) || ids.length !== thumbs.length ||
+        ids.some((id,i) => id !== MercadoDirectGallery.imageId(thumbs[i])) ||
+        ids[0] !== covers[index] || covers.some((id,i) => i !== index && ids.includes(id))) return;
+    if (options.length > 1 && !target.selectors.some(([key]) => !/^size$/i.test(key))) return;
+    for (const [key,value] of target.selectors) {
+        switch (key.toLowerCase()) {
+            case 'color': if (value !== selected.name) return; break;
+            case 'color_id': if (value !== selected.id) return; break;
+            case 'size': if (!labels.includes('Talla: '+value)) return; break;
+            case 'variation': case 'variation_id': case 'searchvariation':
+                if (!selected.sku_ids.includes(value)) return;
+                break;
+            default: return;
+        }
+    }
+    return {item:target.item, listing, selected_id:selected.id, selected_name:selected.name,
+        options, matched_selectors:target.selectors, images};
 }
