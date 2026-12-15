@@ -886,7 +886,13 @@ export class OptimizationWorkbench extends Component {
             const result = await this.rpc('workbench_garments',[applied,page]);
             if (current()) Object.assign(list, result, {applied});
         } catch (error) { if (current()) this.garmentError(error); }
-        finally { if (current()) list.fetching = false; }
+        if (!current()) return;
+        list.fetching = false;
+        // A terminal poll can arrive after the server read this page but before the response.
+        if (list.refreshAfterFetch) {
+            list.refreshAfterFetch = false;
+            await this.loadGarments(list.page,list.applied,scope);
+        }
     }
     filterGarments(scope, reset=false) {
         const list = this.state.garments[scope];
@@ -916,6 +922,15 @@ export class OptimizationWorkbench extends Component {
         Object.assign(list,{detail:null,selected:[],zoom:null});
         await this.readGarmentDetail(id,scope);
     }
+    stopTrackingUnavailableGarment(id,error) {
+        if (['odoo.exceptions.AccessError','odoo.exceptions.MissingError'].includes(error.data?.name)
+            || error.data?.message === '公司图库记录不存在') {
+            const g = this.state.garments;
+            g.pending = g.pending.filter(other => other !== id);
+            return true;
+        }
+        return false;
+    }
     async readGarmentDetail(id,scope='page') {
         const g = this.state.garments, list = g[scope];
         const current = this.garmentRequest(scope,'detailRequest');
@@ -934,7 +949,7 @@ export class OptimizationWorkbench extends Component {
             return detail;
         } catch (error) {
             if (current()) {
-                if (scope === 'page' && !list.detail) this.state.modal = '';
+                if (scope === 'page' && (this.stopTrackingUnavailableGarment(id,error) || !list.detail)) this.state.modal = '';
                 this.garmentError(error);
             }
         }
@@ -972,7 +987,6 @@ export class OptimizationWorkbench extends Component {
     async pollGarments() {
         const g = this.state.garments, list = g.page;
         const current = this.garmentRequest('page','pollRequest');
-        const pageRequest = list.pageRequest;
         const changed = await this.loadGarmentJobs();
         if (!current() || this.state.loading || g.uploading) return;
         const detail = this.state.modal === 'garment-detail' && list.detail;
@@ -982,11 +996,20 @@ export class OptimizationWorkbench extends Component {
         for (const id of pending) {
             if (!current() || this.state.loading || g.uploading) return;
             if (id === detail?.id) continue;
-            const result = await this.rpc('workbench_garment_detail',[id]);
-            if (current() && !result.uploads.some(row => row.state === 'waiting_cos')) g.pending = g.pending.filter(other => other !== id);
+            try {
+                const result = await this.rpc('workbench_garment_detail',[id]);
+                if (current() && !result.uploads.some(row => row.state === 'waiting_cos')) {
+                    g.pending = g.pending.filter(other => other !== id);
+                }
+            } catch (error) {
+                if (!current()) return;
+                // Forget confirmed access loss. Keep transient failures eligible for the next poll.
+                if (this.stopTrackingUnavailableGarment(id,error)) this.garmentError(error);
+            }
         }
-        if (current() && !list.fetching && pageRequest === list.pageRequest && (changed || pending.length)) {
-            await this.loadGarments(list.page,list.applied);
+        if (current() && (changed || pending.length)) {
+            if (list.fetching) list.refreshAfterFetch = true;
+            else await this.loadGarments(list.page,list.applied);
         }
     }
     async refreshGarments() {

@@ -1041,21 +1041,49 @@ test('restored garments check the switch, unavailable companies return to cases'
     assert.equal(ui.state.section,'cases');
     assert.deepEqual(calls,['workbench_garment_capabilities','workbench_overview']);
 });
-test('garment job completion cannot overwrite a pending filter request', async () => {
-    const ui = garmentView(), g = ui.state.garments;
+test('last garment job completion refreshes an old snapshot using the applied filter and page', async () => {
+    const ui = garmentView(), g = ui.state.garments, calls = [];
     let finish;
     g.jobs = [{id:8,state:'waiting_cos'}];
     ui.rpc = async (method,args) => {
         if (method === 'workbench_garment_jobs') return [{id:8,state:'done'}];
-        if (args[0].query === 'new') return new Promise(resolve => {finish=resolve;});
-        return garmentPage(1);
+        calls.push(args);
+        if (calls.length === 1) return new Promise(resolve => {finish=resolve;});
+        return garmentPage(22,1);
     };
-    const applying = ui.loadGarments(0,{query:'new'});
+    const applying = ui.loadGarments(1,{query:'new'});
     await ui.pollGarments();
-    finish(garmentPage(22));
+    assert.equal(calls.length,1);
+    assert.equal(ui.garmentPolling,false);
+    g.page.filters.query = 'unsubmitted';
+    finish(garmentPage(11,1));
     await applying;
     assert.equal(g.page.rows[0].id,22);
+    assert.deepEqual(calls,[[{query:'new'},1],[{query:'new'},1]]);
+});
+test('garment polling isolates missing, forbidden and transient records after dialogs close', async () => {
+    const ui = garmentView(), g = ui.state.garments, reads = [], notices = [];
+    ui.notification.add = msg => notices.push(msg);
+    g.pending = [1,2,3,4];
+    ui.rpc = async (method,[id]) => {
+        if (method === 'workbench_garment_jobs') return [];
+        if (method === 'workbench_garments') return garmentPage(42);
+        reads.push(id);
+        if (id === 1) throw {data:{name:'odoo.exceptions.AccessError',message:'forbidden'}};
+        if (id === 2) throw {data:{name:'odoo.exceptions.ValidationError',message:'公司图库记录不存在'}};
+        if (id === 3 && reads.length < 4) throw Error('timeout');
+        return garmentDetail(id);
+    };
+    await ui.pollGarments();
+    assert.deepEqual(reads,[1,2,3,4]);
+    assert.deepEqual(g.pending,[3]);
+    assert.equal(g.page.rows[0].id,42);
+    assert.equal(ui.garmentPolling,true);
+    const count = notices.length;
+    await ui.pollGarments();
+    assert.deepEqual(reads,[1,2,3,4,3]);
     assert.equal(ui.garmentPolling,false);
+    assert.equal(notices.length,count);
 });
 test('company gallery reports a failed detail read without keeping a loading dialog', async () => {
     const ui = garmentView();
