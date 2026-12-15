@@ -1,0 +1,307 @@
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Barrier
+from unittest.mock import patch
+import uuid
+
+from odoo import api, sql_db, SUPERUSER_ID
+from odoo.exceptions import AccessError, ConcurrencyError, ValidationError
+from odoo.tests import tagged
+from odoo.tools import mute_logger
+
+from .test_garment_selection import GarmentSelectionCase
+from ..models import optimization
+from ..models.optimization import PREFIX, bounded
+
+
+@tagged('post_install', '-at_install')
+class TestGarmentGeneration(GarmentSelectionCase):
+    def setUp(self):
+        super().setUp()
+        self.artifacts = self.env[PREFIX + 'artifact']
+        self.tasks = self.env[PREFIX + 'task']
+        self.editor_ui = self.ui.with_user(self.editor)
+        self.key = str(uuid.uuid4())
+
+    def cos(self):
+        self.enable_cos()
+        location = self.enterContext(TemporaryDirectory())
+        self.enterContext(patch.object(optimization.media_store, 'BASE', Path(location)))
+        self.enterContext(patch.object(optimization, '_image_mode', return_value='cos_direct'))
+
+    def generate(self, selection, key=None):
+        return self.editor_ui.workbench_garment_generate(selection, key or self.key)
+
+    def counts(self):
+        return [self.env[PREFIX + model].search_count([('case_id', '=', self.case.id)])
+                for model in ('artifact', 'task', 'garment.request')]
+
+    def test_two_plus_three_for_four(self):
+        version = self.collect([3, 4, 5])
+        self.cos()
+        selection = self.selection(version, indices=[3, 1, 0, 2], anchor_ref=f'garment:{version.line_ids[1].id}')
+        result = self.generate(selection)
+        self.assertEqual(result, self.generate(selection))
+        self.assertEqual(result['target_count'], 4)
+        self.assertEqual(len(set(result['task_ids'])), 4)
+        tasks = self.tasks.browse(result['task_ids'])
+        plan = self.artifacts.browse(result['generation_plan_id'])
+        p = plan.payload
+        self.assertEqual(plan.digest, bounded(p))
+        self.assertEqual((p['selection_version'], p['actor_id'], p['target_color']), (2, self.editor.id, 'black'))
+        frozen = p['source_artifact_ids']
+        self.assertEqual(len(frozen), 5)
+        self.assertEqual(frozen[:2], list(map(str, self.originals)))
+        self.assertEqual(p['anchor_artifact_id'], frozen[3])
+        self.assertTrue(set(frozen).isdisjoint(map(str, version.line_ids.artifact_id.ids)))
+        inputs = self.artifacts.browse(list(map(int, frozen)))
+        self.assertTrue(all(a.case_id == self.case and a.data for a in inputs))
+        self.assertEqual([row['artifact_id'] for row in p['source_manifest']], frozen)
+        self.assertEqual([row['digest'] for row in p['source_manifest']], inputs.mapped('digest'))
+        self.assertEqual([row['order'] for row in p['source_manifest']], list(range(5)))
+        self.assertEqual([row['origins'][0]['line_id'] for row in p['source_manifest'][2:]], version.line_ids.ids)
+        self.assertEqual([t.payload['target_artifact_id'] for t in tasks], p['target_artifact_ids'])
+        for task, index in zip(tasks, selection['indices']):
+            self.assertEqual(task.payload['source_artifact_ids'], frozen)
+            self.assertEqual(task.payload['generation_plan_id'], str(plan.id))
+            ref = task.payload['target_artifact_id']
+            target = self.artifacts.browse(int(ref))
+            self.assertEqual(target.library_origin_id, self.library)
+            self.assertEqual(target.digest, self.library.payload['images'][index]['sha256'])
+            self.assertEqual(p['target_digests'][ref], target.digest)
+        self.env.cr.execute('SELECT count(*) FROM mercado_cos_queue WHERE artifact_id = ANY(%s)',
+                            [inputs.ids + list(map(int, p['target_artifact_ids']))])
+        self.assertEqual(self.env.cr.fetchone(), (7,))
+
+    def test_repeat_after_edit(self):
+        version = self.collect([5])
+        selection = self.selection(version, snapshot_ids=[], indices=[1])
+        self.cos()
+        first = self.generate(selection)
+        self.editor_ui.workbench_garment_remove(version.garment_id.id, version.id, version.line_ids.ids)
+        before = self.counts()
+        self.assertEqual(first, self.generate(selection))
+        with self.assertRaises(ValidationError):
+            self.generate(selection, str(uuid.uuid4()))
+        with self.assertRaises(ValidationError):
+            self.generate(dict(selection, indices=[2]))
+        self.assertEqual(self.counts(), before)
+        task = self.tasks.browse(first['task_ids'])
+        self.assertTrue(self.artifacts.browse(int(task.payload['source_artifact_ids'][0])).data)
+        self.env['ir.config_parameter'].set_param('garment.enabled', '0')
+        claim = task.claim(['image.generate'])
+        task.checkpoint(claim['lease_token'], claim['lease_epoch'], 'initial', dict(request_id='unknown', state='unknown'))
+        task.wait(claim['lease_token'], claim['lease_epoch'], 'wait', dict(code='image_result_unknown', message='unknown'))
+        self.assertEqual(task.with_user(self.editor).retry_unknown_task()['task_id'], task.id)
+        self.assertEqual(self.counts(), before)
+
+    def test_manual_same_color_and_duplicate_anchor(self):
+        garment = self.collect([3]).garment_id
+        self.ui._garment_apply(self.identity, 'upload', [self.manual(garment, 1, 1)], self.editor.id)
+        version = garment.current_version_id
+        self.assertTrue(self.preview(version)['needs_anchor'])
+        self.cos()
+        with self.assertRaises(ValidationError):
+            self.generate(self.selection(version))
+        alias = f'garment:{version.line_ids[-1].id}'
+        result = self.generate(self.selection(version, anchor_ref=alias))
+        p = self.artifacts.browse(result['generation_plan_id']).payload
+        self.assertEqual(len(p['source_artifact_ids']), 3)
+        self.assertEqual(p['anchor_artifact_id'], str(self.originals[0]))
+        self.assertIn(alias, p['source_manifest'][0]['aliases'])
+        self.assertEqual(len(p['source_manifest'][0]['origins']), 2)
+
+    def test_reject_forged_inputs(self):
+        old = self.collect([3])
+        version = self.collect([1, 4])
+        selection = self.selection(version)
+        with self.assertRaises(AccessError):
+            self.generate(selection)
+        self.cos()
+        before = self.counts()
+        with self.assertRaises(AccessError):
+            self.ui.with_user(self.reader).workbench_garment_generate(selection, self.key)
+        with self.assertRaises(ValidationError):
+            self.generate(selection, 'invalid')
+        for values in [dict(snapshot_ids=[], garment=None), dict(expected_revision=42),
+                       dict(snapshot_id=self.library.snapshot_id.id), dict(indices=[]),
+                       dict(garment=dict(selection['garment'], line_ids=old.line_ids.ids)),
+                       dict(generation_plan_id='42')]:
+            with self.subTest(values=values), self.assertRaises(ValidationError):
+                self.generate(dict(selection, **values))
+        self.library._set(dict(collection_archived=True))
+        with self.assertRaises(ValidationError):
+            self.generate(selection)
+        self.library._set(dict(collection_archived=False))
+        # The duplicate alias must still have valid bytes even though the original wins.
+        version.line_ids[0].artifact_id._set(dict(data=version.line_ids[1].artifact_id.data))
+        with self.assertRaises(ValidationError):
+            self.generate(selection)
+        self.assertEqual(self.counts(), before)
+
+    def test_no_half_batch(self):
+        self.cos()
+        before = self.counts()
+        target = self.artifacts.browse(int(self.library.payload['images'][0]['artifact_id']))
+        target._set(dict(digest='0' * 64))
+        with self.assertRaises(ValidationError):
+            self.generate(self.selection())
+        target._set(dict(digest=self.library.payload['images'][0]['sha256']))
+        original = type(self.tasks).create
+
+        def fail_after_create(records, values):
+            original(records, values)
+            raise ValidationError('injected')
+
+        with patch.object(type(self.tasks), 'create', fail_after_create), self.assertRaisesRegex(ValidationError, 'injected'):
+            self.generate(self.selection())
+        self.assertEqual(self.counts(), before)
+        self.env.cr.execute('SELECT count(*) FROM mercado_cos_queue')
+        self.assertEqual(self.env.cr.fetchone(), (0,))
+
+    def test_reject_forged_tasks_and_results(self):
+        version = self.collect([3])
+        self.cos()
+        result = self.generate(self.selection(version))
+        task = self.tasks.browse(result['task_ids'][0])
+        request = self.env[PREFIX + 'garment.request'].search([('plan_id', '=', result['generation_plan_id'])])
+        self.assertEqual(request.response, result)
+        with self.assertRaises(AccessError):
+            request.with_user(self.editor).create({})
+        plan = request.plan_id.payload
+        copy_id = plan['source_artifact_ids'][-1]
+        copy = self.artifacts.browse(int(copy_id))
+        legacy = {k: plan[k] for k in ('case_id', 'snapshot_id', 'operation', 'source_artifact_ids', 'target_artifact_ids')}
+        original = str(self.originals[0])
+        forged = [task.payload, dict(task.payload, source_artifact_ids=[copy_id]),
+                  dict(task.payload, target_artifact_id=copy_id)]
+        for p in (plan, dict(legacy, target_artifact_ids=[original]),
+                  dict(legacy, source_artifact_ids=[original], target_artifact_ids=[copy_id])):
+            other = self.artifacts.create(dict(case_id=self.case.id, payload=p, digest=bounded(p)))
+            forged.append(dict(task.payload, generation_plan_id=str(other.id),
+                               source_artifact_ids=p['source_artifact_ids'], target_artifact_id=p['target_artifact_ids'][0]))
+        for payload in forged:
+            with self.assertRaises(ValidationError):
+                self.editor_ui.workbench_task(self.case.id, 'image.generate', payload)
+            with self.assertRaises(ValidationError):
+                self.tasks.with_user(self.editor).with_context(default_payload=payload, _garment_guard=True).create(
+                    dict(case_id=self.case.id, snapshot_id=self.snap.id, task_type='image.generate'))
+        claim = task.claim(['image.generate'])
+        response = dict(schema_version='1', request_id='fixture',
+                        evidence=[dict(id='e', source='fixture', observed_at='2026-11-15T00:00:00Z')],
+                        image=dict(image_id='candidate', order=0, role='front', artifact_id=copy_id, sha256=copy.digest,
+                                   mime_type=copy.mime_type, width=24, height=24, source='fixture', evidence_ids=['e']),
+                        visual_qc=dict(status='passed', candidate_sha256=copy.digest, report=dict(decision='accept')))
+        with self.assertRaises(ValidationError):
+            task.complete(claim['lease_token'], claim['lease_epoch'], 'copy-result', response)
+        # An original can also be the canonical reference after deduplication.
+        original = self.artifacts.browse(self.originals[0])
+        reused = dict(response, image=dict(response['image'], artifact_id=str(original.id), sha256=original.digest),
+                      visual_qc=dict(response['visual_qc'], candidate_sha256=original.digest))
+        with self.assertRaises(ValidationError):
+            task.complete(claim['lease_token'], claim['lease_epoch'], 'original-result', reused)
+        task._set(dict(state='succeeded', result=response))
+        with self.assertRaises(ValidationError):
+            self.editor_ui.workbench_image_plan_propose(self.case.id, request.plan_id.id, task.ids)
+
+    def test_old_plan_task_binding(self):
+        old = self.ui.workbench_library_generate(self.case.id, self.library.id, [0], [], self.case.revision)
+        task = self.tasks.browse(old['task_ids'])
+        self.assertEqual(task.payload['source_artifact_ids'], list(map(str, self.originals)))
+        values = dict(case_id=self.case.id, snapshot_id=self.snap.id, task_type='image.generate', payload=task.payload)
+        for changes in (dict(generation_plan_id='999999999'), dict(target_artifact_id=str(self.originals[0])),
+                        dict(source_artifact_ids=task.payload['source_artifact_ids'][::-1])):
+            with self.assertRaises(ValidationError):
+                self.tasks.create(dict(values, payload=dict(task.payload, **changes)))
+        self.snapshot()
+        with self.assertRaises(ValidationError):
+            self.tasks.create(values)
+        with self.assertRaises(ValidationError):
+            self.tasks.create(dict(values, snapshot_id=self.snap.id))
+
+    def test_size_chart_after_gate_closes(self):
+        self.cos()
+        result = self.generate(self.selection(indices=[0]))
+        task = self.tasks.browse(result['task_ids'])
+        claim = task.claim(['image.generate'])
+        token, epoch = claim['lease_token'], claim['lease_epoch']
+        task.checkpoint(token, epoch, 'intent', dict(request_id='chart', state='unknown'))
+        task.checkpoint(token, epoch, 'resolved', dict(request_id='chart', state='failed'))
+        reference, model = task.payload['source_artifact_ids']
+        values = dict(reference_id=reference, model_id=model, sizes=['S', 'M'], unit='cm',
+                      measurements=dict(vest_chest=['90', '94']))
+        refs = [reference, model, task.payload['target_artifact_id']]
+        evidence = {k: v for k, v in task.payload.items() if k != 'schema_version'}
+        evidence.update(input_hash=bounded(task.payload), snapshot_id=self.snap.id, chart_text=['Guía de tallas'],
+                        size_chart_draft=dict(issue=None, values=values),
+                        artifact_digests={ref: self.artifacts.browse(int(ref)).digest for ref in refs})
+        task.skip(token, epoch, 'skip', dict(code='size_chart_review_required', message='尺码表',
+                                             request_id='chart', evidence=evidence))
+        self.env['ir.config_parameter'].set_param('garment.enabled', '0')
+        chart = self.editor_ui.with_context(default_dependency_ids=[(4, task.id)]).workbench_size_chart
+        preview = chart(self.case.id, task.id, values)
+        saved = chart(self.case.id, task.id, values, preview['review_digest'])
+        self.assertEqual(saved, chart(self.case.id, task.id, values, preview['review_digest']))
+        self.assertEqual(self.tasks.browse(saved['task_id']).payload, task.payload)
+        self.assertFalse(self.tasks.browse(saved['task_id']).dependency_ids)
+        self.editor_ui.workbench_image_plan_propose(self.case.id, result['generation_plan_id'], [saved['task_id']])
+
+    @mute_logger('odoo.sql_db')
+    def test_concurrent_duplicate(self):
+        if self.env.cr.dbname != 'odoo_opt_test':
+            self.skipTest('Requires disposable cluster')
+        db = sql_db.db_connect(self.env.cr.dbname)
+        with db.cursor() as setup:
+            env = api.Environment(setup, SUPERUSER_ID, {})
+            batch = env[PREFIX + 'batch'].create(dict(name='Generation race'))
+            case, gallery = env[PREFIX + 'case'].create([dict(name=n, batch_id=batch.id) for n in ('A', 'B')])
+            source = self.pair(case, 1)
+            target = self.pair(gallery, 2)
+            snap = env[PREFIX + 'snapshot'].create(dict(case_id=case.id, payload=dict(
+                attributes=[dict(id='COLOR', value_name='Black')], source_image_artifact_ids=[str(source['artifact_id'])])))
+            gallery_snap = env[PREFIX + 'snapshot'].create(dict(case_id=gallery.id, payload={}))
+            payload = dict(images=[dict(artifact_id=str(target['artifact_id']), sha256=target['digest'],
+                                        mime_type='image/png', width=24, height=24)])
+            library = env[PREFIX + 'library']._append(dict(case_id=gallery.id, company_id=1, snapshot_id=gallery_snap.id,
+                payload=payload, result_hash=bounded(payload), name='Race', site_id='MLM'))
+            selection = dict(case_id=case.id, snapshot_id=snap.id, expected_revision=case.revision,
+                             snapshot_ids=[source['artifact_id']], garment=None, anchor_ref=None,
+                             library_id=library.id, indices=[0])
+            setup.commit()
+        self.addCleanup(self.cleanup_race, db, batch.id, [case.id, gallery.id])
+        barrier = Barrier(2)
+
+        def submit(ui):
+            cr = ui.env.cr
+            cr.execute("SET LOCAL lock_timeout='5s'")
+            cr.execute('SELECT 1')
+            barrier.wait(timeout=5)
+            try:
+                receipt = ui.workbench_garment_generate(selection, self.key)
+                cr.commit()
+                return receipt
+            except ConcurrencyError:
+                cr.rollback()
+
+        # Independent committed fixtures use database media. The gate and COS are exercised above.
+        with patch.object(type(self.ui), '_garment_access'):
+            with db.cursor() as first, db.cursor() as second:
+                writers = [api.Environment(cr, SUPERUSER_ID, {})[PREFIX + 'case'] for cr in (first, second)]
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    results = list(pool.map(submit, writers))
+            self.assertEqual(results.count(None), 1)
+            with db.cursor() as retry:
+                env = api.Environment(retry, SUPERUSER_ID, {})
+                winner = next(filter(None, results))
+                self.assertEqual(env[PREFIX + 'case'].workbench_garment_generate(selection, self.key), winner)
+                self.assertEqual(env[PREFIX + 'task'].search([('case_id', '=', case.id)]).ids, winner['task_ids'])
+
+    @staticmethod
+    def cleanup_race(db, batch_id, cases):
+        with db.cursor() as cr:
+            for table in ('garment_request', 'task', 'artifact', 'library', 'snapshot'):
+                cr.execute(f'DELETE FROM meli_optimization_{table} WHERE case_id=ANY(%s)', [cases])
+            cr.execute('DELETE FROM meli_optimization_case WHERE id=ANY(%s)', [cases])
+            cr.execute('DELETE FROM meli_optimization_batch WHERE id=%s', [batch_id])
+            cr.commit()

@@ -356,9 +356,8 @@ class CollectionStartCase(TransactionCase):
         self.succeed(self.task(detail, 'product.facts'))
         self.start(detail)
         keyword = self.task(detail, 'research.keywords')
-        image = self.tasks.create({'case_id': detail['id'], 'snapshot_id': detail['snapshot']['id'],
-            'task_type': 'image.generate', 'payload': {'schema_version': '1', 'source_artifact_ids': ['1'],
-            'target_artifact_id': '2', 'generation_plan_id': '3'}})
+        from .test_queue import legacy_image_task
+        image = legacy_image_task(keyword.snapshot_id)
         for task in (keyword, image):
             claim = task.claim([task.task_type])
             task.checkpoint(claim['lease_token'], claim['lease_epoch'], 'initial', {'request_id': 'unknown-' + str(task.id), 'state': 'unknown'})

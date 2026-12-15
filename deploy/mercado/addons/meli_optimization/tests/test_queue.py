@@ -7,6 +7,24 @@ from odoo.tests import TransactionCase, tagged
 from odoo.exceptions import AccessError, ValidationError
 
 
+def legacy_image_task(snapshot):
+    """Give queue-only scenarios real case-local image and plan references."""
+    from ..domain import canonical_hash
+
+    case = snapshot.case_id
+    artifacts = snapshot.env['meli.optimization.artifact']
+    data = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGgAAACEAIHJde6SAAAAAElFTkSuQmCC')
+    image = artifacts.create(dict(case_id=case.id, data=base64.b64encode(data), mime_type='image/png',
+                                  digest=hashlib.sha256(data).hexdigest()))
+    refs = [str(image.id)]
+    payload = dict(case_id=case.id, snapshot_id=snapshot.id, operation='garment_swap',
+                   source_artifact_ids=refs, target_artifact_ids=refs)
+    plan = artifacts.create(dict(case_id=case.id, payload=payload, digest=canonical_hash(payload)))
+    return snapshot.env['meli.optimization.task'].create(dict(case_id=case.id, snapshot_id=snapshot.id,
+        task_type='image.generate', payload=dict(schema_version='1', source_artifact_ids=refs,
+                                                target_artifact_id=refs[0], generation_plan_id=str(plan.id))))
+
+
 @tagged('post_install', '-at_install')
 class OptimizationQueueCase(TransactionCase):
     def test_size_chart_preview_replaces_only_verified_slot(self):
@@ -427,8 +445,7 @@ class OptimizationQueueCase(TransactionCase):
     def test_best_of_budget_is_visible_but_not_passed(self):
         case = self.env['meli.optimization.case'].create({'name':'test','batch_id':self.env['meli.optimization.batch'].create({'name':'test'}).id})
         snap = self.env['meli.optimization.snapshot'].create({'case_id':case.id,'payload':{}})
-        task = self.env['meli.optimization.task'].create({'case_id':case.id,'snapshot_id':snap.id,'task_type':'image.generate',
-            'payload':{'schema_version':'1','source_artifact_ids':['1'],'target_artifact_id':'2','generation_plan_id':'3'}})
+        task = legacy_image_task(snap)
         data=base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGgAAACEAIHJde6SAAAAAElFTkSuQmCC')
         image=self.env['meli.optimization.artifact'].create({'case_id':case.id,'data':base64.b64encode(data),'mime_type':'image/png','digest':hashlib.sha256(data).hexdigest()})
         claim=task.claim(['image.generate']); token,epoch=claim['lease_token'],claim['lease_epoch']
@@ -462,8 +479,7 @@ class OptimizationQueueCase(TransactionCase):
     def test_color_uncertainty_visible_without_replacing_review(self):
         case = self.env['meli.optimization.case'].create({'name':'color','batch_id':self.env['meli.optimization.batch'].create({'name':'color'}).id})
         snap = self.env['meli.optimization.snapshot'].create({'case_id':case.id,'payload':{}})
-        task = self.env['meli.optimization.task'].create({'case_id':case.id,'snapshot_id':snap.id,'task_type':'image.generate',
-            'payload':{'schema_version':'1','source_artifact_ids':['1'],'target_artifact_id':'2','generation_plan_id':'3'}})
+        task = legacy_image_task(snap)
         claim=task.claim(['image.generate']); token,epoch=claim['lease_token'],claim['lease_epoch']
         task.checkpoint(token,epoch,'intent',{'request_id':'original','state':'unknown'})
         task.host_progress(token,epoch,'original','color_required',review_seq=1)
@@ -477,8 +493,7 @@ class OptimizationQueueCase(TransactionCase):
     def test_host_review_resume_preserves_original_request_and_lease(self):
         case = self.env['meli.optimization.case'].create({'name':'test','batch_id':self.env['meli.optimization.batch'].create({'name':'test'}).id})
         snap = self.env['meli.optimization.snapshot'].create({'case_id':case.id,'payload':{}})
-        task = self.env['meli.optimization.task'].create({'case_id':case.id,'snapshot_id':snap.id,'task_type':'image.generate',
-            'payload':{'schema_version':'1','source_artifact_ids':['1'],'target_artifact_id':'2','generation_plan_id':'3'}})
+        task = legacy_image_task(snap)
         claim = task.claim(['image.generate']); token, epoch = claim['lease_token'], claim['lease_epoch']
         task.checkpoint(token, epoch, 'intent', {'request_id':'request-1','state':'unknown'})
         task._set({'status_detail': {'code':'host_resume_requested','request_id':'request-1','message':'legacy'}})

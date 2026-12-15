@@ -142,12 +142,14 @@ class Library(models.Model):
 
 class LibraryArtifact(models.Model):
     _inherit = PREFIX + 'artifact'
+    garment_role = fields.Selection([('source', 'Company garment'), ('target', 'Garment composition')],
+                                    readonly=True, copy=False)
     library_origin_id = fields.Many2one(PREFIX + 'library', readonly=True, ondelete='restrict')
     library_artifact_id = fields.Many2one(PREFIX + 'artifact', readonly=True, ondelete='restrict')
 
     @api.model_create_multi
     def create(self, vals_list):
-        protected = {'library_origin_id', 'library_artifact_id'}
+        protected = {'library_origin_id', 'library_artifact_id', 'garment_role'}
         if any(protected.intersection(v) for v in vals_list) or any('default_' + k in self.env.context for k in protected):
             raise AccessError('Library provenance is assigned only by checked selection')
         return super().create(vals_list)
@@ -617,6 +619,16 @@ class GalleryTaskAutomation(models.Model):
     image_qc_key = fields.Char(readonly=True, index=True)
     _unique_image_qc_key = models.Constraint('UNIQUE(image_qc_key)', 'Image QC already exists')
 
+    def _is_garment_input(self, artifact):
+        # An original reused by a frozen plan has no role marker of its own.
+        if artifact.garment_role:
+            return True
+        if str(artifact.id) not in self.payload.get('source_artifact_ids', []):
+            return False
+        ref = self.payload.get('generation_plan_id', '')
+        return ref.isdigit() and self.env[PREFIX + 'garment.request'].sudo().search_count(
+            [('plan_id', '=', int(ref)), ('case_id', '=', self.case_id.id)], limit=1)
+
     def _validate_manual_review_decision(self, result, *, snapshot=None):
         self.ensure_one()
         qc = result.get('visual_qc') if isinstance(result, dict) else None
@@ -653,7 +665,7 @@ class GalleryTaskAutomation(models.Model):
         if current.get('review_kind') == 'best_of_budget' and any(current.get(k) != evidence[k] for k in ('candidate_artifact_id','candidate_sha256','candidate_attempt_id','candidate_attempt_number')):
             raise ValidationError('候选与所选最佳图片不匹配')
         artifact = self.env[PREFIX + 'artifact'].browse(aid).exists()
-        if not artifact or artifact.case_id != self.case_id or artifact.company_id != self.company_id or not artifact.data or artifact.mime_type not in ('image/png','image/jpeg','image/webp') or artifact.digest != digest:
+        if not artifact or self._is_garment_input(artifact) or artifact.case_id != self.case_id or artifact.company_id != self.company_id or not artifact.data or artifact.mime_type not in ('image/png','image/jpeg','image/webp') or artifact.digest != digest:
             raise ValidationError('候选图片归属或摘要无效')
         raw = base64.b64decode(artifact.data, validate=True)
         verified_image(raw, artifact.mime_type)
@@ -737,7 +749,7 @@ class GalleryTaskAutomation(models.Model):
                 if not isinstance(candidate_attempt_id, str) or not re.fullmatch(r'[0-9a-f]{32}', candidate_attempt_id) or type(candidate_attempt_number) is not int or candidate_attempt_number not in (1,2,3):
                     raise ValidationError('缺少候选尝试标识')
                 artifact = self.env[PREFIX + 'artifact'].browse(int(candidate_artifact_id)).exists() if type(candidate_artifact_id) is int else self.env[PREFIX + 'artifact']
-                if not artifact or artifact.case_id != self.case_id or artifact.company_id != self.company_id or not artifact.data or artifact.mime_type not in ('image/png','image/jpeg','image/webp') or artifact.digest != candidate_sha256:
+                if not artifact or self._is_garment_input(artifact) or artifact.case_id != self.case_id or artifact.company_id != self.company_id or not artifact.data or artifact.mime_type not in ('image/png','image/jpeg','image/webp') or artifact.digest != candidate_sha256:
                     raise ValidationError('候选图片归属或摘要无效')
                 raw = base64.b64decode(artifact.data, validate=True)
                 verified_image(raw, artifact.mime_type)
@@ -1376,19 +1388,24 @@ class CollectionWorkbench(models.Model):
         self.env[PREFIX + 'snapshot'].create({'case_id': case.id, 'payload': payload})
         return self.workbench_detail(case.id)
 
-    def _library_image(self, case, image):
+    def _library_image(self, case, image, *, include_data=False):
         ref = str(image.get('artifact_id', ''))
         artifact = self.env[PREFIX + 'artifact'].browse(int(ref)).exists() if ref.isdigit() else self.env[PREFIX + 'artifact']
         if not artifact:
             raise ValidationError('图片缺少归档产物')
         artifact._authorize('worker')
-        if artifact.case_id != case or artifact.company_id != case.company_id or not artifact.data or artifact.digest != image.get('sha256') or artifact.mime_type != image.get('mime_type'):
+        if (artifact.garment_role or artifact.case_id != case or artifact.company_id != case.company_id
+                or artifact.digest != image.get('sha256') or artifact.mime_type != image.get('mime_type')):
             raise ValidationError('图片归属、二进制、摘要或媒体类型未验证')
-        raw = base64.b64decode(artifact.data)
+        data = artifact.data
+        try:
+            raw = base64.b64decode(data, validate=True)
+        except (TypeError, ValueError) as exc:
+            raise ValidationError('归档图片编码无效') from exc
         verified_image(raw, artifact.mime_type, (image['width'], image['height']))
         if hashlib.sha256(raw).hexdigest() != artifact.digest:
             raise ValidationError('归档图片摘要不匹配')
-        return artifact
+        return (artifact, data) if include_data else artifact
 
     @api.model
     def workbench_library_external_import(self, values):
@@ -1860,18 +1877,27 @@ class CollectionWorkbench(models.Model):
             verified_image(raw, source.mime_type)
             if hashlib.sha256(raw).hexdigest() != source.digest:
                 raise ValidationError('源服装归档图片摘要不匹配')
-        clones = []
-        for index in indices:
-            original = self._library_image(library.case_id, images[index])
-            clones.append(artifacts._append({'case_id': case.id, 'company_id': case.company_id.id,
-                'data': original.data, 'digest': original.digest, 'mime_type': original.mime_type,
-                'library_origin_id': library.id, 'library_artifact_id': original.id}))
-        plan_payload = {'schema_version': '1', 'operation': 'garment_swap', 'case_id': case.id,
-            'snapshot_id': self._wb_snapshot(case).id, 'input_revision': expected_revision, 'library_id': library.id,
-            'library_result_hash': library.result_hash, 'selected_indices': indices, 'target_count': len(indices),
-            'source_artifact_ids': [str(i) for i in source_artifact_ids], 'target_artifact_ids': [str(a.id) for a in clones],
-            'preserve': ['identity', 'pose', 'accessories', 'scene', 'lighting', 'framing']}
+        clones = self._clone_library_targets(case, library, indices)
+        plan_payload = self._library_plan_payload(case, library, indices, source_artifact_ids, clones)
         plan = artifacts.create({'case_id': case.id, 'payload': plan_payload, 'digest': bounded(plan_payload)})
         task_ids = [self.workbench_task(case.id, 'image.generate', {'source_artifact_ids': plan_payload['source_artifact_ids'],
             'target_artifact_id': str(a.id), 'generation_plan_id': str(plan.id)}) for a in clones]
         return {'task_ids': task_ids, 'generation_plan_id': plan.id, 'target_count': len(indices)}
+
+    def _clone_library_targets(self, case, library, indices, *, garment=False):
+        clones = []
+        artifacts = self.env[PREFIX + 'artifact']
+        for index in indices:
+            original, data = self._library_image(library.case_id, library.payload['images'][index], include_data=True)
+            clones.append(artifacts._append({'case_id': case.id, 'company_id': case.company_id.id,
+                'data': data, 'digest': original.digest, 'mime_type': original.mime_type,
+                'library_origin_id': library.id, 'library_artifact_id': original.id,
+                'garment_role': 'target' if garment else False}))
+        return clones
+
+    def _library_plan_payload(self, case, library, indices, source_artifact_ids, clones):
+        return {'schema_version': '1', 'operation': 'garment_swap', 'case_id': case.id,
+            'snapshot_id': self._wb_snapshot(case).id, 'input_revision': case.revision, 'library_id': library.id,
+            'library_result_hash': library.result_hash, 'selected_indices': indices, 'target_count': len(indices),
+            'source_artifact_ids': [str(i) for i in source_artifact_ids], 'target_artifact_ids': [str(a.id) for a in clones],
+            'preserve': ['identity', 'pose', 'accessories', 'scene', 'lighting', 'framing']}

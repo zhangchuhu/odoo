@@ -598,7 +598,7 @@ class OperationsWorkbench(models.Model):
             ref = str(image.get('artifact_id') or '')
             result_image = task.result.get('image') or {}
             artifact = self.env[PREFIX + 'artifact'].browse(int(ref)).exists() if ref.isdigit() else self.env[PREFIX + 'artifact']
-            if (image != result_image or not artifact or artifact.case_id != self or artifact.company_id != self.company_id
+            if (image != result_image or not artifact or task._is_garment_input(artifact) or artifact.case_id != self or artifact.company_id != self.company_id
                     or not artifact.data or artifact.digest != image.get('sha256') or artifact.mime_type != image.get('mime_type')):
                 raise ValidationError('生成图片与质检报告不匹配')
 

@@ -32,3 +32,4 @@ access_garment_worker,garment worker,model_meli_optimization_garment,group_worke
 access_garment_version_worker,garment version worker,model_meli_optimization_garment_version,group_worker,1,0,0,0
 access_garment_line_worker,garment line worker,model_meli_optimization_garment_line,group_worker,1,0,0,0
 access_garment_upload_worker,garment upload worker,model_meli_optimization_garment_upload,group_worker,1,0,0,0
+access_garment_request_editor,garment request editor,model_meli_optimization_garment_request,group_editor,1,0,0,0

@@ -83,7 +83,7 @@ class SizeChartWorkbench(models.Model):
                 return {'task_id': item.id, 'artifact_id': int(item.result['image']['artifact_id'])}
             if item.state in ('queued', 'running', 'waiting', 'succeeded'):
                 raise ValidationError('该位置已有有效图片或补做任务')
-        replacement = self.env[PREFIX + 'task'].browse(self.workbench_task(case.id, 'image.generate', payload))
+        replacement = case._create_image_tasks(snapshot, [payload])
         artifact = artifacts.create({'case_id': case.id, 'data': base64.b64encode(output),
                                      'digest': digest, 'mime_type': 'image/png'})
         request_id = 'size-chart-' + review_digest

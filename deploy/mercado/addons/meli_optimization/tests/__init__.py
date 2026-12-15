@@ -26,3 +26,4 @@ from . import test_garment_upload
 from . import test_garment_finalize
 from . import test_garment_read
 from . import test_garment_selection
+from . import test_garment_generation

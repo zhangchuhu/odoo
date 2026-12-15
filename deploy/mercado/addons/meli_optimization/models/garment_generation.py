@@ -1,11 +1,37 @@
-"""Resolve a garment swap without creating plans, tasks or media."""
+"""Resolve and freeze selected garment references for one task per composition."""
+import base64
+import hashlib
 import re
+import uuid
 
-from odoo import api, models
-from odoo.exceptions import AccessError, ValidationError
+from psycopg2.errors import UniqueViolation
+
+from odoo import api, fields, models
+from odoo.exceptions import AccessError, ConcurrencyError, ValidationError
 
 from ..domain.garment_selection import color_name, merge_sources, target_color
-from .optimization import PREFIX, bounded
+from .library import verified_image
+from .optimization import ExactJson, PREFIX, bounded
+
+
+_GARMENT_GUARD = object()
+
+
+class GarmentRequest(models.Model):
+    _name = PREFIX + 'garment.request'
+    _inherit = PREFIX + 'protected'
+    _description = 'Frozen garment generation request'
+    _internal_only = True
+
+    request_key = fields.Char(required=True)
+    request_hash = fields.Char(required=True)
+    actor_id = fields.Many2one('res.users', required=True, ondelete='restrict')
+    case_id = fields.Many2one(PREFIX + 'case', required=True, ondelete='restrict')
+    plan_id = fields.Many2one(PREFIX + 'artifact', required=True, ondelete='restrict')
+    response = ExactJson()
+
+    _unique_request = models.Constraint('UNIQUE(company_id, request_key)', '重复提交')
+    _unique_plan = models.Constraint('UNIQUE(plan_id)', '生成计划已关联请求')
 
 
 def _id(value, minimum=1):
@@ -34,7 +60,7 @@ def _check_selection(selection):
 
 
 def _check_image(image, case, digest, mime):
-    if (not image or image.case_id != case or image.company_id != case.env.company
+    if (not image or image.garment_role or image.case_id != case or image.company_id != case.env.company
             or case.company_id != case.env.company or image.mime_type != mime
             or mime not in ('image/jpeg', 'image/png', 'image/webp')
             or not re.fullmatch('[0-9a-f]{64}', digest or '') or image.digest != digest):
@@ -170,3 +196,137 @@ class GarmentGeneration(models.Model):
         except ValidationError:
             blockers.append('选图清单超过任务大小限制，请精简后重试')
         return result
+
+    @api.model
+    def workbench_garment_generate(self, selection: dict, request_key: str) -> dict:
+        ui = self.with_context({}, allowed_company_ids=[self.env.company.id])
+        ui._authorize('editor')
+        _check_selection(selection)
+        case = ui._wb_case(selection['case_id'], True)
+        if case.company_id != ui.env.company:
+            raise AccessError('请选择当前公司的商品')
+        try:
+            request_key = str(uuid.UUID(request_key))
+        except (ValueError, AttributeError, TypeError) as exc:
+            raise ValidationError('生成请求标识无效') from exc
+        requests = ui.env[PREFIX + 'garment.request']
+        digest = bounded(selection)
+        previous = requests.search([('company_id', '=', case.company_id.id), ('request_key', '=', request_key)], limit=1)
+        if previous:
+            if previous.request_hash != digest or previous.case_id != case:
+                raise ValidationError('请求标识已用于其他选图，请重新提交')
+            return dict(previous.response)
+
+        ui._garment_access(write=True)
+        try:
+            with self.env.cr.savepoint():
+                case._lock()
+                library = ui.env[PREFIX + 'library'].browse(selection['library_id']).exists()
+                if not library:
+                    raise ValidationError('爆款图库不存在')
+                library._authorize('worker')
+                library._lock()
+                if selection['garment']:
+                    ui._garment_for_edit(selection['garment']['id'])._lock()
+                resolved = ui._garment_resolve(selection)
+                if resolved['blockers']:
+                    raise ValidationError('；'.join(resolved['blockers']))
+                plan = case._freeze_garment_plan(library, selection['indices'], resolved)
+                request = requests.sudo()._append(dict(
+                    company_id=case.company_id.id, case_id=case.id, actor_id=ui.env.uid,
+                    request_key=request_key, request_hash=digest, plan_id=plan.id))
+                payloads = [dict(schema_version='1', generation_plan_id=str(plan.id),
+                                 target_artifact_id=ref, source_artifact_ids=plan.payload['source_artifact_ids'])
+                            for ref in plan.payload['target_artifact_ids']]
+                tasks = case._create_image_tasks(ui._wb_snapshot(case), payloads)
+                response = dict(generation_plan_id=plan.id, task_ids=tasks.ids, target_count=len(tasks))
+                request._set(dict(response=response))
+                return response
+        except UniqueViolation as exc:
+            if exc.diag.constraint_name != requests._unique_request.full_name(requests):
+                raise
+            # A concurrent winner is invisible in our REPEATABLE READ snapshot.
+            raise ConcurrencyError('生成请求已同时提交，请重试') from exc
+        except OSError as exc:
+            raise ValidationError('图片暂存失败，请重试') from exc
+
+    def _freeze_garment_plan(self, library, indices, resolved):
+        self.ensure_one()
+        artifacts = self.env[PREFIX + 'artifact']
+        manifest = []
+        anchor = None
+        for order, source in enumerate(resolved['sources']):
+            # Every alias was selected. Verify even duplicates before reusing the first image.
+            for index, origin in enumerate(source['origins']):
+                original = artifacts.browse(int(origin['artifact_id']))
+                data = original.data
+                try:
+                    raw = base64.b64decode(data, validate=True)
+                except (ValueError, TypeError) as exc:
+                    raise ValidationError('服装图片编码无效') from exc
+                verified_image(raw, original.mime_type)
+                if hashlib.sha256(raw).hexdigest() != source['digest']:
+                    raise ValidationError('服装图片摘要不匹配')
+                if index == 0:
+                    local = original
+                    if 'garment_id' in origin:
+                        local = artifacts._append(dict(company_id=self.company_id.id, case_id=self.id,
+                            data=data, mime_type=original.mime_type, digest=source['digest'], garment_role='source'))
+            manifest.append(dict(source, artifact_id=str(local.id), order=order))
+            if source['ref'] == resolved['anchor_ref']:
+                anchor = str(local.id)
+        clones = self._clone_library_targets(self, library, indices, garment=True)
+        payload = self._library_plan_payload(self, library, indices, [r['artifact_id'] for r in manifest], clones)
+        payload.update(selection_version=2, actor_id=self.env.uid, source_manifest=manifest,
+                       target_digests={str(a.id): a.digest for a in clones},
+                       target_color=resolved['target_color'], anchor_artifact_id=anchor)
+        return artifacts.create(dict(case_id=self.id, payload=payload, digest=bounded(payload)))
+
+    def _create_image_tasks(self, snapshot, payloads):
+        """Only called during submission or after a verified skipped-slot chart review."""
+        self.ensure_one()
+        # A chart confirmation can carry arbitrary RPC defaults. Never propagate
+        # a caller's relational commands under the internal creation guard.
+        tasks = self.env[PREFIX + 'task'].with_context(
+            {}, allowed_company_ids=[self.company_id.id], _garment_guard=_GARMENT_GUARD)
+        return tasks.create([dict(case_id=self.id, snapshot_id=snapshot.id, task_type='image.generate',
+                                  payload=payload, dependency_ids=[]) for payload in payloads]).with_env(self.env)
+
+    def _check_image_task(self, snapshot_id, payload):
+        """Shared by workbench_task and ORM creation after resolving effective defaults."""
+        self.ensure_one()
+        plan_id = payload['generation_plan_id']
+        sources = payload['source_artifact_ids']
+        target = payload['target_artifact_id']
+        refs = [plan_id, target, *sources]
+        if (any(not re.fullmatch('[1-9][0-9]{0,9}', ref) or not _id(int(ref)) for ref in refs)
+                or not _id(snapshot_id) or self._wb_snapshot(self).id != snapshot_id):
+            raise ValidationError('生成任务的图片或快照无效')
+        artifacts = self.env[PREFIX + 'artifact'].browse(list(map(int, dict.fromkeys(refs)))).exists()
+        artifacts._authorize('worker')
+        by_id = {str(a.id): a for a in artifacts}
+        if (set(by_id) != set(refs) or any(a.case_id != self or a.company_id != self.company_id for a in artifacts)):
+            raise ValidationError('生成输入不属于当前商品')
+        plan = by_id[plan_id]
+        p = plan.payload
+        if (not isinstance(p, dict) or plan.digest != bounded(p)
+                or p.get('case_id') != self.id or p.get('snapshot_id') != snapshot_id
+                or p.get('source_artifact_ids') != sources or not isinstance(p.get('target_artifact_ids'), list)
+                or target not in p['target_artifact_ids']
+                or any(by_id[ref].mime_type not in ('image/png', 'image/jpeg', 'image/webp') for ref in refs[1:])):
+            raise ValidationError('生成计划、快照、选图顺序或构图不匹配')
+        if 'selection_version' not in p:
+            if 'source_manifest' in p or any(a.garment_role for a in artifacts):
+                raise ValidationError('公司图库选图不能在其他计划中使用')
+            return
+        if self.env.context.get('_garment_guard') is not _GARMENT_GUARD:
+            raise ValidationError('公司图库计划仅允许从选图提交或原任务重试')
+        request = self.env[PREFIX + 'garment.request'].sudo().search([('plan_id', '=', plan.id)], limit=1)
+        image = by_id[target]
+        if (not request or request.case_id != self or request.company_id != self.company_id
+                or request.actor_id.id != p.get('actor_id') or p['selection_version'] != 2
+                or p.get('operation') != 'garment_swap' or image.garment_role != 'target'
+                or image.library_origin_id.id != p['library_id'] or image.digest != p['target_digests'][target]
+                or [(s['artifact_id'], s['digest']) for s in p['source_manifest']]
+                != [(ref, by_id[ref].digest) for ref in sources]):
+            raise ValidationError('公司图库计划来源或图片摘要无效')

@@ -145,7 +145,7 @@ class Snapshot(models.Model):
                 raise ValidationError('源图片引用无效')
             for ref in refs:
                 artifact = self.env[PREFIX + 'artifact'].browse(int(ref)).exists()
-                if not artifact or artifact.case_id != case or artifact.company_id != case.company_id or not artifact.data or artifact.mime_type not in ('image/png', 'image/jpeg', 'image/webp'):
+                if not artifact or artifact.garment_role or artifact.case_id != case or artifact.company_id != case.company_id or not artifact.data or artifact.mime_type not in ('image/png', 'image/jpeg', 'image/webp'):
                     raise ValidationError('源图片归属或内容无效')
                 artifact._authorize('worker')
                 try:
@@ -222,6 +222,8 @@ class Task(models.Model):
                     and (case.collection_started_snapshot_id.id != v.get('snapshot_id')
                          or case._wb_snapshot(case).id != v.get('snapshot_id'))):
                 raise ValidationError('请先点击一键开始采集')
+            if v['task_type'] == 'image.generate':
+                case._check_image_task(v.get('snapshot_id'), v['payload'])
             required = {'research.keywords': {'facts_artifact_id': 'product.facts'},
                         'research.bestseller': {'facts_artifact_id': 'product.facts', 'keywords_artifact_id': 'research.keywords'},
                         'title.generate': {'facts_artifact_id': 'product.facts', 'keywords_artifact_id': 'research.keywords'}}.get(v['task_type'], {})
@@ -817,7 +819,7 @@ class Task(models.Model):
                 image = body['image']
                 ref = str(image.get('artifact_id') or '')
                 artifact = self.env[PREFIX + 'artifact'].sudo().browse(int(ref)).exists() if ref.isdigit() else self.env[PREFIX + 'artifact']
-                if not artifact or artifact.case_id != self.case_id or artifact.company_id != self.company_id or not artifact.data or artifact.digest != image.get('sha256') or artifact.mime_type != image.get('mime_type'):
+                if not artifact or self._is_garment_input(artifact) or artifact.case_id != self.case_id or artifact.company_id != self.company_id or not artifact.data or artifact.digest != image.get('sha256') or artifact.mime_type != image.get('mime_type'):
                     raise ValidationError('生成图片产物归属、摘要或类型不匹配')
             self._transition('succeeded')
             self._set({'result': body, 'status_detail': None})
