@@ -208,6 +208,56 @@ class GarmentHost(unittest.TestCase):
         self.assertEqual(usage['target_color'], 'black')
         self.assertIn('Match only the garment in Image 3', prompt)
 
+    def test_native_input_limit_keeps_angle_anchor_and_adaptation(self):
+        plan = self.start()
+        plan['selected_reference_ids'] = ['2', '1', '4', '5', '6', '7', '8', '12']
+        self.store.plan('14', plan)
+        self.store.adaptation('14', dict(viewed_digests=plan['viewed_digests'], texts=[], regions=[
+            dict(index=0, decision='direct', source_ids=['2', '8'], detail='visible')]))
+        self.store.plan('14', plan)
+        action = self.store.next()
+        result = self.store.dispatch('14', caps(), action['input_digests'])
+        self.assertTrue(result['should_invoke'])
+        self.assertEqual(action['usage']['selected_reference_ids'], ['2', '1', '8', '12'])
+        self.assertEqual(action['usage']['excluded']['4'], 'limit')
+        self.assertEqual(result['invocation']['referenced_image_paths'],
+                         [action['image_paths'][i] for i in ['14', '2', '1', '8', '12']])
+        self.assertIn('Match only the garment in Image 5', result['invocation']['prompt'])
+        self.assertEqual(self.store.inspect('14')['payload']['source_artifact_ids'], self.chosen)
+
+    def test_over_budget_adaptation_requires_reselection(self):
+        plan = self.start()
+        self.store.plan('14', plan)
+        with self.assertRaisesRegex(ValueError, 'reference budget'):
+            self.store.adaptation('14', dict(viewed_digests=plan['viewed_digests'], texts=[], regions=[
+                dict(index=0, decision='direct', source_ids=['2', '1', '4', '5'], detail='visible')]))
+        self.assertEqual(self.store.next()['action'], 'select_references')
+        self.assertNotIn('adaptation_report', self.store.inspect('14'))
+
+    def test_lower_tool_capacity_blocks_without_dispatch(self):
+        from optimization_worker.host_session import SessionProvider, SessionBlocked
+        plan = self.start()
+        self.store.plan('14', plan)
+        self.store.adaptation('14', dict(viewed_digests=plan['viewed_digests'], texts=[], regions=[
+            dict(index=0, decision='direct', source_ids=['2'], detail='visible')]))
+        self.store.plan('14', plan)
+        result = self.store.dispatch('14', dict(caps(), max_input_images=3), self.store.next()['input_digests'])
+        self.assertFalse(result['should_invoke'])
+        with self.assertRaises(SessionBlocked) as ctx:
+            SessionProvider(self.store).run('image.generate', self.payload, prepare(self, self.claim), '14')
+        self.assertEqual(ctx.exception.code, 'image_capability_unavailable')
+        self.assertIn('输入图片数量', ctx.exception.message)
+
+    def test_retry_does_not_replay_an_oversized_frozen_invocation(self):
+        _, first = self.generate()
+        self.store.report_service_error('14', first['invocation_id'], 'unavailable', confirmed_finished=True)
+        action = self.store.next()
+        with patch('optimization_worker.host_session.NATIVE_IMAGE_LIMIT', 3), \
+             patch('optimization_worker.host_session.time.time', return_value=action['not_before'] + 1):
+            result = self.store.claim_service_retry('14', action['expected_unknown_at'], caps(), action['input_digests'])
+        self.assertFalse(result['should_invoke'])
+        self.assertEqual(result['reason'], 'capacity_insufficient')
+
     def test_nine_including_late_anchor(self):
         from optimization_worker.outfit_plan import validate_and_render
         plan = self.start()

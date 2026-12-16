@@ -184,9 +184,11 @@ means the repository virtual environment with the PYTHONPATH above.
    `excluded_reason`. Use the target literal only for a visually confirmed
    match, another color for a visible mismatch and `unknown` when uncertain.
    Translation, background color and titles cannot confirm a match. Exclude
-   size charts and unusable inputs. Order the 1–9 references by closest angle
+   size charts and unusable inputs. The native tool accepts five inputs including the target.
+   Order 1–4 references (max_reference_images) by closest angle
    first, breaking ties by highest information score. Include the designated
-   `anchor_artifact_id` in this limit. If it is unusable, submit the actual
+   `anchor_artifact_id` in this limit. Cite only this same subset across all
+   adaptation regions and texts. Keep all original sources in source_evidence. If it is unusable, submit the actual
    observations for a color review. When none are usable, submit an empty
    selection with the observations. Only the confirmed anchor sets the color
    when using other colors for construction. Omit color codes from facts.

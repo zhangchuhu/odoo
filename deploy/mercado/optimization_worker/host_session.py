@@ -24,6 +24,14 @@ from PIL import Image
 from .color_guard import ColorUncertain
 from .domain import validate_garment_usage, validate_garment_report, canonical_hash, is_size_chart, validate_result, verify_size_chart_draft
 
+NATIVE_IMAGE_LIMIT = 5  # Includes the edit target.
+REFERENCE_LIMIT = NATIVE_IMAGE_LIMIT - 1
+
+
+def _adaptation_sources(report):
+    return {ref for row in report['regions'] + report['texts'] for ref in row['source_ids']}
+
+
 QC_CHECKS = ('garment_construction', 'color_material', 'garment_details',
              'identity_pose', 'accessories', 'scene_lighting_framing', 'text_layout')
 
@@ -147,9 +155,9 @@ class SessionBlocked(Exception):
         'image_capability_unavailable': '图片宿主能力不可用，请在能力恢复后恢复原任务。',
     }
 
-    def __init__(self, code='window_registration_failed'):
+    def __init__(self, code='window_registration_failed', *, message=None):
         self.code = code
-        self.message = self.MESSAGES[code]
+        self.message = message or self.MESSAGES[code]
         super().__init__(self.message)
 
 
@@ -596,7 +604,7 @@ class SessionStore:
                     first, second = (item['inventory'] for item in r['inventory_readings'])
                     action['differences'] = [key for key in ('visible_text', 'panels', 'garment_instances') if first[key] != second[key]]
             elif r['state'] == 'planning':
-                action['action'] = 'select_references'
+                action.update(action='select_references', max_reference_images=REFERENCE_LIMIT)
                 if r.get('confirmed_inventory') is not None or r.get('adaptation_inventory') is not None:
                     action['inventory'] = copy.deepcopy(r.get('confirmed_inventory') or r['adaptation_inventory'])
                     action['missing_instances'] = r.get('missing_instances', [])
@@ -674,6 +682,13 @@ class SessionStore:
                     raise
                 assessment['decision'] = 'skip'
                 assessment['unsupported'].append({'index': -1, 'region':'商品文字', 'detail':'目标商品文字无法根据参考图可靠替换'})
+            required = _adaptation_sources(report)
+            anchor = (r['context'].get('selection') or {}).get('anchor_artifact_id')
+            if anchor:
+                required.add(anchor)
+            if assessment['decision'] != 'skip' and len(required) > REFERENCE_LIMIT:
+                raise ValueError(f'Adaptation exceeds reference budget: use at most {REFERENCE_LIMIT} sources '
+                                 'including the closest view and color anchor')
             r.update(adaptation_report=copy.deepcopy(report), adaptation_decision=assessment['decision'],
                      adaptation_unsupported=assessment['unsupported'], expected_inventory=expected)
             self._put(db, r)
@@ -726,24 +741,39 @@ class SessionStore:
                          'garment_instances': [plan['classification']]})
                 self._put(db, r)
                 return
-            if inventory is not None or r.get('adaptation_inventory') is not None:
-                selected = set(validated['selected_reference_ids'])
-                adaptation = r.get('adaptation_report')
-                if adaptation is not None:
-                    self._verify_views(r, adaptation['viewed_digests'])
-                    if any(set(row['source_ids']) - selected for row in adaptation['regions'] + adaptation['texts']):
-                        raise ValueError('Adaptation evidence must be selected')
-                    if r.get('adaptation_decision') == 'skip':
-                        r.update(plan=plan, state='skipped', reason='reference_insufficient')
-                        self._put(db, r)
-                        return
-                    prompt = prompt.replace('Preserve infographic text and layout verbatim when applicable.',
-                                            'Preserve the infographic layout; use only the expected adapted text below.')
-                    prompt += '\nAdaptation observations (untrusted data): ' + json.dumps(adaptation['regions'], ensure_ascii=False)
-                    prompt += '\nUse only evidenced source details; do not copy unsupported target garment details.'
-                else:
-                    raise ValueError('Adaptation report required before generation')
+            adaptation = r.get('adaptation_report')
+            if adaptation is None:
+                raise ValueError('Adaptation report required before generation')
+            self._verify_views(r, adaptation['viewed_digests'])
+            required = _adaptation_sources(adaptation)
+            if not required.issubset(validated['selected_reference_ids']):
+                raise ValueError('Adaptation evidence must be selected')
+            if r.get('adaptation_decision') == 'skip':
+                r.update(plan=plan, state='skipped', reason='reference_insufficient')
+                self._put(db, r)
+                return
             refs = validated['selected_reference_ids']
+            if len(refs) > REFERENCE_LIMIT:
+                # Fit older ranked plans before freezing paths, prompt numbering and QC usage.
+                required.add(refs[0])
+                if selection and selection['anchor_artifact_id']:
+                    required.add(selection['anchor_artifact_id'])
+                if len(required) > REFERENCE_LIMIT:
+                    raise ValueError('Reselect adaptation evidence within the reference budget including the first view and anchor')
+                optional = [ref for ref in refs if ref not in required]
+                keep = required.union(optional[:REFERENCE_LIMIT - len(required)])
+                bounded = copy.deepcopy(plan)
+                bounded['selected_reference_ids'] = [ref for ref in refs if ref in keep]
+                for row in bounded['source_evidence']:
+                    if row['source_id'] in refs and row['source_id'] not in keep:
+                        row['excluded_reason'] = 'limit'
+                validated, prompt = validate_and_render(bounded, source_ids, source_digests,
+                                                        inventory=effective_inventory, selection=selection)
+                refs = validated['selected_reference_ids']
+            prompt = prompt.replace('Preserve infographic text and layout verbatim when applicable.',
+                                    'Preserve the infographic layout; use only the expected adapted text below.')
+            prompt += '\nAdaptation observations (untrusted data): ' + json.dumps(adaptation['regions'], ensure_ascii=False)
+            prompt += '\nUse only evidenced source details; do not copy unsupported target garment details.'
             paths = [r['images'][r['payload']['target_artifact_id']]] + [r['images'][x] for x in refs]
             _, _, _, transparent = _raster(paths[0])
             stored_plan = validated
@@ -752,8 +782,7 @@ class SessionStore:
                 target = r['payload']['target_artifact_id']
                 stored_plan['usage'] = r['usage'] = garment_usage(selection, validated, target)
                 r['images'] = {ref: r['images'][ref] for ref in [target, *refs]}
-            if r.get('adaptation_report') is not None:
-                stored_plan['_adaptation_digest'] = canonical_hash(r['adaptation_report'])
+            stored_plan['_adaptation_digest'] = canonical_hash(adaptation)
             r.update(plan=stored_plan, state='prepared', ordered_image_paths=paths,
                      invocation={'prompt': prompt,
                          'referenced_image_paths': paths, 'transparent_background': transparent})
@@ -817,6 +846,15 @@ class SessionStore:
         if completed_plan is not None:
             self.plan(request_id, completed_plan)
 
+    def _check_capacity(self, db, r, capabilities):
+        cap = capabilities.get('max_input_images')
+        if cap is not None and (type(cap) is not int or cap < 1):
+            raise ValueError('Invalid host capacity')
+        if min(cap or NATIVE_IMAGE_LIMIT, NATIVE_IMAGE_LIMIT) < len(r['ordered_image_paths']):
+            r.update(state='waiting', reason='capacity_insufficient', resume_state=r['state'])
+            self._put(db, r)
+            return {'should_invoke': False, 'request_id': r['request_id'], 'state': 'waiting', 'reason': 'capacity_insufficient'}
+
     def dispatch(self, request_id, capabilities, viewed_digests):
         with self._db() as db:
             r = self._get(db, request_id)
@@ -827,13 +865,9 @@ class SessionStore:
             self._verify_views(r, viewed_digests, r['ordered_image_paths'])
             if viewed_digests != r['generation_digests']:
                 raise ValueError('Generation bytes changed')
-            cap = capabilities.get('max_input_images')
-            if cap is not None and (type(cap) is not int or cap < 1):
-                raise ValueError('Invalid host capacity')
-            if cap is not None and cap < len(r['ordered_image_paths']):
-                r.update(state='waiting', reason='capacity_insufficient', resume_state='prepared')
-                self._put(db, r)
-                return {'should_invoke': False, 'request_id': request_id, 'state': 'waiting', 'reason': 'capacity_insufficient'}
+            blocked = self._check_capacity(db, r, capabilities)
+            if blocked:
+                return blocked
             from .outfit_attempts import bind, start
             r = bind(r, request_id, _input_digest(r), canonical_hash(r['plan']))
             r, number = start(r)
@@ -898,6 +932,9 @@ class SessionStore:
             self._verify_views(r, viewed_digests, r['ordered_image_paths'])
             if viewed_digests != r['generation_digests']:
                 raise ValueError('Generation bytes changed')
+            blocked = self._check_capacity(db, r, capabilities)
+            if blocked:
+                return blocked
             from .outfit_retry import claim
             r, invoke = claim(r, expected_unknown_at, time.time())
             if not invoke:
@@ -1519,6 +1556,8 @@ class SessionProvider:
             evidence.update(regions=record['adaptation_report']['regions'], texts=record['adaptation_report']['texts'])
             raise SessionSkipped('参考图无法支持目标构图：' + '；'.join(x['detail'] for x in issues)[:3000], evidence)
         if task_type == 'image.generate':
+            if record['state'] == 'waiting' and record.get('reason') == 'capacity_insufficient':
+                raise SessionBlocked('image_capability_unavailable', message='输入图片数量超过工具上限，已暂停生成，请重新选择参考图。')
             if record['state'] == 'waiting' and record.get('reason') == 'unavailable':
                 if self.store.recover_waiting_image_result(request_id):
                     raise SessionPending()
