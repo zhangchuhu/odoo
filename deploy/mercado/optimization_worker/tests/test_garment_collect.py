@@ -89,6 +89,18 @@ class GarmentCollectionTests(unittest.TestCase):
         self.assertNotIn('garment', self.job._finish.call_args.args[1])
         self.job.case_id.workbench_upload_garment.assert_not_called()
 
+    def test_refocus_once_after_missing_native_receipt(self):
+        missing = worker.WindowUnavailable('no window')
+        with patch.object(worker, 'capture', side_effect=[missing, self.receipt()]) as capture, \
+                patch.object(worker, 'checkpoint') as checkpoint:
+            self.assertEqual(worker.observe(self.job, None)[0], self.sources)
+            self.assertEqual(capture.call_count, 2)
+            checkpoint.assert_called_once_with(self.job)
+        with patch.object(worker, 'capture', side_effect=missing) as capture, \
+                patch.object(worker, 'checkpoint'), self.assertRaises(worker.WindowUnavailable):
+            worker.observe(self.job, None)
+        self.assertEqual(capture.call_count, 2)
+
     def test_release_waiting_cos_tab(self):
         jobs = Mock()
         jobs.browse.return_value.exists.return_value = [self.job]

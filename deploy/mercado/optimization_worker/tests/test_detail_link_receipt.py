@@ -5,7 +5,7 @@ import unittest
 from optimization_worker.detail_link_receipt import parse_detail_link, receive
 from types import SimpleNamespace
 from optimization_worker import detail_link_tabs as tabs
-from optimization_worker.detail_link_codex import marked_link, unsupported_model
+from optimization_worker.detail_link_codex import marked_link, retry_missing_window, unsupported_model
 
 
 class DetailLinkReceiptTests(unittest.TestCase):
@@ -15,6 +15,19 @@ class DetailLinkReceiptTests(unittest.TestCase):
         self.assertTrue(unsupported_model(dict(type='turn.failed', error=dict(message=msg))))
         self.assertFalse(unsupported_model(dict(type='item.completed', item=dict(message=msg))))
         self.assertFalse(unsupported_model(dict(type='error', message='service tier not supported')))
+
+    def test_only_retry_clean_exit_without_window_or_interaction(self):
+        status = dict(native=False, wait=False, extension=False, reason=None)
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            self.assertTrue(retry_missing_window(status, 0, folder))
+            self.assertFalse(retry_missing_window(status, 1, folder))
+            for key in ('native', 'wait', 'extension', 'unsupported_model', 'reason'):
+                self.assertFalse(retry_missing_window(dict(status, **{key: True}), 0, folder))
+            for name in ('tab', 'pending', 'receipt'):
+                (folder/name).touch()
+                self.assertFalse(retry_missing_window(status, 0, folder))
+                (folder/name).unlink()
 
     def test_task_platform_tab_and_listing_are_bound(self):
         self.check_receipt('https://www.mercadolibre.com.mx/example/up/MLMU6100402959?pdp_filters=item_id%3AMLM3892034031#wid=MLM3892034031','3892034031')

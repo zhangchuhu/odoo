@@ -40,6 +40,15 @@ def unsupported_model(event):
     return 'model is not supported' in message
 
 
+def retry_missing_window(status, exit_code, directory):
+    # Re-focus once only when the process completed without any interaction
+    # evidence. Never repeat a submitted receipt or platform verification.
+    return (exit_code == 0 and not status['native'] and not status['wait']
+            and not status['extension'] and not status.get('unsupported_model')
+            and status['reason'] in (None, 'WINDOW_UNAVAILABLE')
+            and not any((directory/name).exists() for name in ('tab', 'pending', 'receipt')))
+
+
 def capture(job, private, check_active):
     attempt = secrets.token_hex(16)
     directory = private/'detail-links'/attempt
@@ -138,7 +147,9 @@ def capture(job, private, check_active):
                         job_id, model, process.returncode, bool(status.get('unsupported_model')))
             if status.get('unsupported_model'):
                 raise RuntimeError('当前账号不支持链接采集配置的 Codex 模型，请调整 DETAIL_LINK_CODEX_MODEL')
-            raise RuntimeError('未获得 Codex 原生 Chrome 窗口回执，请检查采集进程日志和电脑操作权限')
+            if retry_missing_window(status, process.returncode, directory):
+                raise WindowUnavailable('未收到 Chrome 窗口回执，请确认采集窗口可用后重试')
+            raise RuntimeError('未收到 Chrome 窗口回执，请检查采集进程日志和电脑操作权限')
         if (directory/'receipt').is_file():
             return json.loads((directory/'receipt').read_text())
         if status['wait']:
