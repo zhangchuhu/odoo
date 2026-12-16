@@ -14,7 +14,7 @@ from PIL import Image
 from . import detail_link_tabs as tabs
 from .detail_link_codex import capture, Verification, WindowUnavailable
 from .domain import canonical_hash
-from .detail_link_receipt import parse_detail_link
+from .detail_link_receipt import mercado_link_color, parse_detail_link
 from .collector_progress import CollectorProgressError
 from .direct_gallery import gallery_event
 from .gallery_download import fetch_verified_source, supported_url
@@ -81,6 +81,12 @@ def observe(job, private):
         return sources, dict(listing='', options=attrs, scope='variant' if attrs else 'product'), metadata
     event = gallery_event(target['platform']+':'+target['item'], data['observation'])
     attrs = json.loads(data['observation']['variant'])[2]
+    if not garment and (expected := mercado_link_color(target)):
+        actual = metadata.get('color_name')
+        if (final != target or not isinstance(actual, str) or actual.strip().casefold() != expected.casefold()
+                or attrs):
+            raise ValueError('无法核对链接指定的固定颜色，请检查商品页颜色和规格')
+        attrs = ['Color: ' + actual.strip()]
     if garment and 'color_name' not in metadata:
         for label in attrs:
             match = re.fullmatch(r'(?:Colou?r\s*[:：]|Botón \d+ de \d+, Seleccionado,)\s*(.{1,80})', label, re.I)

@@ -1,4 +1,5 @@
 """One-time native extension receipts, bound to the worker attempt and Chrome tab."""
+import base64
 from importlib import import_module
 import json
 import os
@@ -10,6 +11,31 @@ from .domain import _domain
 
 parse_detail_link = import_module(_domain.__name__ + '.detail_link').parse_detail_link
 resolve_color = import_module(_domain.__name__ + '.garment_color').resolve_color
+
+
+def mercado_link_color(target):
+    """Only a single named colour on a direct listing, never a variation or size ID."""
+    if (target['platform'] != 'mercado-libre-mx' or target['item'] != target['listing']
+            or len(target['selectors']) != 1):
+        return None
+    key, value = target['selectors'][0]
+    if key.lower() != 'attributes' or not value.startswith('COLOR_SECONDARY_COLOR:'):
+        return None
+    try:
+        raw = base64.b64decode(value.split(':', 1)[1], validate=True)
+        name = raw.decode('utf-8').strip()
+    except ValueError:
+        return None
+    return name if name and len(name) <= 80 and name.isprintable() else None
+
+
+def reader_target(target, *, garment):
+    # Chrome 0.2.5 calls its rendered colour + main gallery reader "garment".
+    # Only the worker owns the destination. For encoded colours it must also
+    # compare the visible label with the URL before downloading any images.
+    if garment or mercado_link_color(target):
+        return dict(target, garment=True)
+    return target
 
 
 def product_url(value, platform):
@@ -50,7 +76,7 @@ def receive(private, message, platform):
             except FileExistsError:
                 pass
             if (directory/'tab').read_text() == str(tab):
-                return {'ok':True,'target':dict(grant, garment=True) if garment else grant,'epoch':epoch}
+                return {'ok':True,'target':reader_target(grant, garment=garment),'epoch':epoch}
         elif message['operation']=='detail_link_receipt' and (directory/'tab').read_text()==str(tab):
             data=message['data']
             if not isinstance(data,dict) or product_url(data['href'],platform)!=product_url(href,platform):

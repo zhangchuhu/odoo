@@ -4,6 +4,10 @@ import io
 import json
 from pathlib import Path
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
+from optimization_worker import detail_link_worker as worker
+from optimization_worker.detail_link_receipt import reader_target
 from PIL import Image
 from playwright.sync_api import sync_playwright, Error
 
@@ -332,6 +336,25 @@ class LinkBrowser(unittest.TestCase):
             self.assertNotIn('color_evidence',receipt)
             self.assertEqual(receipt['metadata'].get('color_name'), name)
             self.assertEqual(gallery_event('mercado-libre-mx:' + target['item'], receipt['observation'])['manifest']['images'], images)
+
+        # The link specifies a fixed colour, while the visible buttons are sizes.
+        url = url.replace('searchVariation=1234', 'attributes=COLOR_SECONDARY_COLOR%3AQXp1bA%3D%3D')
+        target = parse_detail_link(url)
+        job = SimpleNamespace(destination='bestseller', target=target)
+        reader = reader_target(target, garment=False)
+        receipt = self.read(**reader, url=url, body=body, relay=True)
+        with patch.object(worker, 'capture', return_value=receipt):
+            sources, variant, meta = worker.observe(job, None)
+        self.assertEqual(sources, images)
+        self.assertEqual(meta['color_name'], 'Azul')
+        self.assertEqual(variant['options'], ['Color: Azul'])
+        for html in (body.replace('Azul', 'Rojo'), body.replace(color, '')):
+            receipt = self.read(**reader, url=url, body=html, relay=True)
+            with patch.object(worker, 'capture', return_value=receipt), self.assertRaisesRegex(ValueError, '颜色'):
+                worker.observe(job, None)
+        for query in ('&size=M', '&color_id=12', '&attributes=COLOR_SECONDARY_COLOR:QQ=='):
+            mixed = parse_detail_link(url.split('#')[0]+query)
+            self.assertEqual(reader_target(mixed, garment=False), mixed)
 
     def test_company_gallery_does_not_require_color_mapping_or_swatch_match(self):
         for platform in ('mercado-libre-mx','temu','shein-us'):
