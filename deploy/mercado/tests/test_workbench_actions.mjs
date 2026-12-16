@@ -1463,3 +1463,44 @@ test('chart correction keeps original dual sizes and only selected columns witho
         measurements:{bust:['98','102'],waist:['85',null],skirt_length:['90','91']}});
     assert.equal(ui.sizeChartAvailable({...task,status_detail:{code:'size_chart_omitted'}}), false);
 });
+
+test('garment video previews resolve on demand and stale responses cannot switch versions', async () => {
+    const ui = garmentView(), list = ui.state.garments.page;
+    list.detail = {...garmentDetail(8), videos:[{id:4},{id:2}]};
+    ui.state.modal = 'garment-detail';
+    const calls = [];
+    let finish;
+    ui.rpc = async (method,args) => {
+        calls.push([method,args]);
+        if (calls.length === 1) return new Promise(resolve => {finish = resolve;});
+        return {url:'https://cdn.test/' + calls.length};
+    };
+    const pending = ui.openGarmentVideo(4);
+    await ui.openGarmentVideo(2);
+    finish({url:'https://cdn.test/old'});
+    await pending;
+    assert.equal(list.video.url,'https://cdn.test/2');
+    await ui.openGarmentVideo(2);
+    assert.equal(list.video.url,'https://cdn.test/3');
+    assert.deepEqual(calls,[4,2,2].map(id => ['workbench_garment_video',[8,id,false]]));
+    ui.closeWorkbenchDialog();
+    assert.equal(list.video,null);
+});
+
+test('garment video download resolves the clicked delivery with attachment disposition', async () => {
+    const ui = garmentView(), list = ui.state.garments.page;
+    list.detail = {...garmentDetail(8), videos:[{id:2}]};
+    ui.state.modal = 'garment-detail';
+    const original = globalThis.document;
+    let downloaded;
+    globalThis.document = {createElement:() => ({click() {downloaded = this.href;}})};
+    try {
+        ui.rpc = async (method,args) => {
+            assert.equal(method,'workbench_garment_video');
+            assert.deepEqual(args,[8,2,true]);
+            return {url:'https://cdn.test/signed'};
+        };
+        await ui.openGarmentVideo(2,true);
+        assert.equal(downloaded,'https://cdn.test/signed');
+    } finally { globalThis.document = original; }
+});

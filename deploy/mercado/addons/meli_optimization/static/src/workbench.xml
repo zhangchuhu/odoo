@@ -703,6 +703,7 @@
       <td><button class="mw-link" t-on-click="() => this.openGarment(row.id,scope)">
         <t t-call="meli_optimization.GarmentThumbnail"><t t-set="thumb" t-value="row.cover_id"/></t>
         <small>共 <t t-esc="row.count"/> 张 · 人工 <t t-esc="row.manual_count"/> 张</small>
+        <span t-if="scope === 'page' and row.video_count"><i class="fa fa-film"/> 视频 <t t-esc="row.video_count"/> 条</span>
       </button></td>
       <td><t t-esc="garmentPlatform(row.platform)"/><small><a t-if="safeUrl(row.url)" t-att-href="safeUrl(row.url)" target="_blank" rel="noopener noreferrer">查看商品 ↗</a><t t-else="">未知</t></small></td>
       <t t-if="scope === 'page'">
@@ -926,6 +927,28 @@
       <span>共 <t t-esc="list.detail.lines.length"/> 张</span>
       <button t-if="g.can_edit" class="mw-button" t-att-disabled="state.loading || g.uploading || !list.selected.length" t-on-click="() => this.removeGarments(list.selected)">删除所选（<t t-esc="list.selected.length"/>）</button>
     </div>
+    <section t-if="list.detail.videos?.length" class="mw-garment-videos">
+      <h3>商品视频 · <t t-esc="list.detail.videos.length"/> 条</h3>
+      <div t-foreach="list.detail.videos" t-as="clip" t-key="clip.id">
+        <div class="mw-actions">
+          <strong t-if="clip.is_default" class="mw-badge succeeded">默认</strong>
+          <span t-else="">历史</span>
+          <span>#<t t-esc="clip.id"/> · <t t-esc="clip.source === 'manual' ? '手动同步' : '自动生成'"/></span>
+          <span>原图版本 #<t t-esc="clip.version_id"/></span>
+          <span><t t-esc="clip.width"/> × <t t-esc="clip.height"/> · <t t-esc="clip.duration"/> 秒</span>
+          <span t-esc="screeningTime(clip.generated_at)"/>
+          <button class="mw-button" t-on-click="() => this.openGarmentVideo(clip.id)">预览</button>
+          <button class="mw-link" t-on-click="() => this.openGarmentVideo(clip.id,true)">下载</button>
+        </div>
+        <t t-if="list.video?.id === clip.id">
+          <p t-if="list.video.loading" role="status">正在获取视频…</p>
+          <p t-elif="list.video.error" class="mw-error">视频暂不可用或链接已过期，请重新点击预览。</p>
+          <video t-else="" controls="controls" playsinline="playsinline" preload="metadata"
+                 t-att-src="list.video.url" t-att-poster="list.video.cover || undefined"
+                 t-on-error="() => list.video.error = true"/>
+        </t>
+      </div>
+    </section>
     <t t-if="g.can_edit">
       <label class="mw-garment-upload">人工上传 <input type="file" accept="image/jpeg,image/png,image/webp" multiple="multiple" t-att-disabled="g.uploading || state.loading"
         t-on-change="ev => {this.uploadGarments([...ev.target.files]); ev.target.value = '';}"/></label>

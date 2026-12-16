@@ -66,12 +66,15 @@ def _page_rows(garments):
     # fetch binary fields. Digests and positions are unique within a version.
     garments.flush_recordset()
     garments.env[PREFIX + 'garment.line'].flush_model()
+    garments.env[PREFIX + 'garment.video'].flush_model(['company_id', 'garment_id'])
     garments.env[PREFIX + 'detail.link'].flush_model(['garment_id', 'company_id', 'destination', 'state'])
     cr = garments.env.cr
     cr.execute("""
         SELECT g.id, g.current_version_id AS version_id, g.platform, g.item_key,
                g.color_name, g.sku, g.url, g.title, g.listed_on, g.changed_at,
                g.metadata - 'garment' AS metrics, latest.state,
+               (SELECT count(*) FROM meli_optimization_garment_video v
+                 WHERE v.company_id = g.company_id AND v.garment_id = g.id) AS video_count,
                images.count, images.manual_count, images.cover_id, images.collect_cover_id
           FROM meli_optimization_garment g
           CROSS JOIN LATERAL (
@@ -135,6 +138,7 @@ class GarmentRead(models.Model):
             ('company_id', '=', self.env.company.id), ('garment_id', '=', garment.id),
             ('state', 'in', ['waiting_cos', 'failed'])])
         return dict(id=garment.id, version_id=version.id, color_name=garment.color_name,
+                    videos=self._garment_videos(garment),
                     lines=[dict(id=line.id, origin=line.origin, position=line.position, digest=line.digest,
                                 artifact_id=line.artifact_id.id, thumb_id=_thumb(line))
                            for line in version.line_ids],

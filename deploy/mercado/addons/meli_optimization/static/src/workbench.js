@@ -171,7 +171,14 @@ export class OptimizationWorkbench extends Component {
         const scope = {'garment-detail':g.page,'garment-picker':g.picker,'library-select':g.mix}[this.state.modal];
         if (scope?.zoom) scope.zoom = null;
         else if (this.state.modal === 'garment-picker') this.cancelGarmentPicker();
-        else if (!g.uploading && !(this.state.loading && this.state.modal === 'library-select')) this.state.modal = '';
+        else if (!g.uploading && !(this.state.loading && this.state.modal === 'library-select')) {
+            if (this.state.modal === 'garment-detail') {
+                g.page.video = null;
+                g.page.videoRequest = (g.page.videoRequest || 0) + 1;
+                g.page.downloadRequest = (g.page.downloadRequest || 0) + 1;
+            }
+            this.state.modal = '';
+        }
     }
     async loadEffects(publicationId = null, showFeedback = false) {
         const caseId = this.state.detail?.id;
@@ -952,8 +959,35 @@ export class OptimizationWorkbench extends Component {
             const previous = list.detail ? (list.selected.length && list.detail.id) : g.mix?.company?.id;
             if (previous && previous !== id && !this.confirmGarmentSwitch()) return;
             list.reading = true;
-        } else Object.assign(list,{detail:null,selected:[],zoom:null});
+        } else Object.assign(list,{detail:null,selected:[],zoom:null,video:null});
         await this.readGarmentDetail(id,scope);
+    }
+    async openGarmentVideo(id, download=false) {
+        const list = this.state.garments.page, detail = list.detail;
+        if (this.state.modal !== 'garment-detail' || !detail?.videos?.some(row => row.id === id)) return;
+        const active = this.garmentRequest('page',download ? 'downloadRequest' : 'videoRequest');
+        const current = () => active() && this.state.modal === 'garment-detail'
+            && list.detail?.id === detail.id && list.detail.videos?.some(row => row.id === id);
+        if (!download) list.video = {id, loading:true};
+        try {
+            const result = await this.rpc('workbench_garment_video',[detail.id,id,download]);
+            if (!current()) return;
+            const url = this.safeUrl(result.url);
+            if (!url) throw new Error('商品视频暂不可用，请稍后重试');
+            if (download) {
+                const link = document.createElement('a');
+                link.href = url;
+                link.download = 'product-video.mp4';
+                link.rel = 'noreferrer';
+                link.click();
+            } else {
+                list.video = {id, url, cover:this.safeUrl(result.cover_url)};
+            }
+        } catch (error) {
+            if (!current()) return;
+            if (!download) list.video = null;
+            this.garmentError(error);
+        }
     }
     stopTrackingUnavailableGarment(id,error) {
         if (['odoo.exceptions.AccessError','odoo.exceptions.MissingError'].includes(error.data?.name)

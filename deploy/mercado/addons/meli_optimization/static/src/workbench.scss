@@ -212,6 +212,10 @@
   .mw-garment-thumb {display:inline-grid;place-items:center;background:#f6f8fa;border-radius:5px;color:#71819a;font-size:11px;white-space:normal;}
   .mw-garment-thumb, .mw-garment-thumb img {width:72px;height:82px;object-fit:contain;}
   .mw-garment-url {display:grid;gap:8px;input {width:100%;padding:10px;border:1px solid #dce2eb;border-radius:4px;}}
+  .mw-garment-videos {
+    border-block:1px solid #e3e9f2;margin-bottom:18px;max-height:52vh;overflow:auto;
+    video {display:block;margin:0 auto 12px;max-width:100%;max-height:40vh;background:#152239;border-radius:6px;}
+  }
   .mw-garment-detail {
     .mw-actions {flex-wrap:wrap;gap:12px;margin-bottom:12px;overflow-wrap:anywhere;}
     .mw-garment-upload {display:flex;gap:12px;align-items:center;margin:14px 0;}
