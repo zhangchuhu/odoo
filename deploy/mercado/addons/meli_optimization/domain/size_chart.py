@@ -9,6 +9,17 @@ FIELDS = {
     'trouser_waist': 'Cintura del pantalón',
     'trouser_length': 'Largo del pantalón',
     'hip': 'Cadera',
+    'bust': 'Busto',
+    'chest': 'Pecho',
+    'waist': 'Cintura',
+    'skirt_length': 'Largo de la falda',
+    'dress_length': 'Largo del vestido',
+    'length': 'Largo',
+    'shoulder': 'Hombros',
+    'sleeve_length': 'Largo de manga',
+    'inseam': 'Entrepierna',
+    'underbust': 'Bajo busto',
+    'thigh': 'Muslo',
 }
 CHART_HEADING = re.compile(
     r'(?:(?:gu[ií]a|tabla|carta|cuadro)\s+de\s+(?:tallas|tamaños))|\bsize\s+(?:chart|guide)\b|尺码[表指南]',
@@ -18,6 +29,17 @@ CHART_HEADING = re.compile(
 
 def is_size_chart(text):
     return any(isinstance(line, str) and CHART_HEADING.search(line) for line in text)
+
+
+def chart_source_ids(plan, refs):
+    # Mixed selections also contain company gallery copies. Only an original
+    # from this snapshot can supply measurements, even for a deduplicated alias.
+    if plan.get('selection_version') != 2:
+        return list(refs)
+    snapshot = plan['snapshot_id']
+    originals = {row['artifact_id'] for row in plan['source_manifest']
+                 if any(origin.get('snapshot_id') == snapshot for origin in row.get('origins', ()))}
+    return [ref for ref in refs if ref in originals]
 
 
 def verify_draft(draft, refs):
@@ -36,26 +58,24 @@ def verify_draft(draft, refs):
 
 def verify_input(values, refs):
     if (not isinstance(values, dict) or set(values) != {'reference_id', 'model_id', 'sizes', 'measurements', 'unit'}
-            or any(not isinstance(values[key], str) or values[key] not in refs for key in ('reference_id', 'model_id'))
+            or not isinstance(values['reference_id'], str) or values['reference_id'] not in refs
+            or (values['model_id'] is not None and values['model_id'] not in refs)
             or values['reference_id'] == values['model_id']):
-        raise ValueError('请选择当前任务中不同的尺码图和模特图')
+        raise ValueError('请选择本任务的原商品尺码图，模特图可留空且不能与尺码图相同')
     if values['unit'] not in (None, 'cm', 'in'):
         raise ValueError('尺码单位无法核验')
 
 
 def verify_columns(sizes, measurements):
     if (not isinstance(sizes, list) or not 1 <= len(sizes) <= 12
-            or any(not isinstance(size, str) or not re.fullmatch(r'[A-Za-z0-9-]{1,12}', size) for size in sizes)
-            or len(set(s.upper() for s in sizes)) != len(sizes)):
+            or any(not isinstance(size, str) or not re.fullmatch(r'[A-Za-z0-9/-]{1,12}(?: ?\([A-Za-z0-9/-]{1,8}\))?', size) for size in sizes)
+            or len({s.upper().replace(' ', '') for s in sizes}) != len(sizes)):
         raise ValueError('尺码标签缺失、无法辨认或重复')
     if not isinstance(measurements, dict) or measurements.keys() - FIELDS.keys():
         raise ValueError('测量字段不受支持')
-    columns, removed = {}, {}
-    for key in FIELDS:
-        if key not in measurements:
-            removed[key] = {'column': 'missing'}
-            continue
-        values = measurements[key]
+    columns = {}
+    removed = {key: {'column': 'missing'} for key in FIELDS if key not in measurements}
+    for key, values in measurements.items():
         if not isinstance(values, list) or len(values) != len(sizes):
             raise ValueError('测量列与尺码行数不一致')
         issues = {}

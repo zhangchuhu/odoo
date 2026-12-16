@@ -7,11 +7,11 @@ from .title_suggestions import PLURAL_WORDS, validate_candidate
 from .facts import product_facts_from_snapshot
 from .policies import validate_transition, validate_lease
 from .gallery_evidence_v2 import gallery_image_identity, normalize_shein_variant, validate_gallery_evidence
-from .size_chart import is_size_chart, verify_draft as verify_size_chart_draft
+from .size_chart import chart_source_ids, is_size_chart, verify_draft as verify_size_chart_draft
 
 __all__ = ['PLURAL_WORDS', 'validate_candidate',
     'DomainError', 'canonical_hash', 'validate_garment_usage', 'validate_garment_report', 'validate_input', 'validate_result', 'validate_internal_image_qc',
     'validate_title_candidates', 'validate_research_candidates', 'validate_gallery', 'card_v3_tier_valid',
     'validate_transition', 'validate_lease', 'product_facts_from_snapshot', 'validate_gallery_evidence', 'normalize_shein_variant', 'gallery_image_identity',
-    'is_size_chart', 'verify_size_chart_draft',
+    'chart_source_ids', 'is_size_chart', 'verify_size_chart_draft',
 ]

@@ -55,7 +55,7 @@ class AdaptationTest(unittest.TestCase):
             adapt_text(['One shoulder top'], self.sources, [
                 {'index':0, 'decision':'unsupported', 'source_ids':[], 'replacement':''}])
 
-    def test_verified_size_chart_routes_to_editor_before_generation(self):
+    def test_source_size_chart_returns_bound_draft_without_generation(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             store = SessionStore(root / 'host.sqlite', 'fixture')
@@ -82,6 +82,7 @@ class AdaptationTest(unittest.TestCase):
                 store._put(db, record)
             action = store.next(request_id='r')
             self.assertEqual(action['action'], 'read_size_chart')
+            self.assertEqual(action['chart_source_ids'], ['1', '2'])
             draft = {'issue': None, 'values': {'reference_id': '1', 'model_id': '2', 'unit': None,
                      'sizes': ['CH', 'M'], 'measurements': {'vest_chest': ['90', '94'], 'hip': [None, 'unreadable']}}}
             with self.assertRaisesRegex(ValueError, 'Original views'):

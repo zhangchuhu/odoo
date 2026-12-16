@@ -398,10 +398,11 @@ are not currently uploaded as independently verifiable server-side evidence. A
 structurally valid record does not by itself prove the screenshot/image came from
 the stated page. No real browser action is performed by this CLI.
 
-### Size chart review
+### Automatic size charts
 
-When `next` returns `read_size_chart`, inspect the target and all bound source images. Submit `size-chart --request-id ID --file REPORT.json` before invoking image generation. The report has exactly two keys, `viewed_digests` (copy the verified input path-to-SHA mapping) and `draft` (the result below).
+When `next` returns `read_size_chart`, inspect the target and every bound source with view_image. Submit `size-chart --request-id ID --file REPORT.json` and stop without invoking the image tool. Supply exactly `viewed_digests` (the verified input path-to-SHA mapping) and `draft`.
 
-- When the source chart is clear, set `draft.issue` to null and set `draft.values` to `reference_id`, `model_id`, `unit`, `sizes`, and `measurements`. Read the ordered size labels from the bound source chart. Use the source artifact IDs as strings. Use `cm` or `in` only when the source labels its measurement unit, otherwise use null. The measurements object may contain `vest_chest`, `vest_length`, `trouser_waist`, `trouser_length`, and `hip`. Each column has one cell per size in source order, as a numeric string, null for a missing value, or `"unreadable"`. Leave out columns absent from the source. Use a separate bound source image for the model inset.
-- When the draft cannot be verified, use `reference_missing`, `reference_conflict`, `size_labels_unclear`, or `no_complete_columns` in `draft.issue` and set `draft.values` to null. The editor will see the diagnosis.
-- The task records the bound evidence and draft for an editor to review. Preview and save use the Odoo renderer.
+- The target identifies the slot only. Read only original product images identified by `chart_source_ids` for measurements. Ignore unrelated gallery copies. If this list is empty report `reference_missing`. Never take measurements, units, labels or row counts from the target. Do not infer or convert missing values.
+- For a clear source, set `draft.issue` to null. Supply `draft.values` with exactly `reference_id` (the source chart ID as a string), `model_id` (null), `unit` (cm, in or null if not stated), `sizes` (all original labels in order, including local aliases like S (CH) and XL (XG)), and `measurements`.
+- Use only source columns. Busto is `bust`, Cintura is `waist`, Largo de la falda is `skirt_length`, Largo del vestido is `dress_length`. Other keys are `chest`, `hip`, `length`, `shoulder`, `sleeve_length`, `inseam`, `underbust`, `thigh`, `vest_chest`, `vest_length`, `trouser_waist`, `trouser_length`. Each column is an array in source size order. Use numeric strings, null for absent cells and `"unreadable"` for unclear cells. Recheck all readings against the original. Odoo automatically renders only complete columns.
+- If no source chart exists, submit `draft.issue` = `reference_missing` and `draft.values` = null. Odoo omits that target. For conflicting originals, unclear size labels or no complete measurement columns use `reference_conflict`, `size_labels_unclear` or `no_complete_columns` respectively with null values for manual review.

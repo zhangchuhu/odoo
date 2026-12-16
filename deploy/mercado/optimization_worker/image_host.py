@@ -96,7 +96,7 @@ def run_one(store, client, journal, runner=subprocess.run):
               "When the action says adaptation_required, submit a complete adaptation report using the host-session adaptation command before the revised plan. "
               "For read_size_chart, inspect every bound source image and submit host-session size-chart with --file. "
               "Use the size chart schema documented in HOST_SESSION.md. Read measurements only from the current source garment chart. "
-              "If source charts conflict, report reference_conflict. The editor must verify the draft before any image is saved. "
+              "Report reference_conflict for conflicting originals, reference_missing for no source chart. Odoo automatically renders valid readings. Never copy target values. "
               "Distinguish target-only details from source facts; a missing target button alone is not a reason to skip. "
               "Use real view_image observations; do not invent visual judgments, tool results or QC. "
               "Follow the returned action, including exact invocation and ID bindings. "

@@ -320,7 +320,27 @@ class TestGarmentGeneration(GarmentSelectionCase):
         with self.assertRaises(ValidationError):
             self.tasks.create(dict(values, snapshot_id=self.snap.id))
 
-    def test_size_chart_after_gate_closes(self):
+    def test_source_chart_autosaves_same_slot_once(self):
+        result, task, args, values = self._submit_chart(None)
+        self.assertEqual(task.state, 'succeeded')
+        image = task.result['image']
+        self.assertEqual(image['role'], 'size_chart')
+        self.assertEqual(image['source'], values['reference_id'])
+        report = task.result['visual_qc']['report']
+        self.assertEqual(report['columns'], {'vest_chest': ['90', '94']})
+        self.assertEqual(report['mode'], 'automatic')
+        counts = self.counts()
+        self.assertEqual(task.skip(*args)['state'], 'succeeded')
+        self.assertEqual(self.counts(), counts)
+        self.editor_ui.workbench_image_plan_propose(self.case.id, result['generation_plan_id'], [task.id])
+
+    def test_no_source_chart_omits_target(self):
+        _, task, _, _ = self._submit_chart('reference_missing')
+        self.assertEqual(task.state, 'skipped')
+        self.assertEqual(task.status_detail['code'], 'size_chart_omitted')
+        self.assertFalse(task.result)
+
+    def _submit_chart(self, issue):
         self.cos()
         result = self.generate(self.selection(indices=[0]))
         task = self.tasks.browse(result['task_ids'])
@@ -334,10 +354,15 @@ class TestGarmentGeneration(GarmentSelectionCase):
         refs = [reference, model, task.payload['target_artifact_id']]
         evidence = {k: v for k, v in task.payload.items() if k != 'schema_version'}
         evidence.update(input_hash=bounded(task.payload), snapshot_id=self.snap.id, chart_text=['Guía de tallas'],
-                        size_chart_draft=dict(issue=None, values=values),
+                        size_chart_draft=dict(issue=issue, values=None if issue else values),
                         artifact_digests={ref: self.artifacts.browse(int(ref)).digest for ref in refs})
-        task.skip(token, epoch, 'skip', dict(code='size_chart_review_required', message='尺码表',
-                                             request_id='chart', evidence=evidence))
+        args = (token, epoch, 'skip', dict(code='size_chart_review_required', message='尺码表',
+                                           request_id='chart', evidence=evidence))
+        task.skip(*args)
+        return result, task, args, values
+
+    def test_size_chart_after_gate_closes(self):
+        result, task, _, values = self._submit_chart('reference_conflict')
         self.env['ir.config_parameter'].set_param('garment.enabled', '0')
         chart = self.editor_ui.with_context(default_dependency_ids=[(4, task.id)]).workbench_size_chart
         preview = chart(self.case.id, task.id, values)

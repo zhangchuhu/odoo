@@ -22,7 +22,7 @@ import uuid
 from PIL import Image
 
 from .color_guard import ColorUncertain
-from .domain import validate_garment_usage, validate_garment_report, canonical_hash, is_size_chart, validate_result, verify_size_chart_draft
+from .domain import chart_source_ids, validate_garment_usage, validate_garment_report, canonical_hash, is_size_chart, validate_result, verify_size_chart_draft
 
 NATIVE_IMAGE_LIMIT = 5  # Includes the edit target.
 REFERENCE_LIMIT = NATIVE_IMAGE_LIMIT - 1
@@ -610,7 +610,8 @@ class SessionStore:
                     action['missing_instances'] = r.get('missing_instances', [])
                     action['adaptation_required'] = True
                     if r.get('confirmed_inventory') and is_size_chart(r['confirmed_inventory']['visible_text']):
-                        action.update(action='read_size_chart', adaptation_required=False)
+                        sources = chart_source_ids(r['context'].get('selection') or {}, r['payload']['source_artifact_ids'])
+                        action.update(action='read_size_chart', adaptation_required=False, chart_source_ids=sources)
             elif r['task_type'] == 'image.generate':
                 action.update(action='generate', ordered_image_paths=r['ordered_image_paths'],
                               input_digests=self._digests(r['ordered_image_paths']))
@@ -653,7 +654,8 @@ class SessionStore:
                     or not isinstance(report, dict) or set(report) != {'viewed_digests', 'draft'}):
                 raise ValueError('Size chart reading is not pending')
             self._verify_views(r, report['viewed_digests'])
-            verify_size_chart_draft(report['draft'], r['payload']['source_artifact_ids'])
+            sources = chart_source_ids(r['context'].get('selection') or {}, r['payload']['source_artifact_ids'])
+            verify_size_chart_draft(report['draft'], sources)
             r.update(state='skipped', reason='size_chart_review_required', size_chart_draft=copy.deepcopy(report['draft']))
             self._put(db, r)
 

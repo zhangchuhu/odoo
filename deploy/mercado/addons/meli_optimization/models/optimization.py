@@ -876,8 +876,17 @@ class Task(models.Model):
             request_record = self.request_ids.filtered(lambda r: r.request_id == body['request_id'] and r.state == 'failed' and not r.retry_superseded)
             if len(request_record) != 1 or self._unresolved_requests():
                 raise ValidationError('A resolved original request is required before skipping')
-            self._transition('skipped')
-            self._set({'status_detail': body})
+            # A chart reading ends the external edit request. Its verified source
+            # can still produce a local result in this same fenced transaction.
+            draft = evidence.get('size_chart_draft') if chart_review else None
+            if draft and draft['issue'] is None:
+                self.case_id._render_size_chart(self, draft['values'], evidence, automatic=True)
+            else:
+                detail = body
+                if draft and draft['issue'] == 'reference_missing':
+                    detail = dict(body, code='size_chart_omitted', message='原商品参考图中没有尺码表，已跳过目标尺码图。')
+                self._transition('skipped')
+                self._set({'status_detail': detail})
         elif kind in ('fail', 'wait'):
             if (not isinstance(body, dict) or set(body) != {'code', 'message'}
                     or any(not isinstance(body[k], str) or not body[k].strip() for k in ('code', 'message'))

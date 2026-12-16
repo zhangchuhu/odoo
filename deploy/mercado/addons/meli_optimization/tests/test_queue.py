@@ -59,7 +59,7 @@ class OptimizationQueueCase(TransactionCase):
                   'measurements': {'vest_chest': ['90', '94'], 'trouser_waist': ['80', 'unreadable']}}
         evidence = {key: payload[key] for key in ('generation_plan_id', 'source_artifact_ids', 'target_artifact_id')}
         evidence.update(input_hash=canonical_hash(payload), snapshot_id=snapshot_id, chart_text=['Guía de tallas'],
-                        size_chart_draft={'issue': None, 'values': values},
+                        size_chart_draft={'issue': 'size_labels_unclear', 'values': None},
                         artifact_digests={str(image.id): image.digest for image in images})
         task.skip(token, epoch, 'skip', {'code': 'size_chart_review_required', 'message': '尺码表待核对',
                                         'request_id': 'chart-draft', 'evidence': evidence})
