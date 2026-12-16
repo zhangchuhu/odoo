@@ -35,10 +35,12 @@ class MangoVideoCase(GarmentCase, HttpCase):
         self.assertEqual(response.status_code, status, response.content[:200])
         return response
 
-    def deliver(self, key, source='automatic', status=200, **changes):
+    def deliver(self, key, source='automatic', status=200, sync_order=1797415200000000, **changes):
         metadata = dict(project_id='project', task_id=key, skill_id='skill', duration=12.5,
                         width=720, height=1280, sha256='a' * 64,
                         generated_at='2026-12-16T10:00:00Z', source=source)
+        if sync_order is not None:
+            metadata['sync_order'] = sync_order
         values = dict(self.selection, delivery_id=key, metadata=metadata)
         values.update(changes)
         return self.post('deliver', status, **values).json()
@@ -87,6 +89,11 @@ class TestMangoVideo(MangoVideoCase):
             self.identity = dict(self.identity, item_key='419690884')
             other = self.collect([3])
         self.post('detail', 409, **self.selection, write=False)
+        self.post('check-delivery', 403, **self.selection, actor_id=self.reader.id)
+        self.post('check-delivery', 409, garment_id=self.garment.id, version_id=other.id)
+        self.post('check-delivery', 400, **self.selection, write=False)
+        self.assertEqual(self.post('check-delivery', **self.selection).json(), {'ok': True})
+        self.assertFalse(self.ui._garment_videos(self.garment))
         self.deliver('foreign', status=409, version_id=other.id)
         self.deliver('historical')
         detail = self.ui.with_user(self.reader).workbench_garment_detail(self.garment.id)
@@ -99,6 +106,22 @@ class TestMangoVideo(MangoVideoCase):
         self.post('image', 409, **dict(image, thumbnail=True))
         thumb = dict(image, thumbnail=True, artifact_id=line.thumb_id.id)
         self.assertEqual(self.post('image', actor_id=self.reader.id, **thumb).content, self.png(1, 12))
+
+    def test_late_delivery_keeps_newest_sync_as_default(self):
+        self.deliver('v2', 'manual', sync_order=1000000000000000)
+        self.deliver('v1', sync_order=999999999999999)
+        self.deliver('v1', sync_order=999999999999999)
+        self.deliver('v1', sync_order=1000000000000001, status=409)
+        latest, older = self.ui.with_user(self.reader).workbench_garment_detail(self.garment.id)['videos']
+        self.assertTrue(latest['is_default'])
+        self.assertEqual(latest['source'], 'manual')
+        self.assertFalse(older['is_default'])
+        self.assertLess(latest['id'], older['id'])
+
+    def test_sync_order_required(self):
+        for value in (None, 0, -1, True, 1.5, '1', 2**63):
+            with self.subTest(sync_order=value):
+                self.deliver('invalid', status=400, sync_order=value)
 
     def test_delivery_replay_and_resolve(self):
         self.assertEqual(self.deliver('v1'), {'ok': True})

@@ -60,6 +60,10 @@ def _handle(action, data):
         return request.make_json_response(dict(page, can_edit=can_edit))
 
     version = ui._mango_version(data.pop('garment_id'), data.pop('version_id'))
+    if action == 'check-delivery' and not data:
+        if not can_edit:
+            raise AccessError('无编辑权限')
+        return request.make_json_response({'ok': True})
     if action == 'detail' and data.keys() <= {'write'}:
         if type(data.get('write', False)) is not bool:
             raise ValueError()
@@ -79,7 +83,7 @@ def _handle(action, data):
 
 
 class MangoGallery(http.Controller):
-    @http.route('/mango/gallery/<any(list,detail,image,deliver):action>', type='http',
+    @http.route('/mango/gallery/<any(list,detail,image,"check-delivery",deliver):action>', type='http',
                 auth='public', methods=['POST'], csrf=False, save_session=False)
     def gallery(self, action):
         token = os.getenv('MANGO_GALLERY_TOKEN')

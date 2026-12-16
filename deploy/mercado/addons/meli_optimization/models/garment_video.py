@@ -1,4 +1,4 @@
-"""Immutable Mango references. The last distinct delivery is the default."""
+"""Immutable Mango references ordered by the first sync request for each delivery."""
 from datetime import datetime, timezone
 import math
 import os
@@ -21,10 +21,11 @@ def _identifier(value):
 
 def _validated_metadata(metadata):
     keys = {'project_id', 'task_id', 'skill_id', 'duration', 'width', 'height', 'sha256',
-            'generated_at', 'source'}
+            'generated_at', 'source', 'sync_order'}
     if (not isinstance(metadata, dict) or metadata.keys() != keys
             or not all(_identifier(metadata[k]) for k in ('project_id', 'task_id', 'skill_id'))
             or not all(_positive(metadata[k]) for k in ('width', 'height'))
+            or not _positive(metadata['sync_order']) or metadata['sync_order'] >= 2**63
             or type(metadata['duration']) not in (int, float)
             or not 0 < metadata['duration'] < math.inf
             or not isinstance(metadata['sha256'], str)
@@ -77,7 +78,7 @@ class GarmentVideo(models.Model):
     _inherit = PREFIX + 'protected'
     _description = 'Mango garment video delivery'
     _internal_only = True
-    _order = 'id desc'
+    _order = 'sync_order desc, id desc'
     _rec_name = 'delivery_id'
 
     connection = fields.Char(required=True)
@@ -86,9 +87,12 @@ class GarmentVideo(models.Model):
     version_id = fields.Many2one(PREFIX + 'garment.version', required=True, ondelete='restrict')
     actor_id = fields.Many2one('res.users', required=True, ondelete='restrict')
     metadata = ExactJson(required=True)
+    # Odoo Integer is int4. Fixed-width digits preserve microseconds and sort
+    # numerically. Rows predating sync_order retain their relative ID order.
+    sync_order = fields.Char(required=True, default='0' * 19)
 
     _delivery = models.Constraint('UNIQUE(connection, company_id, delivery_id)', '重复的 Mango 交付')
-    _history = models.Index('(company_id, garment_id, id DESC)')
+    _history = models.Index('(company_id, garment_id, sync_order DESC, id DESC)')
 
 
 class GarmentVideoWorkbench(models.Model):
@@ -113,8 +117,7 @@ class GarmentVideoWorkbench(models.Model):
             raise ValueError('Invalid delivery id')
         metadata = _validated_metadata(metadata)
         garment = version.garment_id
-        # Serialize inserts per garment before allocating IDs. The newest ID
-        # therefore selects the default without mutating gallery or video rows.
+        # Serialize inserts per garment. IDs break ties for simultaneous requests.
         garment._lock()
         videos = self.env[PREFIX + 'garment.video']
         key = dict(company_id=self.env.company.id, connection='mango', delivery_id=delivery_id)
@@ -126,7 +129,8 @@ class GarmentVideoWorkbench(models.Model):
             try:
                 with self.env.cr.savepoint():
                     videos.sudo()._append(dict(key, garment_id=garment.id, version_id=version.id,
-                                               actor_id=self.env.uid, metadata=metadata))
+                                               actor_id=self.env.uid, metadata=metadata,
+                                               sync_order=f"{metadata['sync_order']:019d}"))
             except UniqueViolation as exc:
                 if exc.diag.constraint_name != videos._delivery.full_name(videos):
                     raise
