@@ -1030,6 +1030,10 @@ test('inline garment form submits a link once and clears it only on success', as
     assert.equal(calls.length,2);
     assert.deepEqual(calls[0],['workbench_garment_collect',[url,calls[0][1][1]]]);
     assert.deepEqual(calls[1],calls[0]);
+    g.draft.url = url;
+    await ui.submitGarmentLink();
+    assert.equal(calls.length,3);
+    assert.notEqual(calls[2][1][1],calls[0][1][1]);
 });
 
 test('garment submission starts directly and reuses key after transport errors', async () => {
@@ -1051,25 +1055,6 @@ test('garment submission starts directly and reuses key after transport errors',
     assert.equal(ui.garmentPolling,true);
     g.jobs = [{state:'done'}];
     assert.equal(ui.garmentPolling,false);
-});
-
-test('manual colour confirmation submits the displayed batch without re-collecting', async () => {
-    const ui = garmentView(), g = ui.state.garments, calls = [];
-    g.jobs = [{id:20,state:'waiting_color',review_key:'batch',review_thumbs:[9]}];
-    assert.equal(ui.garmentPolling,false);
-    assert.equal(ui.canCancelGarmentJob('waiting_color'),true);
-    ui.rpc = async (method,args) => {
-        if (method === 'workbench_garments') return garmentPage(3);
-        if (method === 'workbench_garment_jobs') return [{id:20,state:'done'}];
-        calls.push([method,args]);
-    };
-    ui.openGarmentColor(g.jobs[0]);
-    await ui.confirmGarmentColor();
-    assert.equal(calls.length,0);
-    g.review.color = '  杏色 ';
-    await ui.confirmGarmentColor();
-    assert.deepEqual(calls,[['workbench_garment_confirm_color',[20,'batch','杏色']]]);
-    assert.equal(g.jobs[0].state,'done');
 });
 
 test('restored garments check the switch, unavailable companies return to cases', async () => {

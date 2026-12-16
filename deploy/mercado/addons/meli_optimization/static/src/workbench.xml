@@ -496,9 +496,8 @@
       </t>
     </main>
   </div>
-  <div t-if="state.modal" class="mw-modal-backdrop" t-on-keydown="modalKeydown"><section t-att-class="'mw-modal mw-card' + (['library-select','garment-detail','garment-picker'].includes(state.modal) ? ' mw-library-select-modal' : '')" role="dialog" aria-modal="true" aria-labelledby="mw-dialog-title"><div class="mw-card-heading"><h2 id="mw-dialog-title" t-esc="state.modal === 'garment-picker' ? '从公司图库选择' : state.modal === 'garment-color' ? '确认服装颜色' : state.modal === 'garment-link' ? '重新采集' : state.modal === 'garment-detail' ? '服装参考图' : state.modal === 'variant-create' ? '新建商品优化' : state.modal === 'expired-image' ? '重新生成图片' : state.modal === 'title-publish-preview' ? '核验并发布标题' : state.modal === 'image-publish-preview' ? '平台发布范围核验' : state.modal === 'size-chart' ? '补做尺码表' : state.modal === 'image-decision' ? (state.imageDecision?.action === 'regenerate' ? '重新生成候选图' : '人工确认使用候选图') : state.modal === 'snapshot-image' ? '上传源图并创建新快照' : state.modal === 'collection' ? '新建独立采集' : state.modal === 'library-select' ? '选择换装目标与源服装' : state.modal === 'library-detail' ? '图库来源与图片' : state.modal === 'task' ? '创建执行任务' : state.modal === 'preview' ? '确切变更预览' : state.modal === 'create' ? '新建商品优化' : '新增快照版本'"/><button class="mw-button" t-on-click="closeWorkbenchDialog" t-att-disabled="state.garments.uploading || (state.modal === 'library-select' and state.loading)" aria-label="关闭对话框">×</button></div>
+  <div t-if="state.modal" class="mw-modal-backdrop" t-on-keydown="modalKeydown"><section t-att-class="'mw-modal mw-card' + (['library-select','garment-detail','garment-picker'].includes(state.modal) ? ' mw-library-select-modal' : '')" role="dialog" aria-modal="true" aria-labelledby="mw-dialog-title"><div class="mw-card-heading"><h2 id="mw-dialog-title" t-esc="state.modal === 'garment-picker' ? '从公司图库选择' : state.modal === 'garment-link' ? '重新采集' : state.modal === 'garment-detail' ? '服装参考图' : state.modal === 'variant-create' ? '新建商品优化' : state.modal === 'expired-image' ? '重新生成图片' : state.modal === 'title-publish-preview' ? '核验并发布标题' : state.modal === 'image-publish-preview' ? '平台发布范围核验' : state.modal === 'size-chart' ? '补做尺码表' : state.modal === 'image-decision' ? (state.imageDecision?.action === 'regenerate' ? '重新生成候选图' : '人工确认使用候选图') : state.modal === 'snapshot-image' ? '上传源图并创建新快照' : state.modal === 'collection' ? '新建独立采集' : state.modal === 'library-select' ? '选择换装目标与源服装' : state.modal === 'library-detail' ? '图库来源与图片' : state.modal === 'task' ? '创建执行任务' : state.modal === 'preview' ? '确切变更预览' : state.modal === 'create' ? '新建商品优化' : '新增快照版本'"/><button class="mw-button" t-on-click="closeWorkbenchDialog" t-att-disabled="state.garments.uploading || (state.modal === 'library-select' and state.loading)" aria-label="关闭对话框">×</button></div>
     <t t-if="state.modal === 'garment-link'" t-call="meli_optimization.GarmentLink"/>
-    <t t-elif="state.modal === 'garment-color'" t-call="meli_optimization.GarmentColor"/>
     <t t-elif="state.modal === 'garment-picker'" t-call="meli_optimization.GarmentPicker"/>
     <t t-elif="state.modal === 'garment-detail'" t-call="meli_optimization.GarmentDetail"/>
     <div t-elif="state.modal === 'variant-create'" class="mw-form">
@@ -684,7 +683,7 @@
       <th>操作</th>
     </tr></thead>
     <tbody><tr t-foreach="list.rows" t-as="row" t-key="row.id">
-      <td><strong t-esc="row.item_key || '未知'"/><small t-esc="row.sku || '未知'"/></td>
+      <td><strong t-esc="row.item_key || '未知'"/><small t-esc="row.sku || '未知'"/><small>记录 #<t t-esc="row.id"/></small></td>
       <td t-esc="row.color_name || '未知'"/>
       <td><t t-call="meli_optimization.GarmentThumbnail"><t t-set="thumb" t-value="row.collect_cover_id"/></t></td>
       <td><button class="mw-link" t-on-click="() => this.openGarment(row.id,scope)">
@@ -710,7 +709,7 @@
 <t t-name="meli_optimization.GarmentPage">
   <t t-set="g" t-value="state.garments"/>
   <div class="mw-heading">
-    <div><div class="mw-eyebrow">运营管理 / 公司图库</div><h1>公司图库</h1><p>只采集链接选中的颜色，每种颜色单独入库。无法识别时，可看图确认颜色。</p></div>
+    <div><div class="mw-eyebrow">运营管理 / 公司图库</div><h1>公司图库</h1><p>每次提交都会新建一条记录。需要更新原记录时，请点击对应行的「重新采集」。</p></div>
   </div>
   <section t-if="g.can_edit || g.jobs.length" class="mw-card mw-garment-jobs">
     <form t-if="g.can_edit" class="mw-library-filters" t-on-submit.prevent="submitGarmentLink">
@@ -722,7 +721,7 @@
     <details t-if="g.jobs.length" t-att-open="garmentPolling || g.jobs[0].state === 'failed' || g.jobs.some(j => j.state === 'waiting_color')">
       <summary>采集进度 · 待处理及最近记录共 <t t-esc="g.jobs.length"/> 条 <span t-if="garmentPolling"> · 每 5 秒刷新</span></summary>
       <div class="mw-library-table-wrap"><table class="mw-library-table">
-        <thead><tr><th>任务</th><th>平台 / 商品 ID</th><th>首图</th><th>实际选色</th><th>状态</th><th>进度</th><th>操作</th></tr></thead>
+        <thead><tr><th>任务</th><th>平台 / 商品 ID</th><th>首图</th><th>页面颜色</th><th>状态</th><th>进度</th><th>操作</th></tr></thead>
         <tbody><tr t-foreach="g.jobs" t-as="job" t-key="job.id">
           <td>#<t t-esc="job.id"/></td><td><t t-esc="garmentPlatform(job.target.platform)"/><small t-esc="job.target.item"/></td>
           <td><t t-if="job.thumb_id" t-call="meli_optimization.GarmentThumbnail"><t t-set="thumb" t-value="job.thumb_id"/></t></td>
@@ -731,9 +730,8 @@
           <td><div class="mw-actions">
             <button t-if="job.garment_id" class="mw-button" t-on-click="() => this.openGarment(job.garment_id)" t-esc="job.state === 'done' ? '查看图片' : '查看上版'"/>
             <t t-if="g.can_edit">
-              <button t-if="job.state === 'waiting_color'" class="mw-button primary" t-on-click="() => this.openGarmentColor(job)">确认颜色</button>
               <button t-if="job.state === 'waiting'" class="mw-button" t-on-click="() => this.garmentAction(job.id,'focus')">打开验证页</button>
-              <button t-if="['waiting','failed'].includes(job.state)" class="mw-button" t-on-click="() => this.garmentAction(job.id,'retry')" t-esc="job.state === 'waiting' ? '验证后继续' : '重试'"/>
+              <button t-if="['waiting','waiting_color','failed'].includes(job.state)" class="mw-button" t-on-click="() => this.garmentAction(job.id,'retry')" t-esc="job.state === 'waiting' ? '验证后继续' : '重试'"/>
               <button t-if="canCancelGarmentJob(job.state)" class="mw-link" t-on-click="() => this.garmentAction(job.id,'cancel')">取消</button>
             </t>
           </div></td>
@@ -748,27 +746,9 @@
 <t t-name="meli_optimization.GarmentLink">
   <t t-set="link" t-value="state.garments.link"/>
   <form class="mw-preview" t-on-submit.prevent="submitGarmentLink">
-    <p>重新采集 <strong t-esc="link.row.item_key"/> · <t t-esc="link.row.color_name"/>，替换该色采集图，保留人工上传图。</p>
+    <p>重新采集记录 #<t t-esc="link.row.id"/>（<strong t-esc="link.row.item_key"/>），仅替换本条记录的采集图，保留人工上传图。</p>
     <p class="mw-note" t-esc="link.url"/>
     <button type="submit" class="mw-button primary" t-att-disabled="state.loading || !link.url.trim()">开始采集</button>
-  </form>
-</t>
-<t t-name="meli_optimization.GarmentColor">
-  <t t-set="review" t-value="state.garments.review"/>
-  <t t-set="job" t-value="review.job"/>
-  <form class="mw-preview" t-on-submit.prevent="confirmGarmentColor">
-    <strong>任务 #<t t-esc="job.id"/> · <t t-esc="garmentPlatform(job.target.platform)"/> · <t t-esc="job.target.item"/></strong>
-    <p class="mw-note">请核对这 <t t-esc="job.review_thumbs.length"/> 张图是否为同一颜色。确认后会替换同色采集图，保留人工上传图。</p>
-    <div class="mw-garment-grid">
-      <t t-foreach="job.review_thumbs" t-as="thumb" t-key="thumb_index">
-        <t t-call="meli_optimization.GarmentThumbnail"/>
-      </t>
-    </div>
-    <p t-if="job.requested_color">本次重采仅可更新「<t t-esc="job.requested_color"/>」。</p>
-    <label class="mw-garment-url">服装颜色
-      <input type="text" required="required" maxlength="80" t-model="review.color" placeholder="填写图片中的颜色，如杏色" t-att-disabled="state.loading"/>
-    </label>
-    <button type="submit" class="mw-button primary" t-att-disabled="state.loading || !review.color.trim()">确认颜色并入库</button>
   </form>
 </t>
 <t t-name="meli_optimization.GarmentPicker">
@@ -778,7 +758,7 @@
     <div class="mw-actions mw-picker-controls">
       <button class="mw-button" t-on-click="cancelGarmentPicker">取消选图</button>
       <button t-if="list.detail" class="mw-link" t-on-click="() => list.browsing = !list.browsing"
-        t-esc="list.browsing ? '返回当前选图' : '切换颜色记录'"/>
+        t-esc="list.browsing ? '返回当前选图' : '切换图库记录'"/>
       <span t-if="list.reading" role="status">正在读取图片…</span>
       <t t-if="list.detail">
         <strong>当前记录 · <t t-esc="list.detail.color_name"/> · 已选 <t t-esc="list.selected.length"/> 张</strong>

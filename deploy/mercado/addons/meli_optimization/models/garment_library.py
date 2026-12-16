@@ -32,7 +32,7 @@ class Garment(models.Model):
     last_collect_id = fields.Many2one(PREFIX + 'detail.link', ondelete='restrict')
     changed_at = fields.Datetime(required=True, default=fields.Datetime.now)
 
-    _identity = models.Constraint('UNIQUE(company_id, platform, item_key, color_key)', '该商品颜色已入库')
+    _identity = models.Constraint('UNIQUE(company_id, platform, item_key, color_key)', '该采集记录已入库')
     _changed_idx = models.Index('(company_id, changed_at DESC, id DESC)')
     _listed_idx = models.Index('(company_id, platform, listed_on)')
 
@@ -90,15 +90,15 @@ def _positive(value):
 def _keys(identity):
     keys = {key: identity.get(key) for key in ('platform', 'item_key', 'color_key')}
     if not all(isinstance(value, str) and value.strip() for value in keys.values()):
-        raise ValidationError('缺少商品或颜色标识')
+        raise ValidationError('缺少商品或记录标识')
     return keys
 
 
 def _collected_fields(identity, job, metadata):
     selected = metadata.get('garment') or identity
     color = selected.get('color_name') or metadata.get('color_name')
-    if not color:
-        raise ValidationError('缺少已核实的颜色')
+    if not isinstance(color, str) or not color.strip():
+        color = '未知'
     sku = selected.get('sku') or metadata.get('sku')
     title = metadata.get('title')
     listed = metadata.get('listed_on') or metadata.get('listed_at') or metadata.get('listing_date')

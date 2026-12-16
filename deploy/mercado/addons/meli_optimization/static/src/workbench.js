@@ -854,7 +854,7 @@ export class OptimizationWorkbench extends Component {
     }
     newGarments() {
         return {enabled:false, can_edit:false, page:garmentScope(), picker:garmentScope(),
-            jobs:[], files:[], uploading:false, draft:{url:''}, link:null, review:null, pending:[]};
+            jobs:[], files:[], uploading:false, draft:{url:''}, link:null, pending:[]};
     }
     async startWorkbench(location) {
         const capabilities = this.rpc('workbench_garment_capabilities', []).then(result => {
@@ -987,7 +987,7 @@ export class OptimizationWorkbench extends Component {
         return ({temu:'Temu','shein-us':'SHEIN US','mercado-libre-mx':'Mercado Libre México'})[site] || '未知';
     }
     garmentStatus(status) {
-        return ({waiting_color:'待确认颜色',waiting:'等待验证',waiting_cos:'等待 COS 核验',done:'已完成',superseded:'已被新批次替代',uploading:'上传中',pending:'等待上传'})[status]
+        return ({waiting_color:'待重试入库',waiting:'等待验证',waiting_cos:'等待 COS 核验',done:'已完成',superseded:'已被新批次替代',uploading:'上传中',pending:'等待上传'})[status]
             || this.label(status) || '未知';
     }
     garmentPrice(row) { return garmentPrice(row); }
@@ -1044,24 +1044,6 @@ export class OptimizationWorkbench extends Component {
         const g = this.state.garments, list = g.page;
         await Promise.all([this.loadGarments(list.page,list.applied), this.loadGarmentJobs(),
             this.state.modal === 'garment-detail' && list.detail ? this.readGarmentDetail(list.detail.id) : null]);
-    }
-    openGarmentColor(job) {
-        const g = this.state.garments;
-        if (!g.can_edit || job.state !== 'waiting_color' || !job.review_key) return;
-        const linked = job.target?.selectors?.find(([key]) => key.toLowerCase() === 'color');
-        g.review = {job, color:job.requested_color || linked?.[1] || ''};
-        this.state.modal = 'garment-color';
-    }
-    async confirmGarmentColor() {
-        const g = this.state.garments, review = g.review;
-        if (this.state.loading || !g.can_edit || this.state.modal !== 'garment-color' || !review?.color.trim()) return;
-        const current = this.garmentRequest('page','actionRequest');
-        return this.perform(async () => {
-            await this.rpc('workbench_garment_confirm_color',[review.job.id,review.job.review_key,review.color.trim()]);
-            if (!current()) return;
-            if (g.review === review && this.state.modal === 'garment-color') this.state.modal = '';
-            await this.refreshGarments();
-        });
     }
     garmentLinkForm(row) {
         if (!this.state.garments.can_edit || !row?.url) return;

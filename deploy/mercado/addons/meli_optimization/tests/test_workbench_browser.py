@@ -881,13 +881,13 @@ def _prepare_gallery_browser(self):
 
 @tagged('post_install', '-at_install', 'optimization_browser')
 class GarmentLinkBrowserCase(FinalizeCase, HttpCase):
-    def test_inline_link_and_manual_color(self):
+    def test_inline_link_without_color(self):
         self.enable_cos()
-        job = self.batch((1, 2), review=True)
+        job = self.batch((1, 2), color=None)
         artifacts = self.artifacts(job)
         self.acknowledge(artifacts)
         self.ui._garment_finalize_one('collect')
-        self.assertEqual(job.state, 'waiting_color')
+        self.assertEqual(job.state, 'done')
         self.enterContext(patch.object(media_store, 'read', return_value=self.png(1)))
         _prepare_gallery_browser(self)
         action = self.env.ref('meli_optimization.workbench_action').id
@@ -909,12 +909,8 @@ class GarmentLinkBrowserCase(FinalizeCase, HttpCase):
                     input.dispatchEvent(new Event('input', {bubbles:true}));
                 };
                 await click('公司图库');
-                await click('确认颜色');
-                await wait(() => document.querySelectorAll('.mw-modal .mw-garment-grid img').length === 2
-                    && first('.mw-modal .mw-garment-grid img').naturalWidth > 0);
-                set(first('.mw-modal input[type=text]'), 'Black');
-                await click('确认颜色并入库');
-                await wait(() => !first('.mw-modal') && first('.mw-garment-table tbody')?.innerText.includes('Black'));
+                await wait(() => first('.mw-garment-table tbody')?.innerText.includes('419690883')
+                    && first('.mw-garment-table img')?.naturalWidth > 0);
                 const input = first('.mw-garment-jobs input[type=url]');
                 set(input, 'https://us.shein.com/Test-p-419690884.html');
                 await click('开始采集');

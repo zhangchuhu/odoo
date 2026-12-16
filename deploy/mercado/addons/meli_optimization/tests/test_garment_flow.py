@@ -30,10 +30,7 @@ class FlowCase(test_garment_finalize.FinalizeCase):
             from optimization_worker import detail_link_worker as worker
         item = job.target['item']
         sources = [f'https://img.kwcdn.com/product/{number}.png']
-        evidence = dict(item=item, listing='', selected_name='Black', selected_id='7',
-                        options=[dict(id='7', name='Black', sku_ids=[], spec_ids=[])],
-                        matched_selectors=[], images=sources)
-        receipt = dict(href=job.url, metadata={'title': 'Dress'}, listing='', color_evidence=evidence,
+        receipt = dict(href=job.url, metadata={'title': 'Dress', 'color_name': 'Black'}, listing='',
                        observation=dict(item=item, selectors=[], images=sources))
         raw = self.png(number)
         # Keep worker checkpoints in the caller's fixture transaction.

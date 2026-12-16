@@ -138,8 +138,8 @@ class GarmentDetailLinkCase(GarmentCase):
         self.assertTrue(job.next_check_at)
         self.assertFalse(job.library_id)
         self.assertEqual(library.search_count([]), before)
-        self.assertEqual(job.color_evidence, metadata['garment']['evidence'])
-        self.assertEqual(job.observed_metadata['garment'], metadata['garment'])
+        self.assertFalse(job.color_evidence)
+        self.assertNotIn('garment', job.observed_metadata)
         self.env['ir.config_parameter'].set_param('garment.enabled', '0')
         progress = self.ui.with_user(self.reader).workbench_garment_jobs()[0]
         self.assertEqual(progress['id'], job.id)
@@ -176,7 +176,7 @@ class GarmentDetailLinkCase(GarmentCase):
         action(job.id, 'cancel')
         self.assertEqual(job.state, 'cancelled')
 
-    def test_recollect_wrong_color(self):
+    def test_recollect_ignores_color_but_requires_record_version(self):
         version = self.collect()
         garment = version.garment_id
         key = str(uuid.uuid4())
@@ -193,9 +193,9 @@ class GarmentDetailLinkCase(GarmentCase):
                 self.submit(str(uuid.uuid4()), gid, vid)
         metadata = self.staged(job)
         wrong = dict(metadata, garment=dict(metadata['garment'], color_key='id:8'))
-        with self.assertRaises(ValidationError):
-            job._finish({'scope': 'variant'}, wrong, self.observed)
-        job._finish({'scope': 'variant'}, metadata, self.observed)
+        job._finish({'scope': 'variant', 'listing': ''}, wrong, self.observed)
+        self.assertFalse(job.color_evidence)
+        self.assertEqual(job.requested_garment_id, garment)
         self.assertEqual(job.state, 'waiting_cos')
         self.assertEqual(garment.current_version_id.operation, 'upload')
 

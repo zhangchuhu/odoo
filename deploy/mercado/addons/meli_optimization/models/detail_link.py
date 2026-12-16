@@ -84,30 +84,14 @@ class DetailLink(models.Model):
                or not photo.get('thumb_id') or not photo.get('thumb_digest')
                for index, photo in enumerate(self.images)):
             raise ValidationError('采集图片不完整')
-        selected = metadata.get('garment')
-        if selected is None:
-            # Keep the exact verified batch. Only an editor can assign it to a
-            # colour after COS verification, never the incoming page metadata.
-            evidence = False
-            metadata['review_variant'] = variant
-            signature = canonical_hash([variant, sources])
-            digest = canonical_hash([signature, self.images, self.target, self.requested_garment_id.id])
-        else:
-            evidence = selected.get('evidence') or {}
-            requested = self.requested_garment_id
-            if requested and (requested.company_id != self.company_id or
-                              any(selected.get(k) != v for k, v in requested._identity_values().items())):
-                raise ValidationError('重采商品或颜色与指定记录不符')
-            if (not selected.get('color_key') or selected.get('platform') != self.target['platform']
-                    or not selected.get('item_key') or selected.get('images') != sources
-                    or evidence.get('images') != sources):
-                raise ValidationError('采集图片或选色证据不完整')
-            signature = canonical_hash([variant, sources, [selected[k] for k in ('platform', 'item_key', 'color_key')]])
-            digest = canonical_hash([signature, self.images, selected])
+        metadata.pop('garment', None)
+        metadata['review_variant'] = variant
+        signature = canonical_hash([variant, sources])
+        digest = canonical_hash([signature, self.images, self.target, self.requested_garment_id.id])
         if self.manifest and self.manifest != signature:
-            raise ValidationError('选色或采集清单已变化')
+            raise ValidationError('采集清单已变化')
         now = fields.Datetime.now()
-        self.write(dict(state='waiting_cos', color_evidence=evidence, expected_count=len(sources),
+        self.write(dict(state='waiting_cos', color_evidence=False, expected_count=len(sources),
                         observed_metadata=dict(metadata, observed_at=observed_at),
                         cos_manifest_hash=digest, manifest=signature,
                         cos_started_at=now, cos_checks=0, next_check_at=now, message=f'等待 COS 核验 · {len(sources)} 张'))
@@ -194,11 +178,9 @@ class DetailLinkWorkbench(models.Model):
         self._garment_access()
         jobs = self._detail_jobs('garment')
         return [dict(id=j.id, target=j.target, state=j.state, message=j.message, url=j.url,
-                     garment_id=j.garment_id.id, color_name=(j.color_evidence or {}).get('selected_name'),
-                     thumb_id=int(j.images[0]['thumb_id']) if j.expected_count and j.images else False,
-                     review_key=j.cos_manifest_hash if j.state == 'waiting_color' else False,
-                     review_thumbs=[int(i['thumb_id']) for i in j.images] if j.state == 'waiting_color' else [],
-                     requested_color=j.requested_garment_id.color_name if j.state == 'waiting_color' else False)
+                     garment_id=j.garment_id.id,
+                     color_name=(j.observed_metadata or {}).get('color_name') or (j.color_evidence or {}).get('selected_name'),
+                     thumb_id=int(j.images[0]['thumb_id']) if j.expected_count and j.images else False)
                 for j in jobs]
 
     def _detail_jobs(self, destination, job_id=None):
@@ -236,7 +218,7 @@ class DetailLinkWorkbench(models.Model):
 
     def _detail_action(self, destination, job_id, action):
         job = self._locked_detail_job(destination, job_id)
-        if action == 'retry' and destination == 'garment' and job.state == 'failed' and job.cos_started_at:
+        if action == 'retry' and destination == 'garment' and job.state in ('failed', 'waiting_color') and job.cos_started_at:
             self._garment_retry_cos(job, 'collect')
         elif action == 'retry' and job.state in ('failed','waiting'):
             job.write({'state':'queued','message':'等待重试'})
