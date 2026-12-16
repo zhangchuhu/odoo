@@ -523,9 +523,9 @@
           <option t-foreach="chart.task.status_detail.evidence.source_artifact_ids" t-as="ref" t-key="ref" t-att-value="ref">参考图 #<t t-esc="ref"/></option>
         </select>
       </label>
-      <label>模特参考图
-        <select t-model="chart.model" required="required" t-on-change="() => {chart.preview=null;}" t-att-disabled="state.loading">
-          <option value="">选择原商品模特图</option>
+      <label>模特参考图（可选）
+        <select t-model="chart.model" t-on-change="() => {chart.preview=null;}" t-att-disabled="state.loading">
+          <option value="">不添加模特图</option>
           <option t-foreach="chart.task.status_detail.evidence.source_artifact_ids" t-as="ref" t-key="ref" t-att-value="ref">参考图 #<t t-esc="ref"/></option>
         </select>
       </label>
@@ -536,8 +536,18 @@
           <option value="">原表未标明</option><option value="cm">厘米</option><option value="in">英寸</option>
         </select>
       </label>
-      <label>每行依次填写尺码、背心胸围、背心衣长、裤腰、裤长、臀围
-        <textarea t-model="chart.rows" rows="6" maxlength="1200" required="required" t-on-input="() => {chart.preview=null;}" t-att-disabled="state.loading"/>
+      <div style="grid-column:1/-1">
+        <strong>按原图顺序勾选测量列</strong>
+        <div class="mw-actions" style="flex-wrap:wrap">
+          <label class="mw-choice" t-foreach="chart.labels" t-as="field" t-key="field">
+            <input type="checkbox" t-att-checked="chart.fields.includes(field)" t-att-disabled="state.loading or chart.rows.trim()" t-on-change="() => this.toggleChartField(field)"/>
+            <t t-esc="chart.labels[field]"/>
+          </label>
+        </div>
+        <p class="mw-note" t-if="chart.rows.trim()">清空下方内容后可更改测量列。</p>
+      </div>
+      <label style="grid-column:1/-1">每行依次填写尺码<t t-foreach="chart.fields" t-as="key" t-key="key">、<t t-esc="chart.labels[key]"/></t>
+        <textarea t-model="chart.rows" t-att-disabled="state.loading or !chart.fields.length" rows="6" maxlength="1200" required="required" t-on-input="() => {chart.preview=null;}"/>
       </label>
       <p class="mw-note">用空格分隔各项。缺失填「-」，看不清填「?」，系统会删除对应整列和表头。</p>
       <button class="mw-button" t-att-disabled="state.loading">生成预览</button>

@@ -1442,3 +1442,24 @@ test('successful link submission stays successful when its list read fails', asy
     assert.match(ui.state.detailLinkError, /自动重试/);
     assert.deepEqual(calls,['workbench_detail_link_submit','workbench_detail_link_jobs']);
 });
+
+test('chart correction keeps original dual sizes and only selected columns without a model', async () => {
+    const ui = fixture();
+    ui.navigationVersion = 1;
+    const task = {id:801, snapshot_id:1, state:'skipped', status_detail:{
+        code:'size_chart_review_required', evidence:{size_chart_draft:{issue:'no_complete_columns',values:null}}}};
+    ui.openSizeChart(task);
+    const chart = ui.state.sizeChart;
+    chart.reference = '10';
+    chart.unit = 'cm';
+    for (const key of ['bust','waist','skirt_length']) ui.toggleChartField(key);
+    chart.rows = 'S (CH) 98 85 90\nM (M) 102 - 91';
+    ui.perform = fn => fn();
+    ui.contextMatches = () => true;
+    let sent;
+    ui.rpc = async (method, args) => { sent = args[2]; return {}; };
+    await ui.previewSizeChart();
+    assert.deepEqual(sent, {reference_id:'10', model_id:null, unit:'cm', sizes:['S (CH)','M (M)'],
+        measurements:{bust:['98','102'],waist:['85',null],skirt_length:['90','91']}});
+    assert.equal(ui.sizeChartAvailable({...task,status_detail:{code:'size_chart_omitted'}}), false);
+});

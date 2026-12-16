@@ -6,7 +6,12 @@ import { user } from '@web/core/user';
 import { session } from '@web/session';
 import { garmentUsage, garmentScope, garmentPrice, candidateRows, displayValue, moveSelection, productFactsView, libraryGalleryLabel, libraryMetadataOrigin, productSourceImages, groupResearchRetries, visibleCollectionTasks, groupImageTasks, imagePlanGroups, imageReviewWaiting, workbenchLocation, workbenchListPosition, collectionSubmission } from './workbench_helpers';
 
-const SIZE_CHART_FIELDS = ['vest_chest', 'vest_length', 'trouser_waist', 'trouser_length', 'hip'];
+const SIZE_CHART_FIELDS = {
+    bust:'胸围', waist:'腰围', skirt_length:'裙长', dress_length:'连衣裙长', hip:'臀围',
+    chest:'胸宽 / 胸围（Pecho）', length:'衣长', shoulder:'肩宽', sleeve_length:'袖长',
+    underbust:'下胸围', thigh:'大腿围', inseam:'内侧裤长',
+    vest_chest:'背心胸围', vest_length:'背心衣长', trouser_waist:'裤腰', trouser_length:'裤长',
+};
 
 export class OptimizationWorkbench extends Component {
     static template = 'meli_optimization.Workbench';
@@ -1511,30 +1516,37 @@ export class OptimizationWorkbench extends Component {
         if (!this.sizeChartAvailable(task)) return;
         const draft = task.status_detail.evidence.size_chart_draft;
         const values = draft?.values;
+        const fields = Object.keys(values?.measurements || {}).filter(key => Object.hasOwn(SIZE_CHART_FIELDS, key));
         const rows = values?.sizes.map((size, index) => [
-            size, ...SIZE_CHART_FIELDS.map(field => {
+            size, ...fields.map(field => {
                 const cell = values.measurements[field]?.[index];
                 return cell === 'unreadable' ? '?' : (cell ?? '-');
             }),
         ].join(' ')).join('\n');
         const context = { version: this.navigationVersion, case_id: this.state.detail.id, revision: this.state.detail.revision };
-        this.state.sizeChart = { task, context, issue: draft?.issue, reference: values?.reference_id || '',
+        this.state.sizeChart = { task, context, fields, labels: SIZE_CHART_FIELDS, issue: draft?.issue, reference: values?.reference_id || '',
             model: values?.model_id || '', unit: values?.unit || '', rows: rows || '', preview: null };
         this.state.modal = 'size-chart';
+    }
+    toggleChartField(key) {
+        const draft = this.state.sizeChart;
+        if (!draft || draft.rows.trim()) return;
+        draft.fields = draft.fields.includes(key) ? draft.fields.filter(k => k !== key) : [...draft.fields, key];
+        draft.preview = null;
     }
     async previewSizeChart() {
         const draft = this.state.sizeChart;
         if (!draft || !this.contextMatches(draft.context)) return;
-        const rows = draft.rows.trim().split(/\r?\n/).map(line => line.trim().split(/\s+/));
-        if (rows.some(row => row.length !== 6)) {
-            this.notification.add('每行填写尺码和五个测量值。缺失填 -，看不清填 ?。', { type: 'danger' });
+        const rows = draft.rows.trim().split(/\r?\n/).map(line => line.trim().split(/\s+(?!\()/));
+        if (!draft.fields.length || rows.some(row => row.length !== draft.fields.length + 1)) {
+            this.notification.add('请按所选列的顺序填写尺码和测量值。缺失填 -，看不清填 ?。', { type: 'danger' });
             return;
         }
         const parseCell = value => value === '-' ? null : value === '?' ? 'unreadable' : value;
         const values = {
-            reference_id: draft.reference, model_id: draft.model, unit: draft.unit || null,
+            reference_id: draft.reference, model_id: draft.model || null, unit: draft.unit || null,
             sizes: rows.map(row => row[0]),
-            measurements: Object.fromEntries(SIZE_CHART_FIELDS.map((name, index) => [
+            measurements: Object.fromEntries(draft.fields.map((name, index) => [
                 name, rows.map(row => parseCell(row[index + 1])),
             ])),
         };
