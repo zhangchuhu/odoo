@@ -1395,3 +1395,50 @@ test('cancel after discovering a new company version retains choices but blocks 
     await ui.clearCompanyImages();
     assert.deepEqual(ui.garmentBlockers,[]);
 });
+
+test('link list recovers without erasing a submit error or discarding loaded jobs', async () => {
+    const ui = fixture();
+    Object.assign(ui.state,{section:'detailLinks', detail:null, detailLinkJobs:[{id:23}], error:'提交失败'});
+    ui.rpc = async () => { throw Error('Connection lost'); };
+    await ui.refreshDetailLinkJobs();
+    assert.match(ui.state.detailLinkError, /自动重试/);
+    assert.equal(ui.state.detailLinkJobs[0].id,23);
+    ui.rpc = async () => [{id:24}];
+    await ui.refreshDetailLinkJobs();
+    assert.equal(ui.state.detailLinkError,'');
+    assert.equal(ui.state.error,'提交失败');
+    assert.equal(ui.state.detailLinkJobs[0].id,24);
+});
+
+test('late link poll failure cannot overwrite a newer result or another section', async () => {
+    const ui = fixture();
+    Object.assign(ui.state,{section:'detailLinks', detail:null, detailLinkError:''});
+    let reject;
+    ui.rpc = () => new Promise((resolve, fail) => { reject = fail; });
+    const poll = ui.refreshDetailLinkJobs();
+    const late = reject;
+    const other = ui.refreshDetailLinkJobs();
+    ui.rpc = async () => [{id:24}];
+    await ui.refreshDetailLinkJobs();
+    late(Error('stale')); reject(Error('stale'));
+    await Promise.all([poll,other]);
+    assert.equal(ui.state.detailLinkError,'');
+    ui.rpc = async () => { ui.state.section='library'; throw Error('left'); };
+    await ui.refreshDetailLinkJobs();
+    assert.equal(ui.state.detailLinkError,'');
+    assert.equal(ui.state.detailLinkJobs[0].id,24);
+});
+
+test('successful link submission stays successful when its list read fails', async () => {
+    const ui = fixture(), calls = [];
+    Object.assign(ui.state,{section:'detailLinks',detail:null, detailLinkUrl:'https://www.temu.com/dress-g-98.html'});
+    ui.rpc = async method => {
+        calls.push(method);
+        if (method === 'workbench_detail_link_jobs') throw Error('offline');
+    };
+    await ui.submitDetailLink();
+    assert.equal(ui.state.error,'');
+    assert.equal(ui.state.detailLinkUrl,'');
+    assert.match(ui.state.detailLinkError, /自动重试/);
+    assert.deepEqual(calls,['workbench_detail_link_submit','workbench_detail_link_jobs']);
+});

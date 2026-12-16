@@ -46,7 +46,7 @@ export class OptimizationWorkbench extends Component {
         this.state = useState({ garments:this.newGarments(), loading: false, priceBusy: false, priceProgress: '', metricBusy: false, metricProgress: '', effects: null, effectError: '', effectDraft: {date:'', type:'price', note:''}, effectScope:'listing', error: '', data: null, detail: null, tab: 'snapshot', query: '', page: 0,
             batch: '', status: '', shop: '', site: '', section: 'cases',
             screening: null, screeningShowCases: false, screeningQuery: '', screeningDisposition: '', screeningPage: 0, modal: '', form: {}, variantShops: [], variantForm: {}, variantPreview: null, variantSelection: [], variantResults: null, taskType: 'product.facts',
-            taskValues: {}, selections: {}, imagePlanSelections: {}, preview: null, imagePublishPreview: null, imagePublishVariant: '', imagePublishSkuConfirmed: false, imageDecision: null, collections: [], collectionStartStatus: null, collectionFilters: {query:'',platform:''}, collectionApplied: {}, library: [], librarySelection: null, libraryContext: null, libraryIndices: [], garmentArtifact: '', garmentUploadBusy: false, detailLinkUrl: '', detailLinkPreview: '', detailLinkJobs: [], libraryQuery: '', librarySite: '', libraryFilters: {query:'', platform:'', dateFrom:'', dateTo:''}, libraryApplied: {}, libraryPage: 0, libraryPageSize: 20, libraryTotal: 0, libraryResults: [] });
+            taskValues: {}, selections: {}, imagePlanSelections: {}, preview: null, imagePublishPreview: null, imagePublishVariant: '', imagePublishSkuConfirmed: false, imageDecision: null, collections: [], collectionStartStatus: null, collectionFilters: {query:'',platform:''}, collectionApplied: {}, library: [], librarySelection: null, libraryContext: null, libraryIndices: [], garmentArtifact: '', garmentUploadBusy: false, detailLinkUrl: '', detailLinkPreview: '', detailLinkJobs: [], detailLinkError: '', libraryQuery: '', librarySite: '', libraryFilters: {query:'', platform:'', dateFrom:'', dateTo:''}, libraryApplied: {}, libraryPage: 0, libraryPageSize: 20, libraryTotal: 0, libraryResults: [] });
         Object.assign(this.state, initialList);
         try { const saved = JSON.parse(sessionStorage.getItem(this.imagePlanKey) || '{}'); if (saved && typeof saved === 'object' && !Array.isArray(saved)) this.state.imagePlanSelections = saved; } catch {}
         this.tabs = [['snapshot','商品快照'],['facts','商品事实'],['tasks','任务队列'],['titles','标题候选'],['research','爆款研究'],
@@ -63,12 +63,7 @@ export class OptimizationWorkbench extends Component {
             let active = true, timer;
             const poll = async () => {
                 try {
-                    if (this.state.loading) return;
-                    const generation = this.loadGeneration;
-                    const jobs = await this.rpc('workbench_detail_link_jobs', []);
-                    if (active && !this.state.loading && generation === this.loadGeneration) this.state.detailLinkJobs = jobs;
-                } catch (error) {
-                    if (active) this.state.error = error.data?.message || error.message;
+                    if (!this.state.loading) await this.refreshDetailLinkJobs();
                 } finally {
                     if (active) timer = setTimeout(poll, 5000);
                 }
@@ -576,12 +571,11 @@ export class OptimizationWorkbench extends Component {
             const screening = section === 'cases' && !detailId && data.screening_batch_ids?.includes(batch)
                 ? await this.rpc('workbench_screening_results', [batch, this.state.screeningQuery, this.state.screeningDisposition, this.state.screeningPage])
                 : null;
-            const detailLinkJobs = section === 'detailLinks' ? await this.rpc('workbench_detail_link_jobs', []) : null;
             const detail = detailId ? await this.rpc('workbench_detail',[detailId]) : null;
             if (!current()) return;
             this.state.data = data;
             if (!detailId) this.state.screening = screening || null;
-            if (detailLinkJobs) this.state.detailLinkJobs = detailLinkJobs;
+            if (section === 'detailLinks' && !detailId) return this.refreshDetailLinkJobs();
             if (collections) this.state.collections = collections;
             if (library) this.setLibraryPage(library);
             if (detail) {
@@ -835,6 +829,30 @@ export class OptimizationWorkbench extends Component {
             if (this.state.detailLinkUrl.trim() === url) this.state.detailLinkPreview = error.data?.message || error.message;
         }
     }
+    async refreshDetailLinkJobs() {
+        if (this.disposed || this.state.section !== 'detailLinks' || this.state.detail) return;
+        const request = this.linkRequest = (this.linkRequest || 0) + 1;
+        const generation = this.loadGeneration, navigation = this.navigationVersion;
+        const company = this.state.data?.company_id;
+        if (company !== this.linkCompany) {
+            this.linkCompany = company;
+            this.state.detailLinkJobs = [];
+            this.state.detailLinkError = '';
+        }
+        const current = () => !this.disposed && request === this.linkRequest &&
+            generation === this.loadGeneration && navigation === this.navigationVersion &&
+            this.state.section === 'detailLinks' && !this.state.detail && company === this.state.data?.company_id;
+        try {
+            const jobs = await this.rpc('workbench_detail_link_jobs', []);
+            if (!current()) return;
+            this.state.detailLinkJobs = jobs;
+            this.state.detailLinkError = '';
+        } catch (error) {
+            if (!current()) return;
+            if (error.data?.name === 'odoo.exceptions.AccessError') this.state.detailLinkJobs = [];
+            this.state.detailLinkError = error.data?.message || '任务列表刷新中断，5 秒后自动重试。';
+        }
+    }
     async submitDetailLink() {
         const url = this.state.detailLinkUrl.trim();
         return this.perform(async () => {
@@ -843,13 +861,13 @@ export class OptimizationWorkbench extends Component {
             this.pendingLink = null;
             this.state.detailLinkUrl = '';
             this.state.detailLinkPreview = '';
-            this.state.detailLinkJobs = await this.rpc('workbench_detail_link_jobs', []);
+            await this.refreshDetailLinkJobs();
         }, '商品链接已加入采集队列');
     }
     async detailLinkAction(job, action) {
         return this.perform(async () => {
             await this.rpc('workbench_detail_link_action', [job.id, action]);
-            this.state.detailLinkJobs = await this.rpc('workbench_detail_link_jobs', []);
+            await this.refreshDetailLinkJobs();
         });
     }
     newGarments() {

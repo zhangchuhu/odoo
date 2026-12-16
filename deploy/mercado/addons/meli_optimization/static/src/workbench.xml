@@ -41,7 +41,11 @@
           <small role="status" class="w-100" t-if="state.detailLinkPreview" t-esc="state.detailLinkPreview"/>
         </form>
         <div class="mw-collection-caption"><strong>链接采集任务</strong><span>最近 50 条 · 每 5 秒刷新</span></div>
-        <div t-if="!state.detailLinkJobs.length and !state.loading" class="mw-empty">暂无链接采集任务</div>
+        <div t-if="state.detailLinkError" class="mw-error" role="status">
+          <span t-esc="state.detailLinkError"/>
+          <button t-on-click="refreshDetailLinkJobs" t-att-disabled="state.loading">刷新列表</button>
+        </div>
+        <div t-if="!state.detailLinkError and !state.detailLinkJobs.length and !state.loading" class="mw-empty">暂无链接采集任务</div>
         <div t-if="state.detailLinkJobs.length" class="mw-collection-table-scroll">
           <table class="mw-collection-table">
             <thead><tr><th>任务</th><th>平台</th><th>商品 ID</th><th>状态</th><th>采集进度</th><th>操作</th></tr></thead>
