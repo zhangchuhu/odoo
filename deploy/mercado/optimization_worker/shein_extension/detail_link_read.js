@@ -24,6 +24,11 @@ async function readDetailLink(target) {
         const memory = {};
         const observe = () => {
             const page = read();
+            if (target.garment) {
+                if (page.variantUnverified) page.variation = [];
+                page.variantUnverified = false;
+                page.productLevel = true;
+            }
             const group = sheinProductGroup(document);
             const groupColor = singleGalleryColor(group, page.photoOrder);
             const selectedColor = page.variation.find(value => /^color:/i.test(value))?.split(':').slice(1).join(':').trim();
@@ -59,7 +64,7 @@ async function readDetailLink(target) {
         if (initial.variant !== observation.variant ||
             JSON.stringify(initial.photos.map(p=>p.thumbnail)) !== JSON.stringify(observation.photos.map(p=>p.thumbnail)))
             throw Error('采集期间款式或图库已变化');
-        evidence = sheinColorEvidence(target, observation, visible);
+        if (!target.garment) evidence = sheinColorEvidence(target, observation, visible);
     } else {
         const readListing = () => {
             const ids = new Set();
@@ -88,7 +93,7 @@ async function readDetailLink(target) {
     if (location.href !== href) throw Error('采集期间详情链接已变化');
     const selected = JSON.parse(observation.variant)[2];
     // A URL option alone is not evidence that the page applied it.
-    for (const [,value] of target.selectors) {
+    for (const [,value] of target.garment ? [] : target.selectors) {
         if (!evidence && !selected.some(text => text.toLowerCase().split(/[:：]/).at(-1).trim() === value.toLowerCase()))
             throw Error('无法从页面核对链接指定的规格');
     }

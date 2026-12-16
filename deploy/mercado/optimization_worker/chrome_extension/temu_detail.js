@@ -26,7 +26,7 @@ async function readDetailLink(target) {
         }
         return src;
     };
-    const selection = temuColorSelection();
+    const selection = !target.garment && temuColorSelection();
     const images = [];
     for (const control of controls) {
         if (location.href !== href || !control.isConnected) throw Error('Temu 商品页已变化');
@@ -46,7 +46,7 @@ async function readDetailLink(target) {
         if (!main) throw Error('Temu 商品大图未加载');
         images.push(original(main));
     }
-    const first = url.searchParams.get('top_gallery_url');
+    const first = !target.garment && url.searchParams.get('top_gallery_url');
     // A Temu video poster can also be the selected colour's lead photo.
     // Require independent evidence from both controls before adding it.
     if (first && !images.includes(first) && images.length < 100) {
@@ -85,6 +85,11 @@ async function readDetailLink(target) {
     if (rating) metadata.rating_display = rating.getAttribute('aria-label').split(' ')[0];
     if (reviews) metadata.reviews_display = reviews;
     const receipt = {href, metadata, listing:'', observation:{item, selectors:target.selectors, images}};
+    if (target.garment) {
+        const color = lines.match(/(?:^|\n)\s*(?:Colou?r|颜色)\s*[:：][ \t]*([^\n]{1,80})(?:\n|$)/i)?.[1].trim();
+        if (color) metadata.color_name = color;
+        return receipt;
+    }
     const evidence = temuColorEvidence(target,images,selection);
     if (evidence) receipt.color_evidence = evidence;
     return receipt;

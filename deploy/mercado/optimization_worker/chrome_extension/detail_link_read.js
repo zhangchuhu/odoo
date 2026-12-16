@@ -67,19 +67,19 @@ async function readDetailLink(target) {
         listing = readListing();
         if (target.listing && listing !== target.listing) throw Error('指定刊登未匹配，请核对页面卖家与刊登');
         const figure = await wait(() => [...document.querySelectorAll('.ui-pdp-gallery__figure img.ui-pdp-gallery__figure__image')].find(visible));
-        if (target.selectors.some(([key]) => key.toLowerCase() === 'searchvariation')) {
+        if (!target.garment && target.selectors.some(([key]) => key.toLowerCase() === 'searchvariation')) {
             searchColor = selectedColor();
         }
-        const selection = mercadoColorSelection(visible);
+        const selection = !target.garment && mercadoColorSelection(visible);
         figure.click();
         const read = () => ({...readVisibleGallery(target.platform, document, visible, {includeVideo:true}),page_url:href});
         await wait(() => read().sourceArea === 'viewer');
         observation = await MercadoDirectGallery.walk(target.item, href, read,
             (before,dir) => moveVisibleGallery(document,visible,read(),before,dir),sleep);
         if (readListing() !== listing) throw Error('采集期间刊登已变化');
-        if (!JSON.parse(observation.variant)[2].length && document.querySelector('.ui-pdp-variations, .ui-pdp-outside_variations'))
+        if (!target.garment && !JSON.parse(observation.variant)[2].length && document.querySelector('.ui-pdp-variations, .ui-pdp-outside_variations'))
             throw Error('有多个规格，当前选中规格无法核对');
-        evidence = mercadoColorEvidence(target, listing, observation, selection, visible);
+        if (!target.garment) evidence = mercadoColorEvidence(target, listing, observation, selection, visible);
     }
     const productUrl = value => {
         const url = new URL(value);
@@ -92,7 +92,7 @@ async function readDetailLink(target) {
     if (productUrl(location.href) !== productUrl(href)) throw Error('采集期间详情链接已变化');
     const selected = JSON.parse(observation.variant)[2];
     // A URL option alone is not evidence that the page applied it.
-    for (const [key,value] of target.selectors) {
+    for (const [key,value] of target.garment ? [] : target.selectors) {
         // Search links carry a numeric hint. Bind the rendered colour to the
         // first original, never compare the hint to a translated colour name.
         if (target.platform === 'mercado-libre-mx' && key.toLowerCase() === 'searchvariation') {
@@ -108,6 +108,12 @@ async function readDetailLink(target) {
             throw Error('无法从页面核对链接指定的规格');
     }
     const metadata = {title};
+    if (target.garment) {
+        const picker = [...document.querySelectorAll('.ui-pdp-outside_variations__picker')].find(el =>
+            visible(el) && /^Color\s*:?$/i.test(el.querySelector('.ui-pdp-outside_variations__title__label')?.innerText.trim()));
+        const color = picker?.querySelector('.ui-pdp-outside_variations__title__value')?.innerText.trim();
+        if (color && !/^Elige|^Selecciona/i.test(color)) metadata.color_name = color;
+    }
     const sizes = [...document.querySelectorAll('.product-intro__size [role="radio"], [data-testid="size-selector"] [role="radio"], .ui-pdp-variations [aria-label^="Talla"]')]
         .filter(visible).map(el => (el.innerText || el.getAttribute('aria-label') || '').trim()).filter(Boolean);
     if (sizes.length) metadata.available_sizes = [...new Set(sizes)].slice(0, 100);

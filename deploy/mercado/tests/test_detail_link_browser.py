@@ -29,7 +29,7 @@ class LinkBrowser(unittest.TestCase):
         cls.browser.close()
         cls.api.stop()
 
-    def read(self, platform, url, item, body, listing='', selectors=None, relay=False):
+    def read(self, platform, url, item, body, listing='', selectors=None, relay=False, garment=False):
         folder = WORKER/('shein_extension' if platform=='shein-us' else 'chrome_extension')
         script='\n'.join(p.read_text() for p in (folder/'gallery_visible.js',folder/'direct_gallery.js',folder/'detail_link_read.js'))
         if platform == 'shein-us':
@@ -46,9 +46,9 @@ class LinkBrowser(unittest.TestCase):
             page.route('**/*',route)
             page.goto(url)
             if relay:
-                return self.relay(page,folder,script,dict(platform=platform,item=item,listing=listing,selectors=selectors))
+                return self.relay(page,folder,script,dict(platform=platform,item=item,listing=listing,selectors=selectors,garment=garment))
             return page.evaluate('async t=>{'+script+'\nreturn readDetailLink(t)}',
-                                 dict(platform=platform,item=item,listing=listing,selectors=selectors or []))
+                                 dict(platform=platform,item=item,listing=listing,selectors=selectors or [],garment=garment))
         finally:
             page.close()
 
@@ -311,6 +311,44 @@ class LinkBrowser(unittest.TestCase):
         self.assertEqual(data['metadata']['price_display'],'USD 12.99')
         self.assertEqual([p['source'] for p in data['observation']['photos']],[one,two])
         self.assertEqual(json.loads(data['observation']['variant'])[2],['Color: Brown'])
+
+    def test_mercado_fixed_color(self):
+        _, body, images, _ = self.color_page('mercado-libre-mx')
+        body = body.split('<div class="ui-pdp-outside_variations"')[0]
+        body = body.replace('<div class="ui-pdp-variations"><button aria-checked="true" aria-label="Talla: M"></button></div>', '')
+        color = """<div class="ui-pdp-outside_variations__picker">
+            <p class="ui-pdp-outside_variations__title"><span class="ui-pdp-outside_variations__title__label">Color:</span><span class="ui-pdp-outside_variations__title__value">Azul</span></p></div>"""
+        size = """<div class="ui-pdp-outside_variations__picker">
+            <p class="ui-pdp-outside_variations__title"><span class="ui-pdp-outside_variations__title__label">Talla:</span><span class="ui-pdp-outside_variations__title__value">Elige</span></p>
+            <button aria-label="Botón 1 de 4, M">M</button></div>"""
+        body += '<div class="ui-pdp-outside_variations">' + color + size + '</div>'
+        url = ('https://articulo.mercadolibre.com.mx/MLM-2450456013-test-_JM?searchVariation=1234'
+               '&gallery_type=grid#polycard_client%3Drecommendations&odoo-detail-link=' + 'f'*32)
+        target = parse_detail_link(url)
+        with self.assertRaisesRegex(Error, '当前选中规格无法核对'):
+            self.read(**target, url=url, body=body)
+        for html, name in [(body, 'Azul'), (body.replace(color, ''), None)]:
+            receipt = self.read(**target, url=url, body=html, garment=True, relay=True)
+            self.assertNotIn('color_evidence',receipt)
+            self.assertEqual(receipt['metadata'].get('color_name'), name)
+            self.assertEqual(gallery_event('mercado-libre-mx:' + target['item'], receipt['observation'])['manifest']['images'], images)
+
+    def test_company_gallery_does_not_require_color_mapping_or_swatch_match(self):
+        for platform in ('mercado-libre-mx','temu','shein-us'):
+            url,body,images,other = self.color_page(platform)
+            if platform == 'mercado-libre-mx':
+                url = url.replace('searchVariation=1190','searchVariation=2290')
+                pos = body.index('data-variation-id=')
+                body = body[:pos]+body[pos:].replace(images[0],other,1)
+            elif platform == 'temu':
+                url = url.replace('top_gallery_url='+images[0], 'top_gallery_url='+other)
+            else:
+                url = url.replace('color_id=11','color_id=22')
+            with self.subTest(platform=platform):
+                receipt = self.read(**parse_detail_link(url), url=url, body=body, garment=True)
+                self.assertNotIn('color_evidence',receipt)
+                obs = receipt['observation']
+                self.assertEqual(obs.get('images') or [p['source'] for p in obs['photos']],images)
 
     def test_mercado_rendered_listing_and_viewer(self):
         photo='https://http2.mlstatic.com/one.png'
