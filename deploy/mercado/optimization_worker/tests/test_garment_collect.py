@@ -52,28 +52,24 @@ class GarmentCollectionTests(unittest.TestCase):
         self.assertEqual(self.job.case_id.workbench_upload_garment.call_count, 2)
         self.assertNotIn('thumb_id', self.job.images[0])
 
-    def test_no_manual_fallback_for_conflicts(self):
-        for fault in ('item', 'selectors', 'evidence', 'redirect'):
+    def test_product_and_gallery_must_still_match(self):
+        for fault in ('item', 'selectors', 'redirect'):
             data = self.receipt()
-            if fault == 'evidence':
-                data['color_evidence']['selected_name'] = 'White'
+            del data['color_evidence']
+            if fault == 'redirect':
+                data['href'] += '?spec_id=99'
             else:
-                del data['color_evidence']
-                if fault == 'redirect':
-                    data['href'] += '?spec_id=99'
-                else:
-                    data['observation'][fault] = 'changed'
+                data['observation'][fault] = 'changed'
             with self.subTest(fault=fault), patch.object(worker, 'capture', return_value=data):
                 with self.assertRaises(ValueError):
                     worker.observe(self.job, None)
 
-    def test_recollect_wrong_color(self):
+    def test_recollect_does_not_require_color(self):
         self.job.requested_garment_id = Mock()
         self.job.requested_garment_id._identity_values.return_value = dict(
             platform='temu', item_key='98', color_key='id:7')
         with patch.object(worker, 'capture', return_value=self.receipt('8')):
-            with self.assertRaisesRegex(ValueError, '颜色'):
-                worker.observe(self.job, None)
+            self.assertEqual(worker.observe(self.job, None)[0], self.sources)
 
     def test_resume_manifest_changed(self):
         def collect(data):
@@ -85,12 +81,12 @@ class GarmentCollectionTests(unittest.TestCase):
         self.assertEqual(collect(self.receipt()), self.sources)
         self.job.images = self.job.images[:1]
         self.assertEqual(collect(self.receipt()), self.sources[1:])
-        self.assertEqual(collect(self.receipt('8')), self.sources)
+        self.assertEqual(collect(self.receipt('8')), [])
         self.assertEqual(collect(self.receipt('8', self.sources[::-1])), self.sources[::-1])
         self.assertEqual(self.job.images[0]['sha256'], self.digest)
         self.assertEqual(self.job.images[0]['digest'], self.digest)
         self.assertEqual(self.job.images[0]['thumb_id'], '12')
-        self.assertEqual(self.job._finish.call_args.args[1]['garment']['color_key'], 'id:8')
+        self.assertNotIn('garment', self.job._finish.call_args.args[1])
         self.job.case_id.workbench_upload_garment.assert_not_called()
 
     def test_release_waiting_cos_tab(self):

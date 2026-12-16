@@ -33,7 +33,10 @@ class DetailLinkReceiptTests(unittest.TestCase):
     def test_evidence_bound_to_attempt(self):
         self.check_receipt('https://www.temu.com/dress-g-98.html?spec_id=11','11',color=True)
 
-    def check_receipt(self, source, selector, color=False):
+    def test_garment_grant_ignores_color_evidence_but_still_binds_product(self):
+        self.check_receipt('https://www.temu.com/dress-g-98.html?spec_id=11','11', garment=True)
+
+    def check_receipt(self, source, selector, color=False, garment=False):
         with tempfile.TemporaryDirectory() as tmp:
             private=Path(tmp)
             nonce='f'*32
@@ -47,6 +50,8 @@ class DetailLinkReceiptTests(unittest.TestCase):
             target=parse_detail_link(url)
             folder=private/'detail-links'/nonce
             folder.mkdir(parents=True)
+            if garment:
+                target = dict(target, garment=True)
             (folder/'grant').write_text(json.dumps(target))
             msg=dict(operation='detail_link_target',attempt=command['owner'],href=url,tab_id=4,window_id=2)
             platform='mercado-libre-mx'
@@ -67,6 +72,10 @@ class DetailLinkReceiptTests(unittest.TestCase):
             self.assertFalse(receive(private,dict(msg,tab_id=5),platform)['ok'])
             self.assertFalse(receive(private,dict(msg,href=url.replace(selector,'777')),platform)['ok'])
             self.assertFalse(receive(private,dict(msg,epoch='expired'),platform)['ok'])
+            if garment:
+                msg['data']['color_evidence'] = {'selected_name':'conflicting'}
             self.assertTrue(receive(private,msg,platform)['ok'])
+            if garment:
+                del msg['data']['color_evidence']
             self.assertFalse(receive(private,msg,platform)['ok'])
             self.assertEqual(json.loads((folder/'receipt').read_text()),msg['data'])

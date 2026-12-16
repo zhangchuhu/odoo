@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import logging
+import re
 from pathlib import Path
 import time
 
@@ -13,7 +14,7 @@ from PIL import Image
 from . import detail_link_tabs as tabs
 from .detail_link_codex import capture, Verification, WindowUnavailable
 from .domain import canonical_hash
-from .detail_link_receipt import parse_detail_link, resolve_color
+from .detail_link_receipt import parse_detail_link
 from .collector_progress import CollectorProgressError
 from .direct_gallery import gallery_event
 from .gallery_download import fetch_verified_source, supported_url
@@ -52,18 +53,20 @@ def observe(job, private):
     if not isinstance(data['metadata'],dict) or not data['metadata'].get('title'):
         raise ValueError('商品标题不可核对')
     metadata = dict(data['metadata'])
-    # Only the validated receipt may supply a colour. An ordinary detail
-    # receipt without that extra field can still supply a verified gallery.
     metadata.pop('garment', None)
-    if job.destination == 'garment' and 'color_evidence' in data:
-        garment = resolve_color(target, data)
-        requested = job.requested_garment_id
-        if requested and any(garment[k] != v for k, v in requested._identity_values().items()):
-            raise ValueError('重采商品或颜色与指定记录不符')
-        metadata['garment'] = garment
-    elif job.destination == 'garment':
+    garment = job.destination == 'garment'
+    if garment:
         if final != target or (target['platform'] != 'mercado-libre-mx' and data['listing']):
-            raise ValueError('商品或规格已变化，请重新核对链接')
+            raise ValueError('商品或链接参数已变化，请重新核对链接')
+        requested = job.requested_garment_id
+        if requested:
+            keys = requested._identity_values()
+            if keys['platform'] != target['platform'] or keys['item_key'] != (data['listing'] or target['item']):
+                raise ValueError('重采商品与指定记录不符')
+        # Colour is only a display hint and never affects job identity.
+        hint = metadata.pop('color_name', None)
+        if isinstance(hint, str) and hint.strip() and len(hint) <= 80 and hint.isprintable():
+            metadata['color_name'] = hint.strip()
     if target['platform'] == 'temu':
         observation = data['observation']
         sources = observation['images']
@@ -71,27 +74,29 @@ def observe(job, private):
                 or observation['selectors'] != target['selectors']
                 or not isinstance(sources, list) or not 1 <= len(sources) <= 100
                 or not all(supported_url(src, 'temu') for src in sources)
-                or dict(target['selectors']).get('top_gallery_url', sources[0]) != sources[0]
+                or (not garment and dict(target['selectors']).get('top_gallery_url', sources[0]) != sources[0])
                 or len(set(sources)) != len(sources)):
             raise ValueError('Temu 商品、规格或原图清单不匹配')
         attrs = [f'{k}={v}' for k,v in target['selectors'] if k != 'top_gallery_url']
         return sources, dict(listing='', options=attrs, scope='variant' if attrs else 'product'), metadata
     event = gallery_event(target['platform']+':'+target['item'], data['observation'])
     attrs = json.loads(data['observation']['variant'])[2]
+    if garment and 'color_name' not in metadata:
+        for label in attrs:
+            match = re.fullmatch(r'(?:Colou?r\s*[:：]|Botón \d+ de \d+, Seleccionado,)\s*(.{1,80})', label, re.I)
+            if match and match[1].strip():
+                metadata['color_name'] = match[1].strip()
+                break
     variant = {'listing':data['listing'],'options':attrs,'scope':'variant' if attrs else 'product'}
     return event['manifest']['images'], variant, metadata
 
 
 def collect(job, private):
     checkpoint(job)
-    job.write({'state':'running','message':'Codex 正在操作原生 Chrome 核对详情页和款式'})
+    job.write({'state':'running','message':'Codex 正在操作原生 Chrome 读取商品详情与主图库'})
     job.env.cr.commit()
     sources, variant, metadata = observe(job, private)
-    signature_parts = [variant, sources]
-    if job.destination == 'garment' and metadata.get('garment'):
-        selected = metadata['garment']
-        signature_parts.append([selected[k] for k in ('platform', 'item_key', 'color_key')])
-    signature = canonical_hash(signature_parts)
+    signature = canonical_hash([variant, sources])
     checkpoint(job)
     images = list(job.images or []) if job.manifest == signature else []
     job.write({'manifest':signature,'images':images,'message':f'正在保存原图 {len(images)}/{len(sources)}'})

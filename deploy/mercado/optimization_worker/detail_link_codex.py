@@ -56,7 +56,7 @@ def capture(job, private, check_active):
         '严禁新建窗口或标签、重新导航、关闭页面、操作其他标签、注入脚本或使用 shell。'
         '如当前未聚焦正确商品，再获取 Chrome 窗口一次，仍未匹配就回复 WINDOW_UNAVAILABLE。'
         '如果看到登录或平台验证，请保留原页并回复 WAIT_VERIFICATION。'
-        '若按钮缺失回复 EXTENSION_UNAVAILABLE，看到“Temu 规格首图或图片顺序不匹配”回复 TEMU_GALLERY_MISMATCH，其他按钮报错回复 RECEIPT_FAILED。'
+        '若按钮缺失回复 EXTENSION_UNAVAILABLE，看到“Temu 规格首图或图片顺序不匹配”回复 TEMU_GALLERY_MISMATCH，看到“有多个规格，当前选中规格无法核对”或“无法从页面核对链接指定的规格”回复 VARIANT_UNRESOLVED，其他按钮报错回复 RECEIPT_FAILED。'
         '不要编写或推测图片清单。其余异常报告实际错误。\n目标平台、商品与导航链接：'+
         json.dumps([target['platform'],target['item'],url],ensure_ascii=False))
     model = os.getenv('DETAIL_LINK_CODEX_MODEL') or 'gpt-6-astra'
@@ -67,6 +67,8 @@ def capture(job, private, check_active):
         'NAVIGATION_FAILED':'普通 Chrome 未能打开目标商品详情页',
         'PRODUCT_UNAVAILABLE':'平台显示目标商品不可用',
         'TEMU_GALLERY_MISMATCH':'Temu 规格首图或图片顺序不匹配，请核对所选颜色及商品链接',
+        'VARIANT_UNRESOLVED':('扩展仍在校验规格，请重载新版采集器后重试' if job.destination == 'garment'
+                              else '无法核对当前商品规格，请检查商品链接'),
         'RECEIPT_FAILED':'采集按钮已触发，但扩展回传失败',
     }
     prompt += '\n出现其他错误时请根据实际观察以以下之一结束：' + '，'.join(f'{key}（{value}）' for key,value in reasons.items())
@@ -98,7 +100,8 @@ def capture(job, private, check_active):
     process=None
     job_id=job.id
     try:
-        (directory/'grant').write_text(json.dumps(target))
+        grant = dict(target, garment=True) if job.destination == 'garment' else target
+        (directory/'grant').write_text(json.dumps(grant))
         tabs.request(private,job,'open',attempt)
         deadline = time.monotonic()+85
         while time.monotonic()<deadline:

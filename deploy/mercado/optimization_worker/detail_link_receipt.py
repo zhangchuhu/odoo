@@ -31,6 +31,8 @@ def receive(private, message, platform):
     directory = Path(private)/'detail-links'/epoch
     try:
         grant = json.loads((directory/'grant').read_text())
+        # The mode comes only from the worker's per-attempt grant.
+        garment = grant.pop('garment', False) is True
         href = message['href']
         target = parse_detail_link(href)
         # The coordinator extension also owns the Temu detail-only reader.
@@ -48,12 +50,15 @@ def receive(private, message, platform):
             except FileExistsError:
                 pass
             if (directory/'tab').read_text() == str(tab):
-                return {'ok':True,'target':grant,'epoch':epoch}
+                return {'ok':True,'target':dict(grant, garment=True) if garment else grant,'epoch':epoch}
         elif message['operation']=='detail_link_receipt' and (directory/'tab').read_text()==str(tab):
             data=message['data']
             if not isinstance(data,dict) or product_url(data['href'],platform)!=product_url(href,platform):
                 return {'ok':False}
-            if 'color_evidence' in data:
+            if garment:
+                data = dict(data)
+                data.pop('color_evidence', None)
+            elif 'color_evidence' in data:
                 resolve_color(grant, data)
             with (directory/'pending').open('x') as out:
                 json.dump(data,out)
