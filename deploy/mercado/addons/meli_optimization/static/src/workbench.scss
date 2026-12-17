@@ -274,3 +274,21 @@
   }
   .mw-garment-zoom {z-index:3;}
 }
+
+.meli-workbench .mw-bulk {
+    padding: 20px;
+    min-width: 0;
+    fieldset { border: 0; padding: 16px 0; min-width: 0; }
+    .mw-actions { flex-wrap: wrap; margin: 12px 0; align-items: center; }
+    .mw-card-heading { padding: 0 0 12px; flex-wrap: wrap; }
+    label { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    small { display: block; color: #755126; }
+    input[type=number], select { border: 1px solid #ced8e6; padding: 7px; background: white; border-radius: 4px; }
+    input[type=number] { width: 90px; }
+    .mw-bulk-stores { display: grid; grid-template-columns: repeat(auto-fit,minmax(260px,1fr)); gap: 12px; padding: 16px; background: #f5f8fc; }
+    .mw-bulk-table { overflow-x: auto; }
+    table { min-width: 1040px; width: 100%; }
+    td, th { padding: 12px 8px; white-space: nowrap; border-bottom: 1px solid #e7ecf3; }
+    td:first-child { white-space: normal; min-width: 165px; overflow-wrap: anywhere; }
+    h3 { margin-top: 20px; }
+}

@@ -189,7 +189,7 @@ test('gallery completeness is explicit regardless of image count', () => {
 
 test('collection and library list thumbnails defer offscreen media requests', () => {
     const xml = readFileSync(new URL('../addons/meli_optimization/static/src/workbench.xml', import.meta.url), 'utf8');
-    const lists = xml.slice(0, xml.indexOf('<section class="mw-card">', xml.indexOf('filteredLibrary.length')));
+    const lists = xml.slice(0, xml.indexOf('<ScreeningRunPanel', xml.indexOf('filteredLibrary.length')));
     const images = lists.match(/<img [^>]*alt="(?:源商品原图|采集爆款首图)"[^>]*>/g);
     assert.equal(images.length, 3);
     for (const image of images) assert.match(image, /loading="lazy"/);

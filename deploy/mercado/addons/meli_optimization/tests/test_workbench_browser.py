@@ -16,9 +16,10 @@ class WorkbenchBrowserCase(HttpCase):
         self.env['ir.config_parameter'].sudo().set_param('meli_optimization.store_scope_v2', '1')
         self.env.ref('base.user_admin').write({'group_ids': [(4, self.env.ref(group).id) for group in (
             'meli_optimization.group_editor', 'meli_bff.group_reader', 'meli_oerp.group_mercadolibre_manager')]})
-        for i in (311, 312):
+        self.env['ir.config_parameter'].sudo().set_param('meli_optimization.bulk_screening', '1')
+        for i in (311, 312, 313, 314):
             shop = self.env['meli.independent.store'].create(dict(name=f'ScopeTest{i}', seller_id=str(i),
-                marketplace_seller_id=str(i+10), state='connected', site='MLM', logistic_type='fulfillment'))
+                marketplace_seller_id=str(i+10), state='connected', access_token='test', site='MLM', logistic_type='fulfillment'))
             ui = self.env['meli.optimization.case']
             record = ui.workbench_create(dict(shop=shop.name, item_id=f'MLM{i}', title=f'ItemTest{i}'))
             ui.browse(record['id'])._set({'shop_id':shop.id})
@@ -49,6 +50,19 @@ class WorkbenchBrowserCase(HttpCase):
                 document.querySelector('.mw-topbar button').click();
                 await wait(()=>!document.querySelector('.mw-loading'),'refresh');
                 if(document.querySelector('.mw-main').innerText.includes('MLM311')) throw Error('old store');
+                const click=async text=>(await wait(()=>[...document.querySelectorAll('.meli-workbench button')]
+                  .find(el=>el.innerText.includes(text) && !el.disabled),text)).click();
+                await click('优化批次');
+                await click('我的批量筛选');
+                await click('全选可用店铺');
+                await click('一键套用上次示例');
+                await wait(()=>document.querySelector('.mw-bulk input[type=number]')?.value==='15','example');
+                await click('预览筛选');
+                await click('确认筛选 4 家店铺');
+                await wait(()=>document.querySelector('.mw-bulk')?.innerText.includes('后台执行中'),'confirm');
+                if(!document.querySelector('.o_meli_store_switcher').innerText.includes('ScopeTest312')) throw Error('header changed');
+                await click('返回筛选历史');
+                await wait(()=>document.querySelector('.mw-bulk .mw-batch'),'history');
                 console.log('test successful');
               })().catch(e=>console.error(e));
             """,login='admin',timeout=60)

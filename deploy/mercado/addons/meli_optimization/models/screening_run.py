@@ -1,6 +1,6 @@
 """Company and operator-scoped plans. Each line owns one immutable preview."""
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 
 from odoo import api, fields, models
 from odoo.exceptions import AccessError, ValidationError
@@ -184,6 +184,8 @@ class ScreeningRunWorkbench(models.Model):
                 marketplace_seller_id=line.marketplace_seller_id, state=line.state, stage=line.stage,
                 attempts=line.attempts, completed_reads=line.completed_reads, error_code=line.error_code,
                 last_progress_at=line.last_progress_at, next_retry_at=line.next_retry_at,
+                stale=line.state in ('running', 'queued') and bool(run.confirmed_at) and
+                    (line.last_progress_at or run.confirmed_at) < fields.Datetime.now() - timedelta(minutes=3),
                 preview_id=screen.id, semantics=line.semantics, batch_id=screen.batch_id.id, counts=counts))
         return dict(run_id=run.id, digest=run.digest, criteria=run.criteria, confirmed_at=run.confirmed_at,
                     state=run.state, lines=rows, totals=totals or None)

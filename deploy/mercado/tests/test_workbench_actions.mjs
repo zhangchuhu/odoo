@@ -1581,3 +1581,33 @@ test('same_user_two_companies and non_workbench_keeps_products_redirect',async()
     user.activeCompany.id=2;
     assert.notEqual((await init()).selection,2);
 });
+
+async function bulkPanel() {
+    const src=(await readFile(new URL('../addons/meli_optimization/static/src/screening_run.js',import.meta.url),'utf8')).replace(/^import .*;$/gm,'');
+    const mod=await import('data:text/javascript,'+encodeURIComponent('class Component {}\n'+src));
+    const panel=Object.create(mod.ScreeningRunPanel.prototype);
+    panel.props={stores:[{id:2,available:true},{id:3,available:false}],currentShopId:1,onActivity(){}};
+    panel.state={ids:[],run:{state:'preview'}};
+    return panel;
+}
+test('bulk_select_does_not_switch_header',async()=>{
+    const panel=await bulkPanel();
+    panel.selectAll();
+    assert.deepEqual(panel.state.ids,[2]);
+    assert.equal(panel.props.currentShopId,1);
+    assert.equal(panel.state.run,null);
+});
+test('failed_is_not_zero',async()=>{
+    const panel=await bulkPanel();
+    assert.equal(panel.count({counts:null},'matched'),'—');
+    assert.equal(panel.count({counts:{matched:0}},'matched'),0);
+});
+test('all_existing_opens_results',async()=>{
+    const ui=fixture();
+    ui.state.selection=2;
+    ui.state.data={screening_batch_ids:[80]};
+    ui.filter=()=>{};
+    await ui.openRunBatch(2,80,4);
+    assert.equal(ui.state.batch,80);
+    assert.equal(ui.state.screeningShowCases,false);
+});

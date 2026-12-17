@@ -90,13 +90,16 @@
         </tr></tbody></table></div><t t-call="meli_optimization.LibraryPagination"/><div t-if="!filteredLibrary.length" class="mw-empty">暂无符合条件的图库记录。</div>
       </section>
       <t t-if="!state.detail and ['cases','batches'].includes(state.section)">
-        <section class="mw-card">
+        <ScreeningRunPanel t-if="state.section === 'batches' and state.bulkOpen" currentShopId="state.selection" stores="state.scope.stores" enabled="state.scope.can_screen" runId="state.bulkRunId" onOpenBatch.bind="openRunBatch" onClose.bind="closeRuns" onActivity.bind="bulkActivity"/>
+        <section t-else="" class="mw-card">
         <div class="mw-card-heading">
+          <button t-if="state.section === 'batches' and state.scope?.enabled and state.data.can_edit" class="mw-button primary" t-att-disabled="state.loading" t-on-click="() => this.showRuns()">我的批量筛选</button>
           <h2 t-esc="state.section === 'batches' ? '优化批次' : screeningResult &amp;&amp; !state.screeningShowCases ? '筛选结果' : '商品流程'"/>
           <span t-if="!screeningResult || state.screeningShowCases">共 <t t-esc="state.section === 'batches' ? state.data.batches.length : state.data.total"/> 条</span>
         </div>
         <div t-if="state.section === 'cases' &amp;&amp; screeningResult" class="mw-actions">
           <button class="mw-button" t-on-click="() => this.navigate('batches')">返回优化批次</button>
+          <button t-if="state.returnRun" class="mw-button" t-on-click="() => this.showRuns(state.returnRun)">返回总任务</button>
           <button class="mw-button" t-att-disabled="state.loading" t-att-aria-pressed="!state.screeningShowCases" t-on-click="() => state.screeningShowCases = false">筛选结果</button>
           <button class="mw-button" t-att-disabled="state.loading" t-att-aria-pressed="state.screeningShowCases" t-on-click="() => state.screeningShowCases = true">本批新建记录</button>
         </div>
@@ -110,7 +113,7 @@
             <p t-if="screen.criteria.require_all_skus_in_stock" class="mw-note">要求每个已列出的尺码 SKU 有库存</p>
             <p t-if="!screen.available" class="mw-note">此历史批次尚无筛选清单。可查看本批新建记录。</p>
             <t t-else="">
-              <p class="mw-note">命中 <t t-esc="screen.counts.matched"/> 个 · 本批新建 <t t-esc="screen.counts.created"/> 条 · 已有优化记录 <t t-esc="screen.counts.existing"/> 个<t t-if="screen.counts.unresolved">（<t t-esc="screen.counts.unresolved"/> 个归属待核对）</t></p>
+              <p class="mw-note">命中 <t t-esc="screen.counts.matched"/> 个 · 本批新建 <t t-esc="screen.counts.created"/> 条 · 已有优化记录 <t t-esc="screen.counts.existing - screen.counts.unresolved"/> 个<t t-if="screen.counts.unresolved"> · <t t-esc="screen.counts.unresolved"/> 个归属待核对</t></p>
               <form class="mw-filters" t-on-submit.prevent="filterScreening">
                 <input aria-label="搜索筛选结果商品 ID" placeholder="搜索商品 ID" t-model="state.screeningQuery"/>
                 <select aria-label="筛选结果处理状态" t-model="state.screeningDisposition">

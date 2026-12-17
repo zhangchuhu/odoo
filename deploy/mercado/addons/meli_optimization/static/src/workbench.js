@@ -3,6 +3,7 @@ import { Component, onWillStart, useState, useEffect, onWillUnmount } from '@odo
 import { registry } from '@web/core/registry';
 import { useService } from '@web/core/utils/hooks';
 import { user } from '@web/core/user';
+import { ScreeningRunPanel } from './screening_run';
 import { session } from '@web/session';
 import { garmentUsage, garmentScope, garmentPrice, candidateRows, displayValue, moveSelection, productFactsView, libraryGalleryLabel, libraryMetadataOrigin, productSourceImages, groupResearchRetries, visibleCollectionTasks, groupImageTasks, imagePlanGroups, imageReviewWaiting, workbenchLocation, workbenchListPosition, collectionSubmission } from './workbench_helpers';
 
@@ -15,6 +16,24 @@ const SIZE_CHART_FIELDS = {
 
 export class OptimizationWorkbench extends Component {
     static template = 'meli_optimization.Workbench';
+    static get components() { return { ScreeningRunPanel }; }
+    bulkActivity(busy,dirty) { this.state.bulkBusy=busy; this.state.bulkDirty=dirty; }
+    showRuns(id=false) {
+        if (this.state.bulkBusy) return;
+        this.back();
+        Object.assign(this.state,{section:'batches',bulkOpen:true,bulkRunId:id});
+    }
+    closeRuns() {
+        this.state.bulkOpen=false;
+        return this.refresh();
+    }
+    async openRunBatch(shop,batch,run) {
+        if (shop!==this.state.selection && !(await this.storeService.select(shop))) return;
+        if (this.state.selection!==shop || this.disposed) return;
+        this.state.bulkOpen=false;
+        this.state.returnRun=run;
+        return this.openBatch(batch);
+    }
     static props = ['*'];
     setup() {
         // A COS outage or blocked image should not break the optimization workflow.
@@ -466,7 +485,7 @@ export class OptimizationWorkbench extends Component {
             screening:null,screeningShowCases:false,screeningQuery:'',screeningDisposition:'',screeningPage:0,
             selections:{},form:{},variantForm:{},variantShops:[],variantPreview:null,variantSelection:[],variantResults:null,
             librarySelection:null,libraryContext:null,libraryIndices:[],effects:null,effectDraft:{date:'',type:'price',note:''},
-            taskValues:{},imagePublishPreview:null,imageDecision:null,bulkDirty:false,bulkOpen:false,error:''});
+            taskValues:{},imagePublishPreview:null,imageDecision:null,bulkDirty:false,bulkOpen:false,returnRun:false,error:''});
         this.setStoreKeys();
         this.initialScrollTop=0;
         this.locationReady=true;
@@ -754,7 +773,11 @@ export class OptimizationWorkbench extends Component {
             this.state.detail=detail; this.state.tab=detail.collection ? 'tasks' : 'snapshot'; this.state.selections={}; this.state.preview=null;
         },null,true);
     }
-    async navigate(section) { this.back(); this.state.section=section; this.state.status=''; this.state.page=0; return this.refresh(); }
+    async navigate(section) {
+        if (this.state.bulkBusy) return;
+        this.state.bulkOpen=false;
+        this.state.returnRun=false;
+        this.back(); this.state.section=section; this.state.status=''; this.state.page=0; return this.refresh(); }
     async page(delta) { this.state.page += delta; return this.refresh(); }
     async createForm() {
         this.state.variantForm={shop_id:Number.isInteger(this.state.selection)?String(this.state.selection):'',item_id:'',batch_name:''};this.state.variantShops=[];this.state.variantPreview=null;this.state.variantSelection=[];this.state.variantResults=null;this.state.modal='variant-create';
