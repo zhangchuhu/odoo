@@ -81,6 +81,11 @@ class ScreeningWorkbench(models.Model):
 
     @api.model
     def screening_preview(self, shop_id, request_key, criteria):
+        if isinstance(request_key, str) and request_key.startswith('multi.'):
+            raise ValidationError('批量预览请使用批量筛选入口')
+        return self._screening_preview(shop_id, request_key, criteria)
+
+    def _screening_preview(self, shop_id, request_key, criteria):
         shop = self._screen_shop(shop_id)
         try:
             criteria = parse_criteria(criteria)
@@ -189,6 +194,12 @@ class ScreeningWorkbench(models.Model):
 
     @api.model
     def screening_execute(self, preview_id, digest):
+        self._authorize()
+        if self.env[PREFIX + 'screening.run.line'].sudo().search_count([('screening_id', '=', int(preview_id))]):
+            raise AccessError('批量筛选必须先确认，由后台统一执行')
+        return self._screening_execute_step(preview_id, digest)
+
+    def _screening_execute_step(self, preview_id, digest):
         self._authorize()
         row = self.env[PREFIX + 'screening'].browse(int(preview_id)).exists()
         if not row:
@@ -365,4 +376,4 @@ class ScreeningWorkbench(models.Model):
     def screening_history(self):
         self._authorize('worker')
         return [{'id': r.id, 'shop_id': r.shop_id.id, 'criteria': r.criteria, 'digest': r.digest, 'batch_id': r.batch_id.id or None, 'outcome': {k: v for k, v in (r.outcome or {}).items() if k != 'job_checkpoint'}}
-            for r in self.env[PREFIX + 'screening'].search([], order='id desc', limit=100)]
+            for r in self.env[PREFIX + 'screening'].search([('request_key', 'not like', 'multi.%')], order='id desc', limit=100)]

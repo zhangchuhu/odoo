@@ -22,6 +22,8 @@ access_confirmation_worker,confirmation worker,model_meli_optimization_confirmat
 access_library_editor,library editor,model_meli_optimization_library,group_editor,1,1,1,0
 access_library_worker,library worker,model_meli_optimization_library,group_worker,1,1,1,0
 
+access_screening_run,screening run,model_meli_optimization_screening_run,group_editor,1,1,1,0
+access_screening_run_line,screening run line,model_meli_optimization_screening_run_line,group_editor,1,1,1,0
 access_screening_editor,screening editor,model_meli_optimization_screening,group_editor,1,1,1,0
 access_screening_worker,screening worker,model_meli_optimization_screening,group_worker,1,0,0,0
 access_image_publication_editor,image publication editor,model_meli_optimization_image_publication,group_editor,1,1,1,0
