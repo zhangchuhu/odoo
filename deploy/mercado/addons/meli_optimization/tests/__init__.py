@@ -29,3 +29,4 @@ from . import test_garment_selection
 from . import test_garment_generation
 from . import test_garment_flow
 from . import test_mango_video
+from . import test_store_scope

@@ -138,6 +138,11 @@ class OperationsWorkbench(models.Model):
             raise AccessError('商品流程不存在或无权访问')
         case.ensure_one()
         case._authorize('editor' if edit else 'worker')
+        if self.env.context.get('optimization_scope_v2'):
+            if case.company_id != self.env.company:
+                raise AccessError('请切回商品所属公司')
+            if not case.collection and (case.shop_id.id != self._wb_selection() or (edit and not case.shop_id)):
+                raise AccessError('商品不属于当前店铺或尚未核实归属')
         return case
 
     def _wb_snapshot(self, case):
@@ -187,7 +192,12 @@ class OperationsWorkbench(models.Model):
     def workbench_overview(self, query='', page=0, batch_id=False, state='', shop='', site=''):
         self._authorize('worker')
         page = max(0, int(page))
-        domain = [('collection', '=', False)]
+        selected = self._wb_selection()
+        domain = [('collection', '=', False), ('company_id', '=', self.env.company.id)]
+        if selected is not None:
+            domain.append(('shop_id', '=', selected))
+            shop = ''
+        scope_domain = list(domain)
         query = str(query or '').strip()[:200].casefold()
         if batch_id:
             domain += [('batch_id', '=', int(batch_id))]
@@ -212,14 +222,29 @@ class OperationsWorkbench(models.Model):
                 'batch': case.batch_id.name, 'batch_id': case.batch_id.id, 'product': payload,
                 'tasks': len(tasks), 'waiting': len(tasks.filtered(lambda t: t.state == 'waiting')),
                 'failed': len(tasks.filtered(lambda t: t.state == 'failed'))})
-        collection_batches = self.search([('collection', '=', True)]).mapped('batch_id').ids
-        batches = self.env[PREFIX + 'batch'].search([('id', 'not in', collection_batches)], order='id desc')
+        batch_domain = [('company_id', '=', self.env.company.id)]
+        scoped_ids = []
+        if selected is None:
+            batch_domain.append(('id', 'not in', self.search([('collection', '=', True)]).mapped('batch_id').ids))
+        else:
+            scoped = self.search(scope_domain)
+            scoped_ids = scoped.ids
+            saved = self.env[PREFIX + 'screening'].search([
+                ('company_id', '=', self.env.company.id), ('batch_id', '!=', False)])
+            direct = scoped.mapped('batch_id') - saved.mapped('batch_id')
+            owned = saved.filtered(lambda s: s.shop_id.id == selected).mapped('batch_id')
+            allowed = (direct | owned).ids
+            if batch_id and int(batch_id) not in allowed:
+                raise AccessError('批次不属于当前店铺')
+            batch_domain.append(('id', 'in', allowed))
+        batches = self.env[PREFIX + 'batch'].search(batch_domain, order='id desc')
         screenings = self.env[PREFIX + 'screening'].search([
             ('batch_id', 'in', batches.ids), ('company_id', '=', self.env.company.id),
         ])
         readable_shops = screenings.mapped('shop_id').filtered(lambda shop: shop.has_access('read'))
         screening_batch_ids = screenings.filtered(lambda screen: screen.shop_id in readable_shops).mapped('batch_id').ids
-        proposals = self.env[PREFIX + 'proposal'].search([])
+        related = [('case_id', 'in', scoped_ids)] if selected is not None else [('company_id', '=', self.env.company.id)]
+        proposals = self.env[PREFIX + 'proposal'].search(related)
         confirmed = self.env[PREFIX + 'confirmation'].search([]).mapped('proposal_id')
         visible_rows = rows[page * 20:(page + 1) * 20]
         payloads = {row['id']: row['product'] for row in visible_rows}
@@ -232,10 +257,10 @@ class OperationsWorkbench(models.Model):
             row['storefront_url'] = screening_storefront_url(
                 product.get('item_id') or product.get('id') or '', product, variant.get('site_variant_ids') or [],
             )
-        return {'rows': visible_rows, 'total': len(rows), 'page': page,
-            'counts': {'cases': self.search_count([('collection', '=', False)]), 'batches': len(batches),
-                'waiting': task_model.search_count([('state', '=', 'waiting')]),
-                'failed': task_model.search_count([('state', '=', 'failed')]),
+        return {'rows': visible_rows, 'total': len(rows), 'page': page, 'company_id': self.env.company.id,
+            'counts': {'cases': self.search_count(scope_domain), 'batches': len(batches),
+                'waiting': task_model.search_count(related + [('state', '=', 'waiting')]),
+                'failed': task_model.search_count(related + [('state', '=', 'failed')]),
                 'pending': len(proposals - confirmed)},
             'batches': batches.read(['name']),
             'screening_batch_ids': screening_batch_ids,

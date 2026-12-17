@@ -91,6 +91,7 @@ class ScreeningResultWorkbench(models.Model):
             return False
         screen.ensure_one()
         shop = screen.shop_id
+        self._check_wb_owner(shop.id)
         shop.check_access('read')
         if shop.company_id != batch.company_id:
             raise AccessError('筛选批次的店铺归属不一致')

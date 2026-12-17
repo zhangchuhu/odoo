@@ -49,7 +49,8 @@ class VariantWorkbench(models.Model):
         for shop in self.env['meli.independent.store'].search([('company_id','=',self.env.company.id),('state','=','connected')]):
             try:self._screen_shop(shop.id)
             except (AccessError,ValidationError):continue
-            result.append({'id':shop.id,'name':shop.name,'site':shop.site})
+            if self._wb_selection() in (None, shop.id):
+                result.append({'id':shop.id,'name':shop.name,'site':shop.site})
         return result
 
     def _variant_read_product(self, shop, item_id):
@@ -85,6 +86,7 @@ class VariantWorkbench(models.Model):
         self._authorize('editor')
         if type(shop_id) is not int or not isinstance(item_id,str) or not re.fullmatch(r'MLM[0-9]+',item_id):
             raise ValidationError('请选择店铺并填写有效的墨西哥站商品 ID')
+        self._check_wb_owner(shop_id)
         shop=self._screen_shop(shop_id)
         if shop.company_id != self.env.company:raise AccessError('店铺公司不匹配')
         data=self._variant_read_product(shop,item_id)
@@ -106,6 +108,7 @@ class VariantWorkbench(models.Model):
         if not isinstance(expected_digest,str) or preview['digest']!=expected_digest:raise ValidationError('平台商品或变体已变化，请重新读取')
         selected=[g for g in preview['item']['groups'] if g['key'] in group_keys]
         if len(selected)!=len(group_keys) or any(not g['selectable'] for g in selected):raise ValidationError('选择的变体不可创建')
+        self._check_wb_owner(shop_id)
         shop=self._screen_shop(shop_id)
         fence=f'{shop.company_id.id}:{shop.id}:{item_id}'
         self.env.cr.execute('''INSERT INTO meli_optimization_variant_creation_fence (target_key,version) VALUES (%s,1)

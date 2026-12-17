@@ -1834,7 +1834,7 @@ class CollectionWorkbench(models.Model):
     @api.model
     def workbench_library(self, query='', site='', filters=None, offset=0, page_size=50):
         self._authorize('worker')
-        domain = [('collection_archived', '=', False)]
+        domain = [('collection_archived', '=', False), ('company_id', '=', self.env.company.id)]
         if site:
             domain += [('site_id', '=', site)]
         if query:
