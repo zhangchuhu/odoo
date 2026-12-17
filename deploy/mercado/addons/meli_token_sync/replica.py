@@ -82,7 +82,7 @@ class Replica(models.Model):
 
     @api.model
     def token_dashboard(self, action='status', shop_id=None):
-        if not self.env.user.has_group('meli_oerp.group_mercadolibre_manager'):
+        if not self.env.su and not self.env.user.has_group('meli_oerp.group_mercadolibre_manager'):
             raise AccessError('需要店铺管理权限')
         if action not in ('status', 'sync', 'enable', 'disable', 'check'):
             raise UserError('不支持的操作')

@@ -23,6 +23,13 @@ class TestSync(TransactionCase):
         self.row = dict(self.store._identity(), version=2, access_token='test-access', id=3,
                         status='healthy', expires_at=str(fields.Datetime.now() + timedelta(hours=6)))
 
+    def test_service_dashboard_only_returns_safe_fields(self):
+        self.store.write({'token_role': 'replica', 'token_remote_id': 3})
+        self.env.flush_all()
+        result = self.store.token_dashboard('status', self.store.id)
+        self.assertEqual(result[0]['remote'], 3)
+        self.assertNotIn('test-refresh', str(result))
+
     def test_identity_version_and_expiry(self):
         for changes in ({'id': 4}, {'company_id': 999}, {'version': 0}, {'seller_id': '222'},
                         {'marketplace_seller_id': '111'}, {'logistic_type': 'remote'},
