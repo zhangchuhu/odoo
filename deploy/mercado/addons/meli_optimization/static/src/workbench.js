@@ -296,6 +296,8 @@ export class OptimizationWorkbench extends Component {
         const a = this.state.activity, id = this.state.detail.id, serial = this.activitySerial;
         if (a.busy) return;
         const current = () => !this.disposed && this.activitySerial === serial && this.state.tab === 'activity' && this.state.detail?.id === id;
+        const submitting = method.endsWith('_submit') || method.endsWith('_reconcile');
+        if (submitting) this.activityWrites = (this.activityWrites || 0) + 1;
         a.busy = true;
         a.error = '';
         try {
@@ -309,6 +311,7 @@ export class OptimizationWorkbench extends Component {
                 }
             }
         } finally {
+            if (submitting) this.activityWrites--;
             if (current()) a.busy = false;
         }
     }
@@ -472,16 +475,16 @@ export class OptimizationWorkbench extends Component {
         if (this.disposed || (id!=='unassigned' && !this.state.scope.stores.some(s=>s.id===id))) return false;
         if (id===this.state.selection) return true;
         const s=this.state;
-        if (this.writing || s.priceBusy || s.metricBusy || s.garmentUploadBusy || s.bulkBusy) {
+        if (this.writing || this.activityWrites || s.priceBusy || s.metricBusy || s.garmentUploadBusy || s.bulkBusy) {
             this.notification.add('操作进行中，请完成后切换店铺。',{type:'warning'});
             return false;
         }
-        if ((s.modal || s.bulkDirty || s.effectDraft?.note) && !this.confirmDiscard()) return false;
+        if ((s.modal || s.activity?.dialog || s.bulkDirty || s.effectDraft?.note) && !this.confirmDiscard()) return false;
         this.back();
         this.loadGeneration=(this.loadGeneration||0)+1;
         this.effectsRequest=(this.effectsRequest||0)+1;
         commit();
-        Object.assign(s,{selection:id,data:null,batch:'',page:0,query:'',shop:'',site:'',status:'',tab:'snapshot',
+        Object.assign(s,{selection:id,activity:null,data:null,batch:'',page:0,query:'',shop:'',site:'',status:'',tab:'snapshot',
             screening:null,screeningShowCases:false,screeningQuery:'',screeningDisposition:'',screeningPage:0,
             selections:{},form:{},variantForm:{},variantShops:[],variantPreview:null,variantSelection:[],variantResults:null,
             librarySelection:null,libraryContext:null,libraryIndices:[],effects:null,effectDraft:{date:'',type:'price',note:''},

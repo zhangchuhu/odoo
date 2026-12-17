@@ -1206,7 +1206,7 @@ class CollectionWorkbench(models.Model):
         if mode == 'existing':
             for k in ('source_case_id','source_snapshot_id','source_revision','source_artifact_id'):
                 if type(values.get(k)) is not int or values[k] < (0 if k=='source_revision' else 1): raise ValidationError('商品或图片身份无效')
-            source=self._wb_case(values['source_case_id'],True)
+            source=self.with_context(optimization_scope_v2=False)._wb_case(values['source_case_id'],True)
             if source.company_id != self.env.company or source.collection: raise AccessError('商品不属于当前公司')
             source._lock()
             snapshot=self._wb_snapshot(source)
@@ -1418,6 +1418,7 @@ class CollectionWorkbench(models.Model):
     def workbench_collections(self):
         self._authorize('worker')
         cases = self.search_fetch([
+            ('company_id', '=', self.env.company.id),
             ('collection', '=', True), ('collection_archived', '=', False), ('collection_list_hidden', '=', False),
         ], ['name', 'company_id'], order='id desc', limit=200)
         snapshots = self._latest_snapshots_by_case(cases)

@@ -104,7 +104,7 @@ class ScreeningRunCase(TransactionCase):
             self.advance(self.claim())
             self.advance(self.claim())
         view = self.ui.workbench_screen_run_status(run['run_id'])
-        self.assertEqual([r['state'] for r in view['lines']], ['retry','restricted','succeeded','succeeded'])
+        self.assertEqual([r['state'] for r in view['lines']], ['retry','succeeded','succeeded'])
         self.assertIsNone(view['lines'][0]['counts'])
         self.assertEqual(view['lines'][0]['attempts'],1)
         self.assertFalse(self.claim())
@@ -162,5 +162,26 @@ class ScreeningRunCase(TransactionCase):
         self.assertEqual(view['totals']['created'],0)
         self.assertEqual(view['lines'][1]['counts']['matched'],0)
         self.assertEqual(view['lines'][2]['attempts'],1)
-        self.assertEqual(view['lines'][3]['state'],'restricted')
+        self.assertTrue(view['restricted'])
+        self.assertEqual(len(view['lines']),3)
         self.assertEqual(len({row['batch_id'] for row in view['lines'][:3]}),3)
+
+    def test_invalid_db_value_does_not_block_other_stores(self):
+        from psycopg2 import DataError
+        run = self.confirm()
+        with patch.object(type(self.ui), '_screen_collect', side_effect=DataError('invalid')):
+            self.advance(self.claim())
+        self.assertEqual(self.ui.workbench_screen_run_status(run['run_id'])['lines'][0]['state'], 'failed')
+        self.assertEqual(self.claim()[0], run['lines'][1]['id'])
+
+    def test_hidden_rebound_logistics(self):
+        run = self.confirm()
+        self.env['meli.optimization.screening.run.line'].browse(run['lines'][0]['id'])._set({'site':'MLB'})
+        self.assertEqual(len(self.ui.workbench_screen_run_status(run['run_id'])['lines']), 3)
+
+    def test_token_must_match_frozen_identity(self):
+        from contextlib import nullcontext
+        from odoo.addons.meli_accounts.credentials import StoreCredentialStorage
+        with patch.object(StoreCredentialStorage,'refresh_context',return_value=nullcontext(self.shops[1])):
+            with self.assertRaises(AccessError):
+                self.ui._screen_run_token(self.shops[0])

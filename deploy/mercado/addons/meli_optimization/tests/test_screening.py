@@ -48,6 +48,9 @@ class ScreeningCase(TransactionCase):
         self.assertEqual(a['counts']['matched'], 2)
         self.assertEqual(b['counts']['existing'], 2)
         self.assertEqual(b['counts']['unresolved'], 1)
+        for choice, expected in [('exact','existing'), ('unresolved','unresolved')]:
+            filtered = self.ui.workbench_screening_results(two['batch_id'], disposition=choice)
+            self.assertEqual([line['disposition'] for line in filtered['rows']], [expected])
         self.assertEqual(len(b['rows']), 2)
         self.assertFalse(b['rows'][1]['case_id'])
         self.assertEqual(b['rows'][0]['case_id'], one['case_ids'][0])
@@ -1093,6 +1096,10 @@ class ScreeningCase(TransactionCase):
             self.assertEqual(running['job_state'], 'running')
             self.assertNotIn('job_checkpoint', running)
             self.assertNotIn('job_checkpoint', self.ui.screening_history()[0]['outcome'])
+            public = self.ui.env['meli.optimization.screening'].browse(preview['id'])
+            self.assertNotIn('job_checkpoint', public.read(['outcome'])[0]['outcome'])
+            with self.assertRaises(AccessError):
+                public.read(['private_checkpoint'])
             result = self.ui.screening_execute(preview['id'], preview['digest'])
             self.assertEqual(result['matched'], 1)
             self.assertEqual(self.ui.screening_execute(preview['id'], preview['digest']), result)

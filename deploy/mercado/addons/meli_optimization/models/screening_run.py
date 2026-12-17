@@ -167,10 +167,9 @@ class ScreeningRunWorkbench(models.Model):
             try:
                 shop = self._wb_store(line.shop_id.id)
                 self._screen_shop(shop.id)
-                if shop.seller_id != line.seller_id or shop.marketplace_seller_id != line.marketplace_seller_id:
+                if any(shop[k] != line[k] for k in ('seller_id','marketplace_seller_id','site','logistic_type')):
                     raise AccessError('店铺已改绑')
             except (AccessError, ValidationError, BffError):
-                rows.append(dict(id=line.id, state='restricted', name='权限或店铺身份已变化'))
                 continue
             screen = line.screening_id
             counts = None
@@ -184,11 +183,11 @@ class ScreeningRunWorkbench(models.Model):
                 marketplace_seller_id=line.marketplace_seller_id, state=line.state, stage=line.stage,
                 attempts=line.attempts, completed_reads=line.completed_reads, error_code=line.error_code,
                 last_progress_at=line.last_progress_at, next_retry_at=line.next_retry_at,
-                stale=line.state in ('running', 'queued') and bool(run.confirmed_at) and
+                stale=line.state == 'running' and bool(run.confirmed_at) and
                     (line.last_progress_at or run.confirmed_at) < fields.Datetime.now() - timedelta(minutes=3),
                 preview_id=screen.id, semantics=line.semantics, batch_id=screen.batch_id.id, counts=counts))
         return dict(run_id=run.id, digest=run.digest, criteria=run.criteria, confirmed_at=run.confirmed_at,
-                    state=run.state, lines=rows, totals=totals or None)
+                    state=run.state, lines=rows, restricted=len(rows) != len(run.line_ids), totals=totals or None)
 
     @api.model
     def workbench_screen_run_retry(self, run_id, line_id):

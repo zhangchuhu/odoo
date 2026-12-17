@@ -2,6 +2,9 @@
 from datetime import timedelta
 import uuid
 
+from psycopg2 import DataError, IntegrityError
+from odoo.addons.meli_accounts.credentials import StoreCredentialStorage
+
 from odoo import api, fields, models
 from odoo.exceptions import AccessError, UserError
 from odoo.addons.meli_platform_adapter.transport import BffError
@@ -13,6 +16,21 @@ DELAYS = (30, 120, 300)
 
 class ScreeningDispatch(models.Model):
     _inherit = PREFIX + 'case'
+
+    def _screen_run_token(self, shop):
+        # Keep the identity check and credential read on the same fresh row.
+        # Token refresh stays with the existing sync service.
+        with StoreCredentialStorage.refresh_context(shop) as current:
+            if (current.id != shop.id or current.state != 'connected' or current.company_id != self.env.company
+                    or any(current[k] != shop[k] for k in ('seller_id','marketplace_seller_id','site','logistic_type'))):
+                raise AccessError('店铺已改绑，请重新预览')
+            if getattr(current, 'token_role', False):
+                if not current._usable():
+                    raise AccessError('当前没有可用令牌')
+            elif (not current.access_token or not current.expires_at
+                    or current.expires_at <= fields.Datetime.now() + timedelta(minutes=2)):
+                raise AccessError('当前没有可用令牌')
+            return current.access_token
 
     def _claim_screen_line(self, now):
         if not self.env.su:
@@ -67,7 +85,9 @@ class ScreeningDispatch(models.Model):
                     result = ui._screening_execute_step(screen.id, screen.digest, run_line=owned)
             except (AccessError, BffError, UserError):
                 result = dict(job_state='failed', code='authorization_or_identity')
-            except (KeyError, ValueError, TypeError, AttributeError):
+            except (DataError, IntegrityError, KeyError, ValueError, TypeError, AttributeError):
+                # The savepoint rolled back the bad read. Explicit retry must recollect.
+                line.screening_id._set({'private_checkpoint': None, 'outcome': {'job_state': 'failed'}})
                 result = dict(job_state='failed', code='invalid_evidence')
         now = fields.Datetime.now()
         state = 'succeeded' if result.get('batch_id') else result['job_state']

@@ -54,6 +54,15 @@ class Screening(models.Model):
     digest = fields.Char(required=True)
     batch_id = fields.Many2one(PREFIX + 'batch', ondelete='restrict')
     outcome = ExactJson()
+    private_checkpoint = ExactJson(groups='base.group_system', copy=False)
+
+    def init(self):
+        # Migrate only in-flight legacy observations. Final results are unchanged.
+        self.env.cr.execute("""
+            UPDATE meli_optimization_screening
+               SET private_checkpoint=outcome->'job_checkpoint', outcome=outcome-'job_checkpoint'
+             WHERE outcome ? 'job_checkpoint' AND private_checkpoint IS NULL
+        """)
     _identity = models.Constraint('UNIQUE(company_id, shop_id, request_key)', 'Screening request already exists')
 
 
@@ -118,7 +127,7 @@ class ScreeningWorkbench(models.Model):
 
     def _screen_collect(self, shop, criteria, checkpoint=None):
         with screening_check('authorization', 'shop_token_unavailable', 'The shop token could not be read'):
-            token = shop._token()
+            token = self._screen_run_token(shop) if self.env.context.get('_screening_run') else shop._token()
         def get(path, query=()):
             if path == '/users/me' or path == '/marketplace/users/' + shop.seller_id:
                 stage = 'authorization'
@@ -234,14 +243,17 @@ class ScreeningWorkbench(models.Model):
         if row.batch_id:
             return row.outcome
         previous = row.outcome if isinstance(row.outcome, dict) else {}
-        checkpoint = previous.get('job_checkpoint', {}) if previous.get('job_state') == 'running' else {}
+        checkpoint = {}
+        if previous.get('job_state') == 'running':
+            checkpoint = row.sudo().private_checkpoint or previous.get('job_checkpoint', {})
         started = previous.get('started_at') if checkpoint else datetime.now(timezone.utc).isoformat()
         try:
             if checkpoint.get('responses') and checkpoint.get('variant_schema') != 1:
                 raise CheckpointExpired('旧检查点不包含变体图片身份')
             checkpoint['variant_schema']=1
             observation_window(checkpoint)
-            products, orders, source = self._screen_collect(shop, row.criteria, checkpoint)
+            collector = self.with_context(_screening_run=True) if run_line else self
+            products, orders, source = collector._screen_collect(shop, row.criteria, checkpoint)
             window = observation_window(checkpoint)
             source = dict(source, collection_started_at=started, **{k: v for k, v in window.items() if k != 'collection_started_at'})
             source['collection_started_at'] = window.get('collection_started_at', started)
@@ -287,12 +299,14 @@ class ScreeningWorkbench(models.Model):
             state = {'preview_id': row.id, 'job_state': 'failed', 'code': 'checkpoint_expired',
                 'message': '采集观察已超过 2 小时，或旧检查点缺少可信读取时间；未创建批次。再次执行同一预览才会重新采集。', 'resume_action': 'execute_same_preview_recollects'}
             row._set({'outcome': state})
+            row.sudo()._set({'private_checkpoint': None})
             return state
         except CollectionPending:
             state = {'preview_id': row.id, 'job_state': 'running', 'completed_reads': len(checkpoint.get('responses', [])), 'started_at': started,
-                'resume_action': 'execute_same_preview', 'job_checkpoint': checkpoint, 'stage': checkpoint.get('stage')}
+                'resume_action': 'execute_same_preview', 'stage': checkpoint.get('stage')}
             row._set({'outcome': state})
-            return {k: v for k, v in state.items() if k != 'job_checkpoint'}
+            row.sudo()._set({'private_checkpoint': checkpoint})
+            return state
         except (ValueError, TypeError, KeyError, AttributeError, ValidationError, transport.BffError) as exc:
             # Discard incomplete observations. Retrying recollects the same frozen
             # window with fresh reads; no partial result can be mistaken for zero.
@@ -308,6 +322,7 @@ class ScreeningWorkbench(models.Model):
                 'completed_reads': completed_reads, 'diagnostic': diagnostic,
                 'message': '完整销售/库存证据不可验证；未创建批次。核验账户权限或数据变化后重试原预览。', 'resume_action': 'execute_same_preview_recollects'}
             row._set({'outcome': state})
+            row.sudo()._set({'private_checkpoint': None})
             return state
         observed_at = window.get('observed_at', datetime.now(timezone.utc).isoformat())
         committed_at = datetime.now(timezone.utc).isoformat()
@@ -388,6 +403,7 @@ class ScreeningWorkbench(models.Model):
             outcome = dict(preview_id=row.id, batch_id=batch.id, case_ids=cases, matched=len(cases), result_list_counts=result_counts([line['disposition'] for line in lines], len(result['unknown'])), unknown=result['unknown'], evaluated=result['evaluated'], source=source, observed_at=observed_at, committed_at=committed_at)
             bounded(outcome)
             row._set({'batch_id': batch.id, 'outcome': outcome})
+            row.sudo()._set({'private_checkpoint': None})
             return outcome
 
     @api.model

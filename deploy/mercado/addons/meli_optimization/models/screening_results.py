@@ -78,7 +78,7 @@ class ScreeningResultWorkbench(models.Model):
         self._authorize('worker')
         if type(batch_id) is not int or batch_id < 1 or type(page) is not int or page < 0:
             raise ValidationError('Invalid screening list request')
-        if not isinstance(query, str) or disposition not in ('', 'created', 'existing'):
+        if not isinstance(query, str) or disposition not in ('', 'created', 'existing', 'exact', 'unresolved'):
             raise ValidationError('Invalid screening list filter')
         batch = self.env[PREFIX + 'batch'].browse(batch_id).exists()
         if not batch or batch.company_id != self.env.company:
@@ -102,7 +102,9 @@ class ScreeningResultWorkbench(models.Model):
         if query.strip():
             domain.append(('item_id', 'ilike', query.strip()[:80]))
         if disposition:
-            domain.append(('disposition', 'in', ['existing', 'unresolved'] if disposition == 'existing' else ['created']))
+            # Preserve the original combined 'existing' filter for older callers.
+            choices = {'existing': ['existing', 'unresolved'], 'exact': ['existing']}
+            domain.append(('disposition', 'in', choices.get(disposition, [disposition])))
         page_size = 20
         lines = line_model.search(domain, order='id', offset=page * page_size, limit=page_size)
 

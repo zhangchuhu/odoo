@@ -36,7 +36,8 @@
       </fieldset>
     </form>
     <t t-if="run">
-      <p class="mw-note">共 <t t-esc="run.lines.length"/> 家 · 按图片变体组汇总库存，至少 <t t-esc="run.criteria.stock_min"/> 件 · 整条链接销量<t t-esc="run.criteria.sales_max === undefined ? '不限，不读取订单' : '最多 ' + run.criteria.sales_max + ' 件'"/> · <t t-esc="run.criteria.require_all_skus_in_stock ? '要求不断码' : '允许断码'"/> · 未知数据单列</p>
+      <p t-if="run.restricted" class="mw-error">部分店铺权限或身份已变化，已隐藏相关结果，请重新预览。</p>
+      <p class="mw-note">可查看 <t t-esc="run.lines.length"/> 家 · 按图片变体组汇总库存，至少 <t t-esc="run.criteria.stock_min"/> 件 · 整条链接销量<t t-esc="run.criteria.sales_max === undefined ? '不限，不读取订单' : '最多 ' + run.criteria.sales_max + ' 件'"/> · <t t-esc="run.criteria.require_all_skus_in_stock ? '要求不断码' : '允许断码'"/> · 未知数据单列</p>
       <p class="mw-note" t-if="run.criteria.start">墨西哥城时间 <t t-esc="run.criteria.start"/> 至 <t t-esc="run.criteria.end"/>（不含结束时刻）。按下单时间统计已付款件数，排除取消，不扣退货退款。</p>
       <div class="mw-bulk-table"><table>
         <thead><tr><th>店铺</th><th>阶段</th><th>已读取</th><th t-foreach="Object.keys(metrics)" t-as="key" t-key="key" t-esc="metrics[key]"/><th>进度与异常（UTC）</th><th>批次</th><th>操作</th></tr></thead>
@@ -56,7 +57,7 @@
       </table></div>
       <div class="mw-actions" t-if="run.state === 'preview'">
         <p>确认后每店独立建批，只写入优化系统，已有记录不重复创建，不发布到平台。</p>
-        <button class="mw-button primary" t-att-disabled="state.busy" t-on-click="confirm">确认筛选 <t t-esc="run.lines.length"/> 家店铺</button>
+        <button class="mw-button primary" t-att-disabled="state.busy || run.restricted" t-on-click="confirm">确认筛选 <t t-esc="run.lines.length"/> 家店铺</button>
       </div>
       <div t-if="active(run)" class="mw-actions"><span>后台执行中，每 5 秒更新</span><button class="mw-button" t-att-disabled="state.busy || run.state === 'cancelling'" t-on-click="cancel">取消未完成任务</button></div>
     </t>

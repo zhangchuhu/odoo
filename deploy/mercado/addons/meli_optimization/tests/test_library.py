@@ -586,7 +586,11 @@ class LibraryCase(TransactionCase):
         values={'source_mode':'existing','source_case_id':row['case_id'],'source_snapshot_id':row['snapshot_id'],
                 'source_revision':row['revision'],'source_artifact_id':artifact.id,'source_sku':'MLM123',
                 'platform':'mercado-libre-mx','min_sold':500,'min_reviews':50,'min_rating':4.1,'result_limit':15}
-        first=self.ui.workbench_collection_create_request('a'*32,values)
+        source_shops = self.env['meli.independent.store'].create([dict(name='Source', site='MLM', state='connected',
+            seller_id=str(i), marketplace_seller_id=str(i+10)) for i in (701,702)])
+        self.ui.browse(product['id'])._set({'shop_id':source_shops[0].id})
+        other = self.ui.with_context(optimization_scope_v2=True, meli_store_selection=source_shops[1].id)
+        first=other.workbench_collection_create_request('a'*32,values)
         again=self.ui.workbench_collection_create_request('a'*32,values)
         self.assertEqual(first['id'],again['id'])
         snap=first['snapshot']['payload'];copy=self.env['meli.optimization.artifact'].browse(int(snap['source_image_artifact_ids'][0]))

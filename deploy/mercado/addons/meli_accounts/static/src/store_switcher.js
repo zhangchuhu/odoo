@@ -10,7 +10,8 @@ import { session } from "@web/session";
 export const storeSelectionService = {
     dependencies: ["orm"],
     async start(env, { orm }) {
-        if (!(await user.hasGroup("meli_oerp.group_mercadolibre_manager"))) {
+        const manager = await user.hasGroup("meli_oerp.group_mercadolibre_manager");
+        if (!manager && !(await user.checkAccessRight("meli.independent.store", "read"))) {
             return { enabled: false };
         }
         const companyId = user.activeCompany.id;
@@ -38,7 +39,7 @@ export const storeSelectionService = {
         user.updateContext({ meli_store_selection: selection });
         let handler;
         const service = reactive({
-            enabled: true, hasPreference,
+            enabled: manager, hasPreference,
             stores,
             selection,
             get label() {
@@ -48,10 +49,12 @@ export const storeSelectionService = {
             },
             registerWorkbenchSwitch(callback) {
                 handler = callback;
+                service.enabled = true;
                 if (!service.hasPreference) service.selection = "choose";
                 return () => {
                     if (handler === callback) {
                         handler = null;
+                        service.enabled = manager;
                         if (!service.hasPreference) service.selection = selection;
                     }
                 };
@@ -68,6 +71,7 @@ export const storeSelectionService = {
                     browser.sessionStorage.setItem(loadedKey, JSON.stringify(value));
                 };
                 if (handler) return handler(value, commitSelection);
+                if (!manager) return;
                 commitSelection();
                 browser.sessionStorage.removeItem("current_action");
                 browser.sessionStorage.removeItem("current_state");

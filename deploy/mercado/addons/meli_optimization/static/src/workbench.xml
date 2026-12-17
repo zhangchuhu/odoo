@@ -117,7 +117,7 @@
               <form class="mw-filters" t-on-submit.prevent="filterScreening">
                 <input aria-label="搜索筛选结果商品 ID" placeholder="搜索商品 ID" t-model="state.screeningQuery"/>
                 <select aria-label="筛选结果处理状态" t-model="state.screeningDisposition">
-                  <option value="">全部命中</option><option value="created">本批新建</option><option value="existing">已有优化记录</option>
+                  <option value="">全部命中</option><option value="created">本批新建</option><option value="exact">已有优化记录</option><option value="unresolved">归属待核对</option>
                 </select>
                 <button class="mw-button primary" t-att-disabled="state.loading">查询</button>
               </form>

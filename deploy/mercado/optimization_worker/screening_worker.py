@@ -29,6 +29,8 @@ def main():
     registry = Registry('mercado')
 
     def step(claim=None):
+        nonlocal registry
+        registry = registry.check_signaling()
         with registry.cursor() as cr:
             db_target.check_cursor(cr, options['options'])
             ui = odoo.api.Environment(cr, odoo.SUPERUSER_ID, {})['meli.optimization.case']

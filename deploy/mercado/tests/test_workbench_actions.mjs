@@ -1580,6 +1580,12 @@ test('same_user_two_companies and non_workbench_keeps_products_redirect',async()
     assert.equal(url,'/odoo/meli-store-products');
     user.activeCompany.id=2;
     assert.notEqual((await init()).selection,2);
+    user.hasGroup=async()=>false;
+    user.checkAccessRight=async()=>true;
+    const reader=await init();
+    reader.registerWorkbenchSwitch((id,commit)=>commit());
+    await reader.select(2);
+    assert.equal(reader.selection,2);
 });
 
 async function bulkPanel() {
@@ -1610,4 +1616,17 @@ test('all_existing_opens_results',async()=>{
     await ui.openRunBatch(2,80,4);
     assert.equal(ui.state.batch,80);
     assert.equal(ui.state.screeningShowCases,false);
+});
+test('promotion submit blocks store switch even after leaving the activity view',async()=>{
+    const ui=fixture();
+    ui.state.scope={stores:[{id:2}]};
+    ui.state.activity={dialog:null};
+    ui.state.tab='activity';
+    let resolve;
+    ui.rpc=()=>new Promise(r=>resolve=r);
+    const pending=ui.activityRequest('workbench_promotion_submit',[],()=>{});
+    ui.state.tab='facts';
+    assert.equal(await ui.switchStore(2,()=>assert.fail()),false);
+    resolve({});
+    await pending;
 });
