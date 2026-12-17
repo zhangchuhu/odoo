@@ -4,6 +4,7 @@ data/
 logs/
 addons/*
 !addons/meli_accounts/
+!addons/meli_token_sync/
 !addons/meli_bff/
 !addons/meli_optimization/
 backups/
