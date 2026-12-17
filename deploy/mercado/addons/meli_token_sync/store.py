@@ -75,7 +75,10 @@ class TokenStore(models.Model):
         if any(k.startswith('token_') for k in vals) and not self.env.su:
             raise AccessError('授权同步配置仅允许通过管理操作变更')
         if {'access_token', 'refresh_token'} & vals.keys():
-            self.ensure_one()
+            if len(self) != 1:
+                if any(self.sudo().mapped('token_role')):
+                    raise UserError('请逐家更新店铺授权')
+                return super().write(vals)
             self.env.cr.execute('SELECT id FROM meli_independent_store WHERE id=%s FOR UPDATE', (self.id,))
             self.invalidate_recordset()
             current = self.sudo()

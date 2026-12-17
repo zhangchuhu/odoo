@@ -20,7 +20,11 @@ def export(versions):
             cur.execute("""SELECT id, company_id, seller_id, marketplace_seller_id, site, logistic_type,
                          token_version AS version, token_status AS status, expires_at, authorized_at
                          FROM meli_independent_store WHERE token_role='source' AND token_enabled
-                         AND state='connected' AND company_id=1""")
+                         AND state='connected' AND company_id=1
+                         AND token_binding @> jsonb_build_object(
+                            'company_id', company_id, 'seller_id', seller_id,
+                            'marketplace_seller_id', marketplace_seller_id, 'site', site,
+                            'logistic_type', logistic_type)""")
             for row in cur.fetchall():
                 key = str(row['id'])
                 if key not in versions:

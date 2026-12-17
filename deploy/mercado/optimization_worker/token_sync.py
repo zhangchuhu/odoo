@@ -61,7 +61,8 @@ def run(env, args):
         if not args.shop_id or row['id'] == args.shop_id:
             row.pop('history')
             print(json.dumps(row, ensure_ascii=False, default=str))
-            failures += row['status'] not in ('healthy', 'matched', 'disabled')
+            failures += (row['status'] not in ('healthy', 'disabled') or
+                         (action == 'check' and row['enabled'] and row['comparison'] != 'matched'))
     return int(bool(failures))
 
 

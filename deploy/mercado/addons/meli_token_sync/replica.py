@@ -45,21 +45,22 @@ class Replica(models.Model):
                     continue
                 if not force and row.token_retry_at and row.token_retry_at > fields.Datetime.now():
                     continue
-                targets[shop.id] = (str(row.token_remote_id), row.token_version if row.access_token and not force else -1)
+                targets[shop.id] = (str(row.token_remote_id), row.token_version if row.access_token and not force else -1,
+                                    row.token_version)
         if not targets:
             return
         failure = None
         try:
-            exported = protocol.pull(dict(targets.values()))
+            exported = protocol.pull({key: requested for key, requested, _ in targets.values()})
         except protocol.Failure as exc:
             failure = exc.code
         for shop in self.browse(list(targets)):
-            key, requested = targets[shop.id]
+            key, _, baseline = targets[shop.id]
             try:
                 with shop._token_transaction() as row:
                     if row.token_role != 'replica' or not row.token_enabled or str(row.token_remote_id) != key:
                         continue
-                    if requested >= 0 and row.token_version > requested:
+                    if row.token_version > baseline:
                         continue
                     try:
                         if failure:
@@ -123,17 +124,24 @@ class Replica(models.Model):
                     state = 'expiring'
                 elif state == 'healthy' and (not row.token_checked_at or row.token_checked_at < now - timedelta(minutes=15)):
                     state = 'stale'
+                comparison = remote_version = False
                 if action == 'check' and shop in targets:
-                    data = metadata.get(str(row.token_remote_id), {})
+                    data = metadata.get(str(row.token_remote_id))
                     try:
+                        if not data:
+                            raise protocol.Failure('missing_source')
+                        if not row._bound():
+                            raise protocol.Failure('identity')
                         protocol.check_export(data, row._identity(), row.token_remote_id, row.token_version, now)
-                        state = 'matched' if data['version'] == row.token_version else 'waiting'
+                        remote_version = data['version']
+                        comparison = 'matched' if remote_version == row.token_version else 'waiting'
                     except protocol.Failure as exc:
-                        state = exc.code
+                        comparison = exc.code
                 result.append(dict(id=row.id, name=row.name, remote=row.token_remote_id,
                                    seller=row.seller_id, child=row.marketplace_seller_id,
                                    site=row.site, version=row.token_version, enabled=row.token_enabled,
                                    status=state, error=row.token_error, failures=row.token_failures,
+                                   comparison=comparison, remote_version=remote_version,
                                    checked=row.token_checked_at, synced=row.token_synced_at,
                                    verified=row.token_verified_at, expires=row.expires_at,
                                    history=row.token_history or []))
