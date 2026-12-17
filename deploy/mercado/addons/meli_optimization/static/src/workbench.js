@@ -48,7 +48,7 @@ export class OptimizationWorkbench extends Component {
         const initialList = workbenchListPosition(storedLocation?.list);
         this.initialScrollTop = initialLocation.scrollTop;
         this.locationReady = false;
-        this.state = useState({ garments:this.newGarments(), loading: false, priceBusy: false, priceProgress: '', metricBusy: false, metricProgress: '', effects: null, effectError: '', effectDraft: {date:'', type:'price', note:''}, effectScope:'listing', error: '', data: null, detail: null, tab: 'snapshot', query: '', page: 0,
+        this.state = useState({ tokenRows:[], garments:this.newGarments(), loading: false, priceBusy: false, priceProgress: '', metricBusy: false, metricProgress: '', effects: null, effectError: '', effectDraft: {date:'', type:'price', note:''}, effectScope:'listing', error: '', data: null, detail: null, tab: 'snapshot', query: '', page: 0,
             batch: '', status: '', shop: '', site: '', section: 'cases',
             screening: null, screeningShowCases: false, screeningQuery: '', screeningDisposition: '', screeningPage: 0, modal: '', form: {}, variantShops: [], variantForm: {}, variantPreview: null, variantSelection: [], variantResults: null, taskType: 'product.facts',
             taskValues: {}, selections: {}, imagePlanSelections: {}, preview: null, imagePublishPreview: null, imagePublishVariant: '', imagePublishSkuConfirmed: false, imageDecision: null, collections: [], collectionStartStatus: null, collectionFilters: {query:'',platform:''}, collectionApplied: {}, library: [], librarySelection: null, libraryContext: null, libraryIndices: [], garmentArtifact: '', garmentUploadBusy: false, detailLinkUrl: '', detailLinkPreview: '', detailLinkJobs: [], detailLinkError: '', libraryQuery: '', librarySite: '', libraryFilters: {query:'', platform:'', dateFrom:'', dateTo:''}, libraryApplied: {}, libraryPage: 0, libraryPageSize: 20, libraryTotal: 0, libraryResults: [] });
@@ -586,6 +586,11 @@ export class OptimizationWorkbench extends Component {
             const detail = detailId ? await this.rpc('workbench_detail',[detailId]) : null;
             if (!current()) return;
             this.state.data = data;
+            if (section === 'tokens') {
+                if (data.can_manage_tokens) return await this.readTokens();
+                this.state.tokenRows = [];
+                this.state.section = 'cases';
+            }
             if (!detailId) this.state.screening = screening || null;
             if (section === 'detailLinks' && !detailId) return this.refreshDetailLinkJobs();
             if (collections) this.state.collections = collections;
@@ -609,6 +614,42 @@ export class OptimizationWorkbench extends Component {
     get screeningResult() {
         const result = this.state.screening;
         return result?.batch_id === Number(this.state.batch) ? result : null;
+    }
+    async readTokens(action='status', shopId=null) {
+        const scope = this.loadScope();
+        const args = shopId === null ? [action] : [action, shopId];
+        const rows = await this.orm.call('meli.independent.store', 'token_dashboard', args);
+        if (this.disposed || this.state.section !== 'tokens' || scope !== this.loadScope()) return;
+        this.state.tokenRows = rows;
+        if (action === 'status') return;
+        const targets = rows.filter(r => shopId === null || r.id === shopId);
+        const ok = targets.every(r => action === 'check' ? r.comparison === 'matched'
+            : action === 'disable' ? !r.enabled : !r.enabled || r.status === 'healthy');
+        const message = {check:'线上映射与版本一致', disable:'本机同步已暂停', enable:'已启用本机同步', sync:'已同步启用的店铺'};
+        this.notification.add(ok ? message[action] : '请查看店铺状态和最近记录', {type:ok ? 'success' : 'warning'});
+    }
+    tokenAction(action, shopId=null) {
+        return this.perform(() => this.readTokens(action, shopId));
+    }
+    tokenTime(value) {
+        if (!value) return '—';
+        const utc = String(value).replace(' ', 'T');
+        return this.screeningTime(/(?:[+-]\d\d:\d\d|Z)$/.test(utc) ? utc : utc + 'Z');
+    }
+    tokenLabel(status) {
+        return ({
+            healthy:'正常', disabled:'本机已暂停', expired:'已过期', expiring:'即将过期', stale:'巡检超时',
+            matched:'映射和版本一致', waiting:'待同步', error:'同步失败', identity:'身份不匹配',
+            invalid_grant:'需重新授权', invalid_client:'应用配置错误', unauthorized:'访问令牌无效',
+            version_regression:'线上版本回退', version_conflict:'同版本凭据冲突', missing_source:'线上店铺未启用',
+            pending:'线上刷新待确认', unknown:'刷新结果待核对', unverified:'等待平台核验',
+            source_expiring:'线上令牌即将过期', source_unavailable:'线上暂不可用',
+        })[status] || status;
+    }
+    tokenBadge(status) {
+        if (['healthy','matched'].includes(status)) return 'succeeded';
+        if (status === 'disabled') return '';
+        return ['waiting','expiring','stale','unverified','pending'].includes(status) ? 'waiting' : 'failed';
     }
     screeningTime(value) {
         if (!value) return '当次未保存';

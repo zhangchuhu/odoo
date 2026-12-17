@@ -8,6 +8,13 @@
   .mw-logo {background:var(--mw-blue);padding:8px 11px;border-radius:7px;color:white;font-size:21px;}
   .mw-nav-caption {padding:0 15px 12px;font-size:11px;color:#697d9b;}
   .mw-sidebar button {border:0;background:transparent;color:inherit;text-align:left;padding:14px 18px;border-radius:5px;margin:3px 0;i {width:25px;} &.active {background:var(--mw-blue);color:white;} &:hover {background:#2a4163;}}
+  .mw-token-page {
+    td {vertical-align:top;white-space:nowrap;}
+    td:first-child {white-space:normal;min-width:165px;overflow-wrap:anywhere;}
+    summary {cursor:pointer;margin-top:10px;color:#4c75aa;}
+    .mw-actions {flex-wrap:wrap;min-width:170px;}
+    .mw-button {padding:6px 9px;font-size:12px;}
+  }
   .mw-sidebar-note {margin-top:auto;font-size:11px;line-height:1.9;padding:20px 12px;color:#7f91ac;i{margin-right:6px;}}
   .mw-shell {flex:1;min-width:0;display:flex;flex-direction:column;}
   .mw-topbar {height:66px;flex-shrink:0;background:#fff;border-bottom:1px solid #e7eaf0;display:flex;align-items:center;gap:20px;padding:0 30px;strong{font-size:15px;}}

@@ -1504,3 +1504,41 @@ test('garment video download resolves the clicked delivery with attachment dispo
         assert.equal(downloaded,'https://cdn.test/signed');
     } finally { globalThis.document = original; }
 });
+
+test('token management preserves shop ID, separates checks from sync and drops late responses', async () => {
+    const ui=fixture(), calls=[];
+    ui.state.section='tokens';
+    ui.state.detail=null;
+    ui.state.data={can_manage_tokens:true};
+    ui.state.tokenRows=[];
+    ui.orm={call: async (...args) => {
+        calls.push(args);
+        return [{id:1584, enabled:true, status:'healthy', comparison:'matched'}];
+    }};
+    await ui.tokenAction('check');
+    await ui.tokenAction('sync',1584);
+    assert.deepEqual(calls,[
+        ['meli.independent.store','token_dashboard',['check']],
+        ['meli.independent.store','token_dashboard',['sync',1584]],
+    ]);
+    assert.equal(ui.state.tokenRows[0].id,1584);
+    assert.equal(workbenchHelpers.workbenchLocation({section:'tokens',caseId:7}).caseId,null);
+    assert.equal(workbenchHelpers.workbenchLocation({section:'tokens'}).section,'tokens');
+    assert.match(ui.tokenTime('2026-12-17 12:30:10'), /20:30:10/);
+    ui.state.tokenRows=[];
+    const pending=ui.tokenAction('sync');
+    ui.state.section='library';
+    await pending;
+    assert.deepEqual(ui.state.tokenRows,[]);
+});
+
+test('non-manager restoring authorization page cannot call token dashboard', async () => {
+    const ui=fixture();
+    ui.state.section='tokens';
+    ui.state.detail=null;
+    ui.rpc=async()=>({can_manage_tokens:false});
+    ui.orm={call:()=>assert.fail('restricted dashboard')};
+    await ui.load();
+    assert.equal(ui.state.section,'cases');
+    assert.deepEqual(ui.state.tokenRows,[]);
+});

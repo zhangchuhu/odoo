@@ -241,6 +241,8 @@ class OperationsWorkbench(models.Model):
             'screening_batch_ids': screening_batch_ids,
             'shops': sorted({str(r['product'].get('shop')) for r in rows if r['product'].get('shop')}),
             'company': self.env.company.display_name,
+            'can_manage_tokens': hasattr(self.env['meli.independent.store'], 'token_dashboard') and (
+                self.env.su or self.env.user.has_group('meli_oerp.group_mercadolibre_manager')),
             'homepage_rounds': self.env['ir.config_parameter'].sudo().get_param('meli_optimization.homepage_rounds', '0') == '1',
             'can_edit': self.env.su or self.env.user.has_group('meli_optimization.group_editor'),
             'task_inputs': TASK_INPUTS}

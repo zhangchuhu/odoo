@@ -10,6 +10,7 @@
     <button t-att-class="state.section === 'detailLinks' ? 'active' : ''" t-on-click="() => this.navigate('detailLinks')"><i class="fa fa-link"/>从商品链接采集</button>
     <button t-att-class="state.section === 'library' ? 'active' : ''" t-on-click="() => this.navigate('library')"><i class="fa fa-picture-o"/>爆款图库</button>
     <button t-if="state.garments.enabled" t-att-class="state.section === 'garments' ? 'active' : ''" t-on-click="() => this.navigate('garments')"><i class="fa fa-folder-o"/>公司图库</button>
+    <button t-if="state.data?.can_manage_tokens" t-att-class="state.section === 'tokens' ? 'active' : ''" t-on-click="() => this.navigate('tokens')"><i class="fa fa-key"/>店铺授权管理</button>
     <div class="mw-sidebar-note"><i class="fa fa-shield"/>公司范围内的真实业务记录<br/>确认方案后另行接入平台执行</div>
   </aside>
   <div class="mw-shell">
@@ -18,6 +19,7 @@
       <div t-if="state.error" class="mw-error" role="alert"><strong>操作未完成</strong> <t t-esc="state.error"/><button t-on-click="refresh">重试</button></div>
       <div t-if="state.loading" class="mw-loading" role="status">正在加载业务数据…</div>
       <t t-if="state.section === 'garments' and state.garments.enabled" t-call="meli_optimization.GarmentPage"/>
+      <t t-elif="state.section === 'tokens' and state.data?.can_manage_tokens" t-call="meli_optimization.TokenPage"/>
       <t t-elif="state.data">
       <div class="mw-heading"><div><div class="mw-eyebrow">运营管理 / <t t-esc="state.detail ? (state.detail.collection ? '独立采集详情' : '商品详情') : ({collections:'独立爆款采集',detailLinks:'从商品链接采集',library:'爆款图库'})[state.section] || labels[state.section]"/></div><h1 t-esc="state.detail ? state.detail.name : ({collections:'独立爆款采集',detailLinks:'从商品链接采集',library:'爆款图库'})[state.section] || '商品链接优化'"/><p t-if="state.section === 'detailLinks'">粘贴 SHEIN 美国站、美客多墨西哥站或 Temu的商品详情链接，采集原图到爆款图库。</p><p t-else="">以商品快照为依据，研究、选择并确认每一次变更。</p></div><div class="mw-actions"><button t-if="state.detail" class="mw-button" t-on-click="backToList">返回列表</button><button t-if="state.data.can_edit and !['collections','detailLinks','library'].includes(state.section)" class="mw-button primary" t-on-click="createForm" t-att-disabled="state.loading">＋ 新建优化</button></div></div>
       <div t-if="!state.detail and ['cases','batches'].includes(state.section)" class="mw-stats"><t t-foreach="Object.keys(labels)" t-as="key" t-key="key"><div class="mw-card mw-stat"><span t-esc="labels[key]"/><strong t-esc="state.data.counts[key]"/><small>当前授权公司范围</small></div></t></div>
@@ -612,6 +614,48 @@
     </div><div t-elif="state.modal === 'preview' and state.preview" class="mw-preview"><p>商品：<strong t-esc="state.preview.payload.scope"/> · 操作：<t t-esc="state.preview.payload.action"/></p><div class="mw-diff"><div><small>变更前</small><p t-esc="value(state.preview.payload.before_value)"/></div><div><small>确切目标值 / 顺序</small><p t-if="state.preview.payload.action === 'title'" t-esc="state.preview.payload.desired_value"/><div t-elif="state.preview.payload.action === 'reference'"><strong t-esc="state.preview.payload.desired_value.item_id"/><p t-esc="state.preview.payload.desired_value.selection_reason"/></div><ol t-else=""><li t-foreach="state.preview.payload.desired_value" t-as="image" t-key="image_index"><img t-if="imageUrl(image)" t-att-src="imageUrl(image)" alt="待确认图片" style="width:70px;height:80px;object-fit:contain"/><span t-esc="image.image_id"/> · <span t-esc="image.role"/><span t-if="state.preview.payload.quality_resolutions?.[image_index] === 'manual_accepted'"> · 人工确认使用</span></li></ol></div></div><details><summary>展开方案版本与审计证据</summary><pre t-esc="json(state.preview.payload)"/></details><p t-if="state.preview.payload.action === 'images' and state.preview.payload.quality_resolution === 'manual_accepted'" class="mw-note">该图片由人工确认使用，原质检未通过。</p><p class="mw-note">确认摘要：<code t-esc="state.preview.digest"/></p><p class="mw-note">确认保存当前方案及输入版本；发布需要另行核验并确认。</p><button t-if="state.data.can_edit and state.preview.current !== false and !state.preview.confirmed" class="mw-button primary" t-on-click="confirm" t-att-disabled="state.loading">确认以上确切方案</button></div>
   </section></div>
 </div>
+</t>
+<t t-name="meli_optimization.TokenPage">
+  <div class="mw-heading">
+    <div><div class="mw-eyebrow">运营管理 / 授权</div><h1>店铺授权管理</h1>
+      <p>线上每 3 小时刷新授权，Mac 每 5 分钟检查更新。暂停仅影响该店铺在本机的同步，现有访问令牌仍可用至到期前。</p>
+    </div>
+    <div class="mw-actions">
+      <button class="mw-button" t-on-click="() => this.tokenAction('check')" t-att-disabled="state.loading || !state.tokenRows.length">核对线上映射</button>
+      <button class="mw-button primary" t-on-click="() => this.tokenAction('sync')" t-att-disabled="state.loading || !state.tokenRows.some(r => r.enabled)">同步全部已启用店铺</button>
+    </div>
+  </div>
+  <section class="mw-card mw-token-page">
+    <div class="mw-card-heading"><h2>店铺授权 · <t t-esc="state.tokenRows.length"/> 家</h2><span>北京时间 · 核对映射只读取线上状态</span></div>
+    <div class="mw-table-scroll">
+      <table class="mw-table">
+        <thead><tr><th>本机店铺 / 线上编号</th><th>卖家身份</th><th>本机状态 / 版本</th><th>最近检查与同步</th><th>访问令牌到期时间</th><th>操作</th></tr></thead>
+        <tbody>
+          <tr t-foreach="state.tokenRows" t-as="shop" t-key="shop.id">
+            <td><strong>#<t t-esc="shop.id"/> · <t t-esc="shop.name"/></strong><small>对应线上 #<t t-esc="shop.remote"/></small></td>
+            <td>主账号 <t t-esc="shop.seller"/><small><t t-esc="shop.site"/> · <t t-esc="shop.child"/></small></td>
+            <td>
+              <span t-att-class="'mw-badge ' + tokenBadge(shop.status)" t-esc="tokenLabel(shop.status)"/> v<t t-esc="shop.version"/>
+              <small t-if="shop.comparison"><span t-att-class="'mw-badge ' + tokenBadge(shop.comparison)" t-esc="tokenLabel(shop.comparison)"/> 线上 v<t t-esc="shop.remote_version || '—'"/></small>
+              <small t-if="shop.error">连续失败 <t t-esc="shop.failures"/> 次 · <t t-esc="tokenLabel(shop.error)"/></small>
+              <details t-if="shop.history.length"><summary>最近记录</summary>
+                <small t-foreach="shop.history" t-as="event" t-key="event_index"><t t-esc="tokenTime(event.at)"/> · v<t t-esc="event.version"/> · <t t-esc="tokenLabel(event.error || event.status)"/></small>
+              </details>
+            </td>
+            <td>检查 <t t-esc="tokenTime(shop.checked)"/><small>同步 <t t-esc="tokenTime(shop.synced)"/></small><small>核验 <t t-esc="tokenTime(shop.verified)"/></small></td>
+            <td t-esc="tokenTime(shop.expires)"/>
+            <td><div class="mw-actions">
+              <button class="mw-button" t-att-disabled="state.loading || !shop.enabled" t-on-click="() => this.tokenAction('sync', shop.id)">立即同步</button>
+              <button class="mw-button" t-att-disabled="state.loading" t-on-click="() => this.tokenAction(shop.enabled ? 'disable' : 'enable', shop.id)" t-esc="shop.enabled ? '暂停同步' : '启用同步'"/>
+              <a t-if="shop.remote" t-att-href="'https://erp.yingshi.dev/meli/stores/' + shop.remote + '/authorize'" target="_blank" rel="noopener noreferrer">线上重新授权 ↗</a>
+            </div></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="mw-note" t-if="!state.loading and !state.tokenRows.length">当前公司尚未绑定线上店铺。</p>
+    <p class="mw-note">最近同步记录凭据写入时间。版本未变化时只更新检查时间。如需重新授权，请先确认线上店铺编号和登录账号。</p>
+  </section>
 </t>
 <t t-name="meli_optimization.FactsResult">
   <t t-foreach="[{name:'已知事实',items:factsResult.knownFacts},{name:'视觉判断',items:factsResult.visualFacts}]" t-as="group" t-key="group.name">
