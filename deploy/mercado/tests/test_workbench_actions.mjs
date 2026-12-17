@@ -1542,3 +1542,42 @@ test('non-manager restoring authorization page cannot call token dashboard', asy
     assert.equal(ui.state.section,'cases');
     assert.deepEqual(ui.state.tokenRows,[]);
 });
+
+test('switch_drops_late_response', async () => {
+    const ui=fixture();
+    ui.navigationVersion=0;
+    ui.state.scope={enabled:true,stores:[{id:1},{id:2}]};
+    Object.assign(ui.state,{selection:1,section:'cases',data:{old:true},batch:80});
+    ui.setStoreKeys=()=>{};
+    ui.saveWorkbenchLocation=()=>{};
+    let finish;
+    ui.rpc=async method=>method==='workbench_detail' ? new Promise(resolve=>finish=resolve) : {shop:2};
+    const old=ui.open(4);
+    const next=ui.switchStore(2,()=>{});
+    assert.equal(ui.state.detail,null);
+    finish({id:4});
+    await Promise.all([next,old]);
+    assert.deepEqual(ui.state.data,{shop:2});
+    assert.equal(ui.state.detail,null);
+    assert.equal(ui.state.batch,'');
+});
+test('dirty_form_cancels_switch', async()=>{
+    const ui=fixture();
+    ui.state.modal='variant-create';
+    ui.state.scope={stores:[{id:2}]};
+    ui.confirmDiscard=()=>false;
+    assert.equal(await ui.switchStore(2,()=>assert.fail()),false);
+});
+test('same_user_two_companies and non_workbench_keeps_products_redirect',async()=>{
+    const src=await readFile(new URL('../addons/meli_accounts/static/src/store_switcher.js',import.meta.url),'utf8');
+    const start=new Function('user','browser','session','reactive',src.slice(src.indexOf('export const'),src.indexOf('registry.category')).replace('export const','const')+'; return storeSelectionService.start;');
+    const map=new Map(),storage={getItem:k=>map.get(k),setItem:(k,v)=>map.set(k,v),removeItem:k=>map.delete(k)};
+    let url;
+    const user={activeCompany:{id:1},userId:5,hasGroup:async()=>true,updateContext(){}};
+    const init=()=>start(user,{localStorage:storage,sessionStorage:storage,location:{assign:v=>url=v}},{db:'test'},v=>v)({}, {orm:{searchRead:async()=>[{id:1},{id:2}]}});
+    const a=await init();
+    await a.select(2);
+    assert.equal(url,'/odoo/meli-store-products');
+    user.activeCompany.id=2;
+    assert.notEqual((await init()).selection,2);
+});

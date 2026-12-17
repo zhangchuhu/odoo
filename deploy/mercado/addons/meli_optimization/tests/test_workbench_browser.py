@@ -12,6 +12,47 @@ from .test_garment_finalize import FinalizeCase
 class WorkbenchBrowserCase(HttpCase):
     browser_size = '1440x1000'
 
+    def test_switch_store_in_workbench(self):
+        self.env['ir.config_parameter'].sudo().set_param('meli_optimization.store_scope_v2', '1')
+        self.env.ref('base.user_admin').write({'group_ids': [(4, self.env.ref(group).id) for group in (
+            'meli_optimization.group_editor', 'meli_bff.group_reader', 'meli_oerp.group_mercadolibre_manager')]})
+        for i in (311, 312):
+            shop = self.env['meli.independent.store'].create(dict(name=f'ScopeTest{i}', seller_id=str(i),
+                marketplace_seller_id=str(i+10), state='connected', site='MLM', logistic_type='fulfillment'))
+            ui = self.env['meli.optimization.case']
+            record = ui.workbench_create(dict(shop=shop.name, item_id=f'MLM{i}', title=f'ItemTest{i}'))
+            ui.browse(record['id'])._set({'shop_id':shop.id})
+        spawn = ChromeBrowser._spawn_chrome
+
+        def fixed(browser, cmd):
+            Path(browser.user_data_dir, 'DevToolsActivePort').write_text('55441\n/devtools/browser\n')
+            return spawn(browser, cmd)
+
+        with patch.object(ChromeBrowser, 'remote_debugging_port', 55441), patch.object(ChromeBrowser, '_spawn_chrome', fixed):
+            self.browser_js('/odoo/action-%s' % self.env.ref('meli_optimization.workbench_action').id, """
+              (async()=>{
+                const wait=async (fn,msg)=>{
+                  for(let i=0;i<150;i++){const v=fn();if(v)return v;await new Promise(r=>setTimeout(r,100));}
+                  throw Error(msg+' '+document.body.innerText.slice(0,650));
+                };
+                const choose=async n=>{
+                    (await wait(()=>document.querySelector('.o_meli_store_switcher button'),'header')).click();
+                    (await wait(()=>[...document.querySelectorAll('.dropdown-item')].find(el=>el.innerText.includes('ScopeTest'+n)),'shop')).click();
+                    await wait(()=>document.querySelector('.mw-main')?.innerText.includes('MLM'+n),'list');
+                };
+                await wait(()=>document.querySelector('.mw-main'),'ready');
+                await choose(311);
+                const row=[...document.querySelectorAll('.mw-main tr')].find(el=>el.innerText.includes('MLM311'));
+                row.querySelector('button').click();
+                await wait(()=>document.querySelector('.mw-main').innerText.includes('返回列表'),'detail');
+                await choose(312);
+                document.querySelector('.mw-topbar button').click();
+                await wait(()=>!document.querySelector('.mw-loading'),'refresh');
+                if(document.querySelector('.mw-main').innerText.includes('MLM311')) throw Error('old store');
+                console.log('test successful');
+              })().catch(e=>console.error(e));
+            """,login='admin',timeout=60)
+
     def test_screening_batch_shows_saved_results_and_opens_original_record(self):
         self.env.ref('base.user_admin').write({'group_ids': [
             (4, self.env.ref(group).id) for group in (

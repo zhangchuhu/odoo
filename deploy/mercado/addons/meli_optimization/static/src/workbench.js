@@ -37,6 +37,8 @@ export class OptimizationWorkbench extends Component {
         this.disposed = false;
         onWillUnmount(() => { this.disposed = true; this.navigationVersion++; });
         this.user = user;
+        this.storeService = useService('meli_store_selection');
+        onWillUnmount(() => this.unregisterStore?.());
         this.orm = useService('orm');
         this.notification = useService('notification');
         this.locationKey = `meli.optimization.workbench.location.v1:${session.uid || 'anonymous'}`;
@@ -144,14 +146,17 @@ export class OptimizationWorkbench extends Component {
         try { sessionStorage.setItem(this.locationKey, JSON.stringify(value)); } catch { /* Storage may be disabled. */ }
     }
     async restoreWorkbenchLocation(location) {
+        const version=this.navigationVersion;
         this.state.section = location.section;
         if (location.caseId) {
             try {
                 const detail = await this.rpc('workbench_detail',[location.caseId]);
+                if (this.disposed || version!==this.navigationVersion) return;
                 const validTabs = detail.collection ? ['tasks','research','gallery','audit'] : this.tabs.map(([key]) => key);
                 this.state.detail = detail;
                 this.state.tab = validTabs.includes(location.tab) ? location.tab : (detail.collection ? 'tasks' : 'snapshot');
             } catch {
+                if (this.disposed || version!==this.navigationVersion) return;
                 this.state.detail = null;
                 this.state.section = 'cases';
                 this.state.tab = 'snapshot';
@@ -422,7 +427,53 @@ export class OptimizationWorkbench extends Component {
         return {pending_reconcile:'待平台核对',confirmed:'已确认成功',rejected:'平台已拒绝',
             blocked:'操作受限',not_applied:'已核实未生效'}[state] || state;
     }
-    async rpc(method, args) { return this.orm.call('meli.optimization.case', method, args); }
+    async rpc(method, args) {
+        if (!this.state.scope?.enabled) return this.orm.call('meli.optimization.case', method, args);
+        return this.orm.call('meli.optimization.case', method, args, {context:{
+            optimization_scope_v2:true, meli_store_selection:this.state.selection,
+        }});
+    }
+    setStoreKeys() {
+        const key = [session.db,user.userId,this.state.scope.company_id,this.state.selection].join(':');
+        this.locationKey = 'meli.optimization.workbench.location.v2:' + key;
+        this.imagePlanKey = 'meli.optimization.image-plans.v2:' + key;
+        this.state.imagePlanSelections = {};
+        try { this.state.imagePlanSelections = JSON.parse(sessionStorage.getItem(this.imagePlanKey)) || {}; } catch {}
+    }
+    get sharedSection() {
+        return ['library','collections','detailLinks','garments','tokens'].includes(this.state.section);
+    }
+    get scopeLabel() {
+        if (this.sharedSection) return '公司共享';
+        const store = this.state.scope?.stores.find(s=>s.id===this.state.selection);
+        return store ? '#' + store.id + ' · ' + store.name : this.state.selection==='unassigned' ? '待归属商品' : '请在顶部选择店铺';
+    }
+    confirmDiscard() { return window.confirm('切换店铺将关闭当前表单，放弃未保存的内容？'); }
+    async switchStore(id, commit) {
+        if (this.disposed || (id!=='unassigned' && !this.state.scope.stores.some(s=>s.id===id))) return false;
+        if (id===this.state.selection) return true;
+        const s=this.state;
+        if (this.writing || s.priceBusy || s.metricBusy || s.garmentUploadBusy || s.bulkBusy) {
+            this.notification.add('操作进行中，请完成后切换店铺。',{type:'warning'});
+            return false;
+        }
+        if ((s.modal || s.bulkDirty || s.effectDraft?.note) && !this.confirmDiscard()) return false;
+        this.back();
+        this.loadGeneration=(this.loadGeneration||0)+1;
+        this.effectsRequest=(this.effectsRequest||0)+1;
+        commit();
+        Object.assign(s,{selection:id,data:null,batch:'',page:0,query:'',shop:'',site:'',status:'',tab:'snapshot',
+            screening:null,screeningShowCases:false,screeningQuery:'',screeningDisposition:'',screeningPage:0,
+            selections:{},form:{},variantForm:{},variantShops:[],variantPreview:null,variantSelection:[],variantResults:null,
+            librarySelection:null,libraryContext:null,libraryIndices:[],effects:null,effectDraft:{date:'',type:'price',note:''},
+            taskValues:{},imagePublishPreview:null,imageDecision:null,bulkDirty:false,bulkOpen:false,error:''});
+        this.setStoreKeys();
+        this.initialScrollTop=0;
+        this.locationReady=true;
+        this.saveWorkbenchLocation(0);
+        await this.refresh();
+        return true;
+    }
     priceLines(prices = {}) {
         return [['listing', '刊登价'], ['buyer', '买家价']].map(([key, label]) => {
             const value = prices?.[key] || {};
@@ -541,12 +592,14 @@ export class OptimizationWorkbench extends Component {
             }
         }
     }
-    async perform(action, message) {
+    async perform(action, message, reading=false) {
         if (this.state.loading) return;
+        this.writing = !reading;
         this.state.loading = true; this.state.error = '';
         try { const result = await action(); if (message) this.notification.add(message, { type:'success' }); return result; }
         catch (error) { this.state.error = error.data?.message || error.message || '操作失败，请重试'; this.notification.add(this.state.error, { type:'danger' }); }
         finally {
+            this.writing = false;
             this.state.loading = false;
             if (this.refreshPending) {
                 this.refreshPending = false;
@@ -608,7 +661,7 @@ export class OptimizationWorkbench extends Component {
                 (this.refreshWaiters ||= []).push(resolve);
             });
         }
-        return this.perform(() => this.load());
+        return this.perform(() => this.load(), null, true);
     }
     async filter() { this.state.page = 0; return this.refresh(); }
     get screeningResult() {
@@ -699,12 +752,12 @@ export class OptimizationWorkbench extends Component {
             try { detail = await this.rpc('workbench_detail',[id]); } catch (error) { if (current()) throw error; return; }
             if (!current()) return;
             this.state.detail=detail; this.state.tab=detail.collection ? 'tasks' : 'snapshot'; this.state.selections={}; this.state.preview=null;
-        });
+        },null,true);
     }
     async navigate(section) { this.back(); this.state.section=section; this.state.status=''; this.state.page=0; return this.refresh(); }
     async page(delta) { this.state.page += delta; return this.refresh(); }
     async createForm() {
-        this.state.variantForm={shop_id:'',item_id:'',batch_name:''};this.state.variantShops=[];this.state.variantPreview=null;this.state.variantSelection=[];this.state.variantResults=null;this.state.modal='variant-create';
+        this.state.variantForm={shop_id:Number.isInteger(this.state.selection)?String(this.state.selection):'',item_id:'',batch_name:''};this.state.variantShops=[];this.state.variantPreview=null;this.state.variantSelection=[];this.state.variantResults=null;this.state.modal='variant-create';
         return this.perform(async()=>{const shops=await this.rpc('workbench_variant_shops',[]);if(this.state.modal==='variant-create')this.state.variantShops=shops;});
     }
     manualCreateForm() { this.state.form = {shop:'',item_id:'',title:'',site_id:'MLM',seller_sku:'',available_quantity:'',image_url:'',batch_name:''}; this.state.modal='create'; }
@@ -928,6 +981,22 @@ export class OptimizationWorkbench extends Component {
             jobs:[], files:[], uploading:false, draft:{url:''}, link:null, pending:[]};
     }
     async startWorkbench(location) {
+        if (this.storeService) {
+            const scope = await this.rpc('workbench_store_scope', []);
+            if (this.disposed) return;
+            this.state.scope = scope;
+            if (scope.enabled) {
+                this.unregisterStore = this.storeService.registerWorkbenchSwitch?.((id,commit)=>this.switchStore(id,commit));
+                const id=this.storeService.selection;
+                this.state.selection=id==='unassigned'||scope.stores.some(store=>store.id===id) ? id : 'choose';
+                this.setStoreKeys();
+                let saved;
+                try { saved=JSON.parse(sessionStorage.getItem(this.locationKey)); } catch {}
+                location=workbenchLocation(saved);
+                Object.assign(this.state,workbenchListPosition(saved?.list),{shop:''});
+                this.initialScrollTop=location.scrollTop;
+            }
+        }
         const capabilities = this.rpc('workbench_garment_capabilities', []).then(result => {
             if (!this.disposed) Object.assign(this.state.garments, result);
         }).catch(() => {
