@@ -364,15 +364,21 @@ class OperationsWorkbench(models.Model):
     @api.model
     def workbench_create(self, values):
         self._authorize()
+        selected = self._wb_selection()
+        if selected is not None:
+            store = self._wb_store(selected)
+            values = dict(values, shop=store.name, site_id=store.site)
         payload = self._wb_product(values)
         batch_id = values.get('batch_id')
+        if selected is not None and batch_id:
+            raise AccessError('手动新建请使用独立批次')
         if batch_id:
             batch = self.env[PREFIX + 'batch'].browse(int(batch_id)).exists()
             batch.ensure_one()
             batch._authorize()
         else:
             batch = self.env[PREFIX + 'batch'].create({'name': str(values.get('batch_name') or '手动优化批次')[:200]})
-        case = self.create({'name': payload['item_id'] + ' · ' + payload['title'], 'batch_id': batch.id})
+        case = self.create({'name': payload['item_id'] + ' · ' + payload['title'], 'batch_id': batch.id, 'shop_id': selected or False})
         self.env[PREFIX + 'snapshot'].create({'case_id': case.id, 'payload': payload})
         return self.workbench_detail(case.id)
 

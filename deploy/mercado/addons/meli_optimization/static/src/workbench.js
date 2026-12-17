@@ -783,7 +783,9 @@ export class OptimizationWorkbench extends Component {
         this.state.variantForm={shop_id:Number.isInteger(this.state.selection)?String(this.state.selection):'',item_id:'',batch_name:''};this.state.variantShops=[];this.state.variantPreview=null;this.state.variantSelection=[];this.state.variantResults=null;this.state.modal='variant-create';
         return this.perform(async()=>{const shops=await this.rpc('workbench_variant_shops',[]);if(this.state.modal==='variant-create')this.state.variantShops=shops;});
     }
-    manualCreateForm() { this.state.form = {shop:'',item_id:'',title:'',site_id:'MLM',seller_sku:'',available_quantity:'',image_url:'',batch_name:''}; this.state.modal='create'; }
+    manualCreateForm() {
+        const store=this.state.scope?.stores.find(s=>s.id===this.state.selection);
+        this.state.form = {shop:store?.name || '',item_id:'',title:'',site_id:store?.site || 'MLM',seller_sku:'',available_quantity:'',image_url:'',batch_name:''}; this.state.modal='create'; }
     variantItemId(value) { const id=String(value || '').trim().toUpperCase();return /^[0-9]+$/.test(id) ? 'MLM'+id : id; }
     async readVariants() {
         const f=this.state.variantForm, shop=Number(f.shop_id), id=this.variantItemId(f.item_id);

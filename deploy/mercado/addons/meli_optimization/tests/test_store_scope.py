@@ -57,3 +57,20 @@ class StoreScopeCase(TransactionCase):
             self.assertEqual([r['id'] for r in self.scoped(s.id).workbench_library('shared-test')['rows']], [entry.id])
         entry._set({'collection_archived': True})
         self.assertFalse(self.scoped(self.shop.id).workbench_library('shared-test')['rows'])
+
+    def test_manual_uses_validated_store_only(self):
+        ui = self.scoped(self.shop.id)
+        payload = dict(shop='different name', item_id='MLM9123', title='manual entry')
+        detail = ui.workbench_create(payload)
+        self.assertEqual(self.ui.browse(detail['id']).shop_id, self.shop)
+        with self.assertRaises(AccessError):
+            self.scoped('unassigned').workbench_create(payload)
+
+    def test_no_credential_is_not_available(self):
+        if 'token_role' not in self.shop._fields:
+            self.skipTest('Token sync module not installed')
+        self.shop.sudo().write(dict(token_role='replica', token_enabled=True))
+        from unittest.mock import patch
+        with patch.object(type(self.ui), '_screen_shop', return_value=self.shop), \
+             patch.object(type(self.shop), '_bound', return_value=True):
+            self.assertFalse(next(s['available'] for s in self.ui.workbench_store_scope()['stores'] if s['id']==self.shop.id))

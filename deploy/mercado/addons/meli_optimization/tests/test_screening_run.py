@@ -116,3 +116,51 @@ class ScreeningRunCase(TransactionCase):
         with patch.object(type(self.ui), '_screen_collect', side_effect=AssertionError):
             self.advance(claim)
         self.assertEqual(self.ui.workbench_screen_run_status(run['run_id'])['state'],'cancelled')
+
+    def test_flags_block_new_runs_not_history(self):
+        run = self.confirm()
+        pending = self.ui.workbench_screen_run_preview(self.shops.ids,'pending',self.filters)
+        for key in ('bulk_screening','store_scope_v2'):
+            self.config.set_param('meli_optimization.'+key,'0')
+            with self.assertRaises(AccessError):
+                self.ui.workbench_screen_run_confirm(pending['run_id'],pending['digest'])
+            with self.assertRaises(AccessError):
+                self.ui.workbench_screen_run_preview(self.shops.ids,'blocked',self.filters)
+            self.assertEqual(self.ui.workbench_screen_runs()['rows'][0]['run_id'],run['run_id'])
+            self.config.set_param('meli_optimization.'+key,'1')
+
+    def test_four_shop_partial_retry(self):
+        from ..domain.screening import ScreeningCheckError
+        from datetime import timedelta
+        from odoo import fields
+        run = self.confirm()
+        items = [dict(id=f'MLM{i}', seller_id='211', site_id='MLM', title='Dress',
+                      available_quantity=20, variations=[dict(id=i, available_quantity=20)],
+                      _verified_parent_id=f'CBT{i}', _verified_variant_groups=[dict(
+                          key='pink', label='Pink', variant_ids=[str(i)], site_variant_ids=[str(i)], stock=20,
+                          picture_ids=['p1'], picture_urls=['https://http2.mlstatic.com/a.jpg'], sizes=['S'])])
+                 for i in range(510,526)]
+        evidence = dict(orders_complete=True, variant_groups_checked=True)
+        with patch.object(type(self.ui), '_screen_collect',return_value=(items, [], evidence)):
+            existing = self.ui.screening_preview(self.shops[0].id,'before-bulk',run['criteria'])
+            self.ui.screening_execute(existing['id'],existing['digest'])
+            self.advance(self.claim())
+        with patch.object(type(self.ui), '_screen_collect',return_value=([], [], evidence)):
+            self.advance(self.claim())
+        with patch.object(type(self.ui), '_screen_collect',side_effect=ScreeningCheckError(
+                'order_search','platform_http_error','limit',{'http_status':429,'retry_after':80})):
+            self.advance(self.claim())
+        self.shops[3].write({'seller_id':'799'})
+        self.advance(self.claim())
+        self.assertFalse(self.claim(fields.Datetime.now()+timedelta(seconds=40)))
+        with patch.object(type(self.ui), '_screen_collect',return_value=([], [], evidence)):
+            self.advance(self.claim(fields.Datetime.now()+timedelta(seconds=90)))
+        view = self.ui.workbench_screen_run_status(run['run_id'])
+        self.assertEqual(view['state'],'partial')
+        self.assertEqual(view['totals']['matched'],16)
+        self.assertEqual(view['totals']['existing'],16)
+        self.assertEqual(view['totals']['created'],0)
+        self.assertEqual(view['lines'][1]['counts']['matched'],0)
+        self.assertEqual(view['lines'][2]['attempts'],1)
+        self.assertEqual(view['lines'][3]['state'],'restricted')
+        self.assertEqual(len({row['batch_id'] for row in view['lines'][:3]}),3)

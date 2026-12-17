@@ -26,8 +26,8 @@ class StoreScope(models.Model):
             if hasattr(auth, 'token_role') and auth.token_role:
                 if not auth._bound():
                     raise ValidationError('授权身份不一致')
-                if not auth._usable() and not auth.token_enabled:
-                    raise ValidationError('授权已过期且本机同步暂停')
+                if not auth._usable():
+                    raise ValidationError('当前没有可用令牌，请检查店铺授权与同步状态')
             elif not auth.access_token:
                 raise ValidationError('尚未取得访问令牌')
         return shop
