@@ -62,3 +62,57 @@ class ScreeningRunCase(TransactionCase):
         self.operator.active = False
         with self.assertRaises(AccessError):
             self.ui.workbench_screen_run_status(p['run_id'])
+
+    def claim(self, now=None):
+        from odoo import fields
+        return self.ui.sudo()._claim_screen_line(now or fields.Datetime.now())
+
+    def advance(self, claim):
+        return self.ui.sudo()._advance_screen_line(*claim)
+
+    def test_restart_after_commit(self):
+        run = self.confirm()
+        claim = self.claim()
+        self.assertFalse(self.claim())
+        with patch.object(type(self.ui), '_screen_collect', return_value=([], [], dict(orders_complete=True))):
+            self.advance(claim)
+            self.assertFalse(self.advance(claim))
+        result = self.ui.workbench_screen_run_status(run['run_id'])
+        self.assertEqual(result['lines'][0]['state'], 'succeeded')
+        self.assertEqual(result['totals']['matched'], 0)
+
+    def test_expired_lease(self):
+        from datetime import timedelta
+        from odoo import fields
+        self.confirm()
+        old = self.claim()
+        new = self.claim(fields.Datetime.now()+timedelta(seconds=121))
+        self.assertEqual(new[0],old[0])
+        self.assertNotEqual(new[1],old[1])
+        self.assertFalse(self.advance(old))
+
+    def test_failed_shop_continues(self):
+        from ..domain.screening import ScreeningCheckError
+        run = self.confirm()
+        with patch.object(type(self.ui), '_screen_collect', side_effect=ScreeningCheckError(
+                'listing_search', 'platform_http_error', 'rate limit', {'http_status':429})):
+            self.advance(self.claim())
+        first, second, third, fourth = run['lines']
+        self.shops[1].write({'seller_id':'811'})
+        self.advance(self.claim())
+        with patch.object(type(self.ui), '_screen_collect', return_value=([], [], dict(orders_complete=True))):
+            self.advance(self.claim())
+            self.advance(self.claim())
+        view = self.ui.workbench_screen_run_status(run['run_id'])
+        self.assertEqual([r['state'] for r in view['lines']], ['retry','restricted','succeeded','succeeded'])
+        self.assertIsNone(view['lines'][0]['counts'])
+        self.assertEqual(view['lines'][0]['attempts'],1)
+        self.assertFalse(self.claim())
+
+    def test_cancel_between_steps(self):
+        run = self.confirm()
+        claim = self.claim()
+        self.ui.workbench_screen_run_cancel(run['run_id'])
+        with patch.object(type(self.ui), '_screen_collect', side_effect=AssertionError):
+            self.advance(claim)
+        self.assertEqual(self.ui.workbench_screen_run_status(run['run_id'])['state'],'cancelled')

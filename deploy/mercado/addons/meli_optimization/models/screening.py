@@ -130,6 +130,8 @@ class ScreeningWorkbench(models.Model):
                 stage = 'listing_search'
             else:
                 stage = 'parent_details' if path.startswith('/marketplace/items/CBT') else 'product_details'
+            if checkpoint is not None:
+                checkpoint['stage'] = stage
             try:
                 response = transport.send('GET', path, token=token, query=query, timeout=30)
             except (OSError, transport.BffError) as exc:
@@ -137,8 +139,19 @@ class ScreeningWorkbench(models.Model):
                                           {'exception_type': type(exc).__name__}) from exc
             if not 200 <= response.status < 300:
                 status = response.status
+                details = {'http_status': status}
+                for key, value in getattr(response, 'headers', ()) or ():
+                    if key.lower() == 'retry-after':
+                        from email.utils import parsedate_to_datetime
+                        try:
+                            delay = int(value) if value.isdecimal() else int(
+                                (parsedate_to_datetime(value) - datetime.now(timezone.utc)).total_seconds()) + 1
+                            if 0 < delay < 2147483647:
+                                details['retry_after'] = delay
+                        except (ValueError, TypeError, OverflowError):
+                            pass
                 response.close()
-                raise ScreeningCheckError(stage, 'platform_http_error', f'Platform returned HTTP {status}', {'http_status': status})
+                raise ScreeningCheckError(stage, 'platform_http_error', f'Platform returned HTTP {status}', details)
             with screening_check(stage, 'invalid_platform_response', 'Platform response could not be decoded'):
                 try:
                     return response.json()
@@ -199,7 +212,7 @@ class ScreeningWorkbench(models.Model):
             raise AccessError('批量筛选必须先确认，由后台统一执行')
         return self._screening_execute_step(preview_id, digest)
 
-    def _screening_execute_step(self, preview_id, digest):
+    def _screening_execute_step(self, preview_id, digest, *, run_line=None):
         self._authorize()
         row = self.env[PREFIX + 'screening'].browse(int(preview_id)).exists()
         if not row:
@@ -277,7 +290,7 @@ class ScreeningWorkbench(models.Model):
             return state
         except CollectionPending:
             state = {'preview_id': row.id, 'job_state': 'running', 'completed_reads': len(checkpoint.get('responses', [])), 'started_at': started,
-                'resume_action': 'execute_same_preview', 'job_checkpoint': checkpoint}
+                'resume_action': 'execute_same_preview', 'job_checkpoint': checkpoint, 'stage': checkpoint.get('stage')}
             row._set({'outcome': state})
             return {k: v for k, v in state.items() if k != 'job_checkpoint'}
         except (ValueError, TypeError, KeyError, AttributeError, ValidationError, transport.BffError) as exc:
@@ -304,6 +317,11 @@ class ScreeningWorkbench(models.Model):
                 return row.outcome
             # Authorization is rechecked at the persistence boundary.
             self._screen_shop(shop.id)
+            if run_line:
+                # Detect a binding change committed during the remote read.
+                self.env.cr.execute('SELECT id FROM meli_independent_store WHERE id=%s FOR SHARE', [shop.id])
+                shop.invalidate_recordset()
+                self._check_screen_line(run_line)
             scoped = self.with_company(shop.company_id)
             batch = self.env[PREFIX + 'batch'].with_company(shop.company_id).create({'name': f'自动筛选 · {shop.name} · {row.request_key}'})
             cases = []
