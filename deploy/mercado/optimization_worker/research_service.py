@@ -299,11 +299,74 @@ def validate_scoped_preflight(client, task_id, case_id, records, preflight):
     if not preflight(client,task_id,resume=resume,case_id=case_id): raise ValueError('Scoped identity or task not verified')
 
 
+def _resume_interrupted_search(client, task_id, store, journal, dispatcher):
+    """At exclusive startup, repair a pre-fix 404 retirement of a read-only search."""
+    from .client import APIError
+    from .direct_collection_mode import is_direct_collection
+    from .domain import canonical_hash
+    from .runtime import request_registered_claim
+
+    # Journal.save replaces the row. Never go looking through older attempts.
+    last = journal.db.execute('SELECT record FROM runs ORDER BY rowid DESC LIMIT 1').fetchone()
+    if not last or client.research_ledger_enabled is not True:
+        return False
+    row = json.loads(last[0])
+    claim = row['claim']
+    if (not row.get('done') or row.get('outcome') != 'lease_lost' or row.get('phase') != 'host_pending'
+            or row.get('pending') or row.get('recovery_pending') or claim.get('task_type') != 'research.bestseller'
+            or (task_id is not None and claim['id'] != task_id)
+            or (row.get('lease_diagnostic') or {}).get('status') != 404):
+        return False
+    request = row['request_id']
+    if request not in store.request_ids():
+        return False
+    host = store.inspect(request)
+    plan = dict(host.get('collector_plan') or {})
+    digest = plan.pop('digest', None)
+    if (host.get('state') != 'prepared' or not is_direct_collection(host)
+            or host.get('request_id') != request or host.get('task_type') != claim['task_type']
+            or host.get('payload') != claim['payload'] or host.get('context') != store.host_context(row['context'])
+            or host.get('binding') != canonical_hash({'kind': claim['task_type'], 'payload': claim['payload'], 'context': row['context']})
+            or plan.get('request_id') != request or digest != canonical_hash(plan)
+            or any(plan.get(k) != claim[k] for k in ('company_id', 'snapshot_id', 'input_hash'))
+            or any(host.get(k) for k in ('collector_pending', 'collector_evidence', 'collector_artifact_id',
+                                         'candidate_uploads', 'gallery_manifests', 'uploads', 'result'))):
+        return False
+    if host.get('retired'):
+        if host.get('retirement_reason') != 'original_worker_lease_inactive':
+            return False
+    elif not row.get('scoped_continue_intent'):
+        return False
+    # The server requires the original worker, lease, registration, snapshot and
+    # sole outstanding request. Keep the intent on disk across either commit.
+    try:
+        recovered = request_registered_claim(client, row, journal)
+        client.heartbeat(recovered)
+    except APIError as exc:
+        if exc.status in (403, 404, 409):
+            return False
+        raise
+    with store._db() as db:
+        if store._get(db, request) != host:
+            raise ValueError('Search changed during recovery')
+        host.pop('retired', None)
+        host.pop('retirement_reason', None)
+        store._put(db, host)
+    dispatcher.acknowledge_reconciliation(request)
+    row.update(claim=recovered)
+    for key in ('scoped_continue_intent', 'done', 'outcome', 'lease_diagnostic'):
+        row.pop(key, None)
+    journal.save(row)
+    return True
+
+
 def continue_scoped_startup(client, task_id, store, journal, dispatcher):
     from .domain import canonical_hash
     from .runtime import REGISTERED_RUN_PHASES, continue_registered_run
 
     active = journal.active()
+    if not active:
+        return _resume_interrupted_search(client, task_id, store, journal, dispatcher)
     if len(active) != 1:
         return False
     row = active[0]

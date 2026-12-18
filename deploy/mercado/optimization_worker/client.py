@@ -130,8 +130,24 @@ class Client:
                             {'limit': 50, 'task_types': list(task_types)})
 
     def heartbeat(self, claim):
-        return self.request('POST', '/internal/meli-optimization/tasks/%s/heartbeat' % claim['id'],
-                            {k: claim[k] for k in ('lease_token', 'lease_epoch')})
+        path = '/internal/meli-optimization/tasks/%s/heartbeat' % claim['id']
+        body = {k: claim[k] for k in ('lease_token', 'lease_epoch')}
+        try:
+            return self.request('POST', path, body)
+        except APIError as exc:
+            if exc.status == 404 and self.research_ledger_enabled:
+                # Odoo serves a routing 404 for *all* endpoints while the database
+                # is disconnected after sleep. Never treat this as a renewal.
+                try:
+                    self.has_claimable_research()
+                except APIError as probe:
+                    if probe.status == 404 or probe.transient:
+                        raise APIError(0) from None
+                else:
+                    # Connectivity may have returned between the two requests.
+                    # Only the identical heartbeat can renew or reject this token.
+                    return self.request('POST', path, body)
+            raise
 
     def recover_lease(self, claim, request_id, recovery_intent_id):
         return self.request('POST', '/internal/meli-optimization/tasks/%s/recover-lease' % claim['id'],

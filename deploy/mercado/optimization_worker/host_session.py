@@ -297,6 +297,11 @@ class SessionStore:
                 os.fsync(stream.fileno())
         return str(path)
 
+    @staticmethod
+    def host_context(context):
+        return {**context, 'artifacts': {k: {f: v for f, v in a.items() if f != 'data'}
+                                         for k, a in context['artifacts'].items()}}
+
     def enqueue(self, request_id, kind, payload, context):
         if not re.fullmatch(r'[a-zA-Z0-9_-]{1,100}', request_id):
             raise ValueError('Invalid request ID')
@@ -338,7 +343,7 @@ class SessionStore:
                 qc_unverified = True
                 images = {}
             record = {'request_id': request_id, 'task_type': kind, 'payload': payload,
-                      'context': {**context, 'artifacts': {k: {f: v for f, v in a.items() if f != 'data'} for k, a in context['artifacts'].items()}},
+                      'context': self.host_context(context),
                       'binding': binding, 'images': images, 'state': 'waiting' if qc_unverified else 'planning' if kind == 'image.generate' else 'prepared'}
             if context.get('usage'):
                 record['usage'] = context['usage']

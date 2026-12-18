@@ -24,6 +24,15 @@ def continue_registered_run(client, record, journal):
     if (record.get('done') or record.get('recovery_pending') or record.get('pending')
             or record.get('phase') not in REGISTERED_RUN_PHASES):
         raise ValueError('Registered in-progress request required')
+    recovered = request_registered_claim(client, record, journal)
+    record.update(claim=recovered)
+    record.pop('scoped_continue_intent')
+    journal.save(record)
+    return recovered
+
+
+def request_registered_claim(client, record, journal):
+    """Obtain a fenced claim without activating the run until its host is ready."""
     claim = record['claim']
     if not record.get('scoped_continue_intent'):
         record['scoped_continue_intent'] = uuid.uuid4().hex
@@ -35,9 +44,6 @@ def continue_registered_run(client, record, journal):
             or recovered.get('task_type') != 'research.bestseller'
             or any(k not in claim or recovered.get(k) != claim[k] for k in ('id', 'company_id', 'snapshot_id', 'input_hash', 'task_type', 'payload', 'lease_epoch'))):
         raise ValueError('Registered research continuation does not match local run')
-    record.update(claim=recovered)
-    record.pop('scoped_continue_intent')
-    journal.save(record)
     return recovered
 
 

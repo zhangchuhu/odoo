@@ -136,6 +136,8 @@ def captcha_progress_checkpoint(db,record):
 def gallery_progress(record):
     if record.get('state') == 'prepared' and record.get('completed_homepage_gallery'):
         pending = record['completed_homepage_gallery']
+        if not all_candidates(pending['result']):
+            return None  # Empty prior round must not replace live search progress.
     elif record.get('state') == 'candidate_images_pending':
         pending = record['collector_pending']
     else:
