@@ -57,3 +57,19 @@ test('full gallery reads the rendered selected color heading below the viewport'
  assert.deepEqual(view.variation,['Color: Black']);
  assert.deepEqual(view.photoOrder,[a]);
 });
+
+test('only complete ordered SHEIN originals can leave the current product as a bridge packet',async()=>{
+  const {galleryPacket}=require('../shein_extension/direct_gallery.js');
+  const page={variation:['Color: Black'],photoOrder:[b,a],rows:[{url:a}]};
+  const obs=collect(id,url,page,[a,b],{});
+  const packet=galleryPacket('123',obs);
+  assert.match(packet.filename,/^shein-gallery-123-[a-f0-9]{32}\.json$/);
+  assert.deepEqual(JSON.parse(await packet.blob.text()),{
+    operation:'direct_gallery_manifest',data:{identity:id,observation:obs}
+  });
+  assert.throws(()=>galleryPacket('124',obs));
+  assert.throws(()=>galleryPacket('123',collect(id,url,page,[a],{})),/第 1 张/);
+  for (const changed of [{source:a},{order:3},{thumbnail:a,source:a}]) {
+    assert.throws(()=>galleryPacket('123',{...obs,photos:[{...obs.photos[0],...changed},obs.photos[1]]}));
+  }
+});

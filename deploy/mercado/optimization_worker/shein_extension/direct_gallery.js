@@ -21,10 +21,31 @@ const SheinDirectGallery = (() => {
     for (const source of sources) if(keys.has(key(source))) memory.urls.set(key(source),source);
     return {identity,detail_url:url.href,variant,photos:thumbnails.map((thumbnail,order)=>({order,thumbnail,source:memory.urls.get(key(thumbnail)) || null}))};
   }
+  function galleryPacket(pid, observation) {
+    const {identity,photos}=observation;
+    if (!/^\d+$/.test(pid) || identity!=='shein-us:'+pid ||
+        !Array.isArray(photos) || !photos.length || photos.length>100)
+      throw Error('无法核对当前商品图库');
+    const missing=photos.flatMap((row,i)=>row.source ? [] : [i+1]);
+    if (missing.length) throw Error('请依次查看第 '+missing.join('、')+' 张大图，每次加载后重新读取');
+    if (photos.some((row,i)=>row.order!==i || key(row.source)!==key(row.thumbnail)) ||
+        new Set(photos.map(row=>key(row.source))).size!==photos.length)
+      throw Error('无法核对图库顺序');
+    const packet={operation:'direct_gallery_manifest',data:{identity,observation}};
+    return {
+      filename:'shein-gallery-'+pid+'-'+crypto.randomUUID().replaceAll('-','')+'.json',
+      blob:new Blob([JSON.stringify(packet)],{type:'application/json'})
+    };
+  }
   function install(productId,visible,blocked,rendered=visible) {
     const original=productId(location.href), memory={};
-    let panel;
+    let panel,downloadUrl;
+    function clearExport() {
+      if (downloadUrl) URL.revokeObjectURL(downloadUrl);
+      downloadUrl=null;
+    }
     function update() {
+      clearExport();
       panel?.remove();
       const match=/^#codex-(gallery|visual)=(\d+)$/.exec(location.hash);
       const pid=match?.[2], visualOnly=match?.[1]==='visual';
@@ -42,6 +63,8 @@ const SheinDirectGallery = (() => {
       }
       button.onclick=async()=>{
         button.disabled=true;
+        clearExport();
+        out.textContent='正在核对图库';
         try {
           // Check a second render before merging into this tab's accumulated originals.
           const snapshot=observe({});
@@ -49,13 +72,33 @@ const SheinDirectGallery = (() => {
           const confirmed=observe({});
           if(JSON.stringify(snapshot)!==JSON.stringify(confirmed)) throw Error('图库正在切换，请重新读取');
           if (!button.isConnected) return;
-          out.textContent=JSON.stringify(observe(memory));
+          const result=observe(memory);
+          if (visualOnly) {out.textContent=JSON.stringify(result);return;}
+          const {filename,blob}=galleryPacket(pid,result);
+          const link=document.createElement('a');
+          downloadUrl=URL.createObjectURL(blob);
+          link.href=downloadUrl;
+          link.download=filename;
+          link.textContent='导出图库清单 '+filename;
+          link.style.cssText='color:#0645ad;overflow-wrap:anywhere';
+          link.onclick=event=>{
+            try {
+              if (!link.isConnected || location.hash!=='#codex-gallery='+pid ||
+                  JSON.stringify(observe(memory))!==JSON.stringify(result))
+                throw Error('图库或规格已改变，请重新读取');
+            } catch (e) {
+              event.preventDefault();
+              clearExport();
+              out.textContent=e.message;
+            }
+          };
+          out.replaceChildren('已核对 '+result.photos.length+' 张原图 ',link);
         } catch(e){out.textContent=String(e.message)} finally {button.disabled=false;}
       };
       root.append(button,out);document.body.append(panel);
     }
     update();window.addEventListener('hashchange',update);
   }
-  return {collect,install};
+  return {collect,galleryPacket,install};
 })();
 if(typeof module!=='undefined') module.exports=SheinDirectGallery;

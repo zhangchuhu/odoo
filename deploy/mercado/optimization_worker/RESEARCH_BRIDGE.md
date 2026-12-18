@@ -12,8 +12,14 @@ pauses the gallery. After Chrome and callback readiness checks pass, the worker
 can reattach to the original receipts once per unchanged gallery step.
 Login and verification waits do not qualify for this browser recovery.
 
-For Mercado manifest steps with `export_prefix`, use the provided `gallery_url`
-as-is. Click **读取当前图库**. If the viewer initially reports
+For SHEIN and Mercado manifest steps with `export_prefix`, use the provided `gallery_url`
+as-is. Click **读取当前图库**. For SHEIN 0.5.1+, check the visible panel
+in a screenshot if the snapshot omits it. Allow 90 seconds for slow
+Chrome calls. If originals are missing, view the indicated thumbnails
+on this variant and read again after each full image loads. Older SHEIN
+panels show a single JSON paragraph. Only submit its complete, copied
+observation for this identity with every original present.
+If the Mercado viewer initially reports
 `gallery_thumbnail_only`, recheck the same product and variation and retry
 once after the viewer loads. Never substitute previews. When the ordered
 originals have been verified, click the first line of **导出图库清单**

@@ -92,6 +92,19 @@ class DirectDispatchTests(unittest.TestCase):
         self.assertNotIn('prepare_suggestions', prompt)
         self.assertNotIn('search_next', prompt)
 
+    def test_shein_manifest_preserves_variant_and_supports_legacy_panel(self):
+        from optimization_worker.research_return_bridge import next_gallery_step
+        self.record['context']['snapshot']['payload']['collection_mode'] = 'card-only-v1'
+        url = 'https://us.shein.com/Dress-p-123.html'
+        candidate = dict(platform='shein-us', item_id='123', url=url, raw_url=url+'?sku=black#search')
+        action = dict(self.record, action='collect_candidate_images',state='candidate_images_pending',
+                      collector_pending={'result': {'candidates': [candidate]}})
+        step = next_gallery_step(action)
+        self.assertEqual(step['gallery_url'],url+'?sku=black#codex-gallery=123')
+        self.assertEqual(step['export_prefix'],'shein-gallery-123-')
+        for term in ('导出图库清单','旧版','90000','export_prefix'):
+            self.assertIn(term, research_prompt(action))
+
     def test_mercado_gallery_packet_is_scoped_to_current_candidate(self):
         from optimization_worker.research_return_bridge import next_gallery_step
         payload = self.record['context']['snapshot']['payload']
