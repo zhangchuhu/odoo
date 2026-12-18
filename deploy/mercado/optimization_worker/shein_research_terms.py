@@ -135,3 +135,86 @@ def research_inputs(record: dict, claim: dict, profile: dict) -> dict:
             accepted.append(dict(index=i, text=text.strip(), attributes=list(attrs)))
     return dict(artifact_id=words['artifact_id'], digest=words['digest'], facts_digest=facts['digest'],
                 attributes=sorted(supported), accepted=accepted, rejected=rejected)
+
+
+_SLOTS = (
+    'button front shirt dress', 'button front maxi dress', 'short sleeve belted shirt dress',
+    'collared shirt dress', 'belted maxi dress', 'A-line maxi dress',
+    'short sleeve maxi dress', 'maxi dress',
+)
+
+
+def _cover(accepted, target):
+    """Smallest supporting set, breaking ties by original research order."""
+    paths = {frozenset(): ()}
+    for row in accepted:
+        useful = target.intersection(row['attributes'])
+        if not useful:
+            continue
+        for attrs, indices in list(paths.items()):
+            combined = attrs | useful
+            key = indices + (row['index'],)
+            old = paths.get(combined)
+            if old is None or (len(key), key) < (len(old), old):
+                paths[combined] = key
+    return list(paths[target]) if target else [accepted[0]['index']]
+
+
+def dress_queries(inputs: dict, ranked: list[dict], profile: dict) -> list[dict]:
+    from .visual_profile import matches_plan_queries
+
+    accepted = inputs['accepted']
+    supported = set(inputs['attributes']) & {a for r in accepted for a in r['attributes']}
+    if not supported & {'shirt', 'button'}:
+        return []
+    observed = {}
+    for row in sorted(ranked, key=lambda r: (r['position'], r.get('observed_text') or r['text'])):
+        text = row.get('observed_text') or row['text']
+        attributes, reason = parse_term(text, supported)
+        if not reason and row['source'] == 'platform_suggestion':
+            observed.setdefault(attributes, (text, row['position']))
+
+    def render(template):
+        attrs, reason = parse_term(template, supported)
+        if reason:
+            return None
+        same = [r for r in accepted if tuple(r['attributes']) == attrs]
+        # The final length-only slot deliberately drops the precise ankle qualifier.
+        if attrs == ('maxi',):
+            same = [r for r in same if _normalized(r['text']) in ('maxi dress', 'maxi dresses')]
+        if same:
+            best = min(same, key=lambda r: (len(r['text'].split()), r['index']))
+            text, origin, indices = best['text'], 'keyword', [best['index']]
+        else:
+            indices = _cover(accepted, frozenset(attrs))
+            text, origin = template, 'combined' if len(indices) > 1 else 'relaxed'
+        row = dict(text=text, source='image_fallback', added_attributes=[])
+        if attrs in observed:
+            original, position = observed[attrs]
+            row.update(text=original, source='platform_suggestion', observed_text=original, position=position)
+            origin = 'observed'
+        row['audit'] = dict(origin=origin, keyword_indices=indices, attributes=list(attrs), slot=template)
+        return row
+
+    rows = [row for template in _SLOTS if (row := render(template))]
+    extras = ('button front dress',) if 'shirt' not in supported else (
+        'belted shirt dress', 'short sleeve shirt dress')
+    for template in extras:
+        if len(rows) < 3 and (row := render(template)):
+            rows.append(row)
+    if len(rows) < 3:
+        return []
+    direct = next((i for i, r in enumerate(rows) if r['audit']['origin'] in ('keyword', 'observed')
+                   and {'shirt', 'button'}.intersection(r['audit']['attributes'])), None)
+    if direct is None:
+        return []
+    if direct >= 3:
+        rows[2], rows[direct] = rows[direct], rows[2]
+    rows.append(render('dress'))
+    first = {row['text']: row for row in rows[:3]}
+    if not matches_plan_queries(profile, 'shein-home-v1', list(first)):
+        seeds = profile['query_seeds']
+        if set(first) != set(seeds):
+            return []
+        rows[:3] = [first[text] for text in seeds]
+    return rows

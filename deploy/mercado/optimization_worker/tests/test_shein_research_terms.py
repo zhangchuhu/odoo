@@ -87,3 +87,61 @@ class ResearchInputsTests(unittest.TestCase):
         art['payload'].update(status='empty', keywords=[])
         art['digest'] = canonical_hash(art['payload'])
         self.assertEqual(research_inputs(record, claim, profile)['accepted'], [])
+
+
+EXPECTED = [
+    'button front shirt dress', 'button front maxi dress', 'short sleeve belted shirt dress',
+    'collared shirt dress', 'belted maxi dress', 'A-line maxi dress',
+    'short sleeve maxi dress', 'maxi dress', 'dress',
+]
+
+
+class QueryOrderTests(unittest.TestCase):
+    def setUp(self):
+        record, claim, self.profile = fixture()
+        self.data = research_inputs(record, claim, self.profile)
+
+    def queries(self, ranked=()):
+        from optimization_worker.shein_research_terms import dress_queries
+        return dress_queries(self.data, list(ranked), self.profile)
+
+    def test_fallback_preserves_research_and_last_broad_term(self):
+        rows = self.queries()
+        self.assertEqual([r['text'] for r in rows], EXPECTED)
+        self.assertEqual([r['audit']['origin'] for r in rows[:3]], ['combined', 'keyword', 'keyword'])
+        self.assertEqual(rows[0]['audit']['keyword_indices'], [5, 7])
+        self.assertEqual(rows[7]['audit']['origin'], 'relaxed')
+        self.assertTrue(all(r['source'] == 'image_fallback' and 'position' not in r for r in rows))
+
+    def test_observed_text_wins_without_appended_style(self):
+        from optimization_worker.home_suggestions import rank_shein_suggestions, constrained_suggestions
+        suggestions = ['pink button front shirt dress', 'wedding dress', 'petite shirt dress',
+                       'button down shirt dress', 'shirt dress button front', 'long sleeve shirt dress']
+        ranked = rank_shein_suggestions('dress', [dict(position=i, text=s)
+                                        for i, s in enumerate(suggestions, 1)], [])
+        rows = self.queries(constrained_suggestions(ranked, self.profile))
+        self.assertEqual([r['text'] for r in rows], [suggestions[3], *EXPECTED[1:]])
+        self.assertEqual(rows[0]['position'], 4)
+        self.assertEqual(rows[0]['source'], 'platform_suggestion')
+        self.assertEqual(rows[0]['audit']['origin'], 'observed')
+
+    def test_seed_permutation_preserves_provenance(self):
+        self.profile['query_seeds'] = EXPECTED[1:3] + EXPECTED[:1]
+        rows = self.queries()
+        self.assertEqual([r['text'] for r in rows[:3]], self.profile['query_seeds'])
+        self.assertEqual(rows[2]['audit']['origin'], 'combined')
+
+    def test_attributes_require_research_and_profile(self):
+        self.data['accepted'] = [r for r in self.data['accepted']
+                                 if not set(r['attributes']) & {'belt', 'short'}]
+        self.assertEqual([r['text'] for r in self.queries()], [EXPECTED[i] for i in [0, 1, 3, 5, 7, 8]])
+        self.data['accepted'] = self.data['accepted'][:1]
+        self.assertEqual(self.queries(), [])
+
+    def test_requires_direct_structure_and_fills_short_plan(self):
+        self.data['accepted'] = [r for r in self.data['accepted'] if r['index'] in (1, 5, 21)]
+        self.assertEqual([r['text'] for r in self.queries()],
+                         [EXPECTED[2], EXPECTED[3], 'belted shirt dress', 'dress'])
+        self.data['accepted'] = [dict(text='button front belted maxi dress', index=1,
+                                      attributes=['belt', 'button', 'maxi'])]
+        self.assertEqual(self.queries(), [])
