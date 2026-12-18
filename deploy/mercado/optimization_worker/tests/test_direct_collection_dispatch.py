@@ -99,9 +99,16 @@ class DirectDispatchTests(unittest.TestCase):
             'platform':'mercado-libre-mx','strategy':'card-home-v4'})
         action = dict(self.record, action='collect_candidate_images',state='candidate_images_pending',
                       collector_pending={'result': {'candidates': [
-                          dict(platform='mercado-libre-mx',item_id='MLM42',url='page')]}})
+                          dict(platform='mercado-libre-mx',item_id='MLM42',
+                               url='https://articulo.mercadolibre.com.mx/MLM-42-test-_JM',
+                               raw_url='https://articulo.mercadolibre.com.mx/MLM-42-test-_JM?searchVariation=123#position=7')]}})
         step = next_gallery_step(action)
         self.assertEqual(step['export_prefix'],'mercado-gallery-MLM42-')
+        self.assertEqual(step['gallery_url'],
+                         'https://articulo.mercadolibre.com.mx/MLM-42-test-_JM?searchVariation=123#codex-gallery=MLM42')
+        self.assertIn('gallery_url', research_prompt(action))
+        self.assertIn('gallery_thumbnail_only', research_prompt(action))
+        self.assertIn('链接首行', research_prompt(action))
         self.assertIn('导出图库清单', research_prompt(action))
         self.assertIn('$HOME/Downloads/',research_prompt(action))
 

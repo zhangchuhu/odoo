@@ -96,6 +96,8 @@ def next_gallery_step(record):
                     raise ValueError('Card link does not identify the gallery candidate')
                 target['detail_url'] = candidate['raw_url']
             if payload.get('collection_mode') == 'card-only-v1' and candidate['platform'] == 'mercado-libre-mx':
+                # Keep the card's variant query, replacing only the search tracking fragment.
+                target['gallery_url'] = target['detail_url'].partition('#')[0] + '#codex-gallery=' + candidate['item_id']
                 target['export_prefix'] = 'mercado-gallery-' + candidate['item_id'] + '-'
             return dict(target, stage='manifest')
         for order, source in enumerate(manifest['images']):

@@ -12,8 +12,13 @@ pauses the gallery. After Chrome and callback readiness checks pass, the worker
 can reattach to the original receipts once per unchanged gallery step.
 Login and verification waits do not qualify for this browser recovery.
 
-For Mercado manifest steps with `export_prefix`, click **读取当前图库**,
-then **导出图库清单** when the ordered originals have been verified.
+For Mercado manifest steps with `export_prefix`, use the provided `gallery_url`
+as-is. Click **读取当前图库**. If the viewer initially reports
+`gallery_thumbnail_only`, recheck the same product and variation and retry
+once after the viewer loads. Never substitute previews. When the ordered
+originals have been verified, click the first line of **导出图库清单**
+using a screenshot. The center of a wrapped link can miss the text.
+Confirm the download completed before submitting it.
 Match the exact newly downloaded basename against this step's prefix,
 32 lowercase hexadecimal characters and `.json`. Feed that file unchanged
 to the request bridge on stdin. It contains the complete

@@ -204,7 +204,11 @@ def direct_collection_prompt(action):
                 '先调用 binding_status，读取回执 binding.gallery_step。不重新搜索，不绑定专用窗口，不使用旧版绑定采集器。'
             )
         packet = (
-            'Mercado 点击「读取当前图库」会自动遍历放大图并排除视频，等到出现「导出图库清单」链接，点击并核对文件名。'
+            'Mercado 直接使用本步 gallery_url，勿重复追加标记。用原生 Google Chrome 操作，先核对地址栏、商品和规格。'
+            '点击「读取当前图库」后等待自动遍历放大图并排除视频。若出现 gallery_thumbnail_only，'
+            '核对同页后重新点击「读取当前图库」一次，等待按钮恢复可用。仅有预览图不代表浏览器失联。'
+            '出现「已核对」后，截图定位「导出图库清单」，直接点击链接首行蓝色文字，折行链接的元素中心可能落在空白处。'
+            '核对本次下载完成，若未触发下载，用截图定位首行文字重试一次。'
             '文件名必须为本步 export_prefix 加 32 位小写十六进制字符和 .json 后缀。'
             '将文件原样重定向到下述受控桥命令的标准输入 < "$HOME/Downloads/实际文件名" 即提交 direct_gallery_manifest。'
             '只读本次精确文件，禁止扫描下载目录、拼接截断文本或手写清单。'
@@ -212,7 +216,7 @@ def direct_collection_prompt(action):
             if platform == 'mercado-libre-mx' else ''
         )
         instructions += (
-            '图库阶段按 binding.gallery_step 逐件打开详情。manifest 使用该步 detail_url，保留真实商品和变体参数，'
+            '图库阶段按 binding.gallery_step 逐件打开详情。manifest 优先用本步自带标记的 gallery_url，否则使用该步 detail_url，保留真实商品和变体参数，'
             '按协议设置 #codex-gallery=<商品ID>，核对当前商品和变体后点击「读取当前图库」。'
             '旧标签失效或窗口枚举失败时，先重新获取 Chrome 并用新标签打开同一 detail_url，核对后重试一次。'
             '单次工具错误不能判定整台浏览器失联。若确实无法操作 Chrome，提交 page_blocked，data 仅含 code=browser_unavailable。'
