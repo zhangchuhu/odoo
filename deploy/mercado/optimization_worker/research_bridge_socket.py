@@ -67,7 +67,7 @@ class Server:
                             if operation in ('search_next', 'search_save', 'search_term_pending', 'search_term_save', 'detail_next', 'detail_save') and isinstance(step, dict):
                                 stage = step.get('stage')
                                 if stage not in ('search', 'detail', 'visual', 'pagination', 'finished', 'finish', 'complete',
-                                                 'interrupted', 'awaiting_term', 'round_end'):
+                                                 'interrupted', 'awaiting_term', 'round_end', 'visual_batch', 'paused'):
                                     stage = 'other'
                                 self.on_event(operation + ':stage_' + stage, True)
                                 if stage == 'awaiting_term':
@@ -105,7 +105,7 @@ def send(path,message):
     allowed=({'accepted':True},{'accepted':False}, {'accepted':False,'code':'invalid_plan','guidance':_PLAN_GUIDANCE})
     binding=(message.get('operation')=='binding_status' and isinstance(response,dict) and set(response)=={'accepted','binding'} and response['accepted'] is True and isinstance(response['binding'],dict))
     prior=(message.get('operation')=='prior_lease_status' and isinstance(response,dict) and set(response)=={'accepted','inactive'} and response['accepted'] is True and type(response['inactive']) is bool)
-    visual = (message.get('operation') in ('visual_candidate_status','submit_visual_verdict')
+    visual = (message.get('operation') in ('visual_batch_next','visual_batch_save','visual_candidate_status','submit_visual_verdict')
               and isinstance(response,dict) and set(response)=={'accepted','visual'}
               and response['accepted'] is True and isinstance(response['visual'],dict))
     visual_rejected=(message.get('operation')=='submit_visual_verdict' and isinstance(response,dict)

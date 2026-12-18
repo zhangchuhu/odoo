@@ -61,3 +61,26 @@ class Sorts(unittest.TestCase):
         self.assertEqual(step['stage'],'visual_batch')
         self.assertEqual(len(pool.items(self.db,SCOPE)),1)
         self.assertEqual(self.db.execute('select count(*) from ranked_exposures').fetchone()[0],3)
+
+    def test_cutoff_after_first_sort(self):
+        step=self.step()
+        saved=pool.state(self.db,SCOPE)
+        saved.update(elapsed=1501)
+        pool.put(self.db,SCOPE,saved)
+        self.db.commit()
+        self.assertEqual(self.send(step)['stage'],'round_end')
+
+    def test_single_inflight_before_freeze(self):
+        from optimization_worker.term_search import run_term
+        db=setup(limit=100)
+        self.addCleanup(db.close)
+        db.commit()
+        config=dict(self.cfg,ranked_policy=pool.state(db,SCOPE)['policy'])
+        def one():
+            return run_term(db,SCOPE,self.terms[:3],config,None,LIVE,lambda _:None,tiers=self.terms)
+        active=one()
+        saved=pool.state(db,SCOPE)
+        saved.update(elapsed=1501)
+        pool.put(db,SCOPE,saved)
+        db.commit()
+        self.assertEqual(one()['term_id'],active['term_id'])

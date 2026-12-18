@@ -10,7 +10,12 @@ from .domain import canonical_hash, visual_ranking as vr
 
 
 def ordered(db,scope):
-    return sorted((r for r in pool.items(db,scope) if 'ordinal' in r),key=lambda r:r['ordinal'])
+    # V3 keeps the original detail index but numbers visual receipts over non-excluded rows.
+    rows=sorted((r for r in pool.items(db,scope) if 'ordinal' in r and not r.get('unavailable')),
+                key=lambda r:r['ordinal'])
+    for index,row in enumerate(rows):
+        row['visual_index']=index
+    return rows
 
 
 def reserve_batch(db,scope,size,*,fence):
@@ -123,7 +128,7 @@ def project(db,review,store,policy,fence):
         decision=row.get('decision')
         if not decision:
             break
-        ordinal,pid=row['ordinal'],row['identity']
+        ordinal,pid=row['visual_index'],row['identity']
         photo=db.execute('SELECT id,sha,file,metadata FROM visual_photos WHERE scope=? AND ordinal=? AND photo=1',
                          (review.scope,ordinal)).fetchone()
         if not photo or photo[1]!=decision['photo_sha256']:
@@ -152,8 +157,34 @@ def dispatch(review,store,directory,packet,*,fence):
     if not packet:
         with closing(review.open()) as db:
             pending=[i for i in ordered(db,review.key) if not i.get('decision')]
+        from .visual_candidate import ThumbnailUnavailable
+        from .card_only import WHERE
+        missing=[]
         for row in pending:
-            review.stage_card_photo(store,lambda:pool.guard(fence),ranked=(row['ordinal'],row['identity']))
+            index=row['visual_index']-len(missing)
+            for attempt in range(2):
+                try:
+                    review.stage_card_photo(store,lambda:pool.guard(fence),ranked=(index,row['identity']))
+                    break
+                except ThumbnailUnavailable:
+                    if attempt==0:
+                        continue
+                    with closing(review.open()) as db,db:
+                        db.execute('BEGIN IMMEDIATE')
+                        pool.guard(fence)
+                        if row.get('receipt_id') or pool.state(db,review.key).get('reservation'):
+                            raise ValueError('Cannot replace reserved image')
+                        row['unavailable']='thumbnail_failed_twice'
+                        pool.update_item(db,review.key,row)
+                        db.execute("UPDATE card_v3_details SET body=json_set(body,'$.status','exclude','$.reason',?)"
+                                   +WHERE+' AND ordinal=? AND product_id=?',
+                                   (row['unavailable'],*review.key,row['ordinal'],row['identity']))
+                        pool.guard(fence)
+                    missing.append(row['identity'])
+        with closing(review.open()) as db:
+            pending=[i for i in ordered(db,review.key) if not i.get('decision')]
+        if not pending:
+            return dict(items=[],review_ids=missing,next_stage='search_next')
     with closing(review.open()) as db,db:
         db.execute('BEGIN IMMEDIATE')
         if pool.state(db,review.key)['policy']!=policy:
@@ -165,7 +196,7 @@ def dispatch(review,store,directory,packet,*,fence):
             paths={}
             for row in pending:
                 token,sha,name=db.execute('SELECT id,sha,file FROM visual_photos WHERE scope=? AND ordinal=? AND photo=1',
-                                          (review.scope,row['ordinal'])).fetchone()
+                                          (review.scope,row['visual_index'])).fetchone()
                 if row.get('photo_sha256',sha)!=sha:
                     raise ValueError('Ranked image changed')
                 raw=review.photo(store.files,name,sha)

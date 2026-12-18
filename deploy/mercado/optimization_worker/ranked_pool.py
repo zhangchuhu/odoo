@@ -231,7 +231,7 @@ def next_ranked(db,scope,terms,config,index,known,fence,*,page,pending):
         data.setdefault('collected',[]).append(index)
     rows=items(db,scope)
     count=sum('score' in row for row in rows)
-    outstanding=[i for i in rows if 'ordinal' in i and 'score' not in i]
+    outstanding=[i for i in rows if 'ordinal' in i and 'score' not in i and not i.get('unavailable')]
     step=decide_next(dict(data,rows=rows,pending=outstanding),None)
     if step['stage']=='search' and page:
         current=[i for i in rows if i['exposure']['query_index']==index]

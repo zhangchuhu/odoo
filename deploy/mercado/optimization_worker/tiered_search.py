@@ -25,6 +25,15 @@ def continuous_progress(db, scope, photo_scope, groups, query_count):
         return db.execute('SELECT count(*) FROM ' + table + WHERE, scope).fetchone()[0]
     batches = count('card_v3_batches')
     pages = count('card_v3_pages')
+    if (db.execute("SELECT 1 FROM sqlite_master WHERE name='ranked_state'").fetchone()
+            and db.execute('SELECT 1 FROM ranked_state WHERE request=? AND plan=? AND epoch=?',scope).fetchone()):
+        from .ranked_pool import state
+        from .ranked_rounds import child
+        for code in state(db,scope)['policy']['sorts']:
+            if code != 'default':
+                key = child(scope,code)
+                batches += db.execute('SELECT count(*) FROM card_v3_batches'+WHERE,key).fetchone()[0]
+                pages += db.execute('SELECT count(*) FROM card_v3_pages'+WHERE,key).fetchone()[0]
     details = count('card_v3_details')
     visual = count('card_v3_visual_evidence')
     if details and not batches:

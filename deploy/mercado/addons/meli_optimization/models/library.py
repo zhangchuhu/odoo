@@ -511,6 +511,12 @@ class GalleryTaskAutomation(models.Model):
         if prior:
             if prior.digest!=digest or prior.worker_uid.id!=self.env.uid: raise ValidationError('商品入库证据冲突')
             return dict(prior.receipt)
+        if 'ranking_manifest' in original:
+            from ..domain.visual_ranking import valid_slot
+            receipts = events.search([('task_id','=',self.id),('kind','=','candidate_import')],order='id')
+            confirmed = [event.receipt['identity'] for event in receipts]
+            if not valid_slot(original['ranking_manifest'],confirmed,result.get('ranked_skips',[]),identity):
+                raise ValidationError('入库名额已满或递补顺序与已确认回执不符')
         output=case._library_research_import_result(case,self,result,{},allow_same_gallery=True,scope=scope)
         if output['pending'] or len(output['library_ids'])!=1: raise ValidationError('商品图库校验未通过')
         returned={'identity':identity,'library_id':output['library_ids'][0],'payload_hash':digest}
@@ -528,7 +534,7 @@ class GalleryTaskAutomation(models.Model):
         events._append({'task_id':self.id,'company_id':self.company_id.id,'submission_key':key,'digest':digest,'kind':'candidate_import','payload':body,'receipt':returned,'worker_uid':self.env.uid})
         # Rotate the row version under the lease lock so concurrent repeatable-read
         # transactions retry from a snapshot that includes this business receipt.
-        if scoped:
+        if scoped or 'ranking_manifest' in original:
             self._set({'research_heartbeat_at':fields.Datetime.now()})
         progress=copy.deepcopy(self.research_gallery_progress or {})
         if isinstance(progress.get('items'),list):

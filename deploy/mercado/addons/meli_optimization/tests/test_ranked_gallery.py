@@ -24,3 +24,11 @@ class TestRankedGallery(TransactionCase):
         for scope in [(2,2,3),(1,5,3),(1,2,4)]:
             self.assertFalse(ranked_public_result(result, *scope))
         self.assertIn('ranking_manifest', result)
+
+    def test_replacement_after_confirmed_only(self):
+        a,b,c = ['shein-us:'+pid for pid in '123']
+        manifest = dict(k=2,order=[[0]*5+[pid] for pid in '123'])
+        skips = [dict(identity=b,reason='retry_exhausted',attempts=['detail1','detail2'])]
+        self.assertFalse(vr.valid_slot(manifest,[a],[],c))
+        self.assertFalse(vr.valid_slot(manifest,[a,b],skips,c))
+        self.assertTrue(vr.valid_slot(manifest,[a],skips,c))

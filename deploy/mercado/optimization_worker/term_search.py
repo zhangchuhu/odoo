@@ -98,8 +98,13 @@ def run_term(db, scope, initial, config, data, fence, store_photo, *, tiers):
         known = len(known_ids(db,scope,config))
         pending = db.execute("SELECT term_id,confirmed,query_index FROM shein_term_runs"+WHERE+
                              " AND reason='pending_recovery'",scope).fetchone()
-        step = next_stage(db,scope,tiers,config,known,fence,require_manifest=True,pending=pending,
-                          reconcile=(data is not None and not replay))
+        # A new poll must reconcile the original capture even after the soft cutoff.
+        active = None
+        if config.get('ranked_policy') and not pending and not config.get('sort_only'):
+            active = db.execute('SELECT query_index FROM shein_term_runs'+WHERE+' AND reason IS NULL',scope).fetchone()
+        step = (dict(stage='search',query_index=active[0]) if active else
+                next_stage(db,scope,tiers,config,known,fence,require_manifest=True,pending=pending,
+                           reconcile=(data is not None and not replay)))
         if pending:
             step.update(pending_term_id=pending[0],confirmed=pending[1])
         if step['stage'] == 'awaiting_term' and pending:

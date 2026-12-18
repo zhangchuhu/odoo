@@ -190,3 +190,25 @@ def valid_progress(data, k):
             and data['sort'] in ('default','rated','popular','recommend')
             and data['phase'] in ('search','visual','gallery')
             and data['stop_reason'] in (None,'ranked_high','ranked_stable','ranked_budget','terms_exhausted','visual_limit_reached'))
+
+
+def valid_slot(manifest, confirmed, skips, identity):
+    """Caller has locked the task and checked any idempotent request receipt."""
+    ordered = ['shein-us:'+entry[5] for entry in manifest['order']]
+    if not isinstance(skips,list) or len(skips)>len(ordered) or len(confirmed)>=manifest['k']:
+        return False
+    excluded = set()
+    for skip in skips:
+        if (not isinstance(skip,dict) or set(skip)!={'identity','reason','attempts'}
+                or skip['identity'] not in ordered or skip['identity'] in excluded
+                or skip['identity'] in confirmed or skip['reason'] not in ('retry_exhausted','operator_requested')):
+            return False
+        attempts = skip['attempts']
+        if (not isinstance(attempts,list) or len(attempts)>2
+                or any(not isinstance(a,str) or not 1<=len(a)<=80 for a in attempts)
+                or skip['reason']=='retry_exhausted' and len(set(attempts))!=2):
+            return False
+        excluded.add(skip['identity'])
+    expected = [pid for pid in ordered if pid not in excluded]
+    return expected[:len(confirmed)+1] == [*confirmed,identity] and all(
+        ordered.index(pid)<ordered.index(identity) for pid in excluded)

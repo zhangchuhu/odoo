@@ -59,6 +59,10 @@ class InvalidCandidateVerdict(ValueError):
         self.reason = reason
 
 
+class ThumbnailUnavailable(ValueError):
+    pass
+
+
 class VisualCandidate:
     def __init__(self, ledger, key, plan, config, claim):
         self.ledger, self.key, self.plan, self.config, self.claim = ledger, key, plan, config, claim
@@ -289,12 +293,17 @@ class VisualCandidate:
                 return
             fence()
             raw=self.card_thumbnail_crop(db,store,card)
-            if raw is None:
-                raw=fetch_verified_source(source, self.plan['platform'], card_thumbnail=True)
-            with Image.open(io.BytesIO(raw)) as img:
-                if img.format not in ('PNG','JPEG','WEBP') or min(img.size)<32 or img.width*img.height>30_000_000:
-                    raise ValueError('Invalid card thumbnail')
-                img.verify()
+            try:
+                if raw is None:
+                    raw=fetch_verified_source(source, self.plan['platform'], card_thumbnail=True)
+                with Image.open(io.BytesIO(raw)) as img:
+                    if img.format not in ('PNG','JPEG','WEBP') or min(img.size)<32 or img.width*img.height>30_000_000:
+                        raise ValueError('Invalid card thumbnail')
+                    img.verify()
+            except (ValueError,OSError,SyntaxError,Image.DecompressionBombError) as exc:
+                if ranked is None:
+                    raise
+                raise ThumbnailUnavailable('Invalid card thumbnail') from exc
             name=Path(store._file(raw)).name
             fence()
             db.execute("""INSERT INTO visual_photos(id,scope,ordinal,photo,metadata,sha,file,observed_at,final_url)

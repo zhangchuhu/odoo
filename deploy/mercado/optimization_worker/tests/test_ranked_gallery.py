@@ -30,6 +30,12 @@ class Gallery(unittest.TestCase):
         self.assertEqual(len(result['candidates']),2)
 
     def test_bridge_to_frozen_export(self):
+        self.run_export(False)
+
+    def test_bad_thumbnail_isolated(self):
+        self.run_export(True)
+
+    def run_export(self,bad):
         from optimization_worker.research_return_bridge import build_bridge
         from optimization_worker.collector_cli import bind_plan
         from optimization_worker.visual_candidate import VisualCandidate
@@ -44,7 +50,7 @@ class Gallery(unittest.TestCase):
             with patch('optimization_worker.collector_cli.bind_plan'):
                 pilot.bind(pilot.seal())
             features=dict(DRESS,length='long')
-            with patch.dict(os.environ,SHEIN_RANKED_SNAPSHOTS='5',SHEIN_RANKED_SORTS=mode):
+            with patch.dict(os.environ,SHEIN_RANKED_SNAPSHOTS='5',SHEIN_RANKED_SORTS=mode,SHEIN_RANKED_BATCH="5" if bad else "1"):
                 digest=bind_plan(pilot.store,pilot.id,pilot.claim,dict(pilot.plan,ranked_source=features))
             binding=pilot.store.inspect(pilot.id)['collector_plan']
             policy=binding['ranked_policy']
@@ -52,7 +58,9 @@ class Gallery(unittest.TestCase):
             packet=test_term_search.TermSearchTests()
             packet.setUp()
             self.addCleanup(packet.doCleanups)
-            with patch('optimization_worker.host_session.worker_records',return_value=[dict(request_id=pilot.id,claim=pilot.claim)]),patch('optimization_worker.host_session.fence'),patch('optimization_worker.gallery_download.fetch_verified_source',return_value=base64.b64decode(packet.jpeg)):
+            def fetch(source,*args,**kwargs):
+                return b'invalid' if 'broken' in source else base64.b64decode(packet.jpeg)
+            with patch('optimization_worker.host_session.worker_records',return_value=[dict(request_id=pilot.id,claim=pilot.claim)]),patch('optimization_worker.host_session.fence'),patch('optimization_worker.gallery_download.fetch_verified_source',side_effect=fetch):
                 bridge=build_bridge(pilot.id,Mock(),pilot.store,'unused',ledger_path_override=pilot.path)
                 bridge.save_directory=pilot.root
                 self.addCleanup(bridge.close)
@@ -60,11 +68,13 @@ class Gallery(unittest.TestCase):
                     return bridge.call(pilot.id,op,data or {})
                 step=call('search_next')['step']
                 for _ in range(len(EXPECTED)*len(policy['sorts'])):
-                    data=packet.packet(step,[[12345]],'end')
+                    data=packet.packet(step,[[12344,12345] if bad else [12345]],'end')
                     batch=data['batches'][0]
                     obs=batch['observation']
                     obs.update(end=True,checkpoint=dict(pagination_visible=True,last_card_visible=True))
-                    obs['observations'][0].update(sales_text='1500 sold',thumbnail_url='https://img.ltwebstatic.com/abc.jpg')
+                    for card in obs['observations']:
+                        name='broken' if card['product_id']=='12344' else 'abc'
+                        card.update(sales_text='1500 sold',thumbnail_url=f'https://img.ltwebstatic.com/{name}.jpg')
                     if mode=='triple':
                         import hashlib
                         batch['sort_proof']=dict(sort_code=step['sort_code'],sort_label=step['sort_label'],round_id=step['term_id'],
@@ -79,7 +89,7 @@ class Gallery(unittest.TestCase):
                         step=call('search_next')['step']
                 self.assertTrue(step['final'])
                 stats=ranked_pool.ranking_progress(pilot.db,key)
-                self.assertEqual((stats['unique_count'],stats['qualified_count'],stats['evaluated_count']),(1,1,1))
+                self.assertEqual((stats['unique_count'],stats['qualified_count'],stats['evaluated_count']),(2 if bad else 1,1,1))
                 from optimization_worker.domain import visual_ranking
                 self.assertTrue(visual_ranking.valid_progress(stats,policy['k']))
                 self.assertFalse(visual_ranking.valid_progress(dict(stats,path='/tmp'),policy['k']))
@@ -89,7 +99,7 @@ class Gallery(unittest.TestCase):
                     from scripts.report_ranked_dresses import round_stats
                     rounds=round_stats(pilot.db,key,{'12345'})
                     self.assertEqual(len(rounds),27)
-                    self.assertEqual(rounds[1]['overlap'],{'popular':1})
+                    self.assertEqual(rounds[1]['overlap'],{'popular':2 if bad else 1})
                     self.assertEqual(sum(r['imported'] for r in rounds),1)
                 config=dict(binding['collection_config'],ranked_policy=policy)
                 review=VisualCandidate(pilot.path,key,pilot.plan,config,pilot.claim)
@@ -97,6 +107,8 @@ class Gallery(unittest.TestCase):
                                     lambda name,sha:review.photo(pilot.store.files,name,sha))
                 proof=snapshot_evidence(pilot.db,key,review.scope,pilot.plan,result,42,direct=True,homepage_rounds=True)
                 self.assertEqual(len(proof['details']),1)
+                from optimization_worker.tiered_search import continuous_progress
+                continuous_progress(pilot.db,key,review.scope,0,9)
                 self.assertEqual(result['candidates'][0]['ranking']['visual'],1000000)
                 result['candidates'][0]['ranking']['total']+=1
                 with self.assertRaises(DomainError):
@@ -114,3 +126,31 @@ class Budget(unittest.TestCase):
         self.assertTrue(rg.heartbeat(db,SCOPE,None,10,fence=LIVE))
         self.assertFalse(rg.heartbeat(db,SCOPE,1,99,fence=LIVE))
         self.assertTrue(rg.heartbeat(db,SCOPE,1,399,fence=LIVE))
+
+
+class Integration(unittest.TestCase):
+    def test_batch_socket(self):
+        import tempfile
+        from concurrent.futures import ThreadPoolExecutor
+        from pathlib import Path
+        from optimization_worker import research_bridge_socket as sock
+        bridge=Mock(request_id='request')
+        with tempfile.TemporaryDirectory(dir='/tmp') as root, ThreadPoolExecutor(1) as worker:
+            path=Path(root)/'bridge'
+            with sock.Server(path,bridge) as server:
+                for op in ('visual_batch_save','visual_batch_next'):
+                    response={'accepted':True,'visual':{'items':[]}}
+                    bridge.call.return_value=response
+                    served=worker.submit(server.serve_once)
+                    self.assertEqual(sock.send(path,dict(operation=op,data={})),response)
+                    self.assertTrue(served.result())
+
+    def test_cumulative_slot_check(self):
+        from optimization_worker.domain import visual_ranking as vr
+        a,b='shein-us:1','shein-us:2'
+        manifest=dict(k=1,order=[[0]*5+['1'],[0]*5+['2']])
+        self.assertTrue(vr.valid_slot(manifest,[],[],a))
+        failed=[dict(identity=a,reason='retry_exhausted',attempts=['one','two'])]
+        self.assertFalse(vr.valid_slot(manifest,[],[],b))
+        self.assertFalse(vr.valid_slot(manifest,[a],failed,b))
+        self.assertTrue(vr.valid_slot(manifest,[],failed,b))

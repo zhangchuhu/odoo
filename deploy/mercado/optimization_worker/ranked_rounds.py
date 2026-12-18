@@ -89,7 +89,7 @@ def run(db,scope,initial,config,data,fence,store_photo,*,tiers):
                 step=dict(stage='paused',reason='sorts_unavailable')
                 break
             if ('stage' in current or saved.get('frozen') or
-                    (saved['elapsed']>=policy.get('soft',1500) and not data and not saved.get('active_sort'))):
+                    (saved['elapsed']>=policy.get('soft',1500) and (not data or receipt) and not saved.get('active_sort'))):
                 if data and not receipt:
                     raise ValueError('Unexpected sort submission')
                 step=pool.next_ranked(db,scope,tiers,config,index,0,fence,page='home_complete',pending=None)

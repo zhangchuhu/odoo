@@ -26,16 +26,39 @@ globalThis.SheinSort = (() => {
   let prior=null, confirmation=null;
   const cards=()=>Array.from(document.querySelectorAll('a[href*="-p-"]')).filter(visible).slice(0,8);
   const signature=nodes=>nodes.map(n=>n.href).join('|');
-  if(typeof document!=='undefined'){
-    document.addEventListener('click',event=>{
-      const selected=code(event.target?.innerText||event.target?.textContent);
-      if(!selected||selected===readSort(document))return;
-      const nodes=cards();
-      prior={nodes,signature:signature(nodes),selected};
+  let observed=null;
+  function observe(){
+    const active=readSort(document);
+    if(!active)return;
+    const nodes=cards();
+    if(observed && observed.code!==active){
+      prior={...observed,selected:active};
       confirmation=null;
-    },true);
+    }
+    observed={code:active,nodes,signature:signature(nodes)};
   }
-  async function waitForSortedPage(expected,before=prior,timeoutMs=20000){
+  if(typeof document!=='undefined'){
+    // Capture the prior list before native select, keyboard and nested icon changes.
+    observe();
+    for(const name of ['pointerdown','keydown','change','click','DOMContentLoaded']){
+      document.addEventListener(name,observe,true);
+    }
+    if(typeof MutationObserver!=='undefined'){
+      let scheduled=false;
+      new MutationObserver(()=>{
+        if(!scheduled){
+          scheduled=true;
+          requestAnimationFrame(()=>{scheduled=false;observe();});
+        }
+      }).observe(document,{subtree:true,childList:true,characterData:true,attributes:true,
+                           attributeFilter:['aria-selected','aria-checked']});
+    }
+  }
+  async function waitForSortedPage(expected,before,timeoutMs=20000){
+    if(before===undefined){
+      observe();
+      before=prior;
+    }
     const deadline=Date.now()+Math.min(20000,timeoutMs);
     let last=null,loading=false;
     do {
@@ -47,6 +70,9 @@ globalThis.SheinSort = (() => {
       loading ||= busy;
       const page=document.querySelector('[aria-current=page]')?.innerText;
       const active=readSort(document);
+      if(!before && observed && active && observed.code!==active){
+        before=prior={...observed,selected:active};
+      }
       const proof=verify(expected,before,{
         query:decodeURIComponent(path[1]),code:active,blocked:expected.blocked(),
         page:Number(page||url.searchParams.get('page')||url.searchParams.get('page_num')||1),
@@ -57,6 +83,7 @@ globalThis.SheinSort = (() => {
       });
       if(proof && (!before||before.selected===active)){
         confirmation={...proof,round_id:expected.id};
+        observed={code:active,nodes,signature:key};
         prior=null;
         return confirmation;
       }

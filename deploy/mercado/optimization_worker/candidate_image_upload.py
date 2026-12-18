@@ -69,6 +69,10 @@ def prepare_candidate_import(store, request_id, claim, identity, fence_request):
         result={'schema_version':original['schema_version'],'evidence':copy.deepcopy(original['evidence']),
                 'status':'empty' if supplemental else 'complete','candidates':[] if supplemental else [copy.deepcopy(candidate)],
                 'supplemental_candidates':[copy.deepcopy(candidate)] if supplemental else []}
+        if original.get('ranking_manifest'):
+            result['ranked_skips'] = [
+                dict(skip,attempts=[f['attempt_id'] for f in pending.get('gallery_failures',{}).get(skip['identity'],[])])
+                for skip in pending.get('gallery_skips',[])]
         if supplemental:result['reason']='supplemental_candidate'
         payload={'identity':identity,'result':result,'evidence_artifact_id':str(pending['artifact_id']),
                  'evidence_digest':pending['digest'],'images':receipts}
