@@ -15,3 +15,6 @@ __all__ = ['PLURAL_WORDS', 'validate_candidate',
     'validate_transition', 'validate_lease', 'product_facts_from_snapshot', 'validate_gallery_evidence', 'normalize_shein_variant', 'gallery_image_identity',
     'chart_source_ids', 'is_size_chart', 'verify_size_chart_draft',
 ]
+
+from . import visual_ranking
+__all__.append('visual_ranking')

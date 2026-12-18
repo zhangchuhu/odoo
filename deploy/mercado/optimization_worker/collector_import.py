@@ -7,7 +7,7 @@ import hashlib, json, re, unicodedata
 from decimal import Decimal
 from datetime import datetime, timezone
 from urllib.parse import urlsplit, urlunsplit
-from .domain import validate_result
+from .domain import validate_result, visual_ranking
 from .query_terms import strip_possessive_suffixes
 
 _CARD={'query','rank','is_ad','title','url','product_id','thumbnail_url'}
@@ -44,14 +44,7 @@ def _identity(url, platform):
     return ident,urlunsplit(('https',p.netloc,p.path,'',''))
 
 
-def _number(value):
-    if not isinstance(value,str): return None
-    m=re.fullmatch(r'\s*(\+)?\s*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*(k|mil)?\s*(\+)?\s*(?:sold|vendidos?)?\s*',value,re.I)
-    if not m:return None
-    if '.' in m.group(2) and not m.group(3): return None
-    total=Decimal(m.group(2).replace(',','')) * (1000 if m.group(3) else 1)
-    if total!=total.to_integral_value(): return None
-    return int(total), bool(m.group(1) or m.group(3) or m.group(4))
+_number = visual_ranking.display_number
 
 
 def _observation_time(value):
