@@ -53,6 +53,9 @@ def term_report(db, scope: tuple, selection: dict, config: dict, imported: set[s
     if not queries:
         raise ValueError('Missing search evidence')
     pages = dict(db.execute('SELECT query_index,status FROM card_v3_pages' + WHERE + ' AND page=1', scope))
+    attempted = set()
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='shein_term_runs'").fetchone():
+        attempted = {i for i, in db.execute('SELECT DISTINCT query_index FROM shein_term_runs' + WHERE, scope)}
     first, numeric = {}, set()
     for index, raw in db.execute('SELECT query_index,body FROM card_v3_batches' + WHERE
                                  + ' ORDER BY query_index,page,batch_index', scope):
@@ -79,7 +82,7 @@ def term_report(db, scope: tuple, selection: dict, config: dict, imported: set[s
         matches = sum('structure' in e['result']['matches'] for e in observations)
         unknown = Counter(k for e in observations for k in e['result']['unknown'])
         state = ('completed' if pages.get(i) == 'home_complete' else
-                 'interrupted' if i in pages or ids else 'not_run')
+                 'interrupted' if i in attempted or i in pages or ids else 'not_run')
         rows.append(dict(index=i, query=queries.get(i, term.get('text')), planned=term.get('text'),
                          actual=queries.get(i) if state != 'not_run' else None, execution=state,
                          origin=audit.get('origin', term.get('source')), slot=audit.get('slot', term.get('text')),
@@ -133,6 +136,8 @@ def summarize_labels(rows):
     hits, total = 0, 0
     for row in rows:
         labels = row['labels']
+        if not row['reviewed'] and not labels:
+            continue
         if not labels or set(labels) - {'same', 'different', 'unknown'}:
             raise ValueError('Incomplete blind review')
         total += row['reviewed']
@@ -147,11 +152,11 @@ def recommend_order(rows: list[dict]) -> list[str]:
     groups = defaultdict(list)
     for r in rows:
         if (r['index'] >= 3 and r['slot'] != 'dress' and r['execution'] == 'completed'
-                and r['labels'] and r['reviewed']):
+                and (r['labels'] or not r['reviewed'])):
             groups[r['slot']].append(r)
     ranked = []
     for slot, group in groups.items():
-        if len({r['product'] for r in group}) < 3 or sum(r['reviewed'] for r in group) < 30:
+        if len({r['product'] for r in group if r['labels']}) < 3 or sum(r['reviewed'] for r in group) < 30:
             continue
         score = summarize_labels(group)
         ranked.append((-score['rate'], -score['per_page'], min(r['index'] for r in group), slot))

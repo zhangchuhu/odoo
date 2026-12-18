@@ -26,6 +26,7 @@ def fixture():
         collection_config=config))
     artifacts = {str(i): dict(company_id=7, case_id=4, artifact_id=i, payload=p, digest=canonical_hash(p))
                  for i, p in [(2, facts), (3, keywords)]}
+    artifacts['1'] = dict(artifact_id=1, company_id=7, case_id=4, digest='a'*64)
     return dict(payload=deepcopy(payload), context=dict(snapshot=snapshot, artifacts=artifacts)), claim, profile
 
 
@@ -80,6 +81,26 @@ class ResearchInputsTests(unittest.TestCase):
         profile['construction'] = ['long sleeve', 'pleats']
         profile['defining_features'] = ['shirt collar', 'belt']
         self.assertEqual(research_inputs(record, claim, profile)['attributes'], ['aline'])
+
+    def test_wrong_garment_and_negative_facts(self):
+        self.assertEqual(parse_term('button down dress shirt', {'shirt','button'})[1], 'category')
+        self.assertEqual(parse_term('shirt dress button front', {'shirt','button'})[1], '')
+        self.assertEqual(parse_term('dresses shirt collar', {'shirt'})[1], 'category')
+
+    def test_decorative_buttons_do_not_prove_closure(self):
+        for text in ('前中单排纽扣仅为装饰，背后拉链', '未见清晰前排扣', '装饰性前排扣', '前排扣不确定'):
+            record, claim, profile = fixture()
+            art = record['context']['artifacts']['2']
+            next(row for row in art['payload']['facts'] if row['name'] == '闭合方式')['value'] = text
+            art['digest'] = canonical_hash(art['payload'])
+            with self.subTest(text=text):
+                self.assertNotIn('button', research_inputs(record, claim, profile)['attributes'])
+
+    def test_image_evidence_matches_snapshot_bytes(self):
+        record, claim, profile = fixture()
+        record['context']['artifacts']['1']['digest'] = 'b'*64
+        with self.assertRaises(ValueError):
+            research_inputs(record, claim, profile)
 
     def test_empty(self):
         record, claim, profile = fixture()

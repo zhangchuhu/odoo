@@ -32,7 +32,7 @@ def report(task):
             for row in rows:
                 row.update(product=plan['viewed_source_sha256'], category=plan['category'],
                            platform=config['platform'], visual_version=plan.get('visual_rules_version', 'default'))
-            summary['initial'] = summarize_labels([r for r in rows[:3] if r['labels']])
+            summary['initial'] = summarize_labels([r for r in rows[:3] if r['execution'] == 'completed'])
         return summary
 
 

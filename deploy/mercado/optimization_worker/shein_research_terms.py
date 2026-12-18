@@ -29,7 +29,8 @@ _PHRASES = {
 
 
 def _supported(facts, profile):
-    values = [re.sub(r'\s+', '', row['value'].lower()) for row in facts]
+    values = [part for row in facts for part in re.split(
+        r'[，,。；;]', re.sub(r'\s+', '', row['value'].lower()))]
     if not any(row['name'] in ('服装类别', '类别', 'category') and
                row['value'].casefold() in ('dress', '连衣裙') for row in facts):
         return set()
@@ -41,7 +42,12 @@ def _supported(facts, profile):
         pattern = rf'\b(?:{en})\b'
         if not any(re.search(cn, s) for s in values) or not any(re.search(pattern, s) for s in english):
             continue
-        if (any(re.search(rf'(?:不含|非|无|没有|未见|无明显)(?:{cn})', s) for s in values)
+        if name == 'button' and any(
+                re.search(r'(?:纽扣|排扣|钮扣)', s) and re.search(r'装饰|假扣|仿扣', s)
+                for s in values if re.search(cn, s)):
+            continue
+        if (any(re.search(cn, s) and re.search(r'不含|非|无|没有|未见|不确定|不清|疑似|无法确认', s)
+                for s in values)
                 or any(re.search(rf'\b(?:no|not|without) (?:a )?{pattern}', s) for s in english)):
             continue
         if name in _CONFLICTS:
@@ -63,6 +69,7 @@ def parse_term(text: str, supported: set[str]) -> tuple[tuple[str, ...], str]:
     if contains_color_or_size(text, 'en-US'):
         return (), 'color_size'
     if (sum(w in ('dress', 'dresses') for w in words) != 1
+            or re.search(r'\bdress(?:es)? shirt\b', ' '.join(words))
             or set(words) & {'pants', 'skirt', 'set', 'shorts', 'top', 'blouse'}):
         return (), 'category'
     attrs = set()
@@ -120,6 +127,13 @@ def research_inputs(record: dict, claim: dict, profile: dict) -> dict:
     verified = keyword_visual_facts(facts)
     if len(verified) != len(visual) or any(not set(r['evidence_ids']) <= images for r in visual):
         raise ValueError('Visual facts lack source image evidence')
+    proofs = {e['id']: e.get('source') for e in facts['payload']['evidence']}
+    for ref in {i for row in visual for i in row['evidence_ids']}:
+        key = ref.removeprefix('image:')
+        artifact = context['artifacts'].get(key) or {}
+        if (artifact.get('case_id') != snap['case_id'] or artifact.get('company_id') != claim['company_id']
+                or proofs[ref] != f"artifact:{key}:sha256:{artifact.get('digest')}"):
+            raise ValueError('Research source image digest mismatch')
     supported = _supported(verified, profile)
     accepted, rejected = [], []
     status = words['payload'].get('status')

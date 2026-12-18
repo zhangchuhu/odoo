@@ -96,3 +96,14 @@ class TermReportTests(unittest.TestCase):
         self.assertEqual(summarize_labels(rows[:1])['rate'], 0.5)
         with self.assertRaises(ValueError):
             apply_labels(rows, 'ref', [samples[0], samples[0]])
+
+    def test_timeout_before_first_card_counts_as_attempt(self):
+        self.db.execute('CREATE TABLE shein_term_runs(request_id,plan_digest,lease_epoch,query_index,reason)')
+        self.db.execute("INSERT INTO shein_term_runs VALUES ('req','hash',2,2,'viewport_timeout')")
+        row = term_report(self.db, self.key, self.selection, self.config, set())[-1]
+        self.assertEqual((row['execution'], row['actual']), ('interrupted', 'dress'))
+
+    def test_zero_reviewed_page_counts_in_page_average(self):
+        rows = [dict(labels=['same'], reviewed=10), dict(labels=[], reviewed=0)]
+        self.assertEqual(summarize_labels(rows), dict(rate=1, per_page=5))
+        self.assertEqual(summarize_labels(rows[1:]), dict(rate=None, per_page=0))

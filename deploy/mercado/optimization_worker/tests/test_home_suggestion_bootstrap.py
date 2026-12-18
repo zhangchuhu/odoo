@@ -201,6 +201,10 @@ class ShirtDressPilotTests(unittest.TestCase):
         self.sha = hashlib.sha256(buf.getvalue()).hexdigest()
         self.context['artifacts']['1'] = dict(company_id=7, case_id=4, digest=self.sha,
             data=base64.b64encode(buf.getvalue()).decode())
+        from optimization_worker.domain import canonical_hash
+        facts = self.context['artifacts']['2']
+        facts['payload']['evidence'][0]['source'] = 'artifact:1:sha256:' + self.sha
+        facts['digest'] = canonical_hash(facts['payload'])
         self.store.enqueue(self.id, 'research.bestseller', self.claim['payload'], self.context)
         self.draft = bind_bootstrap(self.store, self.id, self.claim, '1', self.sha, 'dress',
                                     self.profile['query_seeds'][0], fence=lambda: True)
@@ -216,6 +220,8 @@ class ShirtDressPilotTests(unittest.TestCase):
             options = dict(fence=lambda: True, verify_evidence=lambda sha: sha == self.sha)
             save_read(self.db, scope, dict(proof, state='observed'), **options)
             save_observation(self.db, scope, dict(proof, text='button down shirt dress', position=1), **options)
+            for position, text in enumerate(['short sleeve maxi dress', 'button down maxi dresses'], 2):
+                save_observation(self.db, scope, dict(proof, text=text, position=position), **options)
             self.db.commit()
         else:
             mark_suggestions_unavailable(self.store, self.id, self.claim, 'suggestions_unavailable',
@@ -335,3 +341,24 @@ class ShirtDressPilotTests(unittest.TestCase):
         mark_suggestions_unavailable(self.store, self.id, self.claim, 'browser_unavailable', fence=lambda: True)
         with self.assertRaises(ValueError):
             seal_suggestion_plan(self.store, self.id, self.claim, self.db, self.profile, fence=lambda: True)
+
+    def test_plural_and_short_sleeve_are_real_suggestions(self):
+        tiers = self.seal(observed=True)['search_tiers']
+        self.assertEqual(tiers[1]['text'], 'button down maxi dresses')
+        self.assertEqual(tiers[6]['source'], 'platform_suggestion')
+        self.assertEqual(tiers[6]['position'], 2)
+
+    def test_removed_observation_blocks_reentry_and_restore(self):
+        from optimization_worker.home_suggestion_bootstrap import restore_home_suggestions, seal_suggestion_plan
+        selection = self.seal(observed=True)
+        self.db.execute('DELETE FROM home_suggestion_observations WHERE position=1')
+        self.db.commit()
+        with self.subTest(stage='seal'), self.assertRaises(ValueError):
+            seal_suggestion_plan(self.store, self.id, self.claim, self.db, self.profile, fence=lambda: True)
+        self.bind(selection)
+        new_id = 'b'+self.id[1:]
+        self.store.enqueue(new_id, 'research.bestseller', self.claim['payload'], self.context)
+        with self.subTest(stage='restore'), self.assertRaises(ValueError):
+            restore_home_suggestions(self.store, self.id, new_id, self.claim,
+                                     dict(self.claim, lease_epoch=2), self.db, self.plan,
+                                     authorize=lambda: True, fence=lambda: True)

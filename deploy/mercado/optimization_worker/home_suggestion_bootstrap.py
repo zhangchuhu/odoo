@@ -110,6 +110,15 @@ def validate_v4_selection(selection: dict, record: dict, claim: dict) -> None:
         raise ValueError('Sealed SHEIN research changed')
 
 
+def _verify_observed_terms(selection, observations):
+    # Presence of a read alone does not prove a particular autocomplete phrase.
+    proof = {(row['text'], row['position']) for row in observations}
+    for row in selection['search_tiers']:
+        if row['source'] == 'platform_suggestion' and (
+                row.get('observed_text') != row['text'] or (row['text'], row.get('position')) not in proof):
+            raise ValueError('Missing sealed suggestion observation')
+
+
 def seal_suggestion_plan(store,request_id,claim,db,profile,*,fence):
     from .home_suggestion_checkpoint import observations,reads
     from .home_suggestions import rank_suggestions,initial_queries
@@ -133,6 +142,7 @@ def seal_suggestion_plan(store,request_id,claim,db,profile,*,fence):
         previous = record.get('suggestion_selection')
         if previous and previous.get('search_term_version') == 4:
             validate_v4_selection(previous, record, claim)
+            _verify_observed_terms(previous, observed)
             if previous['profile'] != checked or fence() is not True:
                 raise ValueError('Sealed search profile or lease changed')
             return previous['queries']
@@ -170,7 +180,11 @@ def seal_suggestion_plan(store,request_id,claim,db,profile,*,fence):
                         ('browser_unavailable', 'page_unavailable')
                         or any(row['state'] == 'blocked' for row in read_rows)):
                     raise ValueError('Search page unavailable')
-                tiers = dress_queries(inputs, ranked, checked)
+                # The generic ranker treats "short" as shorts and drops plural dresses.
+                # The pilot has a stricter complete-phrase vocabulary of its own.
+                candidates = [dict(text=r['text'], position=r['position'], source='platform_suggestion')
+                              for r in observed]
+                tiers = dress_queries(inputs, candidates, checked)
             else:
                 inputs = None
         use_research = bool(tiers)
@@ -245,6 +259,7 @@ def available_expansion(store,request_id,claim,db,used,*,fence):
     seen = {_normalized(q) for q in used}
     if selection.get('search_term_version') == 4:
         validate_v4_selection(selection, record, claim)
+        _verify_observed_terms(selection, rows)
         result = [r for r in selection['search_tiers'][3:] if _normalized(r['text']) not in seen]
         if fence() is not True:
             raise ValueError('Active lease required')
@@ -304,6 +319,7 @@ def restore_home_suggestions(store,old_request,new_request,old_claim,new_claim,d
         if stamp.utcoffset() is None or not 0<=(now-stamp).total_seconds()<86400:raise ValueError('Original suggestion report expired')
     target_record=store.inspect(new_request);target_draft=target_record.get('suggestion_bootstrap')
     if selection.get('search_term_version') == 4:
+        _verify_observed_terms(selection, rows)
         validate_v4_selection(selection, original, old_claim)
         validate_v4_selection(selection, target_record, new_claim)
     if not validate_bootstrap(target_draft,new_claim,new_request):
