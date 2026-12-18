@@ -8,6 +8,18 @@ class Client:
     def claim(self, capabilities, task_id=None): self.calls.append((capabilities,task_id)); return False
 
 class CooperativeTest(unittest.TestCase):
+    def test_stop_during_pending_poll_drains_one_receipt_without_claiming(self):
+        calls = []
+        class Worker:
+            def once(self, *, allow_claim):
+                calls.append(allow_claim)
+                if allow_claim:
+                    host.stop_new_claims()
+                return 'host_pending'
+        host = CooperativeResearchHost(ClaimGate(lambda: True), Worker(), lambda: None)
+        host._run_worker()
+        self.assertEqual(calls, [True, False])
+
     def test_transport_fault_recovers_and_shutdown_keeps_pending_checkpoint(self):
         from optimization_worker.client import APIError
         recovered = threading.Event()

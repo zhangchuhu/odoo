@@ -108,7 +108,8 @@ class CooperativeResearchHost:
                 # Do not run a potentially slow probe before replaying an active
                 # journal: GatedClient checks readiness only at a new claim.
                 try:
-                    outcome = self.worker.once(allow_claim=not self.stopped)
+                    allow_claim = not self.stopped
+                    outcome = self.worker.once(allow_claim=allow_claim)
                 except sqlite3.OperationalError as exc:
                     if not sqlite_contention(exc):
                         raise
@@ -126,8 +127,11 @@ class CooperativeResearchHost:
                         break
                     outcome = 'transport_unavailable'
                 self.last_outcome = outcome
-                # Each tick persists its checkpoint before returning.
                 if self.stopped:
+                    # A receipt can arrive between the pending read and stop.
+                    # Drain once with claims and archived recovery disabled.
+                    if allow_claim and outcome == 'host_pending':
+                        continue
                     break
                 self.wake.wait(self.idle_poll_seconds if outcome == 'idle' and not self.stopped else self.poll_seconds)
                 self.wake.clear()
