@@ -209,6 +209,8 @@ class ReturnBridge:
         fields=_FIELDS[operation]
         visual_v2_fields={'submission_id','receipts','candidate_primary','secondary','styles','occasions','critical_conflict','features'}
         visual_v3_fields=visual_v2_fields-{'critical_conflict'}
+        if operation=='search_term_save' and data.get('reason')=='sort_unavailable':
+            fields=fields|{'menu_labels'}
         if operation == 'search_term_save' and 'diagnostic' in data:
             fields = fields | {'diagnostic'}
         if fields is not None and set(data)!=fields and not (operation=='submit_visual_verdict' and set(data) in (visual_v2_fields,visual_v3_fields)) and not (operation=='page_blocked' and set(data)=={'code','diagnostic'}):
@@ -728,6 +730,8 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
                 config = dict(item['collection_config'],card_only=record['context']['snapshot']['payload'].get('collection_mode')=='card-only-v1')
                 if item.get('ranked_policy'):
                     config['ranked_policy']=item['ranked_policy']
+                    if item['ranked_policy']['sorts']!=['default']:
+                        from .ranked_rounds import run as run_term
                 completed = record.get('completed_homepage_gallery')
                 if config.get('homepage_rounds') and completed:
                     from .card_only import advance_homepage_round,known_ids

@@ -376,3 +376,5 @@ BLIND_LABELS=/本地路径/labels.json 读取，输出含初始三词加权同�
 - style　romantic casual formal elegant boho vintage sporty sexy minimalist street preppy
 
 仅当 search_next 或分片保存返回 visual_batch 时，调用 visual_batch_next({})，在同一次判断中查看源图和每个 path，按各自 identity 独立记录。visual_batch_save 提交 batch_id 和 items，保留每件 identity、receipt_id、photo_sha256、submission_id，去掉 path，加入 features 对象和 differences 可见差异字符串数组，禁止填分。按 next_stage 再取批次或 search_next。超时原样重发。round_end 才 submit_staged。不能用旧版逐件回执或提前下载图库。
+
+若返回 sort_code，使用 0.5.0 或更高版本，按 sort_label 通过可见菜单切换，重新核对第一页、实际选中项、原词，再设置完整 fragment。扩展检查刷新，必须保留每个分片的 sort_proof。仅在完整菜单明确缺少该选项且未开始采集时，使用 search_term_save，reason 填 sort_unavailable，menu_labels 填完整可见选项，batches 为空，first_batch 与 final_count 填 0。登录、验证码、超时、扩展旧版不得填缺项。所有排序均缺失则暂停。

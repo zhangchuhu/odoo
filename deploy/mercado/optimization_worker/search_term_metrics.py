@@ -174,3 +174,28 @@ def apply_labels(rows, reference, samples):
             if any(key not in labels for key in keys):
                 raise ValueError('Missing review labels')
             row['labels'] = [labels[key] for key in keys]
+
+
+def ranked_metrics(db, scope, imported):
+    """Attribute unique gains to the first eligible exposure, not every impression."""
+    from .ranked_pool import state,items,checked
+    saved=state(db,scope)
+    by_id={r['identity']:r for r in items(db,scope)}
+    groups={}
+    if saved['policy']['sorts']!=['default']:
+        for index,code,status,elapsed in db.execute('SELECT term,sort,status,elapsed FROM ranked_rounds WHERE pool=?',(saved['pool'],)):
+            groups[index,code]=dict(status=status,elapsed=elapsed,ids=set(),exposures=0)
+    for row in db.execute('SELECT body,digest FROM ranked_exposures WHERE pool=? ORDER BY rowid',(saved['pool'],)):
+        exp=checked(row)
+        group=groups.setdefault((exp['query_index'],exp['sort_code']),dict(status='complete',elapsed=None,ids=set(),exposures=0))
+        group['exposures']+=1
+        group['ids'].add(exp['card']['product_id'])
+    result=[]
+    for (index,code),group in groups.items():
+        first=[i for i in by_id.values() if (i['exposure']['query_index'],i['exposure']['sort_code'])==(index,code)]
+        result.append(dict(term=index,sort=code,status=group['status'],elapsed=group['elapsed'],exposures=group['exposures'],
+            added=len(first),evaluated=sum('score' in i for i in first),
+            qualified=sum(i.get('score',{}).get('eligibility')=='qualified' for i in first),
+            imported=sum(i['identity'] in imported for i in first),
+            overlap={c:len(group['ids']&v['ids']) for (t,c),v in groups.items() if t==index and c!=code}))
+    return result

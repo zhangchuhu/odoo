@@ -250,7 +250,8 @@ def next_ranked(db,scope,terms,config,index,known,fence,*,page,pending):
             chosen,_=rank_pool(rows,policy['k'])
             keys=[list(key_for(row)) for row in chosen]
             stable=(len(keys)==policy['k'] and len(data.get('best',[]))==len(keys)
-                    and keys>=data['best'] and page=='home_complete')
+                    and keys>=data['best'] and page=='home_complete'
+                    and not any(t==index for t,_,_ in data.get('missing_sorts',[])))
             data.update(best=keys,stale=data['stale']+1 if stable else 0)
             step=decide_next(dict(data,rows=rows,exhausted=index+1==len(terms)),None)
             if step['stage']=='search':

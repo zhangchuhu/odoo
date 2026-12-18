@@ -63,8 +63,11 @@ def _valid_diagnostic(diagnostic):
 
 def run_term(db, scope, initial, config, data, fence, store_photo, *, tiers):
     from .direct_search import _initialize
-    with db:
-        db.execute('BEGIN IMMEDIATE')
+    from contextlib import nullcontext
+    nested=config.get('sort_only')
+    with nullcontext() if nested else db:
+        if not nested:
+            db.execute('BEGIN IMMEDIATE')
         if not fence() or not tiers:
             raise ValueError('Active tiered search lease required')
         _initialize(db, scope, initial, tiers, fence)

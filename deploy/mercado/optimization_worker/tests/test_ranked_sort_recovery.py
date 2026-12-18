@@ -1,0 +1,63 @@
+import base64
+import hashlib
+import unittest
+from test_ranked_pool import SCOPE,LIVE,setup,pool
+from optimization_worker import ranked_rounds as rr
+import test_term_search
+
+
+class Sorts(unittest.TestCase):
+    def setUp(self):
+        self.db=setup(sorts=list(rr.LABELS),limit=100)
+        self.addCleanup(self.db.close)
+        self.db.commit()
+        self.terms=['dress '+str(i) for i in range(9)]
+        self.cfg=dict(ranked_policy=pool.state(self.db,SCOPE)['policy'],platform='shein-us',
+                      homepage_rounds=True,full_homepage=True,card_only=True,min_sold=1000,
+                      min_reviews=0,result_limit=10,sales_known_target=30)
+        self.packet=test_term_search.TermSearchTests()
+        self.packet.setUp()
+        self.addCleanup(self.packet.doCleanups)
+
+    def step(self,data=None):
+        return rr.run(self.db,SCOPE,self.terms[:3],self.cfg,data,LIVE,lambda raw:'photo.jpg',tiers=self.terms)
+
+    def send(self,step,code=None):
+        data=self.packet.packet(step,[[12345]],'end')
+        batch=data['batches'][0]
+        batch['observation'].update(end=True,checkpoint=dict(pagination_visible=True,last_card_visible=True))
+        batch['sort_proof']=dict(sort_code=code or step['sort_code'],sort_label=step['sort_label'],round_id=step['term_id'],
+                                query=step['query'],page=1,refresh='initial',screenshot_sha=hashlib.sha256(base64.b64decode(batch['screenshot'])).hexdigest())
+        return self.step(data)
+
+    def test_nine_terms_twenty_seven_rounds(self):
+        step=self.step()
+        for index in range(9):
+            for code in rr.LABELS:
+                self.assertEqual((step['query_index'],step['sort_code']),(index,code))
+                step=self.send(step)
+        self.assertEqual(step['stage'],'round_end')
+        self.assertEqual(self.db.execute('select count(*) from ranked_rounds').fetchone()[0],27)
+
+    def test_resume_second_sort(self):
+        step=self.send(self.step())
+        self.assertEqual(step['sort_code'],'rated')
+        self.assertEqual(step['term_id'],self.step()['term_id'])
+        with self.assertRaises(ValueError):
+            self.send(step,'popular')
+
+    def test_multi_sort_dedup(self):
+        step=self.step()
+        for _ in range(3):
+            data=self.packet.packet(step,[[12345]],'end')
+            batch=data['batches'][0]
+            obs=batch['observation']
+            obs.update(end=True,checkpoint=dict(pagination_visible=True,last_card_visible=True))
+            obs['observations'][0].update(sales_text='1500 sold',thumbnail_url='https://img.ltwebstatic.com/abc.jpg')
+            batch['sort_proof']=dict(sort_code=step['sort_code'],sort_label=step['sort_label'],round_id=step['term_id'],
+                                    query=step['query'],page=1,refresh='initial',screenshot_sha=hashlib.sha256(base64.b64decode(batch['screenshot'])).hexdigest())
+            step=self.step(data)
+            self.assertEqual(self.step(data),step)
+        self.assertEqual(step['stage'],'visual_batch')
+        self.assertEqual(len(pool.items(self.db,SCOPE)),1)
+        self.assertEqual(self.db.execute('select count(*) from ranked_exposures').fetchone()[0],3)

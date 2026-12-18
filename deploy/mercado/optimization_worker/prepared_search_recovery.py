@@ -266,6 +266,8 @@ def restore_card_v3_checkpoint(ledger,store,runs,client,request_id,claim,renew):
                         "SELECT 1 FROM sqlite_master WHERE name='shein_term_runs'").fetchone():
                     count += db.execute('SELECT count(*) FROM shein_term_runs WHERE request_id=? '
                                         'AND plan_digest=? AND lease_epoch=?',scope).fetchone()[0]
+                if binding.get('ranked_policy') and db.execute("SELECT 1 FROM sqlite_master WHERE name='ranked_state'").fetchone():
+                    count+=db.execute('SELECT count(*) FROM ranked_state WHERE request=? AND plan=? AND epoch=?',scope).fetchone()[0]
             if count:candidates.append((count,prior['lease_epoch'],rid,digest,plan))
         except (ValueError,TypeError,KeyError,sqlite3.Error):continue
     for _,epoch,rid,source_digest,plan in sorted(candidates,key=lambda row:row[:2],reverse=True):
@@ -294,6 +296,13 @@ def restore_card_v3_checkpoint(ledger,store,runs,client,request_id,claim,renew):
                 restore_visual_receipts(db,source_key,target_key,source_review,target_review,lambda filename,sha:source_review.photo(store.files,filename,sha))
                 if policy:
                     from .ranked_pool import recover
+                    from .ranked_rounds import restore_ranked_rounds
+                    restore_ranked_rounds(db,source_key,target_key,authorize=lambda:True,fence=lambda:(renew() or True),
+                                          verify_photo=lambda name,sha:source_review.photo(store.files,name,sha))
+                    if policy['sorts']==['default']:
+                        where=' WHERE request_id=? AND plan_digest=? AND lease_epoch=?'
+                        db.execute("DELETE FROM shein_term_runs"+where+" AND (reason IS NULL OR reason='pending_recovery')",target_key)
+                        db.execute('DELETE FROM shein_term_packets'+where,target_key)
                     recover(db,source_key,target_key,policy,fence=lambda:(renew() or True))
                 renew()
         return True
