@@ -378,3 +378,23 @@ BLIND_LABELS=/本地路径/labels.json 读取，输出含初始三词加权同�
 仅当 search_next 或分片保存返回 visual_batch 时，调用 visual_batch_next({})，在同一次判断中查看源图和每个 path，按各自 identity 独立记录。visual_batch_save 提交 batch_id 和 items，保留每件 identity、receipt_id、photo_sha256、submission_id，去掉 path，加入 features 对象和 differences 可见差异字符串数组，禁止填分。按 next_stage 再取批次或 search_next。超时原样重发。round_end 才 submit_staged。不能用旧版逐件回执或提前下载图库。
 
 若返回 sort_code，使用 0.5.0 或更高版本，按 sort_label 通过可见菜单切换，重新核对第一页、实际选中项、原词，再设置完整 fragment。扩展检查刷新，必须保留每个分片的 sort_proof。仅在完整菜单明确缺少该选项且未开始采集时，使用 search_term_save，reason 填 sort_unavailable，menu_labels 填完整可见选项，batches 为空，first_batch 与 final_count 填 0。登录、验证码、超时、扩展旧版不得填缺项。所有排序均缺失则暂停。
+
+#### 试运行与验收
+
+新任务默认关闭评分。三个环境变量仅由 scoped research launchd 传递，生成 plist 时提供，更新服务前检查实际的 EnvironmentVariables。旧任务跟随已绑定策略。仅在测试库按快照名单设置 SHEIN_RANKED_SNAPSHOTS，例如 12,14。首轮 SHEIN_RANKED_BATCH=1、SHEIN_RANKED_SORTS=single。批量独立验收后再设 5，三排序需另行确认 0.5.0 扩展、真实菜单及刷新信号，再设 triple。
+
+在仓库根目录运行以下命令。首条只读打开指定的采集账本，导入 ID 文件是已确认的 SHEIN 商品 ID 字符串数组。没有回执时省略 --imported，结果为 null。各排序按首次有效卡片归因，overlap 按同词已采排序计算，不相加。unavailable 和未执行均不视为零产出。
+
+```bash
+export PYTHONPATH=deploy/mercado
+.venv/bin/python deploy/mercado/scripts/report_ranked_dresses.py --ledger "$LEDGER" --scope "$REQUEST" "$PLAN" "$EPOCH" --imported imported.json
+.venv/bin/python deploy/mercado/scripts/report_ranked_dresses.py --baseline baseline.json --trial trial.json
+```
+
+对照文件均为 JSON 数组。每款一行，style 为匿名款号，input_hash 为同一原图、词表和卡片集的摘要，k 为名额，qualified 为合格数，selected 为入选数，hits 为人工认可数，elapsed 为总秒数。可附 rounds、eligibility（以商品 ID 为键、是否合格为布尔值）、seconds_per_item（耗时数组，批次采用总耗时除以当批件数，每件记一次）。未跑填 {"style":"A","executed":false}。缺标签省略 hits。零入选单列。两组摘要含各自已执行项，仅当 comparable 为真且标注完整时作同输入比较。报告不自动开闸。
+
+至少 5 款、100 件同输入样本，人工盲标，分歧复核。先比旧方案与单件，再比单件与批量。要求按款平均前 K 认可率至少 85% 且不低于基线，每款入选数至少为旧合格数与 K 中的较小者。硬冲突、重复入库、串图或跨任务引用均应为零。批量须实测六图，全部样本可配对，资格一致率至少 95%，每件中位耗时降低至少 25%。三排序另做同词对照，检查分排序边际合格量、端到端时间、每分钟认可数，无收益维持单排序。
+
+#### 暂停与回退
+
+达到时间预算后在安全边界暂停，先查原任务回执，工作台恢复原任务只追加 5 分钟图库预算。结果未知时禁止直接跳过。发生串图、越权、重复导入或恢复异常时将 SHEIN_RANKED_SNAPSHOTS 设为 off，检查 scoped Worker 生效环境。仅性能问题可先改回 1 或 single。保留 V4、在途租约、数据和新旧读取代码，核对未知回执，等待完成或明确暂停后再降级。部署顺序为备份、Odoo 与前端、扩展、空闲 Worker，须单独获准。

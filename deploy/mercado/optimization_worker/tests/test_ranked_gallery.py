@@ -85,6 +85,12 @@ class Gallery(unittest.TestCase):
                 self.assertFalse(visual_ranking.valid_progress(dict(stats,path='/tmp'),policy['k']))
                 self.assertIsNone(stats['kth_visual'])
                 self.assertEqual(stats['min_selected_visual'],1000000)
+                if mode=='triple':
+                    from scripts.report_ranked_dresses import round_stats
+                    rounds=round_stats(pilot.db,key,{'12345'})
+                    self.assertEqual(len(rounds),27)
+                    self.assertEqual(rounds[1]['overlap'],{'popular':1})
+                    self.assertEqual(sum(r['imported'] for r in rounds),1)
                 config=dict(binding['collection_config'],ranked_policy=policy)
                 review=VisualCandidate(pilot.path,key,pilot.plan,config,pilot.claim)
                 result=build_result(pilot.db,key,review.scope,pilot.plan,config,'2026-12-18T03:01:00+00:00',

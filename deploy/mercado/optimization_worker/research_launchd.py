@@ -62,7 +62,11 @@ def plist_bytes(root, private, *, scoped=False):
     if not root.is_absolute() or not private.is_absolute(): raise ValueError('Absolute paths required')
     if type(scoped) is not bool: raise ValueError('Invalid scoped mode')
     variables={'PATH':'/opt/homebrew/bin:/usr/bin:/bin','PYTHONPATH':str(root/'deploy/mercado')}
-    if scoped: variables['OPTIMIZATION_RESEARCH_SCOPED']='1'
+    if scoped:
+        variables['OPTIMIZATION_RESEARCH_SCOPED']='1'
+        for name in ('SHEIN_RANKED_SNAPSHOTS','SHEIN_RANKED_BATCH','SHEIN_RANKED_SORTS'):
+            if name in os.environ:
+                variables[name]=os.environ[name]
     return plistlib.dumps({'Label':LABEL,'ProgramArguments':[str(root/'.venv/bin/python'),'-m','optimization_worker.research_launchd'],
         'WorkingDirectory':str(root),'EnvironmentVariables':variables,
         'RunAtLoad':True,'KeepAlive':True,'ThrottleInterval':60,
