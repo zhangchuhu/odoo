@@ -79,12 +79,31 @@ const MercadoDirectGallery = (() => {
     return observe(pid,href,{variation:first.variation,photoOrder:photos,rows:photos.map(url=>({url}))},{});
   }
 
+  // A native accessibility read can clip a long status node in mid-URL.
+  // Hand the complete observation to the existing request-scoped bridge instead.
+  function galleryPacket(pid, observation) {
+    if (!/^MLMU?\d+$/.test(pid) || observation.identity !== 'mercado-libre-mx:' + pid ||
+        !Array.isArray(observation.photos) || !observation.photos.length || observation.photos.length > 100 ||
+        observation.photos.some((row,i)=>row.order!==i || !row.source || imageId(row.source)!==imageId(row.thumbnail)))
+      throw Error('无法核对完整图库');
+    const packet = {operation:'direct_gallery_manifest',data:{identity:observation.identity,observation}};
+    return {
+      filename:'mercado-gallery-'+pid+'-'+crypto.randomUUID().replaceAll('-','')+'.json',
+      blob:new Blob([JSON.stringify(packet)],{type:'application/json'})
+    };
+  }
+
   function install(productId, visible, blocked) {
     if (typeof window === 'undefined') return;
-    let panel,installedFor;
+    let panel,installedFor,downloadUrl;
+    function clearExport() {
+      if (downloadUrl) URL.revokeObjectURL(downloadUrl);
+      downloadUrl = null;
+    }
     function update() {
       const pid=taskProduct(location.hash);
       if(pid && pid===installedFor && panel?.isConnected)return;
+      clearExport();
       panel?.remove();installedFor=pid;
       if (!pid || productId(location.href) !== pid) return;
       panel = document.createElement('aside');
@@ -95,6 +114,8 @@ const MercadoDirectGallery = (() => {
       const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
       button.onclick = async () => {
         button.disabled = true;
+        clearExport();
+        out.textContent='正在核对图库…';
         const href=location.href,base=href.split('#')[0];
         function read() {
           if (!button.isConnected || blocked() || taskProduct(location.hash)!==pid ||
@@ -109,13 +130,31 @@ const MercadoDirectGallery = (() => {
             for(let i=0;i<25 && !document.querySelector('.pswp.pswp--open, .pswp[aria-hidden="false"]');i++)await sleep(100);
           }
           const result=await walk(pid,href,read,(expected,direction)=>moveVisibleGallery(document,visible,read(),expected,direction),sleep);
-          out.textContent=JSON.stringify(result);
+          read(); // Recheck the tab and variation URL after walking the viewer.
+          const {filename,blob}=galleryPacket(pid,result);
+          const link=document.createElement('a');
+          downloadUrl=URL.createObjectURL(blob);
+          link.href=downloadUrl;
+          link.download=filename;
+          link.textContent='导出图库清单 '+filename;
+          link.onclick=event=>{
+            try {
+              const page=read();
+              if (JSON.stringify(page.variation)!==JSON.stringify(JSON.parse(result.variant)[2]))
+                throw Error('规格已改变，请重新读取图库');
+            } catch (e) {
+              event.preventDefault();
+              clearExport();
+              out.textContent=e.message;
+            }
+          };
+          out.replaceChildren('已核对 '+result.photos.length+' 张原图 ',link);
         } catch (e) {out.textContent = e.message;} finally {button.disabled = false;}
       };
       root.append(button,out);document.body.append(panel);
     }
     update();window.addEventListener('hashchange',update);
   }
-  return {install,observe,walk,taskProduct,imageId};
+  return {install,observe,walk,taskProduct,imageId,galleryPacket};
 })();
 if (typeof module !== 'undefined') module.exports = MercadoDirectGallery;

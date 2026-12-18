@@ -29,3 +29,16 @@ test('rejects variant changes, stale frames and mismatched advertised photo coun
     await assert.rejects(walk('MLM2257282835',href,read,move,async()=>{}));
   }
 });
+test('exports a complete bridge message even when accessibility text is clipped',async()=>{
+  const {galleryPacket}=require('../chrome_extension/direct_gallery.js');
+  const {read,move}=carousel();
+  const observation=await walk('MLM2257282835',href,read,move,async()=>{});
+  const packet=galleryPacket('MLM2257282835',observation);
+  assert.match(packet.filename,/^mercado-gallery-MLM2257282835-[0-9a-f]{32}\.json$/);
+  const raw=await packet.blob.text();
+  assert.ok(raw.length>500);
+  assert.deepEqual(JSON.parse(raw),{operation:'direct_gallery_manifest',
+    data:{identity:observation.identity,observation}});
+  assert.throws(()=>galleryPacket('MLM111',observation));
+  assert.throws(()=>galleryPacket('MLM2257282835',{...observation,photos:[]}));
+});
