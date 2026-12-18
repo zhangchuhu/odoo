@@ -193,6 +193,7 @@ def direct_collection_prompt(action):
             '若 Chrome 确实无法操作，提交 {"operation":"page_blocked","data":{"code":"browser_unavailable"}}。'
             '验证码或登录阻塞分别用 page_blocked 的 captcha_required 或 login_required，确认 accepted=true 后停止，不得通过关键词回退绕过。'
             f'{preparation}按 search_next 返回的搜索词、fragment 和批次协议操作。'
+            '若 step 指定 sort_code，先核实采集器至少 0.5.0，在可见 Sort By 菜单选择 sort_label，确认词和首页后再设置完整 fragment。缺少排序能力请停止并提示重载扩展。'
             'SHEIN 单件连衣裙按文档 shein-ranked-v1 补充 ranked_source。返回 visual_batch 时仅用 visual_batch_next 和 visual_batch_save 逐图绑定并一次提交整批，依 next_stage 继续。'
             '普通 visual 阶段仅调用 visual_candidate_status 取得当前卡片图片，查看文件并调用 submit_visual_verdict。'
             f'若图片清晰但品类或款式不符，提交视觉不匹配{verdict_count}；不可因为款式不符而报缺图。仅缺图、模糊、串图或任务明确指定的颜色不能核实，调用 direct_visual_unavailable({{identity,attempt_id}}) 跳过；确认清晰后才判断款式。'

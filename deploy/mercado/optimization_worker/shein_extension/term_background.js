@@ -80,6 +80,12 @@
     if(page?.blocked)throw Error('verification_required');
     if(!page?.document_id || page.error || page.page_url!==s.url ||
       normalize(page.search_query||'')!==normalize(s.query))throw Error('unreadable');
+    if(s.sort){
+      const proof=await chrome.tabs.sendMessage(s.tab,{type:'SHEIN_SORT_CONFIRM',code:s.sort,id:s.id,query:s.query});
+      if(proof?.blocked)throw Error('verification_required');
+      if(proof?.sort_code!==s.sort||proof.round_id!==s.id)throw Error('sort_extension_upgrade_required');
+      page.sortProof=proof;
+    }
     if(s.fullPage && !page.checkpoint)throw Error('unreadable');
     if(s.fullPage)s.viewportState={batch_index:s.count,scroll_y:page.checkpoint.scroll_y,
       card_count:page.observations?.length || 0,pagination_visible:page.checkpoint.pagination_visible,
@@ -147,10 +153,16 @@
     }
     await bound(s);
     if(JSON.stringify(await readViewport(s))!==JSON.stringify(page)||epoch!==watch.epoch)throw Error('viewport_changed');
-    const {document_id,at_end,...observation}=page;
+    const {document_id,at_end,sortProof,...observation}=page;
     const screenshot=image.split(',')[1];
     if(!image.startsWith('data:image/jpeg;base64,') || !screenshot || screenshot.length>4*Math.ceil(8*1024*1024/3))throw Error('capture_failed');
-    return {batch:{observation:{...observation,operation_id:s.id},screenshot},at_end,document_id};
+    const proof={};
+    if(sortProof){
+      const bytes=Uint8Array.from(atob(screenshot),c=>c.charCodeAt(0));
+      const hash=await crypto.subtle.digest('SHA-256',bytes);
+      proof.sort_proof={...sortProof,screenshot_sha:Array.from(new Uint8Array(hash),x=>x.toString(16).padStart(2,'0')).join('')};
+    }
+    return {batch:{observation:{...observation,operation_id:s.id},screenshot,...proof},at_end,document_id};
   }
   async function retry(fn){
     for(let i=0;;i++)try{return await fn();}catch(e){
@@ -293,7 +305,7 @@
     if(m.action!=='start')throw Error('unknown_term_action');
     if(s?.reason)return status(s);
     if(s && (s.tab!==tab.id || s.window!==tab.windowId || s.url!==tab.url))throw Error('window_unavailable');
-    if(!s)s={fullPage:b.fullPage,viewport:b.viewport,anchor:b.anchor,anchorY:b.anchorY,id:b.id,query:b.query,offset:b.offset,count:b.offset,tab:tab.id,window:tab.windowId,url:tab.url,
+    if(!s)s={sort:b.sort,fullPage:b.fullPage,viewport:b.viewport,anchor:b.anchor,anchorY:b.anchorY,id:b.id,query:b.query,offset:b.offset,count:b.offset,tab:tab.id,window:tab.windowId,url:tab.url,
       products:{},excluded:Object.fromEntries(b.seen.map(id=>[id,true])),remaining:b.remaining,stalls:0,bottom:0,last_added:Date.now(),reason:null};
     const session=await sessionId();
     if(s.session && s.session!==session)throw Error('browser_session_changed_export_saved');
