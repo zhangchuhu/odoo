@@ -165,3 +165,21 @@ class DirectDispatchTests(unittest.TestCase):
             self.assertEqual(state['gallery_step']['stage'], 'manifest')
             self.assertFalse(state['anchor_required'])
             ledger.assert_not_called()
+
+
+class PilotDispatchTests(unittest.TestCase):
+    def test_gate_scoped_to_direct_shein_dress(self):
+        from optimization_worker.home_suggestion_bootstrap import pilot_enabled
+        from optimization_worker.tests.test_shein_research_terms import fixture
+        record, claim, profile = fixture()
+        for setting in ('', '15', '0,5', '5,', ' 5', '5,invalid'):
+            with patch.dict('os.environ', SHEIN_DRESS_V4_SNAPSHOTS=setting):
+                self.assertFalse(pilot_enabled(record, claim, profile))
+        with patch.dict('os.environ', SHEIN_DRESS_V4_SNAPSHOTS='5'):
+            self.assertTrue(pilot_enabled(record, claim, profile))
+            self.assertFalse(pilot_enabled(record, claim, dict(profile, category_code='skirt')))
+            cfg = record['context']['snapshot']['payload']['collection_config']
+            for change in [dict(full_homepage=False), dict(homepage_rounds=False),
+                           dict(platform='mercado-libre-mx', strategy='card-home-v4')]:
+                with patch.dict(cfg, change):
+                    self.assertFalse(pilot_enabled(record, claim, profile))

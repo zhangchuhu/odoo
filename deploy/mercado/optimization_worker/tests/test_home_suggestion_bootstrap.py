@@ -161,3 +161,177 @@ class BootstrapTests(unittest.TestCase):
         request='a1a1a1a1-1234-4234-8234-123456789abc'
         with self.assertRaises(ValueError):make_bootstrap(claim,request,'bad','womens_skirt_set','conjunto mujer falda')
         with self.assertRaises(ValueError):make_bootstrap(claim,request,'a'*64,'unknown','conjunto mujer falda')
+
+
+class ShirtDressPilotTests(unittest.TestCase):
+    def setUp(self):
+        import base64
+        import hashlib
+        import io
+        import os
+        import sqlite3
+        import tempfile
+        from unittest.mock import patch
+        from PIL import Image
+        from optimization_worker.host_session import SessionStore
+        from optimization_worker.home_suggestion_bootstrap import bind_bootstrap
+        from optimization_worker.home_suggestion_checkpoint import initialize
+        from optimization_worker.tests.test_shein_research_terms import fixture
+        from pathlib import Path
+
+        gate = patch.dict(os.environ, SHEIN_DRESS_V4_SNAPSHOTS='4,5')
+        gate.start()
+        self.addCleanup(gate.stop)
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.store = SessionStore(self.root / 'host', 'test')
+        self.path = self.root / 'ledger'
+        self.db = sqlite3.connect(self.path)
+        self.addCleanup(self.db.close)
+        initialize(self.db)
+        self.id = 'a1a1a1a1-1234-4234-8234-123456789abc'
+        record, self.claim, self.profile = fixture()
+        self.context = record['context']
+        self.context['snapshot']['payload']['collection_config'].update(
+            min_reviews=0, min_rating=0, initial_query_count=3, max_expansion_queries=6,
+            max_pages_per_query=1, sales_known_target=30, top_per_query=30, min_sold=1000)
+        buf = io.BytesIO()
+        Image.new('RGB', (12, 12), 'red').save(buf, format='PNG')
+        self.sha = hashlib.sha256(buf.getvalue()).hexdigest()
+        self.context['artifacts']['1'] = dict(company_id=7, case_id=4, digest=self.sha,
+            data=base64.b64encode(buf.getvalue()).decode())
+        self.store.enqueue(self.id, 'research.bestseller', self.claim['payload'], self.context)
+        self.draft = bind_bootstrap(self.store, self.id, self.claim, '1', self.sha, 'dress',
+                                    self.profile['query_seeds'][0], fence=lambda: True)
+
+    def seal(self, observed=False):
+        from datetime import datetime, timezone
+        from optimization_worker.home_suggestion_bootstrap import mark_suggestions_unavailable, seal_suggestion_plan
+        from optimization_worker.home_suggestion_checkpoint import save_read, save_observation
+        if observed:
+            scope = (self.id, self.draft['digest'], 1)
+            proof = dict(prefix=self.draft['anchor'], evidence_sha256=self.sha,
+                         observed_at=datetime.now(timezone.utc).isoformat())
+            options = dict(fence=lambda: True, verify_evidence=lambda sha: sha == self.sha)
+            save_read(self.db, scope, dict(proof, state='observed'), **options)
+            save_observation(self.db, scope, dict(proof, text='button down shirt dress', position=1), **options)
+            self.db.commit()
+        else:
+            mark_suggestions_unavailable(self.store, self.id, self.claim, 'suggestions_unavailable',
+                                         fence=lambda: True)
+        seal_suggestion_plan(self.store, self.id, self.claim, self.db, self.profile, fence=lambda: True)
+        return self.store.inspect(self.id)['suggestion_selection']
+
+    def bind(self, selection):
+        from optimization_worker.collector_cli import bind_plan
+        primary = dict(category='dress', components=None, length='maxi', shoulders=None,
+                       structure='shirt collar button front', silhouette='A-line',
+                       fit='fitted waist', sleeve_length='short sleeve')
+        self.plan = dict(platform='shein-us', queries=[q['text'] for q in selection['queries']],
+                         category='dress', result_limit=10, source_artifact_id='1',
+                         viewed_source_sha256=self.sha, visual_profile=self.profile, strategy='shein-home-v1',
+                         design_profile=dict(primary=primary, secondary=[], styles=[], occasions=[]))
+        return bind_plan(self.store, self.id, self.claim, self.plan)
+
+    def test_sealed_selection_survives_gate_change_and_new_lease(self):
+        import os
+        from optimization_worker.home_suggestion_bootstrap import restore_home_suggestions, available_expansion
+        from optimization_worker.tests.test_shein_research_terms import EXPECTED
+        selection = self.seal()
+        self.assertEqual(selection['search_term_version'], 4)
+        self.assertEqual(selection['queries'], selection['search_tiers'][:3])
+        os.environ.pop('SHEIN_DRESS_V4_SNAPSHOTS')
+        self.assertEqual(self.seal(), selection)
+        self.bind(selection)
+        new_id = 'b' + self.id[1:]
+        claim = dict(self.claim, lease_epoch=2)
+        self.store.enqueue(new_id, 'research.bestseller', claim['payload'], self.context)
+        restore_home_suggestions(self.store, self.id, new_id, self.claim, claim, self.db, self.plan,
+                                 authorize=lambda: True, fence=lambda: True)
+        self.assertEqual(self.store.inspect(new_id)['suggestion_selection'], selection)
+        for count in (3, 4, 9):
+            remaining = available_expansion(self.store, new_id, claim, self.db,
+                                            EXPECTED[:count], fence=lambda: True)
+            self.assertEqual([q['text'] for q in remaining], EXPECTED[count:])
+
+    def test_proven_observation_and_tampering(self):
+        from optimization_worker.home_suggestion_bootstrap import available_expansion
+        selection = self.seal(observed=True)
+        self.assertEqual(selection['queries'][0]['text'], 'button down shirt dress')
+        self.assertEqual(selection['queries'][0]['source'], 'platform_suggestion')
+        self.bind(selection)
+        with self.store._db() as db:
+            record = self.store._get(db, self.id)
+            record['suggestion_selection']['search_tiers'][4]['text'] = 'wrong dress'
+            self.store._put(db, record)
+        with self.assertRaises(ValueError):
+            available_expansion(self.store, self.id, self.claim, self.db, [], fence=lambda: True)
+
+    def test_v2_does_not_upgrade_on_reentry(self):
+        import os
+        os.environ['SHEIN_DRESS_V4_SNAPSHOTS'] = '5,bad'
+        old = self.seal()
+        self.assertEqual(old['search_term_version'], 2)
+        os.environ['SHEIN_DRESS_V4_SNAPSHOTS'] = '5'
+        self.assertEqual(self.seal(), old)
+
+    def test_expired_fallback_does_not_restore(self):
+        from optimization_worker.home_suggestion_bootstrap import restore_home_suggestions
+        self.bind(self.seal())
+        with self.store._db() as db:
+            record = self.store._get(db, self.id)
+            record['suggestion_unavailable']['observed_at'] = '2001-01-01T00:00:00+00:00'
+            self.store._put(db, record)
+        with self.assertRaisesRegex(ValueError, 'expired'):
+            restore_home_suggestions(self.store, self.id, 'b'+self.id[1:], self.claim,
+                                     dict(self.claim, lease_epoch=2), self.db, self.plan,
+                                     authorize=lambda: True, fence=lambda: True)
+
+    def test_real_search_next_uses_all_sealed_terms(self):
+        from unittest.mock import Mock, patch
+        from optimization_worker.research_return_bridge import build_bridge
+        from optimization_worker.homepage_gallery import checkpoint
+        from optimization_worker.tests.test_shein_research_terms import EXPECTED
+        from optimization_worker.tests.test_term_search import TermSearchTests
+        digest = self.bind(self.seal())
+        packet = TermSearchTests()
+        packet.setUp()
+        self.addCleanup(packet.doCleanups)
+        cfg = self.context['snapshot']['payload']['collection_config']
+        with patch('optimization_worker.host_session.worker_records',
+                   return_value=[dict(request_id=self.id, claim=self.claim)]):
+            bridge = build_bridge(self.id, Mock(), self.store, 'unused', ledger_path_override=self.path)
+            self.addCleanup(bridge.close)
+            for index, text in enumerate(EXPECTED):
+                step = bridge.handlers['search_next'](self.claim, {})
+                self.assertEqual(step['query'], text)
+                data = packet.packet(step, [[1]], 'end')
+                data['batches'][0]['observation'].update(end=True, checkpoint=dict(
+                    pagination_visible=True, last_card_visible=True))
+                result = bridge.handlers['search_term_save'](self.claim, data)
+                self.assertEqual(result['stage'], 'round_end')
+                with self.db:
+                    receipt = checkpoint(self.db, (self.id, digest, 1), EXPECTED, cfg, lambda: True)
+                self.assertEqual(receipt['final'], index == 8)
+                with self.store._db() as db:
+                    record = self.store._get(db, self.id)
+                    record['completed_homepage_gallery'] = dict(homepage_round=receipt)
+                    self.store._put(db, record)
+            self.assertEqual(self.db.execute('SELECT reason FROM home_collection_end').fetchone()[0],
+                             'terms_exhausted')
+
+    def test_changed_expansion_is_rejected_before_plan_binding(self):
+        selection = self.seal()
+        with self.store._db() as db:
+            record = self.store._get(db, self.id)
+            record['suggestion_selection']['search_tiers'][-1]['text'] = 'pink dress'
+            self.store._put(db, record)
+        with self.assertRaises(ValueError):
+            self.bind(selection)
+
+    def test_browser_failure_cannot_turn_into_empty_suggestions(self):
+        from optimization_worker.home_suggestion_bootstrap import mark_suggestions_unavailable, seal_suggestion_plan
+        mark_suggestions_unavailable(self.store, self.id, self.claim, 'browser_unavailable', fence=lambda: True)
+        with self.assertRaises(ValueError):
+            seal_suggestion_plan(self.store, self.id, self.claim, self.db, self.profile, fence=lambda: True)

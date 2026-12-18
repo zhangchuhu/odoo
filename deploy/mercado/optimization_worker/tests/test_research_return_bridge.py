@@ -577,3 +577,17 @@ class BoundReadBudgetTests(unittest.TestCase):
                 self.assertEqual(report()['recovery']['action'],'read_bound_tab')
                 self.assertEqual(report(),{'accepted':True})
                 self.assertEqual(store.inspect(ID)['state'],'waiting')
+
+
+class KeywordProgressTests(unittest.TestCase):
+    def test_progress_rejects_missing_sources_and_order_drift(self):
+        from optimization_worker.research_return_bridge import v4_progress_terms
+        tiers = [dict(text=str(i), source='image_fallback', audit={}) for i in range(5)]
+        selection = dict(search_tiers=tiers)
+        self.assertEqual(v4_progress_terms(selection, ['0', '1', '2', '3'])[-1],
+                         dict(text='3', source='image_fallback'))
+        with self.assertRaises(ValueError):
+            v4_progress_terms(selection, ['0', '1', '2', '4'])
+        del tiers[3]['source']
+        with self.assertRaises(ValueError):
+            v4_progress_terms(selection, ['0', '1', '2', '3'])

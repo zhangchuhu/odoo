@@ -279,6 +279,15 @@ class ReturnBridge:
         return {'accepted':True}
 
 
+def v4_progress_terms(selection, queries):
+    tiers = selection['search_tiers']
+    if (queries != [row['text'] for row in tiers[:len(queries)]]
+            or any(row.get('source') not in ('platform_suggestion', 'image_fallback')
+                   for row in tiers[:len(queries)])):
+        raise ValueError('Progress does not match sealed SHEIN queries')
+    return [dict(text=row['text'], source=row['source']) for row in tiers[:len(queries)]]
+
+
 def build_bridge(request_id, client, store, journal, *, ledger_path_override=None, progress_only=False):
     import uuid
     attempt_id=uuid.uuid4().hex
@@ -605,9 +614,15 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
                 raise ValueError('Original search sources required')
             progress['strategy']=plan['strategy']
             progress['end_reason']=card_state['end_reason']
-            progress['search_terms']=[{'text':row['text'],'source':row['source']} for row in selected]
-            sources = {row['text']: row['source'] for row in (current_record.get('suggestion_selection') or {}).get('search_tiers',[])}
-            progress['search_terms'] += [{'text':term,'source':sources.get(term,'platform_suggestion')} for term in queries[3:]]
+            selection = current_record['suggestion_selection']
+            if selection.get('search_term_version') == 4:
+                from .home_suggestion_bootstrap import validate_v4_selection
+                validate_v4_selection(selection, current_record, c)
+                progress['search_terms'] = v4_progress_terms(selection, queries)
+            else:
+                progress['search_terms']=[{'text':row['text'],'source':row['source']} for row in selected]
+                sources = {row['text']: row['source'] for row in (current_record.get('suggestion_selection') or {}).get('search_tiers',[])}
+                progress['search_terms'] += [{'text':term,'source':sources.get(term,'platform_suggestion')} for term in queries[3:]]
             if current_record.get('context', {}).get('snapshot', {}).get('payload', {}).get('collection_mode') == 'card-only-v1':
                 from contextlib import closing, nullcontext
                 import sqlite3
@@ -697,6 +712,12 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
             raise ValueError('Active direct search plan required')
         scope = (request_id,item['digest'],c['lease_epoch'])
         continuous = uses_continuous_search(record)
+        selection = record.get('suggestion_selection') or {}
+        if selection.get('search_term_version') == 4:
+            from .home_suggestion_bootstrap import validate_v4_selection
+            validate_v4_selection(selection, record, c)
+            if item['plan']['queries'] != [r['text'] for r in selection['queries']]:
+                raise ValueError('Search binding does not match sealed terms')
         with closing(sqlite3.connect(str(ledger_path))) as db:
             fence = lambda: claim()==c
             tiers = [r['text'] for r in (record.get('suggestion_selection') or {}).get('search_tiers', [])]

@@ -321,3 +321,17 @@ Each Dispatcher invocation configures a fresh, randomly named Codex permission p
 Plan 格式或验证失败会返回固定的 `invalid_plan` 指引，不包含服务内部错误或凭证。若原计划尚未绑定，可以根据该提示修正后重新提交；已绑定的计划不可更改。其他类型的回传失败仍仅返回 `accepted: false`，提交结果不确定时必须对账，不能重传。
 
 固定 `invalid_plan` 仅针对提交前可检查的纯输入格式；租约、来源绑定、服务端校验及其他执行异常统一返回 `accepted: false`，不得据此判断是格式错误或重复提交安全。
+
+### SHEIN 衬衫式连衣裙试点 v4
+
+在运行 research_service 并创建 build_bridge 的进程设置
+`SHEIN_DRESS_V4_SNAPSHOTS`，值为逗号分隔的正整数快照 ID，无空格。缺失、空值或格式错误时关闭。
+仅新封存的 SHEIN US 完整首页分轮直采连衣裙计划可进入试点。先在测试环境检查
+`suggestion_selection.search_term_version` 和 `research_meta` 的输入摘要及拒绝计数。
+有效研究词不足时 v2 的 research_fallback 为 insufficient_supported_terms。
+
+按现有回执调用 seal_suggestions，plan.queries 保持返回的三个原文和顺序。无下拉联想可记录
+suggestions_unavailable，浏览器失联、验证码和页面故障仍按 page_blocked 协议处理。
+search_next 决定下一词。禁止手工追加属性、跳过首页、复用其他任务的读图证据。
+内层 audit.origin 区分 observed、keyword、combined、relaxed，外层只将实际读取的原文记为
+platform_suggestion。回滚时清空开关，等待空闲再重载，保留已封存计划及其证据和恢复能力。

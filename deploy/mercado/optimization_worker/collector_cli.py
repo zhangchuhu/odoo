@@ -157,6 +157,10 @@ def bind_plan(store, request_id, claim, plan, *, recovery=False):
         card_only = snap.get('payload',{}).get('collection_mode')=='card-only-v1'
         if rules_version and plan.get('strategy')=='card-home-v4' and not card_only:
             raise ValueError('Unexpected visual rules version')
+        selection = record.get('suggestion_selection') or {}
+        if selection.get('search_term_version') == 4:
+            from .home_suggestion_bootstrap import validate_v4_selection
+            validate_v4_selection(selection, record, claim)
         existing = record.get('collector_plan')
         if existing:
             signed = dict(existing); digest = signed.pop('digest', None)

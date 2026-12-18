@@ -70,6 +70,46 @@ def mark_suggestions_unavailable(store,request_id,claim,reason,*,fence):
         record['suggestion_unavailable']=report;store._put(db,record)
 
 
+def pilot_enabled(record: dict, claim: dict, profile: dict) -> bool:
+    import os
+    setting = os.environ.get('SHEIN_DRESS_V4_SNAPSHOTS', '')
+    if (not re.fullmatch(r'[1-9][0-9]*(?:,[1-9][0-9]*)*', setting)
+            or str(claim.get('snapshot_id')) not in setting.split(',')):
+        return False
+    payload = record['context']['snapshot']['payload']
+    config = payload.get('collection_config') or {}
+    return (payload.get('site_id') == 'SHEIN_US' and payload.get('collection_mode') == 'card-only-v1'
+            and config.get('platform') == 'shein-us' and config.get('strategy') == 'shein-home-v1'
+            and config.get('full_homepage') is True and config.get('homepage_rounds') is True
+            and profile['category_code'] == 'dress')
+
+
+def _research_meta(claim, inputs, tiers, profile):
+    from collections import Counter
+    return dict(facts_artifact_id=claim['payload']['facts_artifact_id'],
+                keywords_artifact_id=claim['payload']['keywords_artifact_id'],
+                facts_digest=inputs['facts_digest'], keywords_digest=inputs['digest'],
+                profile_digest=canonical_hash(profile), tiers_digest=canonical_hash(tiers),
+                rejected=dict(Counter(r['reason'] for r in inputs['rejected'])))
+
+
+def validate_v4_selection(selection: dict, record: dict, claim: dict) -> None:
+    """Validate the frozen order independently of today's pilot configuration."""
+    from .shein_research_terms import research_inputs
+    tiers = selection.get('search_tiers')
+    profile = selection.get('profile')
+    if (selection.get('search_term_version') != 4 or not isinstance(profile, dict)
+            or not isinstance(tiers, list) or not 4 <= len(tiers) <= 9
+            or tiers[:3] != selection.get('queries')
+            or any(not isinstance(row, dict) or row.get('source') not in
+                   ('image_fallback', 'platform_suggestion') for row in tiers)
+            or len({_normalized(r.get('text')) for r in tiers}) != len(tiers)):
+        raise ValueError('Invalid sealed SHEIN search order')
+    inputs = research_inputs(record, claim, profile)
+    if selection.get('research_meta') != _research_meta(claim, inputs, tiers, profile):
+        raise ValueError('Sealed SHEIN research changed')
+
+
 def seal_suggestion_plan(store,request_id,claim,db,profile,*,fence):
     from .home_suggestion_checkpoint import observations,reads
     from .home_suggestions import rank_suggestions,initial_queries
@@ -90,12 +130,17 @@ def seal_suggestion_plan(store,request_id,claim,db,profile,*,fence):
         verified={(r['prefix'],r['evidence_sha256']) for r in read_rows if r['state']=='observed'}
         if any((r['prefix'],r['evidence_sha256']) not in verified for r in observed):
             raise ValueError('Suggestion observation lacks matching read evidence')
+        previous = record.get('suggestion_selection')
+        if previous and previous.get('search_term_version') == 4:
+            validate_v4_selection(previous, record, claim)
+            if previous['profile'] != checked or fence() is not True:
+                raise ValueError('Sealed search profile or lease changed')
+            return previous['queries']
         features=checked['construction']+checked['selling_points']+checked['style']+checked['use_scene']
         if platform=='shein-us':
             from .home_suggestions import rank_shein_suggestions
             ranked=rank_shein_suggestions(draft['category'],observed,features)
         else:ranked=rank_suggestions(draft['category'],observed,features)
-        previous = record.get('suggestion_selection')
         if previous and previous.get('search_term_version') == 3:
             if previous.get('profile') != checked or not fence():
                 raise ValueError('Sealed search profile or lease changed')
@@ -116,7 +161,23 @@ def seal_suggestion_plan(store,request_id,claim,db,profile,*,fence):
                          and is_direct_collection(record)
                          and record.get('context', {}).get('snapshot', {}).get('payload', {}).get('collection_mode') == 'card-only-v1'
                          and (previous is None or previous.get('search_term_version') == 3))
-        if mercado_skirt:
+        inputs = None
+        if progressive and previous is None and pilot_enabled(record, claim, checked):
+            from .shein_research_terms import dress_queries, research_inputs
+            inputs = research_inputs(record, claim, checked)
+            if set(inputs['attributes']) & {'shirt', 'button'}:
+                if ((record.get('suggestion_unavailable') or {}).get('reason') in
+                        ('browser_unavailable', 'page_unavailable')
+                        or any(row['state'] == 'blocked' for row in read_rows)):
+                    raise ValueError('Search page unavailable')
+                tiers = dress_queries(inputs, ranked, checked)
+            else:
+                inputs = None
+        use_research = bool(tiers)
+        if use_research:
+            selected = tiers[:3]
+            specific_first = False
+        elif mercado_skirt:
             from .home_suggestions import mercado_skirt_queries
             artifacts = record['context'].get('artifacts', {})
             artifact_id = str(claim.get('payload', {}).get('keywords_artifact_id', ''))
@@ -147,6 +208,13 @@ def seal_suggestion_plan(store,request_id,claim,db,profile,*,fence):
             sealed['search_term_version'] = 3
         if progressive:
             sealed['search_term_version'] = 2
+        if inputs is not None:
+            if use_research:
+                sealed.update(search_term_version=4, research_meta=_research_meta(claim, inputs, tiers, checked))
+            else:
+                sealed['research_fallback'] = 'insufficient_supported_terms'
+        if previous and previous.get('research_fallback'):
+            sealed['research_fallback'] = previous['research_fallback']
         if tiers:
             sealed['search_tiers'] = tiers
         if specific_first:
@@ -174,9 +242,15 @@ def available_expansion(store,request_id,claim,db,used,*,fence):
     verified={(r['prefix'],r['evidence_sha256']) for r in reads(db,scope) if r['state']=='observed'}
     rows=observations(db,scope)
     if any((r['prefix'],r['evidence_sha256']) not in verified for r in rows):raise ValueError('Suggestion observation lacks matching read evidence')
+    seen = {_normalized(q) for q in used}
+    if selection.get('search_term_version') == 4:
+        validate_v4_selection(selection, record, claim)
+        result = [r for r in selection['search_tiers'][3:] if _normalized(r['text']) not in seen]
+        if fence() is not True:
+            raise ValueError('Active lease required')
+        return result
     profile=selection['profile']
     features=profile['construction']+profile['selling_points']+profile['style']+profile['use_scene']
-    seen={_normalized(q) for q in used}
     if draft.get('version')=='shein-home-v1':
         from .home_suggestions import rank_shein_suggestions
         ranked=rank_shein_suggestions(draft['category'],rows,features)
@@ -229,6 +303,9 @@ def restore_home_suggestions(store,old_request,new_request,old_claim,new_claim,d
         except (KeyError,TypeError,ValueError) as exc:raise ValueError('Invalid unavailability report') from exc
         if stamp.utcoffset() is None or not 0<=(now-stamp).total_seconds()<86400:raise ValueError('Original suggestion report expired')
     target_record=store.inspect(new_request);target_draft=target_record.get('suggestion_bootstrap')
+    if selection.get('search_term_version') == 4:
+        validate_v4_selection(selection, original, old_claim)
+        validate_v4_selection(selection, target_record, new_claim)
     if not validate_bootstrap(target_draft,new_claim,new_request):
         target_draft=bind_bootstrap(store,new_request,new_claim,plan['source_artifact_id'],plan['viewed_source_sha256'],draft['category'],draft['anchor'],fence=fence)
     target=(new_request,target_draft['digest'],new_claim['lease_epoch'])
