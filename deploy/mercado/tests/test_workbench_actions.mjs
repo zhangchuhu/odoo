@@ -126,7 +126,7 @@ test('unknown upload is abandoned only after explicit confirmation', async () =>
 });
 test('refresh restoration reloads the authorized case and tab and falls back if inaccessible', async () => {
     const ui=fixture(), notices=[];
-    ui.tabs=[['snapshot','商品快照'],['images','图片与质检']];
+    ui.tabs=[['snapshot','商品快照'],['images','爆款复刻']];
     ui.notification={add:message=>notices.push(message)};
     ui.refresh=async()=>true;
     ui.rpc=async(method,args)=>({id:args[0],collection:false});

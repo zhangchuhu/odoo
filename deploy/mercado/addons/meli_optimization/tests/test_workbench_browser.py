@@ -255,7 +255,7 @@ class WorkbenchBrowserCase(HttpCase):
                 (async()=>{const wait=async f=>{for(let i=0;i<150;i++){let x=f();if(x)return x;await new Promise(r=>setTimeout(r,100));}throw Error('publish UI timeout')};
                 const button=t=>[...document.querySelectorAll('.meli-workbench button')].find(b=>b.textContent.includes(t));
                 const row=await wait(()=>[...document.querySelectorAll('.mw-table tbody tr')].find(e=>e.textContent.includes('Publish browser fixture')));row.querySelector('.mw-link').click();
-                (await wait(()=>button('图片与质检'))).click();
+                (await wait(()=>button('爆款复刻'))).click();
                 const expired=await wait(()=>[...document.querySelectorAll('.mw-image-plan .mw-candidate')].find(e=>e.textContent.includes('租约已过期')));
                 if(!expired.closest('.mw-image-plan')?.textContent.includes('计划 #'))throw Error('任务未归入计划');
                 expired.querySelector('button').click();(await wait(()=>button('确认重新生成'))).click();
@@ -341,7 +341,7 @@ class WorkbenchBrowserCase(HttpCase):
             scroll = browser._websocket_request('Runtime.evaluate', params={'expression': """(async()=>{const el=document.querySelector('.mw-main');el.scrollTop=Math.min(250,el.scrollHeight-el.clientHeight);await new Promise(r=>setTimeout(r,150));return el.scrollTop;})()""",'awaitPromise':True,'returnByValue':True})['result']['value']
             browser._websocket_request('Runtime.evaluate', params={'expression': 'window.__beforeWorkbenchReload = true'})
             browser._websocket_request('Page.reload')
-            expression = """Boolean(!window.__beforeWorkbenchReload && document.querySelector('h1')?.textContent.includes('BEST-REVIEW-UI') && [...document.querySelectorAll('.mw-tabs button')].some(b=>b.classList.contains('active') && b.textContent.includes('图片与质检')) && Math.abs(document.querySelector('.mw-main').scrollTop - %s) < 3)""" % scroll
+            expression = """Boolean(!window.__beforeWorkbenchReload && document.querySelector('h1')?.textContent.includes('BEST-REVIEW-UI') && [...document.querySelectorAll('.mw-tabs button')].some(b=>b.classList.contains('active') && b.textContent.includes('爆款复刻')) && Math.abs(document.querySelector('.mw-main').scrollTop - %s) < 3)""" % scroll
             for _ in range(150):
                 response = browser._websocket_request('Runtime.evaluate',params={'expression':expression,'returnByValue':True})
                 if response.get('result',{}).get('value') is True:
@@ -355,7 +355,7 @@ class WorkbenchBrowserCase(HttpCase):
                     const button = text => [...document.querySelectorAll('.meli-workbench button')].find(b=>b.textContent.includes(text));
                     const row=await wait(()=>[...document.querySelectorAll('.mw-table tbody tr')].find(r=>r.textContent.includes('BEST-REVIEW-UI')));
                     row.querySelector('.mw-link').click();
-                    await wait(()=>button('图片与质检')); button('图片与质检').click();
+                    await wait(()=>button('爆款复刻')); button('爆款复刻').click();
                     const image=await wait(()=>document.querySelector('img[alt="待复核最佳候选图"]'));
                     await wait(()=>image.complete && image.naturalWidth>0);
                     const ordinaryImage=await wait(()=>document.querySelector('img[alt="待人工确认的候选图"]'));
@@ -534,7 +534,7 @@ class WorkbenchBrowserCase(HttpCase):
                     await wait(()=>document.querySelectorAll('.mw-source-images img').length===2);
                     const displayed=[...document.querySelectorAll('.mw-source-images img')].map(i=>i.getAttribute('src'));
                     if(!displayed.every((url,i)=>url.includes('/'+sourceRefs[i]+'/')))throw Error('Source gallery order changed');
-                    await wait(()=>button('图片与质检'));button('图片与质检').click();await wait(()=>button('从爆款图库选择换装目标'));if(!document.body.textContent.includes('文本宿主心跳不代表图片能力可用'))throw Error('Missing image host capability guidance');button('从爆款图库选择换装目标').click();
+                    await wait(()=>button('爆款复刻'));button('爆款复刻').click();await wait(()=>button('从爆款图库选择换装目标'));if(!document.body.textContent.includes('文本宿主心跳不代表图片能力可用'))throw Error('Missing image host capability guidance');button('从爆款图库选择换装目标').click();
                     const libraryRow=await wait(()=>[...document.querySelectorAll('.mw-library-select-table tbody tr')].find(row=>row.textContent.includes('TEST-SOURCE-SKU')));
                     libraryRow.querySelector('button').click();
                     await wait(()=>document.querySelector('.mw-library-dialog .mw-choice input'));document.querySelector('.mw-library-dialog .mw-choice input').click();
@@ -823,7 +823,7 @@ class MixedReferenceBrowserCase(GarmentSelectionCase, HttpCase):
                     b.textContent.trim() === text && !b.disabled && b.getClientRects().length))).click();
                 const row = await wait(() => all('.mw-table tbody tr').find(r => r.textContent.includes('MLM123')));
                 row.querySelector('.mw-link').click();
-                await click('图片与质检');
+                await click('爆款复刻');
                 await click('从爆款图库选择换装目标');
                 await click('选择图库');
                 await wait(() => all('.mw-library-dialog .mw-candidate input').length === 4);
@@ -872,7 +872,7 @@ class MixedReferenceBrowserCase(GarmentSelectionCase, HttpCase):
                 button.click();
                 button.click();
                 await wait(() => !first('.mw-modal') && first('.mw-tabs .active')?.textContent.includes('任务队列'));
-                await click('图片与质检');
+                await click('爆款复刻');
                 await wait(() => all('img[alt="目标构图"]').length === 4);
                 if (mixed) {
                     const frozen = first('.mw-frozen-references');
