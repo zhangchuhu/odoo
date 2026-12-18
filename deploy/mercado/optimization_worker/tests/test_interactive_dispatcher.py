@@ -174,6 +174,28 @@ class DispatcherTests(unittest.TestCase):
         for text in ('card-visual-v3','前三页','100','30','min_sold','supplemental'):
             self.assertIn(text,prompt)
         self.assertNotIn('time_budget_exhausted',prompt)
+    def test_card_timeout_needs_same_request_and_new_durable_steps(self):
+        from optimization_worker.interactive_dispatcher import ContinuousSearchProgress
+        from optimization_worker.domain import canonical_hash
+        for new_plan, steps, expected in [(True, 7, 'progress'), (False, 8, 'progress'),
+                                          (False, 7, 'unknown'), (True, 0, 'unknown')]:
+            with self.subTest(new_plan=new_plan, steps=steps), tempfile.TemporaryDirectory() as tmp:
+                store = Store()
+                store.action['context'] = {'snapshot': {'payload': {'collection_mode': 'card-only-v1',
+                    'collection_config': {'platform':'shein-us','strategy':'shein-home-v1'}}}}
+                plan = {'request_id':'r1','plan':{'strategy':'shein-home-v1'}}
+                plan['digest'] = canonical_hash(plan)
+                if not new_plan:
+                    store.action['collector_plan'] = plan
+                progress = [0 if new_plan else ContinuousSearchProgress((1,2,1,8,7))]
+                def runner(*args,**kwargs):
+                    store.action['collector_plan'] = plan
+                    progress[0] = ContinuousSearchProgress((1,2,1,8,steps))
+                    raise subprocess.TimeoutExpired(args[0],1)
+                dispatcher = Dispatcher(Path(tmp)/'journal',store,runner=runner,host_probe=lambda:True,
+                                        progress_probe=lambda _request:progress[0])
+                self.assertEqual(dispatcher.tick(),expected)
+
     def test_visual_v2_timeout_continues_only_after_durable_progress(self):
         store=Store();store.action['collector_plan']={'plan':{'strategy':'visual-v2'}}
         progress=[(3,0,0,8)]

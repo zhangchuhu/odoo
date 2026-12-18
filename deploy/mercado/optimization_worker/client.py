@@ -105,7 +105,7 @@ class Client:
             {'task_id': task_id, 'lease_epoch': epoch, 'request_id': request_id})
 
     def continue_registered_research(self, claim, request_id, intent_id, *, evidence_artifact_id=None,
-                                     evidence_digest=None, confirmed_images=None, captcha_verified=False):
+                                     evidence_digest=None, confirmed_images=None, captcha_verified=False, browser_verified=False):
         body = {
             'task_id': claim['id'], 'request_id': request_id, 'intent_id': intent_id,
             **{k: claim[k] for k in ('lease_token', 'lease_epoch', 'snapshot_id', 'input_hash')}}
@@ -116,6 +116,10 @@ class Client:
         if captcha_verified:
             if captcha_verified is not True or 'confirmed_images' not in body:raise ValueError('Verified gallery proof required')
             body['captcha_verified']=True
+        if browser_verified:
+            if browser_verified is not True or captcha_verified or 'confirmed_images' not in body:
+                raise ValueError('Verified browser and gallery receipts required')
+            body['browser_verified']=True
         return self.request('POST', '/internal/meli-optimization/continue-registered-research', body)
 
     def retry_unknown_tasks(self, task_types):

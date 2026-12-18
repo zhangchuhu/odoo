@@ -462,7 +462,7 @@ def main():
                 resume_verified_waiting(locked_journal, store, client, Path(journal).parent/'collector-bindings.sqlite', args.task_id)
             except (APIError, ValueError, OSError, sqlite3.Error):
                 print('Verified browser recovery could not be completed; task remains waiting.', file=sys.stderr)
-            return resume_waiting_gallery(locked_journal,store,client,dispatcher,args.task_id)
+            return resume_waiting_gallery(locked_journal,store,client,dispatcher,args.task_id,browser_ready=gallery_ready)
         if client.research_ledger_enabled:
             worker.resume_waiting = resume_gallery
         stop=threading.Event()

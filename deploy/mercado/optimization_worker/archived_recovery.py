@@ -97,7 +97,7 @@ def recover_archived(journal, store, client, request_id, *, service_lock):
         os.close(fd)
 
 
-def _recover_archived(journal, store, client, request_id, on_verified=None):
+def _recover_archived(journal, store, client, request_id, on_verified=None, *, browser_verified=False):
     rows = [json.loads(raw) for (raw,) in journal.db.execute('SELECT record FROM runs')]
     matches = [r for r in rows if r.get('request_id') == request_id]
     if len(matches) != 1:
@@ -124,7 +124,8 @@ def _recover_archived(journal, store, client, request_id, on_verified=None):
     captcha_verified=(current.get('state')=='waiting' and current.get('reason')=='captcha_required' and
                       bool(step) and gallery_captcha_ready(ledger,request_id,claim,step.get('identity'),
                           checkpoint=shein_recovery_checkpoint(current,step)))
-    isolated = (scoped and ((current.get('state'), current.get('reason')) in (('unknown','unknown'),('waiting','page_unreadable')) or captcha_verified)
+    isolated = (scoped and ((current.get('state'), current.get('reason')) in (('unknown','unknown'),('waiting','page_unreadable')) or captcha_verified
+                or (browser_verified and (current.get('state'),current.get('reason')) == ('waiting','browser_unavailable')))
                 and current.get('retired') and current.get('resume_state') == 'candidate_images_pending')
     if ((current.get('state') != 'candidate_images_pending' and not isolated) or current.get('request_id') != request_id
             or current.get('payload') != claim.get('payload') or plan.get('request_id') != request_id
@@ -189,7 +190,7 @@ def _recover_archived(journal, store, client, request_id, on_verified=None):
         if set(actual) - set(expected) - {'image', 'images', 'gallery_image_urls'}:
             raise ValueError('Unexpected candidate fields')
     if scoped:
-        return _recover_scoped_gallery(journal, store, client, r, current, on_verified, captcha_verified=captcha_verified)
+        return _recover_scoped_gallery(journal, store, client, r, current, on_verified, captcha_verified=captcha_verified, browser_verified=browser_verified)
     store.reactivate_research(request_id, claim, validate_only=True)
     if r.get('recovery_pending'):
         recovered = claim
@@ -231,7 +232,7 @@ def _recover_archived(journal, store, client, request_id, on_verified=None):
     return {'task_id': recovered['id'], 'request_id': request_id, 'state': 'host_pending'}
 
 
-def resume_waiting_gallery(journal, store, client, dispatcher, task_id=None):
+def resume_waiting_gallery(journal, store, client, dispatcher, task_id=None, *, browser_ready=None):
     """Under the service and journal locks, resume once per verified gallery step."""
     from .client import APIError
     from .domain import canonical_hash
@@ -242,7 +243,7 @@ def resume_waiting_gallery(journal, store, client, dispatcher, task_id=None):
               AND json_extract(record,'$.collector_pending.ledger_v1')=1
               AND (json_extract(record,'$.state')='candidate_images_pending'
                    OR (json_extract(record,'$.state')='unknown' AND json_extract(record,'$.resume_state')='candidate_images_pending')
-                   OR (json_extract(record,'$.state')='waiting' AND json_extract(record,'$.reason') IN ('page_unreadable','captcha_required')
+                   OR (json_extract(record,'$.state')='waiting' AND json_extract(record,'$.reason') IN ('page_unreadable','captcha_required','browser_unavailable')
                        AND json_extract(record,'$.resume_state')='candidate_images_pending'))
             ORDER BY rowid DESC""")]
     for request in requests:
@@ -304,10 +305,16 @@ def resume_waiting_gallery(journal, store, client, dispatcher, task_id=None):
             recovered=archived.setdefault('shein_gallery_recoveries',[])
             if shein_checkpoint not in recovered:
                 recovered.append(shein_checkpoint)
+        browser_verified = host.get('reason') == 'browser_unavailable'
+        if browser_verified:
+            from .direct_collection_mode import is_direct_collection
+            if (not is_direct_collection(host) or not _recoverable_gallery_step(step)
+                    or not callable(browser_ready) or browser_ready() is not True):
+                continue
         archived.update(gallery_resume_checkpoint=checkpoint,gallery_resume_in_flight=True)
         journal.save(archived)
         try:
-            _recover_archived(journal,store,client,request,
+            _recover_archived(journal,store,client,request,browser_verified=browser_verified,
                 on_verified=lambda rid: dispatcher.acknowledge_reconciliation(rid, gallery_retry=True))
         except (APIError,ValueError) as exc:
             # Re-read to retain the idempotency intent journaled before the RPC.
@@ -369,7 +376,7 @@ def _recoverable_gallery_step(step):
     return isinstance(step,dict) and step.get('stage') in ('manifest','image','import','reconcile_import','finish')
 
 
-def _recover_scoped_gallery(journal, store, client, row, host, on_verified, *, captcha_verified=False):
+def _recover_scoped_gallery(journal, store, client, row, host, on_verified, *, captcha_verified=False, browser_verified=False):
     from .domain import canonical_hash
     from .research_return_bridge import next_gallery_step
     request = row['request_id']
@@ -382,12 +389,13 @@ def _recover_scoped_gallery(journal, store, client, row, host, on_verified, *, c
             or not _recoverable_gallery_step(next_gallery_step(dict(host,state='candidate_images_pending')))):
         raise ValueError('Original confirmed gallery evidence required')
     images = _confirmed_images(pending)
-    store.reactivate_research(request, claim, validate_only=True, verified_gallery=True, verified_captcha=captcha_verified)
+    store.reactivate_research(request, claim, validate_only=True, verified_gallery=True, verified_captcha=captcha_verified, verified_browser=browser_verified)
     if not row.get('recovery_intent_id'):
         row['recovery_intent_id'] = uuid.uuid4().hex
         journal.save(row)
     kwargs=dict(evidence_artifact_id=pending['artifact_id'],evidence_digest=pending['digest'],confirmed_images=images)
     if captcha_verified:kwargs['captcha_verified']=True
+    if browser_verified:kwargs['browser_verified']=True
     proof = client.continue_registered_research(claim, request, row['recovery_intent_id'],**kwargs)
     recovered = proof.get('claim') if isinstance(proof, dict) else None
     fields = ('id','company_id','snapshot_id','input_hash','task_type','payload','lease_epoch')
@@ -399,7 +407,7 @@ def _recover_scoped_gallery(journal, store, client, row, host, on_verified, *, c
     client.heartbeat(recovered)
     # Keep the old credential and intent until both the remote receipt and local
     # checkpoint are durable. A crash before this final save replays the same intent.
-    store.reactivate_research(request, recovered, verified_gallery=True, verified_captcha=captcha_verified)
+    store.reactivate_research(request, recovered, verified_gallery=True, verified_captcha=captcha_verified, verified_browser=browser_verified)
     if on_verified:
         on_verified(request)
     row.update(claim=recovered, phase='host_pending')

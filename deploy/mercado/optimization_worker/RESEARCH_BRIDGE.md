@@ -4,7 +4,13 @@
 
 Use the task's Chrome tab and the platform popup for the batch protocol.
 This mode requires no legacy window registration or “连接当前任务” action.
-Start with `binding_status`. Resume an existing `gallery_step` first.
+Start with `binding_status`. Resume an existing `binding.gallery_step` first.
+For a gallery manifest open that step’s `detail_url` with the gallery marker.
+If the previous tab is gone or window enumeration fails, try a new Chrome tab
+for this same product and recheck its identity and variant. A browser outage
+pauses the gallery. After Chrome and callback readiness checks pass, the worker
+can reattach to the original receipts once per unchanged gallery step.
+Login and verification waits do not qualify for this browser recovery.
 Otherwise follow `binding.next_operation`. A sealed plan resumes at `search_next`.
 
 For a new plan, inspect the source, call `prepare_suggestions` and read

@@ -372,7 +372,7 @@ class SessionStore:
         with self._db() as db:
             return {row[0] for row in db.execute('SELECT id FROM requests')}
 
-    def reactivate_research(self, request_id, claim, *, validate_only=False, verified_gallery=False, verified_captcha=False):
+    def reactivate_research(self, request_id, claim, *, validate_only=False, verified_gallery=False, verified_captcha=False, verified_browser=False):
         """Re-enable the original, verified gallery checkpoint under a recovered lease."""
         with self._db() as db:
             r = self._get(db, request_id)
@@ -384,6 +384,7 @@ class SessionStore:
             snap = r.get('context', {}).get('snapshot', {})
             isolated_gallery = (verified_gallery and r.get('retired')
                                 and ((r.get('state'), r.get('reason')) in (('unknown', 'unknown'), ('waiting', 'page_unreadable'))
+                                     or (verified_browser and (r.get('state'),r.get('reason')) == ('waiting','browser_unavailable'))
                                      or (verified_captcha and (r.get('state'),r.get('reason')) == ('waiting','captcha_required')))
                                 and r.get('resume_state') == 'candidate_images_pending')
             if (r.get('task_type') != 'research.bestseller' or not (r.get('state') == 'candidate_images_pending' or isolated_gallery)

@@ -82,6 +82,16 @@ class DirectDispatchTests(unittest.TestCase):
         self.assertNotIn('prepare_suggestions', restored)
         self.assertIn('search_next', restored)
 
+    def test_direct_gallery_continues_from_verified_detail_url_without_new_search(self):
+        self.record['context']['snapshot']['payload']['collection_mode'] = 'card-only-v1'
+        prompt = research_prompt(dict(self.record, action='collect_candidate_images'))
+        self.assertIn('binding.gallery_step', prompt)
+        self.assertIn('detail_url', prompt)
+        self.assertIn('direct_gallery_manifest', prompt)
+        self.assertIn('新标签', prompt)
+        self.assertNotIn('prepare_suggestions', prompt)
+        self.assertNotIn('search_next', prompt)
+
     def test_search_and_gallery_prompts_drive_direct_reads(self):
         self.assertIn('search_next', research_prompt(self.record))
         gallery = research_prompt(dict(self.record, action='collect_candidate_images'))

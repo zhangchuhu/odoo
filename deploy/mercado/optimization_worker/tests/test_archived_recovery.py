@@ -60,6 +60,9 @@ class ScopedGalleryTest(unittest.TestCase):
     def test_waiting_original_resumes_same_epoch_and_only_once_per_gallery_step(self):
         self._check_waiting_original('page_unreadable')
 
+    def test_direct_browser_wait_requires_live_probe_and_retries_step_once(self):
+        self._check_waiting_original('browser_unavailable')
+
     def test_verified_captcha_continues_original_gallery(self):
         self._check_waiting_original('captcha_required')
 
@@ -79,6 +82,9 @@ class ScopedGalleryTest(unittest.TestCase):
             claim=dict(id=240,company_id=1,snapshot_id=256,task_type='research.bestseller',
                        input_hash='hash',payload={},lease_epoch=5,lease_token='original')
             ctx={'snapshot':{'case_id':251}}
+            if reason=='browser_unavailable':
+                ctx['snapshot']['payload']={'collection_mode':'card-only-v1','collection_config':{
+                    'platform':'mercado-libre-mx','strategy':'card-home-v4'}}
             request='original-request'
             plan=dict(request_id=request,company_id=1,snapshot_id=256,input_hash='hash',case_id=251,
                       collector_id='rec',plan={'platform':'mercado-libre-mx','queries':['a','b','c'],'category':'dress'},
@@ -143,7 +149,13 @@ class ScopedGalleryTest(unittest.TestCase):
                     saved=json.loads(j.db.execute('SELECT record FROM runs').fetchone()[0])
                     saved['gallery_retry_after']=0
                     j.save(saved)
-                self.assertTrue(resume_waiting_gallery(j,store,client,dispatcher,240))
+                options={}
+                if reason=='browser_unavailable':
+                    self.assertFalse(resume_waiting_gallery(j,store,client,dispatcher,240))
+                    self.assertFalse(resume_waiting_gallery(j,store,client,dispatcher,240,browser_ready=lambda:False))
+                    client.continue_registered_research.assert_not_called()
+                    options['browser_ready']=lambda:True
+                self.assertTrue(resume_waiting_gallery(j,store,client,dispatcher,240,**options))
                 row=j.active()[0]
                 self.assertEqual((row['request_id'],row['phase'],row['claim']['lease_epoch'],row['claim']['lease_token']),
                                  (request,'host_pending',5,'rotated'))
@@ -151,13 +163,14 @@ class ScopedGalleryTest(unittest.TestCase):
                 dispatcher.acknowledge_reconciliation.assert_called_once_with(request, gallery_retry=True)
                 expected={'evidence_artifact_id':'1611','evidence_digest':DIGEST,'confirmed_images':{}}
                 if reason=='captcha_required':expected['captcha_verified']=True
+                if reason=='browser_unavailable':expected['browser_verified']=True
                 self.assertEqual(client.continue_registered_research.call_args.kwargs,expected)
                 row.update(phase='calling',done=True,outcome='waiting')
                 j.save(row)
                 with store._db() as db: store._put(db,host)
                 if shein:
                     authorize_gallery()
-                self.assertFalse(resume_waiting_gallery(j,store,client,dispatcher))
+                self.assertFalse(resume_waiting_gallery(j,store,client,dispatcher,**options))
                 if shein:
                     self.assertEqual(client.continue_registered_research.call_count,2)
                     self.assertEqual(client.continue_registered_research.call_args_list[0],client.continue_registered_research.call_args_list[1])
