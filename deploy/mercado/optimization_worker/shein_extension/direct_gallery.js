@@ -37,6 +37,30 @@ const SheinDirectGallery = (() => {
       blob:new Blob([JSON.stringify(packet)],{type:'application/json'})
     };
   }
+  async function walk(initial,read,select,sleep) {
+    const signature=o=>JSON.stringify([o.identity,o.variant,o.photos.map(p=>p.thumbnail)]);
+    const expected=signature(initial);
+    function checked() {
+      const current=read();
+      if (signature(current)!==expected) throw Error('采集期间款式或图库已变化');
+      return current;
+    }
+    for (const photo of initial.photos) {
+      if (photo.source || checked().photos[photo.order].source) continue;
+      select(photo.thumbnail,photo.order);
+      let loaded=false;
+      for (let attempt=0;attempt<32;attempt++) {
+        await sleep(250);
+        try {
+          if (checked().photos[photo.order].source) {loaded=true;break;}
+        } catch (e) {
+          if (!/^(gallery_image_not_loaded|gallery_thumbnail_only)/.test(e.message)) throw e;
+        }
+      }
+      if (!loaded) throw Error('请查看第 '+(photo.order+1)+' 张大图，加载后重新读取');
+    }
+    return checked();
+  }
   function install(productId,visible,blocked,rendered=visible) {
     const original=productId(location.href), memory={};
     let panel,downloadUrl;
@@ -72,8 +96,26 @@ const SheinDirectGallery = (() => {
           const confirmed=observe({});
           if(JSON.stringify(snapshot)!==JSON.stringify(confirmed)) throw Error('图库正在切换，请重新读取');
           if (!button.isConnected) return;
-          const result=observe(memory);
-          if (visualOnly) {out.textContent=JSON.stringify(result);return;}
+          const initial=observe(memory);
+          if (visualOnly) {out.textContent=JSON.stringify(initial);return;}
+          const read=()=>{
+            if (!button.isConnected || location.hash!=='#codex-gallery='+pid) throw Error('图库已关闭');
+            return observe(memory);
+          };
+          const select=(thumbnail,order)=>{
+            const selector='ul.one-picture__thumbs > li,ul.big-picture__thumbs > li';
+            const items=[...document.querySelectorAll(selector)].filter(el=>rendered(el) &&
+              !el.querySelector('.thumbs-video') && el.querySelector('img')?.currentSrc===thumbnail);
+            if (items.length!==1 || items[0].closest('a[href]')) throw Error('缩略图位置不明确，请手动查看大图后重新读取');
+            const thumb=items[0];
+            out.textContent='正在读取第 '+(order+1)+'/'+initial.photos.length+' 张大图';
+            thumb.scrollIntoView({block:'nearest'});
+            thumb.dispatchEvent(new MouseEvent('mouseover',{bubbles:true}));
+            thumb.dispatchEvent(new MouseEvent('mouseenter'));
+            thumb.querySelector('img').dispatchEvent(new MouseEvent('mouseenter'));
+            thumb.click();
+          };
+          const result=await walk(initial,read,select,ms=>new Promise(resolve=>setTimeout(resolve,ms)));
           const {filename,blob}=galleryPacket(pid,result);
           const link=document.createElement('a');
           downloadUrl=URL.createObjectURL(blob);
@@ -99,6 +141,6 @@ const SheinDirectGallery = (() => {
     }
     update();window.addEventListener('hashchange',update);
   }
-  return {collect,galleryPacket,install};
+  return {collect,galleryPacket,walk,install};
 })();
 if(typeof module!=='undefined') module.exports=SheinDirectGallery;

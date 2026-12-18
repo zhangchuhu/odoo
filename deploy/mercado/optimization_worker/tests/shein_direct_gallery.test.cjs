@@ -73,3 +73,18 @@ test('only complete ordered SHEIN originals can leave the current product as a b
     assert.throws(()=>galleryPacket('123',{...obs,photos:[{...obs.photos[0],...changed},obs.photos[1]]}));
   }
 });
+
+test('walk loads only missing originals and stops on variant or order change',async()=>{
+  const {walk}=require('../shein_extension/direct_gallery.js');
+  const page={variation:['Color: Black'],photoOrder:[a,b],rows:[{url:a}]};
+  const partial=collect(id,url,page,[a],{}), full=collect(id,url,page,[a,b],{});
+  const visits=[];
+  let loads=0;
+  const result=await walk(partial,()=>++loads>1?full:partial,t=>visits.push(t),async()=>{});
+  assert.deepEqual(result,full);
+  assert.deepEqual(visits,[b]);
+  for (const changed of [{variant:'other'},{photos:full.photos.slice().reverse()}]) {
+    await assert.rejects(walk(partial,()=>({...full,...changed}),()=>{},async()=>{}),/变化/);
+  }
+  await assert.rejects(walk(partial,()=>partial,()=>{},async()=>{}),/第 2 张/);
+});
