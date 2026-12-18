@@ -349,6 +349,21 @@ class DispatcherTests(unittest.TestCase):
             manifest = json.loads((root / folder / 'manifest.json').read_text())
             self.assertIn('运营中心绑定版', manifest['name'])
             self.assertIn('运营中心绑定版', manifest['action']['default_title'])
+    def test_direct_task_never_infers_missing_legacy_binding_from_narration(self):
+        import json
+        store = Store()
+        store.action['context'] = {'snapshot': {'payload': {
+            'collection_mode': 'card-only-v1',
+            'collection_config': {'strategy': 'shein-home-v1', 'platform': 'shein-us'}}}}
+        def runner(*args, **kwargs):
+            event = {'type': 'item.completed', 'item': {'type': 'agent_message', 'text': '没有连接当前任务入口'}}
+            kwargs['stdout'].write((json.dumps(event) + '\n').encode())
+            return subprocess.CompletedProcess(args[0], 0)
+        with tempfile.TemporaryDirectory() as tmp:
+            dispatcher = Dispatcher(Path(tmp) / 'journal', store, runner=runner, host_probe=lambda: True)
+            self.assertEqual(dispatcher.tick(), 'unknown')
+            self.assertEqual(dispatcher.failure_diagnostic('r1')['code'], 'no_persisted_progress')
+
     def test_binding_failure_is_classified_without_storing_message(self):
         import json, sqlite3
         with tempfile.TemporaryDirectory() as tmp:

@@ -12,6 +12,44 @@ class DirectDispatchTests(unittest.TestCase):
             'collection_config': {'strategy': 'shein-home-v1', 'platform': 'shein-us'}}}},
             'collector_plan': {'plan': {'strategy': 'shein-home-v1'}}}
 
+    def test_card_search_does_not_wait_for_legacy_binding(self):
+        for platform, strategy in [('shein-us', 'shein-home-v1'), ('mercado-libre-mx', 'card-home-v4')]:
+            payload = {'collection_mode': 'card-only-v1',
+                       'collection_config': {'platform': platform, 'strategy': strategy}}
+            store = Mock()
+            record = {'state': 'prepared', 'context': {'snapshot': {'payload': payload}}}
+            store.inspect.return_value = record
+            with patch('optimization_worker.tab_receipt_store.TabReceiptStore') as ledger:
+                bridge = build_bridge('8b4f7606-7811-4070-925d-d21cc78f13f0',
+                                      Mock(research_ledger_enabled=False), store, 'journal')
+                state = bridge.handlers['binding_status']({}, {})
+                self.assertFalse(state['anchor_required'])
+                self.assertNotIn('window_selection', state)
+                self.assertEqual(state['next_operation'], 'prepare_suggestions')
+                record['suggestion_bootstrap'] = {'anchor': 'dress'}
+                self.assertEqual(bridge.handlers['binding_status']({}, {})['next_operation'], 'record_suggestions')
+                record['suggestion_unavailable'] = {'reason': 'suggestions_unavailable'}
+                self.assertEqual(bridge.handlers['binding_status']({}, {})['next_operation'], 'seal_suggestions')
+                record['suggestion_selection'] = {'queries': []}
+                self.assertEqual(bridge.handlers['binding_status']({}, {})['next_operation'], 'plan')
+                record['collector_plan'] = {'plan': {'strategy': strategy}}
+                self.assertEqual(bridge.handlers['binding_status']({}, {})['next_operation'], 'search_next')
+                ledger.assert_not_called()
+                bridge.close()
+
+    def test_card_prompt_separates_screenshot_fallback_from_browser_failure(self):
+        payload = self.record['context']['snapshot']['payload']
+        payload['collection_mode'] = 'card-only-v1'
+        del self.record['collector_plan']
+        prompt = research_prompt(self.record)
+        self.assertIn('suggestions_unavailable', prompt)
+        self.assertIn('seal_suggestions', prompt)
+        self.assertIn('"code":"browser_unavailable"', prompt)
+        self.assertIn('无需绑定', prompt)
+        restored = research_prompt(dict(self.record, collector_plan={'strategy': 'shein-home-v1'}))
+        self.assertNotIn('prepare_suggestions', restored)
+        self.assertIn('search_next', restored)
+
     def test_search_and_gallery_prompts_drive_direct_reads(self):
         self.assertIn('search_next', research_prompt(self.record))
         gallery = research_prompt(dict(self.record, action='collect_candidate_images'))

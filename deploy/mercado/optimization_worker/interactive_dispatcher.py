@@ -181,9 +181,17 @@ def direct_collection_prompt(action):
                        f'首页采集期间不做视觉、不翻页；所有分片按序原样提交，保留扩展给出的 diagnostic。{visual_gate}'
                        '按 search_next 对已保存的首图逐件判断，视觉候选数量不限。round_end 后 submit_staged 并完成图库；结果名额未满就继续下一词，直至搜索词用尽。'
                        '读取失败保留进度，不能视为首页用尽。')
+        preparation = ('已有计划，按 search_next 恢复已保存进度。' if action.get('collector_plan') else
+                       '按 binding_status.next_operation 继续。先看源图，用 prepare_suggestions 登记品类和核心词。'
+                       '在目标站真实搜索框读取联想词，有截图证据用 record_suggestions。若搜索可用但无法取得联想词或截图，'
+                       '如实提交 {"operation":"suggestions_unavailable","data":{"reason":"suggestions_unavailable"}}，'
+                       '用源图 visual_profile 调用 seal_suggestions，按返回的三条词原序提交 plan，禁止编造平台证据。')
         instructions = (
-            f'采集平台 {platform}，按 {bridge} 的 card-only-v1 小节执行。首先读取 binding_status。已有 gallery_step 时直接从该步恢复。仅在首次搜索时自行新开目标站点标签并在该标签实际搜索；已有多个同名结果页时一律新开，不需运营选择。后续只使用本轮已核对的标签。'
-            '先读取参考图和平台真实联想词、封存并提交计划。按 search_next 返回的搜索词、fragment 和批次协议操作。'
+            f'采集平台 {platform}，按 {bridge} 的 card-only-v1 小节执行。首先读取 binding_status。已有 gallery_step 时直接从该步恢复。'
+            '当前模式无需绑定窗口或连接旧采集器。首次搜索自行新开目标站点标签并在该标签实际搜索；已有多个同名结果页时一律新开，不需运营选择。后续只使用本轮已核对的标签。'
+            '若 Chrome 确实无法操作，提交 {"operation":"page_blocked","data":{"code":"browser_unavailable"}}。'
+            '验证码或登录阻塞分别用 page_blocked 的 captcha_required 或 login_required，确认 accepted=true 后停止，不得通过关键词回退绕过。'
+            f'{preparation}按 search_next 返回的搜索词、fragment 和批次协议操作。'
             '视觉阶段仅调用 visual_candidate_status 取得当前卡片图片，查看文件并调用 submit_visual_verdict。'
             f'若图片清晰但品类或款式不符，提交视觉不匹配{verdict_count}；不可因为款式不符而报缺图。仅缺图、模糊、串图或任务明确指定的颜色不能核实，调用 direct_visual_unavailable({{identity,attempt_id}}) 跳过；确认清晰后才判断款式。'
             '不得为筛选打开详情、补查销量评论或查看图库。上衣衣长不参与判断；有上装时比较袖长，有裙装时比较裙长。参考图明确而候选图看不清时记为未知。'
@@ -764,6 +772,8 @@ class Dispatcher:
         if self.config:
             env.update(self.config['env'])
         initial_image = None
+        from .direct_collection_mode import is_direct_collection
+        uses_binding = not is_direct_collection(action)
         events = {'tool_failure':False, 'turn_failure':False, 'binding_unavailable':False, 'child_timeout':False}
         def invoke():
             overrides = ['-c', self.config['mcp_override']] if self.config else []
@@ -808,7 +818,7 @@ class Dispatcher:
                                     for signal in _agent_stop_signals(message): self._telemetry(request,checkpoint,'agent_stop_signal',signal,started)
                                     for topic in _agent_message_topics(message): self._telemetry(request,checkpoint,'agent_message_topic',topic,started)
                                 except sqlite3.Error: pass
-                            if isinstance(message,str) and '连接当前任务' in message and any(word in message for word in ('缺少','没有','不可用','无法')):
+                            if uses_binding and isinstance(message,str) and '连接当前任务' in message and any(word in message for word in ('缺少','没有','不可用','无法')):
                                 events['binding_unavailable'] = True
                         if isinstance(item,dict) and item.get('type') in ('mcp_tool_call','tool_call') and (item.get('status') in ('failed','error') or item.get('error') is not None):
                             events['tool_failure']=True

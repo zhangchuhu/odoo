@@ -752,6 +752,31 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
     def binding_status(c,data):
         nonlocal last_progress
         current_record = store.inspect(request_id)
+        if is_direct_collection(current_record) and current_record.get('state') == 'prepared':
+            # The direct collector has no native broker or window anchor. Report
+            # the request's durable step, including a prior accepted suggestion read.
+            draft = current_record.get('suggestion_bootstrap')
+            selection = current_record.get('suggestion_selection')
+            status = {'anchor_required': False, 'gallery_step': None}
+            if current_record.get('collector_plan'):
+                status['next_operation'] = 'search_next'
+            elif selection:
+                status.update(next_operation='plan', queries=selection['queries'])
+            elif current_record.get('suggestion_unavailable'):
+                status['next_operation'] = 'seal_suggestions'
+            elif draft:
+                status['next_operation'] = 'record_suggestions'
+                if draft.get('digest') and ledger_path.is_file():
+                    import sqlite3
+                    from contextlib import closing
+                    from .home_suggestion_checkpoint import reads
+                    with closing(sqlite3.connect(ledger_path.resolve().as_uri()+'?mode=ro', uri=True)) as db:
+                        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='home_suggestion_reads'").fetchone():
+                            if reads(db, (request_id, draft['digest'], c['lease_epoch'])):
+                                status['next_operation'] = 'seal_suggestions'
+            else:
+                status['next_operation'] = 'prepare_suggestions'
+            return status
         if is_direct_collection(current_record) and current_record.get('state') == 'candidate_images_pending':
             step=next_gallery_step(current_record)
             if step and step.get('stage')=='manifest' and current_record.get('collector_evidence'):

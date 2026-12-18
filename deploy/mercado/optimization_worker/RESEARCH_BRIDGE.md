@@ -2,6 +2,22 @@
 
 ## Dual-platform card-only-v1 snapshots
 
+Use the task's Chrome tab and the platform popup for the batch protocol.
+This mode requires no legacy window registration or “连接当前任务” action.
+Start with `binding_status`. Resume an existing `gallery_step` first.
+Otherwise follow `next_operation`. A sealed plan resumes at `search_next`.
+
+For a new plan, inspect the source, call `prepare_suggestions` and read
+the actual platform autocomplete. If only suggestions or their screenshot
+are unavailable while search still works, submit
+`{"operation":"suggestions_unavailable","data":{"reason":"suggestions_unavailable"}}`.
+Use the source profile with `seal_suggestions`, then submit the three returned
+queries in order to `plan`. Keep the recorded source labels.
+If Chrome cannot be operated, send
+`{"operation":"page_blocked","data":{"code":"browser_unavailable"}}`.
+For CAPTCHA or login, use `captcha_required` or `login_required` and stop
+after acknowledgement. Never use suggestion fallback for an access block.
+
 Start on the selected platform's verified search results tab. Use the source reference, real search suggestions and sealed plan as below. Follow the Worker term, URL fragment, protocol-specific popup controls and exact exported packet filename. Reconcile an interrupted export against that term's last confirmed batch. Do not register a dedicated browser window for this mode. Search actions and receipt checks follow the continuous-search section below using the current platform's extension.
 
 For `homepage-continuous-v1`, apply the exact term fragment and click **采集当前首页** once. Stay on page one while the extension scrolls and saves screenshots. Import all exported shards in sequence. On Mercado the Worker also unlocks card visual review for a partial homepage after two attempts without progress at the same checkpoint. Follow its returned stage. On a search retry use the exact new fragment to restore the anchor. A partial homepage is recorded separately from an evidenced end or empty page. Follow round_end and gallery instructions below.
@@ -127,7 +143,7 @@ Use `seal_suggestions` and bind its three queries with strategy `shein-home-v1`
 and the same design-profile schema below. Use the task's existing minimum sales,
 minimum reviews and result limit.
 
-Connect the SHEIN collector and use **恢复本任务采集进度**. Search only the
+Only for legacy bound sessions, connect the SHEIN collector and use **恢复本任务采集进度**. Search only the
 current query's homepage, and use **Collect current search query** to save
 visible, product-scoped cards and screenshots. A visible explicit no-results
 message ends the query; its recommendations are not search results. When the
