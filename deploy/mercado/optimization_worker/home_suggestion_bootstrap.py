@@ -138,8 +138,10 @@ def seal_suggestion_plan(store,request_id,claim,db,profile,*,fence):
         checked=validate_profile(profile,platform)
         if checked!=profile:raise ValueError('Invalid source visual profile')
         if (record.get('retired') or record.get('state')!='prepared' or record.get('collector_plan')
-                or not validate_bootstrap(draft,claim,request_id) or checked['category_code']!=draft['category']
-                or checked['query_seeds'][0]!=draft['anchor']):raise ValueError('Current suggestion bootstrap required')
+                or not validate_bootstrap(draft,claim,request_id)):
+            raise ValueError('Current suggestion bootstrap required')
+        if checked['category_code']!=draft['category'] or checked['query_seeds'][0]!=draft['anchor']:
+            raise ValueError('Suggestion profile anchor mismatch')
         scope=(request_id,draft['digest'],claim['lease_epoch'])
         read_rows=reads(db,scope);observed=observations(db,scope)
         if not read_rows and not isinstance(record.get('suggestion_unavailable'),dict):

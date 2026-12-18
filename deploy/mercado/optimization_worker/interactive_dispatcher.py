@@ -187,6 +187,7 @@ def direct_collection_prompt(action):
                        '在目标站真实搜索框读取联想词，有截图证据用 record_suggestions。若搜索可用但无法取得联想词或截图，'
                        '如实提交 {"operation":"suggestions_unavailable","data":{"reason":"suggestions_unavailable"}}，'
                        '调用 seal_suggestions 时将源图 visual_profile 放在 data.profile。'
+                       '若返回 invalid_profile，依据 guidance 和 visual_profile.py 对照原图修正，原任务内重试 seal_suggestions，不要重复采集联想词或更改事实。'
                        'plan 的 data.queries 只传 selection.queries[].text 原序三条字符串，保留同一份 visual_profile、任务 strategy 和 design_profile，禁止编造平台证据。')
         instructions = (
             f'采集平台 {platform}，按 {bridge} 的 card-only-v1 小节执行。首先读取 binding_status。已有 gallery_step 时直接从该步恢复。'

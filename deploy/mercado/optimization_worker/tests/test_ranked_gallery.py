@@ -152,6 +152,11 @@ class Integration(unittest.TestCase):
                 served=worker.submit(server.serve_once)
                 self.assertEqual(sock.send(path,dict(operation='search_next',data={})),{'accepted':False})
                 self.assertTrue(served.result())
+                bridge.call.side_effect=ValueError('profile code and value mapping mismatch')
+                served=worker.submit(server.serve_once)
+                reply=sock.send(path,dict(operation='seal_suggestions',data={'profile':{}}))
+                self.assertEqual(reply['code'],'invalid_profile')
+                self.assertTrue(served.result())
 
     def test_staged_terminal_receipt(self):
         from optimization_worker.research_return_bridge import ReturnBridge

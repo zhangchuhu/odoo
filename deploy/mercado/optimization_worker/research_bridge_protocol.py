@@ -8,6 +8,29 @@ import json
 _MAX_MESSAGE = 23 * 1024 * 1024
 _REJECT = b'{"accepted":false}'
 _ACCEPT = b'{"accepted":true}'
+_PROFILE_HINTS = (
+    '按 visual_profile.py 的 STYLES、SCENES、SELLING_POINTS 逐项核对 style_codes、scene_codes、selling_point_codes 与本平台显示文本的顺序和拼写。',
+    '检查 query_seeds 三条依次为品类或子类、构造或卖点、风格或场景。不得含颜色或尺码。',
+    '按 visual_profile.py 的 _PROFILE_FIELDS 核对完整字段、品类及站点语言，清理首尾空格。',
+    '按 visual_profile.py 的 _COLLECTION_LIMITS 核对各列表的数量、类型和去重。',
+    '核对 category_code 和 query_seeds 首词是否与已登记品类及 anchor 完全一致。',
+)
+
+
+def _profile_hint(error):
+    # Never forward raw exceptions, task data, or lease details to the collector.
+    from .visual_profile import _COLLECTION_LIMITS
+    if error=='profile code and value mapping mismatch':
+        return _PROFILE_HINTS[0]
+    if error.startswith(('query seed ', 'query_seeds ', 'every query seed ')):
+        return _PROFILE_HINTS[1]
+    if error in ('visual profile has missing fields','visual profile has unknown fields',
+                 'Invalid source visual profile','unknown category code','query_language does not match the marketplace'):
+        return _PROFILE_HINTS[2]
+    if error.partition(' ')[0] in _COLLECTION_LIMITS:
+        return _PROFILE_HINTS[3]
+    if error=='Suggestion profile anchor mismatch':
+        return _PROFILE_HINTS[4]
 _PLAN_GUIDANCE = '检查 category 与 visual_profile.category_code 一致；主页策略提交 seal_suggestions 返回的原顺序，其他策略使用 query_seeds 原顺序，搜索词不能包含颜色尺码；校验其他字段及枚举。'
 _PLAN_REJECT = json.dumps({'accepted':False,'code':'invalid_plan','guidance':_PLAN_GUIDANCE}, ensure_ascii=False, separators=(',',':')).encode()
 _VISUAL_REJECTIONS={
@@ -116,6 +139,10 @@ def handle_message(bridge, raw):
             return json.dumps(result,ensure_ascii=False,separators=(',',':'),allow_nan=False).encode()
         return _ACCEPT if result == {'accepted':True} else _REJECT
     except Exception as exc:
+        if operation=='seal_suggestions' and isinstance(exc,(TypeError,ValueError)):
+            hint=_profile_hint(str(exc))
+            if hint:
+                return json.dumps(dict(accepted=False,code='invalid_profile',guidance=hint),ensure_ascii=False).encode()
         if operation == 'window_blocked':
             bridge.window_blocker_rejected = True
         if operation=='submit_visual_verdict':

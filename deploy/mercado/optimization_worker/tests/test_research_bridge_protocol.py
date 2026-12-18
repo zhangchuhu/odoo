@@ -86,6 +86,24 @@ class PlanFeedbackTests(unittest.TestCase):
         self.assertNotIn('secret',str(result))
 
 class FenceFeedbackTests(unittest.TestCase):
+    def test_suggestion_errors_are_actionable_but_do_not_echo_input(self):
+        from unittest.mock import Mock
+        bridge=Mock(request_id='r')
+        msg=b'{"operation":"seal_suggestions","data":{"profile":{}}}'
+        for error, hint in [('profile code and value mapping mismatch','selling_point_codes'),
+                            ('query seed 3 must contain style or use-scene evidence','query_seeds'),
+                            ('visual profile has missing fields','_PROFILE_FIELDS'),
+                            ('defining_features must contain 2-5 items','_COLLECTION_LIMITS'),
+                            ('Suggestion profile anchor mismatch','anchor')]:
+            bridge.call.side_effect=ValueError(error)
+            result=json.loads(handle_message(bridge,msg))
+            self.assertFalse(result['accepted'])
+            self.assertEqual(result['code'],'invalid_profile')
+            self.assertIn(hint,result['guidance'])
+            self.assertEqual(json.loads(handle_message(bridge,b'{"operation":"search_next","data":{}}')),{'accepted':False})
+        bridge.call.side_effect=ValueError('lease mismatch private data')
+        self.assertEqual(json.loads(handle_message(bridge,msg)),{'accepted':False})
+
     def test_valid_plan_with_fence_failure_returns_generic_reject(self):
         import re
         from pathlib import Path

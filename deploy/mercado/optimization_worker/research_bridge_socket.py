@@ -7,7 +7,7 @@ import socket
 import stat
 import struct
 import sys
-from .research_bridge_protocol import handle_message, staged_complete, _PLAN_GUIDANCE, _VISUAL_REJECTIONS
+from .research_bridge_protocol import handle_message, staged_complete, _PLAN_GUIDANCE, _PROFILE_HINTS, _VISUAL_REJECTIONS
 
 _MAX = 23 * 1024 * 1024
 CALL_TIMEOUT = 600
@@ -104,6 +104,10 @@ def send(path,message):
         response=json.loads(_recv(conn,65536))
     allowed=({'accepted':True},{'accepted':False}, {'accepted':False,'code':'invalid_plan','guidance':_PLAN_GUIDANCE})
     if staged_complete(message.get('operation'),response):
+        return response
+    if (message.get('operation')=='seal_suggestions' and isinstance(response,dict)
+            and set(response)=={'accepted','code','guidance'} and response['accepted'] is False
+            and response['code']=='invalid_profile' and response['guidance'] in _PROFILE_HINTS):
         return response
     binding=(message.get('operation')=='binding_status' and isinstance(response,dict) and set(response)=={'accepted','binding'} and response['accepted'] is True and isinstance(response['binding'],dict))
     prior=(message.get('operation')=='prior_lease_status' and isinstance(response,dict) and set(response)=={'accepted','inactive'} and response['accepted'] is True and type(response['inactive']) is bool)
