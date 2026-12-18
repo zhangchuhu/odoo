@@ -322,21 +322,23 @@ Plan 格式或验证失败会返回固定的 `invalid_plan` 指引，不包含�
 
 固定 `invalid_plan` 仅针对提交前可检查的纯输入格式；租约、来源绑定、服务端校验及其他执行异常统一返回 `accepted: false`，不得据此判断是格式错误或重复提交安全。
 
-### SHEIN 衬衫式连衣裙试点 v4
+### SHEIN 衬衫式连衣裙搜索 v4
 
-在运行 research_service 并创建 build_bridge 的进程设置
-`SHEIN_DRESS_V4_SNAPSHOTS`，值为逗号分隔的正整数快照 ID，无空格。缺失、空值或格式错误时关闭。
-使用 launchd 时将此项放在研究服务的 EnvironmentVariables 中，只有启用
-`OPTIMIZATION_RESEARCH_SCOPED=1` 的启动器会传递此项。修改后在空闲时重新加载服务定义。
-仅新封存的 SHEIN US 完整首页分轮直采连衣裙计划可进入试点。先在测试环境检查
-`suggestion_selection.search_term_version` 和 `research_meta` 的输入摘要及拒绝计数。
+正式 launchd 研究服务启用 `OPTIMIZATION_RESEARCH_SCOPED=1` 时默认传入
+`SHEIN_DRESS_V4_SNAPSHOTS=all`。仅对新封存的 SHEIN US 完整首页分轮直采、
+原图有衬衫领或前排扣证据的连衣裙生效。直接启动 research_service 时需显式传入该变量。
+在 launchd 的 EnvironmentVariables 中可用逗号分隔的正整数快照 ID 限定范围，
+用 `off` 关闭。空值或格式错误也关闭。修改后在空闲时重新加载服务定义。
+检查 `suggestion_selection.search_term_version` 和 `research_meta` 的输入摘要及拒绝计数。
+过滤规则第 2 版允许已核实的原图长度补充英文描述中遗漏的裙长，遇到矛盾或不确定信息即舍弃。
+花卉图案需要原图事实和英文描述共同支持。组合只使用通过筛选的研究词所覆盖的属性。
 有效研究词不足时 v2 的 research_fallback 为 insufficient_supported_terms。
 
 按现有回执调用 seal_suggestions，plan.queries 保持返回的三个原文和顺序。无下拉联想可记录
 suggestions_unavailable，浏览器失联、验证码和页面故障仍按 page_blocked 协议处理。
 search_next 决定下一词。禁止手工追加属性、跳过首页、复用其他任务的读图证据。
 内层 audit.origin 区分 observed、keyword、combined、relaxed，外层只将实际读取的原文记为
-platform_suggestion。回滚时清空开关，等待空闲再重载，保留已封存计划及其证据和恢复能力。
+platform_suggestion。回滚时显式设为 `off`，等待空闲再重载，保留已封存计划及其证据和恢复能力。
 
 ### 只读逐词报告与盲评
 

@@ -73,7 +73,7 @@ def mark_suggestions_unavailable(store,request_id,claim,reason,*,fence):
 def pilot_enabled(record: dict, claim: dict, profile: dict) -> bool:
     import os
     setting = os.environ.get('SHEIN_DRESS_V4_SNAPSHOTS', '')
-    if (not re.fullmatch(r'[1-9][0-9]*(?:,[1-9][0-9]*)*', setting)
+    if setting != 'all' and (not re.fullmatch(r'[1-9][0-9]*(?:,[1-9][0-9]*)*', setting)
             or str(claim.get('snapshot_id')) not in setting.split(',')):
         return False
     payload = record['context']['snapshot']['payload']
@@ -84,13 +84,16 @@ def pilot_enabled(record: dict, claim: dict, profile: dict) -> bool:
             and profile['category_code'] == 'dress')
 
 
-def _research_meta(claim, inputs, tiers, profile):
+def _research_meta(claim, inputs, tiers, profile, *, revision=2):
     from collections import Counter
-    return dict(facts_artifact_id=claim['payload']['facts_artifact_id'],
+    meta = dict(facts_artifact_id=claim['payload']['facts_artifact_id'],
                 keywords_artifact_id=claim['payload']['keywords_artifact_id'],
                 facts_digest=inputs['facts_digest'], keywords_digest=inputs['digest'],
                 profile_digest=canonical_hash(profile), tiers_digest=canonical_hash(tiers),
                 rejected=dict(Counter(r['reason'] for r in inputs['rejected'])))
+    if revision != 1:
+        meta['filter_revision'] = revision
+    return meta
 
 
 def validate_v4_selection(selection: dict, record: dict, claim: dict) -> None:
@@ -105,8 +108,13 @@ def validate_v4_selection(selection: dict, record: dict, claim: dict) -> None:
                    ('image_fallback', 'platform_suggestion') for row in tiers)
             or len({_normalized(r.get('text')) for r in tiers}) != len(tiers)):
         raise ValueError('Invalid sealed SHEIN search order')
-    inputs = research_inputs(record, claim, profile)
-    if selection.get('research_meta') != _research_meta(claim, inputs, tiers, profile):
+    meta = selection.get('research_meta')
+    if not isinstance(meta, dict):
+        raise ValueError('Missing SHEIN research metadata')
+    # Previously sealed selections used the original rejection counts.
+    revision = meta.get('filter_revision', 1)
+    inputs = research_inputs(record, claim, profile, revision=revision)
+    if meta != _research_meta(claim, inputs, tiers, profile, revision=revision):
         raise ValueError('Sealed SHEIN research changed')
 
 

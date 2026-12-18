@@ -172,10 +172,12 @@ class PilotDispatchTests(unittest.TestCase):
         from optimization_worker.home_suggestion_bootstrap import pilot_enabled
         from optimization_worker.tests.test_shein_research_terms import fixture
         record, claim, profile = fixture()
-        for setting in ('', '15', '0,5', '5,', ' 5', '5,invalid'):
+        for setting in ('off', '', '15', '0,5', '5,', ' 5', '5,invalid'):
             with patch.dict('os.environ', SHEIN_DRESS_V4_SNAPSHOTS=setting):
                 self.assertFalse(pilot_enabled(record, claim, profile))
         with patch.dict('os.environ', SHEIN_DRESS_V4_SNAPSHOTS='5'):
+            self.assertTrue(pilot_enabled(record, claim, profile))
+        with patch.dict('os.environ', SHEIN_DRESS_V4_SNAPSHOTS='all'):
             self.assertTrue(pilot_enabled(record, claim, profile))
             self.assertFalse(pilot_enabled(record, claim, dict(profile, category_code='skirt')))
             cfg = record['context']['snapshot']['payload']['collection_config']

@@ -37,7 +37,7 @@ class ResearchInputsTests(unittest.TestCase):
         self.assertEqual(len(data['accepted']) + len(data['rejected']), 24)
         self.assertIn('button front maxi dress', accepted)
         self.assertTrue({'gold button dress', 'light pink dress'}.isdisjoint(accepted))
-        self.assertEqual(data['attributes'], ['aline', 'belt', 'button', 'maxi', 'shirt', 'short'])
+        self.assertEqual(data['attributes'], ['aline', 'belt', 'button', 'floral', 'maxi', 'shirt', 'short'])
 
     def test_excludes_unverified_or_conflicting_details(self):
         for term, reason in [('pink dress', 'color_size'), ('petite dress', 'color_size'),
@@ -80,7 +80,9 @@ class ResearchInputsTests(unittest.TestCase):
         art['digest'] = canonical_hash(art['payload'])
         profile['construction'] = ['long sleeve', 'pleats']
         profile['defining_features'] = ['shirt collar', 'belt']
-        self.assertEqual(research_inputs(record, claim, profile)['attributes'], ['aline'])
+        self.assertEqual(research_inputs(record, claim, profile, revision=1)['attributes'], ['aline'])
+        # The independent length observation remains valid without a profile length.
+        self.assertEqual(research_inputs(record, claim, profile)['attributes'], ['aline', 'maxi'])
 
     def test_wrong_garment_and_negative_facts(self):
         self.assertEqual(parse_term('button down dress shirt', {'shirt','button'})[1], 'category')
@@ -166,3 +168,73 @@ class QueryOrderTests(unittest.TestCase):
         self.data['accepted'] = [dict(text='button front belted maxi dress', index=1,
                                       attributes=['belt', 'button', 'maxi'])]
         self.assertEqual(self.queries(), [])
+
+
+class DressEvidenceRegressionTests(unittest.TestCase):
+    def setUp(self):
+        self.record, self.claim, self.profile = fixture()
+        self.profile.update(subtype='shirt dress', defining_features=['shirt collar', 'flared skirt', 'belt'],
+                            query_seeds=['shirt dress', 'lace button front shirt dress', 'romantic shirt dress'])
+        self.artifacts = self.record['context']['artifacts']
+        self.length = next(f for f in self.artifacts['2']['payload']['facts'] if f['name'] == '长度')
+        self.length['value'] = '长裙，裙摆接近脚踝'
+        self.words = ['dress', 'maxi dress', 'shirt dress', 'A-line dress', 'fit and flare dress',
+                      'light pink maxi dress', 'floral maxi dress', 'pink floral shirt dress',
+                      'collared V-neck dress', 'button front maxi dress', 'short sleeve maxi dress',
+                      'elbow length sleeve dress', 'scalloped sleeve dress', 'scalloped hem maxi dress',
+                      'floral cutout dress', 'gold button shirt dress', 'belted A-line maxi dress',
+                      'pink dress with white belt', 'round buckle belted dress',
+                      'allover floral and leaf pattern dress', 'ankle length floral dress',
+                      'light pink floral button front maxi dress', 'short sleeve belted floral shirt dress',
+                      'floral cutout scalloped hem maxi dress']
+
+    def inputs(self, **kwargs):
+        self.artifacts['3']['payload']['keywords'] = [
+            dict(text=text, evidence_ids=['facts-input']) for text in self.words]
+        for key in ('2', '3'):
+            art = self.artifacts[key]
+            art['digest'] = canonical_hash(art['payload'])
+        return research_inputs(self.record, self.claim, self.profile, **kwargs)
+
+    def test_840_uses_image_length_and_verified_floral_with_auditable_order(self):
+        from optimization_worker.shein_research_terms import dress_queries
+        data = self.inputs()
+        self.assertEqual([r['index'] for r in data['accepted']], [1,2,3,4,7,10,11,17,21,23])
+        rows = dress_queries(data, [], self.profile)
+        self.assertEqual([r['text'] for r in rows], EXPECTED[:3] + ['shirt dress'] + EXPECTED[4:])
+        self.assertEqual(rows[0]['audit']['keyword_indices'], [3,10])
+        self.assertEqual(rows[2]['audit']['keyword_indices'], [23])
+        self.assertEqual(rows[2]['audit']['origin'], 'relaxed')
+        self.assertEqual(len(self.inputs(revision=1)['accepted']), 3)
+
+    def test_uncertain_or_conflicting_length_is_not_silently_added(self):
+        for value in ['裙长不清', '不是长裙', '疑似长裙，裙摆接近脚踝', '长裙，实际为及膝裙', '长裙或短裙']:
+            self.length['value'] = value
+            with self.subTest(value=value):
+                self.assertNotIn('maxi', self.inputs()['attributes'])
+        self.length['value'] = '长裙，裙摆接近脚踝'
+        for text in ('midi dress', 'knee length dress', 'above the knee', 'mini dress'):
+            self.profile['subtype'] = text
+            self.assertNotIn('maxi', self.inputs()['attributes'])
+
+    def test_missing_length_uses_other_verified_combinations(self):
+        from optimization_worker.shein_research_terms import dress_queries
+        self.length['value'] = '不清楚'
+        self.words = ['dress', 'shirt dress', 'A-line dress']
+        rows = dress_queries(self.inputs(), [], self.profile)
+        self.assertEqual([r['text'] for r in rows],
+                         ['shirt dress', 'A-line shirt dress', 'A-line dress', 'dress'])
+        self.assertEqual(rows[1]['audit']['keyword_indices'], [2,3])
+        self.words = ['shirt dress', 'button front dress']
+        self.assertEqual([r['text'] for r in dress_queries(self.inputs(), [], self.profile)],
+                         ['button front shirt dress', 'shirt dress', 'button front dress', 'dress'])
+        self.words = ['dress', 'shirt dress', 'pink maxi dress', 'silk maxi dress']
+        self.assertEqual(dress_queries(self.inputs(), [], self.profile), [])
+
+    def test_pattern_needs_both_sources(self):
+        self.profile['construction'] = ['short sleeve', 'button front']
+        self.assertNotIn('floral', self.inputs()['attributes'])
+        self.profile['construction'].append('floral lace')
+        pattern = next(f for f in self.artifacts['2']['payload']['facts'] if f['name'] == '图案')
+        pattern['value'] = '无花卉，纯色'
+        self.assertNotIn('floral', self.inputs()['attributes'])

@@ -52,9 +52,7 @@ def service_environment(values, root, private, home, *, scoped=False):
     if scoped:
         result['OPTIMIZATION_RESEARCH_LEDGER_V1']='1'
         # execve replaces the environment. Forward only the pilot setting.
-        pilot = os.environ.get('SHEIN_DRESS_V4_SNAPSHOTS')
-        if pilot:
-            result['SHEIN_DRESS_V4_SNAPSHOTS'] = pilot
+        result['SHEIN_DRESS_V4_SNAPSHOTS'] = os.environ.get('SHEIN_DRESS_V4_SNAPSHOTS', 'all')
     return result
 
 def plist_bytes(root, private, *, scoped=False):

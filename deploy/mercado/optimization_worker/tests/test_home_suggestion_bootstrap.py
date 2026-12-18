@@ -261,6 +261,21 @@ class ShirtDressPilotTests(unittest.TestCase):
                                             EXPECTED[:count], fence=lambda: True)
             self.assertEqual([q['text'] for q in remaining], EXPECTED[count:])
 
+    def test_old_v4_replays_with_its_original_rejection_counts(self):
+        from optimization_worker.home_suggestion_bootstrap import validate_v4_selection, _research_meta
+        from optimization_worker.shein_research_terms import research_inputs
+        selection = self.seal()
+        self.assertEqual(selection['research_meta']['filter_revision'], 2)
+        record = self.store.inspect(self.id)
+        old = research_inputs(record, self.claim, self.profile, revision=1)
+        selection['research_meta'] = _research_meta(
+            self.claim, old, selection['search_tiers'], self.profile, revision=1)
+        self.assertNotIn('filter_revision', selection['research_meta'])
+        validate_v4_selection(selection, record, self.claim)
+        selection['research_meta']['filter_revision'] = 99
+        with self.assertRaises(ValueError):
+            validate_v4_selection(selection, record, self.claim)
+
     def test_proven_observation_and_tampering(self):
         from optimization_worker.home_suggestion_bootstrap import available_expansion
         selection = self.seal(observed=True)

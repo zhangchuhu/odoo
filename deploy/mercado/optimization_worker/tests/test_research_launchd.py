@@ -4,7 +4,7 @@ from pathlib import Path
 from optimization_worker.research_launchd import service_environment, plist_bytes, install_launch_agent, scoped_identity_preflight
 
 class ResearchLaunchdTest(unittest.TestCase):
-    def test_only_scoped_launcher_forwards_explicit_dress_pilot(self):
+    def test_scoped_launcher_defaults_to_v4_and_respects_rollback(self):
         import os
         from unittest.mock import patch
         key = 'SHEIN_DRESS_V4_SNAPSHOTS'
@@ -15,7 +15,10 @@ class ResearchLaunchdTest(unittest.TestCase):
             self.assertNotIn('UNRELATED_SETTING', env)
             self.assertNotIn(key, service_environment(self.values, *paths))
             del os.environ[key]
-            self.assertNotIn(key, service_environment(self.values, *paths, scoped=True))
+            self.assertEqual(service_environment(self.values, *paths, scoped=True)[key], 'all')
+            for setting in ('off', ''):
+                os.environ[key] = setting
+                self.assertEqual(service_environment(self.values, *paths, scoped=True)[key], setting)
 
     def test_queued_retry_requires_explicit_proof_for_target_task(self):
         from unittest.mock import Mock

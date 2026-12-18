@@ -1,4 +1,4 @@
-"""Evidence-bound English search terms for the SHEIN shirt dress pilot."""
+"""Evidence-bound English search terms for SHEIN shirt dresses."""
 import re
 
 from .domain import canonical_hash
@@ -6,8 +6,8 @@ from .handlers import keyword_visual_facts
 from .home_suggestions import _normalized
 from .query_terms import contains_color_or_size
 
-# Positive evidence must occur independently in both the image observations
-# and the validated profile. Never derive features from suggested queries.
+# Match image facts against the profile, allowing a dedicated length fact
+# to fill an omission. Never derive features from suggested queries.
 _FEATURES = {
     'shirt': (r'衬衫(?:式)?(?:尖?翻)?领', r'shirt (?:collar|dress)'),
     'button': (r'前(?:中)?(?:单排纽扣|排扣|排纽扣|开扣)', r'button (?:front|down)'),
@@ -28,7 +28,7 @@ _PHRASES = {
 }
 
 
-def _supported(facts, profile):
+def _supported(facts, profile, revision):
     values = [part for row in facts for part in re.split(
         r'[，,。；;]', re.sub(r'\s+', '', row['value'].lower()))]
     if not any(row['name'] in ('服装类别', '类别', 'category') and
@@ -56,6 +56,28 @@ def _supported(facts, profile):
                     re.search(rf'\b(?:{other_en})\b', s) for s in english):
                 continue
         supported.add(name)
+    if revision == 1:
+        return supported
+
+    # A validated short profile may omit length. Only a dedicated image fact
+    # can supply it, never a search seed, a suggested phrase or the title.
+    lengths = [re.sub(r'\s+', '', row['value']) for row in facts
+               if row['name'] in ('长度', '裙长', '衣长')]
+    if any(re.search(r'及踝|及地|长裙|到脚踝|接近脚踝', value) for value in lengths):
+        supported.add('maxi')
+    if (any(re.search(r'短裙|迷你|及膝|中长裙|膝上|膝盖|小腿中|膝下|中裙', s) for s in values)
+            or any(re.search(r'疑似|可能|不|无|未|非|或|模糊|难以|无法|看似|未知|待确认|[?？]', s)
+                   for s in lengths)
+            or any(re.search(r'\b(?:mini|midi|short dress|knee|calf length|'
+                             r'(?:not|no|non|without) (?:a )?(?:maxi|ankle length))\b', s)
+                   for s in [*english, profile['fit'].casefold().replace('-', ' ')])):
+        supported.discard('maxi')
+    patterns = [r['value'] for r in facts if r['name'] in ('图案', '花型', '印花')]
+    if (any(re.search(r'花卉|花朵|碎花', s) for s in patterns)
+            and not any(re.search(r'无|非|未|不|疑似|纯色|素色', s) for s in patterns)
+            and any(re.search(r'\bfloral\b', s) for s in english)
+            and not any(re.search(r'\b(?:non|not|no|without) floral\b', s) for s in english)):
+        supported.add('floral')
     return supported
 
 
@@ -76,6 +98,9 @@ def parse_term(text: str, supported: set[str]) -> tuple[tuple[str, ...], str]:
     while words:
         if words[0] in ('dress', 'dresses'):
             words.pop(0)
+            continue
+        if words[0] == 'floral' and 'floral' in supported:
+            attrs.add(words.pop(0))
             continue
         phrase = ' '.join(words[:2])
         if phrase not in _PHRASES:
@@ -112,7 +137,9 @@ def _archive(context, ref, rows):
     return artifact
 
 
-def research_inputs(record: dict, claim: dict, profile: dict) -> dict:
+def research_inputs(record: dict, claim: dict, profile: dict, *, revision=2) -> dict:
+    if type(revision) is not int or revision not in (1, 2):
+        raise ValueError('Unknown SHEIN keyword revision')
     context = record['context']
     snap = context['snapshot']
     payload = claim['payload']
@@ -134,7 +161,7 @@ def research_inputs(record: dict, claim: dict, profile: dict) -> dict:
         if (artifact.get('case_id') != snap['case_id'] or artifact.get('company_id') != claim['company_id']
                 or proofs[ref] != f"artifact:{key}:sha256:{artifact.get('digest')}"):
             raise ValueError('Research source image digest mismatch')
-    supported = _supported(verified, profile)
+    supported = _supported(verified, profile, revision)
     accepted, rejected = [], []
     status = words['payload'].get('status')
     keywords = words['payload']['keywords']
@@ -211,8 +238,10 @@ def dress_queries(inputs: dict, ranked: list[dict], profile: dict) -> list[dict]
         return row
 
     rows = [row for template in _SLOTS if (row := render(template))]
-    extras = ('button front dress',) if 'shirt' not in supported else (
-        'belted shirt dress', 'short sleeve shirt dress')
+    structure = 'shirt dress' if 'shirt' in supported else 'button front dress'
+    modifiers = ('belted', 'short sleeve', 'A-line', 'floral')
+    extras = ['button front dress', *(f'{m} {structure}' for m in modifiers),
+              *(f'{m} dress' for m in modifiers)]
     for template in extras:
         if len(rows) < 3 and (row := render(template)):
             rows.append(row)
