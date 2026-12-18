@@ -326,6 +326,8 @@ Plan 格式或验证失败会返回固定的 `invalid_plan` 指引，不包含�
 
 在运行 research_service 并创建 build_bridge 的进程设置
 `SHEIN_DRESS_V4_SNAPSHOTS`，值为逗号分隔的正整数快照 ID，无空格。缺失、空值或格式错误时关闭。
+使用 launchd 时将此项放在研究服务的 EnvironmentVariables 中，只有启用
+`OPTIMIZATION_RESEARCH_SCOPED=1` 的启动器会传递此项。修改后在空闲时重新加载服务定义。
 仅新封存的 SHEIN US 完整首页分轮直采连衣裙计划可进入试点。先在测试环境检查
 `suggestion_selection.search_term_version` 和 `research_meta` 的输入摘要及拒绝计数。
 有效研究词不足时 v2 的 research_fallback 为 insufficient_supported_terms。

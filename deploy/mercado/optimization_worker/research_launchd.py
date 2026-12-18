@@ -49,7 +49,12 @@ def service_environment(values, root, private, home, *, scoped=False):
         'OPTIMIZATION_WORKSPACE':str(root), 'OPTIMIZATION_COMPUTER_USE_CWD':str(home/'.codex/computer-use'),
         'OPTIMIZATION_CODEX_PROXY':'http://127.0.0.1:7897',
         'OPTIMIZATION_USE_LIVE_ADAPTERS':'1','OPTIMIZATION_PROBE_CASE_ID':'229'}
-    if scoped: result['OPTIMIZATION_RESEARCH_LEDGER_V1']='1'
+    if scoped:
+        result['OPTIMIZATION_RESEARCH_LEDGER_V1']='1'
+        # execve replaces the environment. Forward only the pilot setting.
+        pilot = os.environ.get('SHEIN_DRESS_V4_SNAPSHOTS')
+        if pilot:
+            result['SHEIN_DRESS_V4_SNAPSHOTS'] = pilot
     return result
 
 def plist_bytes(root, private, *, scoped=False):
