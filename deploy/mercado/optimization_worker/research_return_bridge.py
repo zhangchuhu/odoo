@@ -142,8 +142,13 @@ def gallery_progress(record):
         pending = record['collector_pending']
     else:
         return None
-    rows=all_candidates(pending['result'])
-    skips={row['identity'] for row in pending.get('gallery_skips',[])}
+    from .research_result_candidates import gallery_candidates
+    if pending['result'].get('ranking_manifest'):
+        rows=gallery_candidates(pending)
+        skips=set()  # Replaced candidates are outside the active K slots.
+    else:
+        rows=all_candidates(pending['result'])
+        skips={row['identity'] for row in pending.get('gallery_skips',[])}
     manifests=pending.get('gallery_manifests',{}); uploads=pending.get('candidate_uploads',{})
     completed=0
     for row in rows:
@@ -638,7 +643,20 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
                 with reader as db:
                     if snapshot is None:
                         db.execute('BEGIN')
-                    progress['card_filter'] = card_filter_progress(db,(request_id,item['digest'],c['lease_epoch']),config)
+                    scope = (request_id,item['digest'],c['lease_epoch'])
+                    if item.get('ranked_policy'):
+                        from .ranked_pool import ranking_progress
+                        stats = ranking_progress(db,scope)
+                        progress['ranking_progress'] = stats
+                        reviewed, passed = stats['evaluated_count'], stats['qualified_count']
+                        progress.update(reviewed=reviewed, qualified=min(passed,stats['k']),
+                                        end_reason=stats['stop_reason'])
+                        progress['card_filter'] = dict(seen=stats['unique_count'], numeric_passed=stats['unique_count'],
+                                                       visual_reviewed=reviewed, visual_passed=passed)
+                        progress['card_v3'].update(threshold_met=stats['unique_count'],visual_required=reviewed,
+                            visual_done=reviewed,visual_threshold_passed=passed)
+                    else:
+                        progress['card_filter'] = card_filter_progress(db,scope,config)
             gallery=gallery_progress(current_record)
             if gallery is not None: progress['gallery']=gallery
             if plan['strategy']=='shein-home-v1':

@@ -78,6 +78,13 @@ class Gallery(unittest.TestCase):
                         self.assertEqual(call('visual_batch_save',group)['visual']['accepted_ids'],['12345'])
                         step=call('search_next')['step']
                 self.assertTrue(step['final'])
+                stats=ranked_pool.ranking_progress(pilot.db,key)
+                self.assertEqual((stats['unique_count'],stats['qualified_count'],stats['evaluated_count']),(1,1,1))
+                from optimization_worker.domain import visual_ranking
+                self.assertTrue(visual_ranking.valid_progress(stats,policy['k']))
+                self.assertFalse(visual_ranking.valid_progress(dict(stats,path='/tmp'),policy['k']))
+                self.assertIsNone(stats['kth_visual'])
+                self.assertEqual(stats['min_selected_visual'],1000000)
                 config=dict(binding['collection_config'],ranked_policy=policy)
                 review=VisualCandidate(pilot.path,key,pilot.plan,config,pilot.claim)
                 result=build_result(pilot.db,key,review.scope,pilot.plan,config,'2026-12-18T03:01:00+00:00',

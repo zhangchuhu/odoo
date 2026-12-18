@@ -5,7 +5,7 @@ import { useService } from '@web/core/utils/hooks';
 import { user } from '@web/core/user';
 import { ScreeningRunPanel } from './screening_run';
 import { session } from '@web/session';
-import { garmentUsage, garmentScope, garmentPrice, candidateRows, displayValue, moveSelection, productFactsView, libraryGalleryLabel, libraryMetadataOrigin, productSourceImages, groupResearchRetries, visibleCollectionTasks, groupImageTasks, imagePlanGroups, imageReviewWaiting, workbenchLocation, workbenchListPosition, collectionSubmission } from './workbench_helpers';
+import { rankingDetails, rankingProgressText, rankedTaskVisible, garmentUsage, garmentScope, garmentPrice, candidateRows, displayValue, moveSelection, productFactsView, libraryGalleryLabel, libraryMetadataOrigin, productSourceImages, groupResearchRetries, visibleCollectionTasks, groupImageTasks, imagePlanGroups, imageReviewWaiting, workbenchLocation, workbenchListPosition, collectionSubmission } from './workbench_helpers';
 
 const SIZE_CHART_FIELDS = {
     bust:'胸围', waist:'腰围', skirt_length:'裙长', dress_length:'连衣裙长', hip:'臀围',
@@ -1792,7 +1792,8 @@ export class OptimizationWorkbench extends Component {
     }
     get visibleTasks() {
         const kinds={titles:['title.generate'],research:['research.bestseller','research.keywords'],gallery:['gallery.collect'],images:['image.generate','image.qc']};
-        return this.groupedTasks.filter(t => (kinds[this.state.tab] || []).includes(t.task_type));
+        return this.groupedTasks.filter(t => (kinds[this.state.tab] || []).includes(t.task_type)
+            || (this.state.tab === 'gallery' && rankedTaskVisible(t,this.state.detail?.snapshot?.id)));
     }
     get unmappedResultTasks() {
         if (this.state.tab !== 'images') return this.visibleTasks;
@@ -1804,6 +1805,8 @@ export class OptimizationWorkbench extends Component {
         return detail?.host_status?.online === false && (detail.tasks || []).some(task => task.state === 'running' && ['research.keywords','title.generate'].includes(task.task_type));
     }
     get factsView() { return productFactsView(this.state.detail); }
+    rankingDetails(row) { return rankingDetails(row); }
+    rankingProgressText(data) { return rankingProgressText(data); }
     rows(result) { return candidateRows(result); }
     value(value) { return displayValue(value); }
     json(value) { return JSON.stringify(value,null,2); }

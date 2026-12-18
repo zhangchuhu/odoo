@@ -246,3 +246,40 @@ export function garmentUsage(task) {
         target:usage.target_color, observed:color?.observed_color, status:color?.status || 'unknown', wrongColor,
     };
 }
+
+const sortNames = {popular:'Most Popular', rated:'Top Rated', recommend:'Recommend', default:'默认排序'};
+const partNames = {category:'类别',garment_kind:'款型',silhouette:'轮廓',fit:'版型',collar:'领型',length:'裙长',
+    sleeve_length:'袖长',sleeve_shape:'袖型',closure:'门襟',texture:'面料纹理',cutout:'镂空',belt:'腰带',
+    waist:'腰线',pattern:'图案',decoration:'装饰',style:'风格'};
+const points = n => Number.isInteger(n) ? (n/10000).toFixed(2) : '未提供';
+
+export function rankedTaskVisible(task, snapshotId) {
+    return task.task_type === 'research.bestseller' && !!snapshotId && task.snapshot_id === snapshotId
+        && !!(task.result?.ranked || task.status_detail?.ranking_progress);
+}
+
+export function rankingProgressText(p) {
+    const stage = p.phase === 'gallery' ? '名单已冻结' : '暂定入选';
+    return '第 '+p.term+'/9 词 · '+sortNames[p.sort]+' · 去重达标 '+p.unique_count+' 件 · 已评 '+p.evaluated_count+
+        '/100 · 未评 '+p.unreviewed_count+' · 合格 '+p.qualified_count+' · '+stage+' '+Math.min(p.qualified_count,p.k)+'/'+p.k+
+        ' · 第 '+p.k+' 名视觉分 '+points(p.kth_visual)+' · 入选最低视觉分 '+points(p.min_selected_visual)+
+        ' · 剩余 '+p.budget_seconds_left+' 秒';
+}
+
+export function rankingDetails(row) {
+    const score = row.ranking;
+    if (!score) return {summary:'未评分'};
+    const groups = {match:[],difference:[],unknown:[]};
+    for (const [key,part] of Object.entries(score.parts)) {
+        if (partNames[key]) groups[part.status]?.push(partNames[key]);
+    }
+    const replaced = row.import_order && row.import_order < row.original_rank;
+    return {
+        summary:'排名 '+row.original_rank+' · 视觉 '+points(score.visual)+' · 综合 '+points(score.total)+
+            (row.import_order ? ' · '+(replaced?'递补':'入选')+'第 '+row.import_order+' 件' : ''),
+        details:['首次命中第 '+(row.query_index+1)+' 词 · '+sortNames[row.sort_code],
+            '销量下限 '+(row.sold_lower_bound ?? '未提供')+' · 评论下限 '+(row.review_lower_bound ?? '未提供'),
+            '匹配 '+(groups.match.join('、')||'无'),'差异 '+(groups.difference.join('、')||'无'),
+            '未知 '+(groups.unknown.join('、')||'无'),replaced?'前序商品已跳过，按原排名顺延。':''].filter(Boolean).join(' · ')
+    };
+}

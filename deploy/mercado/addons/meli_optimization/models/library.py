@@ -559,6 +559,14 @@ class GalleryTaskAutomation(models.Model):
                     or any(counts[a] < counts[b] for a, b in zip(keys, keys[1:]))):
                 raise ValidationError('无效的卡片筛选进度')
             base.add('card_filter')
+        ranked = isinstance(progress,dict) and 'ranking_progress' in progress
+        if ranked:
+            from ..domain.visual_ranking import valid_progress
+            if (not rounds or config.get('strategy')!='shein-home-v1'
+                    or not valid_progress(progress['ranking_progress'],config['result_limit'])
+                    or progress.get('end_reason')!=progress['ranking_progress']['stop_reason']):
+                raise ValidationError('无效的择优进度')
+            base.add('ranking_progress')
         if home:base.update(('strategy','search_terms','end_reason'))
         gallery=progress.get('gallery') if isinstance(progress,dict) else None
         if home and gallery is not None: base.add('gallery')
@@ -570,7 +578,7 @@ class GalleryTaskAutomation(models.Model):
         if isinstance(config,dict) and config.get('strategy')=='shein-home-v1':card_fields|={'reviews_met','reviews_below','reviews_unknown'}
         if (self.task_type!='research.bestseller' or not isinstance(request_id,str)
                 or not isinstance(progress,dict) or set(progress)!=(base|{'card_v3'} if card_v3 else base)
-                or (home and (progress.get('strategy')!=config['strategy'] or progress.get('end_reason') not in (None,'sales_target_reached','query_limit','terms_exhausted','visual_limit_reached') and not (rounds and progress.get('end_reason') == 'result_limit_reached')))
+                or (home and (progress.get('strategy')!=config['strategy'] or progress.get('end_reason') not in (None,'sales_target_reached','query_limit','terms_exhausted','visual_limit_reached') and not ranked and not (rounds and progress.get('end_reason') == 'result_limit_reached')))
                 or progress['stage'] not in (('search','visual','finished') if visual else ('search','repeated','single','expanded','finished'))
                 or any(type(progress[k]) is not int for k in ('queries','reviewed','qualified','target'))
                 or not 0<=progress['queries']<=(9 if visual else 6) or progress['reviewed']<0 or (not rounds and progress['reviewed']>(900 if visual else 60))

@@ -172,3 +172,21 @@ def valid_ranked_item(item):
             and all(item.get(k)==expected[k] for k in ('sold_lower_bound','review_lower_bound','review_count'))
             and (item.get('rating') is None or type(item['rating']) in (int,float) and 0<=item['rating']<=5)
             and verify_score(item['ranking'],item,item.get('selection_reason')))
+
+
+def valid_progress(data, k):
+    numbers = {'term','unique_count','evaluated_count','qualified_count','unreviewed_count','k','budget_seconds_left'}
+    scores = {'kth_visual','min_selected_visual'}
+    if (not isinstance(data, dict) or set(data) != numbers | scores | {'sort','phase','stop_reason'}
+            or any(type(data[key]) is not int or data[key] < 0 for key in numbers)
+            or any(data[key] is not None and (type(data[key]) is not int or not 0 <= data[key] <= 1000000)
+                   for key in scores)):
+        return False
+    return (data['k']==k and 1<=data['term']<=9 and data['budget_seconds_left']<=1800
+            and data['qualified_count']<=data['evaluated_count']<=100
+            and data['unique_count']==data['unreviewed_count']+data['evaluated_count']
+            and (data['kth_visual'] is not None)==(data['qualified_count']>=k)
+            and (data['min_selected_visual'] is not None)==(data['qualified_count']>0)
+            and data['sort'] in ('default','rated','popular','recommend')
+            and data['phase'] in ('search','visual','gallery')
+            and data['stop_reason'] in (None,'ranked_high','ranked_stable','ranked_budget','terms_exhausted','visual_limit_reached'))

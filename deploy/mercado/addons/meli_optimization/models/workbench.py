@@ -20,6 +20,20 @@ TASK_INPUTS = {
 }
 
 
+def ranked_public_result(result, company, task, snapshot):
+    if not isinstance(result,dict) or 'ranking_manifest' not in result:
+        return result
+    manifest = result['ranking_manifest']
+    if (manifest['company'],manifest['task'],manifest['snapshot']) != (company,task,snapshot):
+        return False
+    public = {key:result[key] for key in ('status','reason','homepage_gallery_counts','strategy') if key in result}
+    public['ranked'] = True
+    public['candidates'] = [{key:value for key,value in item.items()
+                             if key not in ('photo_sha256','screenshot_sha','first_seen')}
+                            for item in result['candidates']]
+    return public
+
+
 class OperationsWorkbench(models.Model):
     _inherit = PREFIX + 'case'
 
@@ -328,7 +342,7 @@ class OperationsWorkbench(models.Model):
             'tasks': [{'id': t.id, 'task_type': t.task_type, 'state': t.state,
                 'lease_epoch': t.lease_epoch,
                 'lease_expired': bool(t.state == 'running' and t.lease_expires_at and t.lease_expires_at <= fields.Datetime.now()),
-                'snapshot_id': t.snapshot_id.id, 'result': t.result,
+                'snapshot_id': t.snapshot_id.id, 'result': ranked_public_result(t.result, t.company_id.id, t.id, t.snapshot_id.id),
                 'generation_plan_id': t.payload.get('generation_plan_id') if t.task_type == 'image.generate' else False,
                 'usage': (((t.result or {}).get('visual_qc') or {}).get('report') or
                           ((t.status_detail or {}).get('review_evidence') or {}).get('report') or {}).get('usage')

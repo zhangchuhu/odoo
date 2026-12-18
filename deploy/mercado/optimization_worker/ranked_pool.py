@@ -271,3 +271,22 @@ def next_ranked(db,scope,terms,config,index,known,fence,*,page,pending):
     put(db,scope,data)
     guard(fence)
     return step
+
+
+def ranking_progress(db, scope):
+    data = state(db, scope)
+    policy = data['policy']
+    rows = items(db, scope)
+    k = policy['k']
+    winners, reserve = rank_pool(rows, k)
+    evaluated = sum('score' in row for row in rows)
+    scores = [row['score']['visual'] for row in winners]
+    active = data.get('active_sort') or [data['term'], policy['sorts'][-1]]
+    return dict(term=active[0]+1, sort=active[1], unique_count=len(rows),
+                evaluated_count=evaluated, qualified_count=len(winners)+len(reserve),
+                unreviewed_count=len(rows)-evaluated, k=k,
+                kth_visual=scores[-1] if len(scores)==k else None,
+                min_selected_visual=min(scores, default=None),
+                budget_seconds_left=max(0, int(data.get('deadline',policy['budget'])-data['elapsed'])),
+                phase='visual' if data['phase']=='visual_batch' else data['phase'],
+                stop_reason=data.get('reason'))
