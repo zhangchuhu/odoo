@@ -354,3 +354,25 @@ BLIND_LABELS=/本地路径/labels.json 读取，输出含初始三词加权同�
 同图同商品可共用判定。结果仅供人工评审。用 REVIEW_REPORTS=/路径/a.json:/路径/b.json
 读取多份已标注的报告，计算可比较扩展位置的建议顺序，首三词与末词保持原位。
 只传同一试验组、同站点、同视觉版本的完整任务报告。缺少证据或样本不够时勿据此推广。
+
+### shein-ranked-v1
+
+仅在 SHEIN US 单件连衣裙确认后，在 plan.data 添加 ranked_source，和候选 features 均为同一结构。所有键必填，无法观察填 null，不能从标题补全。category=dress，garment_kind=single_dress（多件填 set）。其余键和允许值如下。
+- category　dress top skirt pants shorts set jumpsuit coat
+- garment_kind　single_dress set multiple
+- silhouette　a_line straight sheath fit_and_flare bodycon mermaid empire wrap shift trapeze
+- fit　regular fitted loose relaxed oversized slim
+- collar　shirt_collar v_neck round_neck square_neck sweetheart halter off_shoulder boat_neck high_neck strapless scoop
+- length　mini knee midi long
+- sleeve_length　sleeveless short half three_quarter long
+- sleeve_shape　none puff bell straight fitted flutter bishop balloon cap batwing
+- closure　button_front zip pullover wrap tie
+- texture　lace smooth ribbed pleated knitted satin textured denim mesh
+- cutout　yes no
+- belt　none tie buckle chain
+- waist　high natural low dropped elastic defined loose empire
+- pattern　solid floral striped polka_dot plaid animal geometric abstract printed
+- decoration　none ruffle bow embroidery sequin button lace fringe bead
+- style　romantic casual formal elegant boho vintage sporty sexy minimalist street preppy
+
+仅当 search_next 或分片保存返回 visual_batch 时，调用 visual_batch_next({})，在同一次判断中查看源图和每个 path，按各自 identity 独立记录。visual_batch_save 提交 batch_id 和 items，保留每件 identity、receipt_id、photo_sha256、submission_id，去掉 path，加入 features 对象和 differences 可见差异字符串数组，禁止填分。按 next_stage 再取批次或 search_next。超时原样重发。round_end 才 submit_staged。不能用旧版逐件回执或提前下载图库。

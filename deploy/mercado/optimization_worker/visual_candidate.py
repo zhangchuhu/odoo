@@ -261,13 +261,13 @@ class VisualCandidate:
             img.crop(box).save(buffer,format='PNG')
             return buffer.getvalue()
 
-    def stage_card_photo(self,store,fence):
+    def stage_card_photo(self,store,fence,*,ranked=None):
         from .gallery_download import fetch_verified_source
         from .card_only import evidence, WHERE
         with closing(self.open()) as db,db:
             db.execute('BEGIN IMMEDIATE')
             try:
-                ordinal,identity=self.current(db)
+                ordinal,identity=self.current(db) if ranked is None else (ranked[0],'shein-us:'+ranked[1])
             except ValueError as exc:
                 if str(exc)=='No pending candidate':
                     return

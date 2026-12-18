@@ -32,7 +32,7 @@ def freeze_policy(record, claim, settings):
         if prior and normalized[key]['value']!=prior:
             raise ValueError('Ranked source contradicts sealed design')
     return dict(version=vr.VERSION,company=claim['company_id'],snapshot=claim['snapshot_id'],task=claim['id'],
-                k=cfg['result_limit'],source=normalized,sha=plan['viewed_source_sha256'],limit=100,
+                k=cfg['result_limit'],source=normalized,design=plan['design_profile'],sha=plan['viewed_source_sha256'],limit=100,
                 soft=1500,budget=1800,terms=canonical_hash(selection['search_tiers']),batch=int(batch),
                 sorts=['popular','rated','recommend'] if sorts=='triple' else ['default'])
 
@@ -96,6 +96,7 @@ def recover(db,old,new,policy,*,fence):
         checked(row)
     data.pop('tick',None)
     data.pop('reservation',None)
+    data.pop('accepted',None)
     db.execute('UPDATE ranked_state SET request=?,plan=?,epoch=? WHERE pool=?',(*new,data['pool']))
     put(db,new,data)
     guard(fence)

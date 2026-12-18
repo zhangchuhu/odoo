@@ -20,7 +20,7 @@ def expansion_progress_event(broker, request_id, queries):
                 session_id=broker.session,tab_id=broker.tab,native_origin=origin,queries=queries)
 
 _UUID = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
-_FIELDS = {'search_next':set(), 'search_term_pending':{'term_id','confirmed'}, 'search_term_save':{'term_id','first_batch','batches','reason','final_count'}, 'search_save':{'operation_id','observation','screenshot'}, 'direct_visual_photo': {'identity','photo','observation'}, 'direct_visual_unavailable': {'identity','attempt_id'}, 'direct_gallery_manifest': {'identity','observation'}, 'direct_gallery_image': {'identity','order'}, 'detail_next': set(), 'detail_save': {'operation_id','observation'}, 'candidate_failure': {'identity','stage','code'}, 'prepare_suggestions': {'source_artifact_id','viewed_source_sha256','category','anchor'}, 'record_suggestions': {'page_url','prefix','visible_input','state','suggestions','screenshot'}, 'suggestions_unavailable': {'reason'}, 'seal_suggestions': {'profile'}, 'home_expansion_options': set(), 'reserve_captcha_attempt': {'stage','action_id'}, 'captcha_attempt_diagnostic': {'action_id','event'}, 'arm_home_verification': {'stage'}, 'visual_candidate_status': set(), 'submit_visual_verdict': {'submission_id','receipts','status','reason','category','match_level','features'}, 'page_blocked': {'code'}, 'window_blocked': {'code'}, 'binding_status': set(), 'seal_expansion': {'queries'}, 'prior_lease_status': {'request_id'}, 'plan': None, 'submit': None, 'submit_staged': {'observed_at'}, 'manifest': {'identity','manifest','screenshot'},
+_FIELDS = {'visual_batch_next':set(),'visual_batch_save':{'items','batch_id'},'search_next':set(), 'search_term_pending':{'term_id','confirmed'}, 'search_term_save':{'term_id','first_batch','batches','reason','final_count'}, 'search_save':{'operation_id','observation','screenshot'}, 'direct_visual_photo': {'identity','photo','observation'}, 'direct_visual_unavailable': {'identity','attempt_id'}, 'direct_gallery_manifest': {'identity','observation'}, 'direct_gallery_image': {'identity','order'}, 'detail_next': set(), 'detail_save': {'operation_id','observation'}, 'candidate_failure': {'identity','stage','code'}, 'prepare_suggestions': {'source_artifact_id','viewed_source_sha256','category','anchor'}, 'record_suggestions': {'page_url','prefix','visible_input','state','suggestions','screenshot'}, 'suggestions_unavailable': {'reason'}, 'seal_suggestions': {'profile'}, 'home_expansion_options': set(), 'reserve_captcha_attempt': {'stage','action_id'}, 'captcha_attempt_diagnostic': {'action_id','event'}, 'arm_home_verification': {'stage'}, 'visual_candidate_status': set(), 'submit_visual_verdict': {'submission_id','receipts','status','reason','category','match_level','features'}, 'page_blocked': {'code'}, 'window_blocked': {'code'}, 'binding_status': set(), 'seal_expansion': {'queries'}, 'prior_lease_status': {'request_id'}, 'plan': None, 'submit': None, 'submit_staged': {'observed_at'}, 'manifest': {'identity','manifest','screenshot'},
            'image_saved': {'identity','order'}, 'image': {'identity','file','screenshot','source','order'}, 'finish': set(),
            'reconcile_image': {'identity','artifact_id','order'}, 'reconcile_evidence': {'artifact_id'}}
 _PAGE_DIAGNOSTIC = {
@@ -248,7 +248,7 @@ class ReturnBridge:
             result=self.handlers[operation](claim,payload)
         if operation == 'page_blocked' and isinstance(result,dict) and result.get('action') == 'read_bound_tab':
             return {'accepted':False,'recovery':result}
-        if operation in ('visual_candidate_status','submit_visual_verdict'):
+        if operation in ('visual_batch_next','visual_batch_save','visual_candidate_status','submit_visual_verdict'):
             if not isinstance(result,dict): raise ValueError('Invalid visual response')
             return {'accepted':True,'visual':result}
         if operation=='seal_suggestions':
@@ -1105,7 +1105,16 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
         require_gallery_identity(d)
         return send(store,request_id,c,d['identity'],d['file'],d['screenshot'],client,lambda:renew(c),source=d['source'],order=d['order'])
 
+    def batch(c,data):
+        from .visual_batch import dispatch
+        if not bridge.save_directory or not store.inspect(request_id)['collector_plan'].get('ranked_policy'):
+            raise ValueError('Ranked visual unavailable')
+        require_live_guard()
+        return dispatch(direct_review(c),store,bridge.save_directory,data,fence=lambda:claim()==c)
+
     def visual(c, data):
+        if store.inspect(request_id).get('collector_plan',{}).get('ranked_policy'):
+            raise ValueError('Use ranked visual batch')
         from .collector_cli import task_config
         from .visual_candidate import InvalidCandidateVerdict,VisualCandidate
         record = store.inspect(request_id)
@@ -1163,6 +1172,7 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
         'prepare_suggestions':prepare_suggestions, 'record_suggestions':record_suggestions, 'suggestions_unavailable':suggestions_unavailable, 'seal_suggestions':seal_suggestions, 'home_expansion_options':home_expansion_options, 'reserve_captcha_attempt':reserve_captcha_attempt, 'captcha_attempt_diagnostic':captcha_attempt_diagnostic, 'arm_home_verification':arm_home_verification, 'window_blocked':window_blocked, 'page_blocked': page_blocked,
         'binding_status':binding_status, 'search_next':direct_search,'search_save':direct_search,'search_term_save':direct_search,'search_term_pending':pending_term,'detail_next':direct_step, 'detail_save':direct_step,
         'seal_expansion':seal_expansion,
+        'visual_batch_next':batch,'visual_batch_save':batch,
         'visual_candidate_status':visual,
         'submit_visual_verdict':visual,
         'prior_lease_status':lambda c,d: client.request('POST','/internal/meli-optimization/prior-research-lease',{'task_id':c['id'],'lease_token':c['lease_token'],'lease_epoch':c['lease_epoch'],'old_request_id':d['request_id']}),
