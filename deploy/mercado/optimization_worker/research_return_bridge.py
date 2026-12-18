@@ -95,6 +95,8 @@ def next_gallery_step(record):
                 if pid != candidate['item_id'] or canonical != candidate['url']:
                     raise ValueError('Card link does not identify the gallery candidate')
                 target['detail_url'] = candidate['raw_url']
+            if payload.get('collection_mode') == 'card-only-v1' and candidate['platform'] == 'mercado-libre-mx':
+                target['export_prefix'] = 'mercado-gallery-' + candidate['item_id'] + '-'
             return dict(target, stage='manifest')
         for order, source in enumerate(manifest['images']):
             upload = uploads.get(f'{identity}:{order}')

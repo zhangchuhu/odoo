@@ -11,6 +11,15 @@ for this same product and recheck its identity and variant. A browser outage
 pauses the gallery. After Chrome and callback readiness checks pass, the worker
 can reattach to the original receipts once per unchanged gallery step.
 Login and verification waits do not qualify for this browser recovery.
+
+For Mercado manifest steps with `export_prefix`, click **读取当前图库**,
+then **导出图库清单** when the ordered originals have been verified.
+Match the exact newly downloaded basename against this step's prefix,
+32 lowercase hexadecimal characters and `.json`. Feed that file unchanged
+to the request bridge on stdin. It contains the complete
+`direct_gallery_manifest` message. Do not enumerate downloads or reconstruct
+URLs from clipped accessibility text. After acceptance continue with
+`binding.gallery_step` and the zero-based image order.
 Otherwise follow `binding.next_operation`. A sealed plan resumes at `search_next`.
 
 For a new plan, inspect the source, call `prepare_suggestions` and read

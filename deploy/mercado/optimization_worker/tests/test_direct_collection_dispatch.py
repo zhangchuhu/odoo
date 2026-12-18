@@ -92,6 +92,19 @@ class DirectDispatchTests(unittest.TestCase):
         self.assertNotIn('prepare_suggestions', prompt)
         self.assertNotIn('search_next', prompt)
 
+    def test_mercado_gallery_packet_is_scoped_to_current_candidate(self):
+        from optimization_worker.research_return_bridge import next_gallery_step
+        payload = self.record['context']['snapshot']['payload']
+        payload.update(collection_mode='card-only-v1',collection_config={
+            'platform':'mercado-libre-mx','strategy':'card-home-v4'})
+        action = dict(self.record, action='collect_candidate_images',state='candidate_images_pending',
+                      collector_pending={'result': {'candidates': [
+                          dict(platform='mercado-libre-mx',item_id='MLM42',url='page')]}})
+        step = next_gallery_step(action)
+        self.assertEqual(step['export_prefix'],'mercado-gallery-MLM42-')
+        self.assertIn('导出图库清单', research_prompt(action))
+        self.assertIn('$HOME/Downloads/',research_prompt(action))
+
     def test_search_and_gallery_prompts_drive_direct_reads(self):
         self.assertIn('search_next', research_prompt(self.record))
         gallery = research_prompt(dict(self.record, action='collect_candidate_images'))
