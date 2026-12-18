@@ -11,6 +11,12 @@ for this same product and recheck its identity and variant. A browser outage
 pauses the gallery. After Chrome and callback readiness checks pass, the worker
 can reattach to the original receipts once per unchanged gallery step.
 Login and verification waits do not qualify for this browser recovery.
+A frozen ranked gallery reports `ranked_browser_retry` on its first browser
+failure at a manifest or image step. A second interruption at that same step
+reports `ranked_browser_wait`. Resume records operator approval for that wait.
+The worker must verify browser readiness and the original receipts before
+continuing with a rotated lease token. Both paths retain the request, epoch
+and ranking. Neither grants extra time or reruns search.
 
 For SHEIN and Mercado manifest steps with `export_prefix`, use the provided `gallery_url`
 as-is. Click **读取当前图库**. For SHEIN 0.5.1+, check the visible panel

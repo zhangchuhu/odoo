@@ -125,7 +125,7 @@ def _recover_archived(journal, store, client, request_id, on_verified=None, *, b
                       bool(step) and gallery_captcha_ready(ledger,request_id,claim,step.get('identity'),
                           checkpoint=shein_recovery_checkpoint(current,step)))
     isolated = (scoped and ((current.get('state'), current.get('reason')) in (('unknown','unknown'),('waiting','page_unreadable'),('waiting','ranked_budget_exhausted')) or captcha_verified
-                or (browser_verified and (current.get('state'),current.get('reason')) == ('waiting','browser_unavailable')))
+                or (browser_verified and current.get('state')=='waiting' and current.get('reason') in ('browser_unavailable','ranked_browser_retry','ranked_browser_wait')))
                 and current.get('retired') and current.get('resume_state') == 'candidate_images_pending')
     if ((current.get('state') != 'candidate_images_pending' and not isolated) or current.get('request_id') != request_id
             or current.get('payload') != claim.get('payload') or plan.get('request_id') != request_id
@@ -245,7 +245,7 @@ def resume_waiting_gallery(journal, store, client, dispatcher, task_id=None, *, 
               AND json_extract(record,'$.collector_pending.ledger_v1')=1
               AND (json_extract(record,'$.state')='candidate_images_pending'
                    OR (json_extract(record,'$.state')='unknown' AND json_extract(record,'$.resume_state')='candidate_images_pending')
-                   OR (json_extract(record,'$.state')='waiting' AND json_extract(record,'$.reason') IN ('page_unreadable','captcha_required','browser_unavailable','ranked_budget_exhausted')
+                   OR (json_extract(record,'$.state')='waiting' AND json_extract(record,'$.reason') IN ('page_unreadable','captcha_required','browser_unavailable','ranked_browser_retry','ranked_browser_wait','ranked_budget_exhausted')
                        AND json_extract(record,'$.resume_state')='candidate_images_pending'))
             ORDER BY rowid DESC""")]
     for request in requests:
@@ -286,8 +286,8 @@ def resume_waiting_gallery(journal, store, client, dispatcher, task_id=None, *, 
             checkpoint = canonical_hash(checkpoint_fields)
         except (KeyError,TypeError,ValueError):
             continue
-        budget_wait=host.get('reason')=='ranked_budget_exhausted'
-        if not budget_wait and not shein_checkpoint and archived.get('gallery_resume_checkpoint') == checkpoint and not archived.get('gallery_resume_in_flight'):
+        operator_wait=host.get('reason') in ('ranked_budget_exhausted','ranked_browser_wait')
+        if not operator_wait and not shein_checkpoint and archived.get('gallery_resume_checkpoint') == checkpoint and not archived.get('gallery_resume_in_flight'):
             continue
         if shein_checkpoint:
             claim=archived['claim']
@@ -308,7 +308,7 @@ def resume_waiting_gallery(journal, store, client, dispatcher, task_id=None, *, 
             recovered=archived.setdefault('shein_gallery_recoveries',[])
             if shein_checkpoint not in recovered:
                 recovered.append(shein_checkpoint)
-        browser_verified = host.get('reason') == 'browser_unavailable'
+        browser_verified = host.get('reason') in ('browser_unavailable','ranked_browser_retry','ranked_browser_wait')
         if browser_verified:
             from .direct_collection_mode import is_direct_collection
             if (not is_direct_collection(host) or not _recoverable_gallery_step(step)
@@ -324,7 +324,7 @@ def resume_waiting_gallery(journal, store, client, dispatcher, task_id=None, *, 
             latest = journal.db.execute("SELECT record FROM runs WHERE json_extract(record,'$.request_id')=?",(request,)).fetchone()
             if latest:
                 saved = json.loads(latest[0])
-                if budget_wait:
+                if operator_wait:
                     saved['gallery_retry_after']=time.time()+30
                 elif isinstance(exc,APIError) and exc.transient:
                     saved['gallery_retry_after'] = time.time()+60

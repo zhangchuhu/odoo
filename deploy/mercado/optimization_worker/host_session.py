@@ -150,6 +150,8 @@ class SessionBlocked(Exception):
         'window_registration_failed': '采集窗口登记失败，请检查扩展连接后恢复原任务',
         'captcha_required': '采集页面要求安全验证。请完成验证后恢复原任务。',
         'login_required': '采集页面要求登录。请在专用窗口登录后恢复原任务。',
+        'ranked_browser_retry': '采集浏览器连接中断，正在检查连接并保留入选结果。',
+        'ranked_browser_wait': '浏览器重连后仍未完成。检查浏览器后点击恢复，仅继续剩余图库。',
         'ranked_budget_exhausted': '采集时间已用完。点击恢复后仅继续剩余图库，追加 5 分钟。',
         'page_unreadable': '采集页面无法读取。请检查当前任务标签后恢复原任务。',
         'browser_unavailable': '采集浏览器连接未能恢复。请检查浏览器后恢复原任务。',
@@ -390,7 +392,7 @@ class SessionStore:
             snap = r.get('context', {}).get('snapshot', {})
             isolated_gallery = (verified_gallery and r.get('retired')
                                 and ((r.get('state'), r.get('reason')) in (('unknown', 'unknown'), ('waiting', 'page_unreadable'), ('waiting','ranked_budget_exhausted'))
-                                     or (verified_browser and (r.get('state'),r.get('reason')) == ('waiting','browser_unavailable'))
+                                     or (verified_browser and r.get('state')=='waiting' and r.get('reason') in ('browser_unavailable','ranked_browser_retry','ranked_browser_wait'))
                                      or (verified_captcha and (r.get('state'),r.get('reason')) == ('waiting','captcha_required')))
                                 and r.get('resume_state') == 'candidate_images_pending')
             if (r.get('task_type') != 'research.bestseller' or not (r.get('state') == 'candidate_images_pending' or isolated_gallery)

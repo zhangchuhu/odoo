@@ -67,6 +67,22 @@ def close_for_window_blocker(supervisor):
     return broker if window_blocker_safe(supervisor, broker) else None
 
 
+def gallery_wait_reason(record, code):
+    """Retry Chrome once for a frozen ranking, then require an audited operator resume."""
+    if (code != 'browser_unavailable' or record.get('state') != 'candidate_images_pending'
+            or not (record.get('collector_plan') or {}).get('ranked_policy')
+            or not (record.get('collector_pending') or {}).get('ledger_v1')):
+        return code
+    step = next_gallery_step(record)
+    if not step or step['stage'] not in ('manifest', 'image'):
+        return code
+    marker = [step['identity'], step['stage'], step.get('order')]
+    if record.get('ranked_browser_checkpoint') == marker:
+        return 'ranked_browser_wait'
+    record['ranked_browser_checkpoint'] = marker
+    return 'ranked_browser_retry'
+
+
 def next_gallery_step(record):
     """Describe the next gallery operation using only committed host receipts."""
     state = record.get('state')
@@ -1044,7 +1060,7 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
             pending = record.get('collector_pending') or {}
             if any(upload.get('state') != 'confirmed' for upload in pending.get('candidate_uploads', {}).values()):
                 raise ValueError('Pending image receipt requires reconciliation')
-            record.update(state='waiting', reason=data['code'], resume_state=state)
+            record.update(state='waiting', reason=gallery_wait_reason(record, data['code']), resume_state=state)
             record['page_block_diagnostic']={'timestamp':datetime.now(timezone.utc).isoformat(),
                 'reported':data.get('diagnostic'), 'prior_state':state,
                 'plan_bound':bool(record.get('collector_plan')), 'source':'host_report'}

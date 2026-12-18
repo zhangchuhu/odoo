@@ -442,13 +442,14 @@ class Task(models.Model):
         key = 'scoped-continue:' + digest
         if waiting:
             wait = events.search(domain + [('kind', '=', 'wait')], order='id desc', limit=1)
-            approved=bool(wait and (self.status_detail or {}).get('code')=='ranked_budget_exhausted'
+            code = (self.status_detail or {}).get('code')
+            approved=bool(wait and (code=='ranked_budget_exhausted' or (code=='ranked_browser_wait' and browser_verified))
                 and events.sudo().search_count([('task_id','=',self.id),('kind','=','ranked_resume'),
                                                  ('submission_key','=',f'ranked-resume:{wait.id}')]))
             if (self.lease_token or self.worker_uid or self.lease_expires_at or unresolved.state != 'unknown'
                     or (not approved and (self.status_detail or {}).get('code') not in ('external_result_unknown', 'page_unreadable')
                         and not (captcha_verified and (self.status_detail or {}).get('code') == 'captcha_required')
-                        and not (browser_verified and (self.status_detail or {}).get('code') == 'browser_unavailable'))
+                        and not (browser_verified and code in ('browser_unavailable','ranked_browser_retry')))
                     or not wait or wait.payload != self.status_detail or
                     wait.digest != bounded({'body': wait.payload, 'token': token, 'epoch': epoch, 'kind': 'wait'})):
                 raise ValidationError('Original waiting research lease required')
@@ -1115,8 +1116,10 @@ class Task(models.Model):
             return dict(prior.receipt)
         if not self._unresolved_requests():
             raise ValidationError('No uncertain request to retry')
+        if (self.status_detail or {}).get('code') in ('ranked_browser_retry','ranked_browser_wait','ranked_budget_exhausted'):
+            return {'task_id': self.id, 'source_task_id': self.id, 'state': 'waiting'}
         if automatic:
-            if (self.status_detail or {}).get('code') in ('captcha_required', 'login_required', 'page_unreadable', 'browser_unavailable','ranked_budget_exhausted'):
+            if (self.status_detail or {}).get('code') in ('captcha_required', 'login_required', 'page_unreadable', 'browser_unavailable'):
                 return {'task_id': self.id, 'source_task_id': self.id, 'state': 'waiting'}
             if self.scoped_research and self._has_registered_evidence(
                 self.request_ids.filtered(lambda r: not r.retry_superseded and r.state in ('unknown', 'dispatched'))
@@ -1181,7 +1184,7 @@ class Task(models.Model):
             # blocked case on each poll. Eligible tasks still recheck under lock.
             if (task.status_detail or {}).get('code') in (
                     'captcha_required', 'login_required', 'page_unreadable',
-                    'browser_unavailable', 'research_retry_limit','ranked_budget_exhausted'):
+                    'browser_unavailable', 'research_retry_limit','ranked_browser_retry','ranked_browser_wait','ranked_budget_exhausted'):
                 continue
             if not task._collection_start_authorized():
                 continue
@@ -1294,7 +1297,7 @@ class Task(models.Model):
             if prior and prior.payload.get('epoch') == self.lease_epoch:
                 return dict(prior.receipt)
         if (operation=='resume' and self.state=='waiting' and self.task_type=='research.bestseller'
-                and self.scoped_research and (self.status_detail or {}).get('code')=='ranked_budget_exhausted'):
+                and self.scoped_research and (self.status_detail or {}).get('code') in ('ranked_budget_exhausted','ranked_browser_wait','ranked_browser_retry')):
             events=self.env[PREFIX+'event'].sudo()
             wait=events.search([('task_id','=',self.id),('kind','=','wait')],order='id desc',limit=1)
             if not wait or wait.payload!=self.status_detail:

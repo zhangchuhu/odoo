@@ -63,6 +63,12 @@ class ScopedGalleryTest(unittest.TestCase):
     def test_direct_browser_wait_requires_live_probe_and_retries_step_once(self):
         self._check_waiting_original('browser_unavailable')
 
+    def test_ranked_browser_retry_keeps_one_automatic_attempt_per_step(self):
+        self._check_waiting_original('ranked_browser_retry')
+
+    def test_ranked_browser_repeat_waits_for_authorized_reattachment(self):
+        self._check_waiting_original('ranked_browser_wait')
+
     def test_verified_captcha_continues_original_gallery(self):
         self._check_waiting_original('captcha_required')
 
@@ -82,7 +88,7 @@ class ScopedGalleryTest(unittest.TestCase):
             claim=dict(id=240,company_id=1,snapshot_id=256,task_type='research.bestseller',
                        input_hash='hash',payload={},lease_epoch=5,lease_token='original')
             ctx={'snapshot':{'case_id':251}}
-            if reason=='browser_unavailable':
+            if reason in ('browser_unavailable','ranked_browser_retry','ranked_browser_wait'):
                 ctx['snapshot']['payload']={'collection_mode':'card-only-v1','collection_config':{
                     'platform':'mercado-libre-mx','strategy':'card-home-v4'}}
             request='original-request'
@@ -150,7 +156,7 @@ class ScopedGalleryTest(unittest.TestCase):
                     saved['gallery_retry_after']=0
                     j.save(saved)
                 options={}
-                if reason=='browser_unavailable':
+                if reason in ('browser_unavailable','ranked_browser_retry','ranked_browser_wait'):
                     self.assertFalse(resume_waiting_gallery(j,store,client,dispatcher,240))
                     self.assertFalse(resume_waiting_gallery(j,store,client,dispatcher,240,browser_ready=lambda:False))
                     client.continue_registered_research.assert_not_called()
@@ -163,11 +169,20 @@ class ScopedGalleryTest(unittest.TestCase):
                 dispatcher.acknowledge_reconciliation.assert_called_once_with(request, gallery_retry=True)
                 expected={'evidence_artifact_id':'1611','evidence_digest':DIGEST,'confirmed_images':{}}
                 if reason=='captcha_required':expected['captcha_verified']=True
-                if reason=='browser_unavailable':expected['browser_verified']=True
+                if reason in ('browser_unavailable','ranked_browser_retry','ranked_browser_wait'):expected['browser_verified']=True
                 self.assertEqual(client.continue_registered_research.call_args.kwargs,expected)
                 row.update(phase='calling',done=True,outcome='waiting')
                 j.save(row)
                 with store._db() as db: store._put(db,host)
+                if reason=='ranked_browser_wait':
+                    # The server rejects an unchanged checkpoint until the user requests resume.
+                    from optimization_worker.client import APIError
+                    client.continue_registered_research.side_effect=APIError(400)
+                    self.assertFalse(resume_waiting_gallery(j,store,client,dispatcher,**options))
+                    self.assertEqual(client.continue_registered_research.call_count,2)
+                    self.assertFalse(resume_waiting_gallery(j,store,client,dispatcher,**options))
+                    self.assertEqual(client.continue_registered_research.call_count,2)
+                    return
                 if shein:
                     authorize_gallery()
                 self.assertFalse(resume_waiting_gallery(j,store,client,dispatcher,**options))

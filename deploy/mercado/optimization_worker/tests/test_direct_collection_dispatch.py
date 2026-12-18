@@ -92,6 +92,21 @@ class DirectDispatchTests(unittest.TestCase):
         self.assertNotIn('prepare_suggestions', prompt)
         self.assertNotIn('search_next', prompt)
 
+    def test_browser_pause_is_bound_to_frozen_gallery_step(self):
+        from optimization_worker.research_return_bridge import gallery_wait_reason
+        candidate = dict(platform='shein-us',item_id='123',url='https://us.shein.com/Dress-p-123.html')
+        pending = {'ledger_v1':True, 'result':{'candidates':[candidate]}}
+        record = dict(self.record, state='candidate_images_pending',collector_pending=pending)
+        code = 'browser_unavailable'
+        self.assertEqual(gallery_wait_reason(record,code),code)
+        record['collector_plan'] = {'ranked_policy':{'version':'shein-ranked-v1'}}
+        self.assertEqual(gallery_wait_reason(record,'captcha_required'),'captcha_required')
+        self.assertEqual(gallery_wait_reason(record,code),'ranked_browser_retry')
+        self.assertEqual(gallery_wait_reason(record,code),'ranked_browser_wait')
+        pending['gallery_manifests']={'shein-us:123':{'images':['image']}}
+        self.assertEqual(gallery_wait_reason(record,code),'ranked_browser_retry')
+        self.assertEqual(gallery_wait_reason(dict(record,state='prepared'),code),code)
+
     def test_shein_manifest_preserves_variant_and_supports_legacy_panel(self):
         from optimization_worker.research_return_bridge import next_gallery_step
         self.record['context']['snapshot']['payload']['collection_mode'] = 'card-only-v1'
