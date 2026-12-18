@@ -182,10 +182,11 @@ def direct_collection_prompt(action):
                        '按 search_next 对已保存的首图逐件判断，视觉候选数量不限。round_end 后 submit_staged 并完成图库；结果名额未满就继续下一词，直至搜索词用尽。'
                        '读取失败保留进度，不能视为首页用尽。')
         preparation = ('已有计划，按 search_next 恢复已保存进度。' if action.get('collector_plan') else
-                       '按 binding_status.next_operation 继续。先看源图，用 prepare_suggestions 登记品类和核心词。'
+                       '按 binding_status 回执的 binding.next_operation 继续，已完成步骤无需重做。先看源图，用 prepare_suggestions 登记品类和核心词。'
                        '在目标站真实搜索框读取联想词，有截图证据用 record_suggestions。若搜索可用但无法取得联想词或截图，'
                        '如实提交 {"operation":"suggestions_unavailable","data":{"reason":"suggestions_unavailable"}}，'
-                       '用源图 visual_profile 调用 seal_suggestions，按返回的三条词原序提交 plan，禁止编造平台证据。')
+                       '调用 seal_suggestions 时将源图 visual_profile 放在 data.profile。'
+                       'plan 的 data.queries 只传 selection.queries[].text 原序三条字符串，保留同一份 visual_profile、任务 strategy 和 design_profile，禁止编造平台证据。')
         instructions = (
             f'采集平台 {platform}，按 {bridge} 的 card-only-v1 小节执行。首先读取 binding_status。已有 gallery_step 时直接从该步恢复。'
             '当前模式无需绑定窗口或连接旧采集器。首次搜索自行新开目标站点标签并在该标签实际搜索；已有多个同名结果页时一律新开，不需运营选择。后续只使用本轮已核对的标签。'

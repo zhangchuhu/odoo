@@ -5,14 +5,17 @@
 Use the task's Chrome tab and the platform popup for the batch protocol.
 This mode requires no legacy window registration or “连接当前任务” action.
 Start with `binding_status`. Resume an existing `gallery_step` first.
-Otherwise follow `next_operation`. A sealed plan resumes at `search_next`.
+Otherwise follow `binding.next_operation`. A sealed plan resumes at `search_next`.
 
 For a new plan, inspect the source, call `prepare_suggestions` and read
 the actual platform autocomplete. If only suggestions or their screenshot
 are unavailable while search still works, submit
 `{"operation":"suggestions_unavailable","data":{"reason":"suggestions_unavailable"}}`.
-Use the source profile with `seal_suggestions`, then submit the three returned
-queries in order to `plan`. Keep the recorded source labels.
+Send the source visual profile as `data.profile` to `seal_suggestions`.
+For `plan`, use the same profile as `data.visual_profile`, include the task
+strategy and design profile, and send only the three strings from
+`selection.queries[].text` in order as `data.queries`. The bridge retains
+the source labels. On resume at `plan`, read the entries from `binding.queries`.
 If Chrome cannot be operated, send
 `{"operation":"page_blocked","data":{"code":"browser_unavailable"}}`.
 For CAPTCHA or login, use `captcha_required` or `login_required` and stop

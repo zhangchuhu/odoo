@@ -37,6 +37,36 @@ class DirectDispatchTests(unittest.TestCase):
                 ledger.assert_not_called()
                 bridge.close()
 
+    def test_saved_read_only_advances_its_own_lease(self):
+        import sqlite3
+        import tempfile
+        from contextlib import closing
+        from pathlib import Path
+        from optimization_worker.home_suggestion_checkpoint import initialize, save_read
+
+        request = '8b4f7606-7811-4070-925d-d21cc78f13f0'
+        store = Mock()
+        self.record['context']['snapshot']['payload']['collection_mode'] = 'card-only-v1'
+        del self.record['collector_plan']
+        self.record['suggestion_bootstrap'] = {'digest': 'draft'}
+        store.inspect.return_value = self.record
+        with tempfile.TemporaryDirectory() as folder:
+            ledger = Path(folder) / 'test.sqlite'
+            with closing(sqlite3.connect(ledger)) as db, db:
+                initialize(db)
+                save_read(db, (request, 'draft', 3), {
+                    'prefix': 'dress', 'state': 'observed', 'evidence_sha256': 'a' * 64,
+                    'observed_at': '2026-12-18T05:01:00Z',
+                }, fence=lambda: True, verify_evidence=lambda sha: True)
+            bridge = build_bridge(request, Mock(research_ledger_enabled=False), store,
+                                  'journal', ledger_path_override=ledger)
+            try:
+                status = bridge.handlers['binding_status']
+                self.assertEqual(status({'lease_epoch': 3}, {})['next_operation'], 'seal_suggestions')
+                self.assertEqual(status({'lease_epoch': 4}, {})['next_operation'], 'record_suggestions')
+            finally:
+                bridge.close()
+
     def test_card_prompt_separates_screenshot_fallback_from_browser_failure(self):
         payload = self.record['context']['snapshot']['payload']
         payload['collection_mode'] = 'card-only-v1'
@@ -44,6 +74,8 @@ class DirectDispatchTests(unittest.TestCase):
         prompt = research_prompt(self.record)
         self.assertIn('suggestions_unavailable', prompt)
         self.assertIn('seal_suggestions', prompt)
+        self.assertIn('data.profile', prompt)
+        self.assertIn('selection.queries[].text', prompt)
         self.assertIn('"code":"browser_unavailable"', prompt)
         self.assertIn('无需绑定', prompt)
         restored = research_prompt(dict(self.record, collector_plan={'strategy': 'shein-home-v1'}))
