@@ -6,6 +6,13 @@ from .research_result_candidates import all_candidates
 def checkpoint(db, key, terms, config, fence):
     from .card_only import advance_homepage_round, known_ids
     from .tiered_search import next_stage
+    if config.get('ranked_policy'):
+        from .ranked_pool import state,guard
+        guard(fence)
+        data=state(db,key)
+        if not data.get('frozen') or data['policy']!=config['ranked_policy']:
+            raise ValueError('Ranked selection not frozen')
+        return dict(index=data['term'],final=True,reason=data['reason'],evidence_key='')
     known = len(known_ids(db,key,config))
     step = next_stage(db,key,terms,dict(config,card_only=True),known,fence,require_manifest=True)
     if step['stage'] != 'round_end':

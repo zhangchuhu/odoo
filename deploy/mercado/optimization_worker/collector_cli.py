@@ -264,6 +264,8 @@ def import_evidence(store, request_id, claim, data, observed_at, client=None, fe
         homepage_round = None
         if card_v3:
             if not tab_receipts:raise ValueError('Verified page receipts required')
+            if binding.get('ranked_policy'):
+                config=dict(config,ranked_policy=binding['ranked_policy'])
             if config.get('homepage_rounds'):
                 from contextlib import closing
                 import sqlite3

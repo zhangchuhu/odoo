@@ -726,6 +726,8 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
                     raise ValueError('Continuous search snapshot requires a term packet')
                 from .direct_search import run_term
                 config = dict(item['collection_config'],card_only=record['context']['snapshot']['payload'].get('collection_mode')=='card-only-v1')
+                if item.get('ranked_policy'):
+                    config['ranked_policy']=item['ranked_policy']
                 completed = record.get('completed_homepage_gallery')
                 if config.get('homepage_rounds') and completed:
                     from .card_only import advance_homepage_round,known_ids

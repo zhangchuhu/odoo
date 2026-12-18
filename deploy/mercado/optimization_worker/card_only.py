@@ -111,6 +111,9 @@ def next_round(db, scope, terms, config, index, known, fence, *, page=False, pen
     from .home_collection_policy import record_end_reason
     rounds = config.get("homepage_rounds")
     db.execute('INSERT OR IGNORE INTO card_v3_meta VALUES (?,?,?,?)', (*scope,config['min_sold']))
+    if config.get('ranked_policy'):
+        from .ranked_pool import next_ranked
+        return next_ranked(db,scope,terms,config,index,known,fence,page=page,pending=pending)
     queued = {pid for pid, in db.execute('SELECT product_id FROM card_v3_queue'+WHERE,scope)}
     done, = db.execute('SELECT count(*) FROM card_v3_visual_evidence'+WHERE,scope).fetchone()
     eligible = [pid for pid, in db.execute("SELECT product_id FROM card_v3_details"+WHERE+

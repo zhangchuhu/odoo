@@ -130,3 +130,142 @@ def save_decision(db,scope,decision,*,fence):
     update_item(db,scope,row)
     guard(fence)
     return score
+
+
+def key_for(row):
+    return vr.rank_key(dict(row['score'],identity=row['identity'],first_seen=row['first_seen'],
+                            sold_lower_bound=row['metrics'].get('sold_lower_bound')))
+
+
+def rank_pool(items,k):
+    ranked=sorted((i for i in items if i.get('score',{}).get('eligibility')=='qualified'),key=key_for)
+    return ranked[:k],ranked[k:]
+
+
+def tick(db,scope,now,*,fence,waiting=False):
+    guard(fence)
+    data=state(db,scope)
+    if 'tick' in data:
+        data['elapsed']+=max(0,now-data['tick'])
+    if waiting:
+        data.pop('tick',None)
+    else:
+        data['tick']=now
+    put(db,scope,data)
+    guard(fence)
+    return data
+
+
+def decide_next(state,now):
+    policy=state['policy']
+    elapsed=state['elapsed']
+    if now is not None and 'tick' in state:
+        elapsed+=max(0,now.timestamp()-state['tick'])
+    if state.get('cancelled') or state.get('finished'):
+        return dict(stage='finished')
+    if state.get('frozen'):
+        if elapsed>=state.get('deadline',policy.get('budget',1800)):
+            return dict(stage='paused',reason='ranked_budget_exhausted')
+        return dict(stage='gallery')
+    if state.get('reservation') or state.get('pending'):
+        return dict(stage='visual')
+    rows=state['rows']
+    k=policy['k']
+    chosen,_=rank_pool(rows,k)
+    if elapsed>=policy.get('soft',1500):
+        return dict(stage='freeze',reason='ranked_budget')
+    if sum('score' in row for row in rows)>=policy.get('limit',100):
+        return dict(stage='freeze',reason='visual_limit_reached')
+    if len(chosen)==k:
+        if min(i['score']['visual'] for i in chosen)>=900000:
+            return dict(stage='freeze',reason='ranked_high')
+        if state.get('stale',0)>=2:
+            return dict(stage='freeze',reason='ranked_stable')
+    if state.get('exhausted'):
+        return dict(stage='freeze',reason='terms_exhausted')
+    return dict(stage='search')
+
+
+def collect_cards(db,scope,index,config,fence,sort='default',source_scope=None):
+    from .card_only import evidence,known_ids
+    key=source_scope or scope
+    proven=known_ids(db,key,config)
+    for batch,raw,sha in db.execute("""SELECT batch_index,b.body,e.screenshot_sha
+            FROM card_v3_batches b JOIN card_v3_batch_evidence e
+            USING(request_id,plan_digest,lease_epoch,query_index,page,batch_index)
+            WHERE request_id=? AND plan_digest=? AND lease_epoch=? AND query_index=? ORDER BY batch_index""",(*key,index)):
+        for position,card in enumerate(json.loads(raw)):
+            usable=bool(card['product_id'] in proven and evidence(card,config))
+            record_exposure(db,scope,dict(query_index=index,sort_code=sort,batch_index=batch,
+                position=position,card=card,sha=sha,usable=usable),fence=fence)
+
+
+def enqueue(db,scope,rows,config):
+    from .card_only import WHERE,evidence
+    ordinal=db.execute('SELECT count(*) FROM card_v3_queue'+WHERE,scope).fetchone()[0]
+    for row in rows:
+        card=row['exposure']['card']
+        observed,decision=evidence(card,config)
+        for table,body in [('card_v3_queue',card),('card_v3_details',decision)]:
+            db.execute('INSERT INTO '+table+' VALUES (?,?,?,?,?,?)',(*scope,ordinal,row['identity'],json.dumps(body)))
+        db.execute('INSERT INTO card_v3_detail_observations VALUES (?,?,?,?,?)',(*scope,ordinal,json.dumps(observed)))
+        row['ordinal']=ordinal
+        update_item(db,scope,row)
+        ordinal+=1
+
+
+def next_ranked(db,scope,terms,config,index,known,fence,*,page,pending):
+    from .home_collection_policy import record_end_reason
+    import time
+    policy=config['ranked_policy']
+    initialize(db,scope,policy,fence=fence)
+    data=tick(db,scope,time.time(),fence=fence)
+    if data.get('frozen'):
+        return dict(stage='round_end',query_index=index,end_reason=data['reason'],final=True)
+    if pending:
+        return dict(stage='awaiting_term',term_id=pending[0],confirmed=pending[1])
+    if page and index not in data.get('collected',[]):
+        if policy['sorts']==['default']:
+            collect_cards(db,scope,index,config,fence)
+        data.setdefault('collected',[]).append(index)
+    rows=items(db,scope)
+    count=sum('score' in row for row in rows)
+    outstanding=[i for i in rows if 'ordinal' in i and 'score' not in i]
+    step=decide_next(dict(data,rows=rows,pending=outstanding),None)
+    if step['stage']=='search' and page:
+        current=[i for i in rows if i['exposure']['query_index']==index]
+        done=sum('score' in i for i in current)
+        remaining=[i for i in current if 'ordinal' not in i]
+        size=min((15 if done<15 else 25)-done,len(remaining))
+        if size<=0 and index+1==len(terms):
+            remaining=[i for i in rows if 'ordinal' not in i]
+            size=len(remaining)
+        if size>0:
+            remaining.sort(key=lambda i:(-vr.market_score(i['metrics']),i['first_seen'],i['identity']))
+            outstanding=remaining[:min(size,policy['batch'],policy['limit']-count)]
+            enqueue(db,scope,outstanding,config)
+            step=dict(stage='visual')
+        else:
+            chosen,_=rank_pool(rows,policy['k'])
+            keys=[list(key_for(row)) for row in chosen]
+            stable=(len(keys)==policy['k'] and len(data.get('best',[]))==len(keys)
+                    and keys>=data['best'] and page=='home_complete')
+            data.update(best=keys,stale=data['stale']+1 if stable else 0)
+            step=decide_next(dict(data,rows=rows,exhausted=index+1==len(terms)),None)
+            if step['stage']=='search':
+                index+=1
+                db.execute('INSERT INTO shein_search_rounds VALUES (?,?,?,?,?)',(*scope,index,known))
+    if step['stage']=='freeze':
+        winners,reserve=rank_pool(rows,policy['k'])
+        data.update(frozen=True,reason=step['reason'],order=[i['identity'] for i in winners+reserve])
+        data['manifest']=canonical_hash([policy,data['reason'],winners+reserve])
+        record_end_reason(db,scope,step['reason'],fence=fence)
+        step=dict(stage='round_end',query_index=index,end_reason=step['reason'],final=True)
+    elif step['stage']=='visual':
+        step=dict(stage='visual_batch',pending=len(outstanding))
+    else:
+        step.update(query_index=index)
+    data.update(term=index,phase='gallery' if data.get('frozen') else step['stage'])
+    put(db,scope,data)
+    guard(fence)
+    return step
