@@ -283,6 +283,8 @@ class ReturnBridge:
         if operation=='prior_lease_status':
             if not isinstance(result,dict) or set(result)!={'inactive'} or type(result['inactive']) is not bool: raise ValueError('Invalid status')
             return {'accepted':True,'inactive':result['inactive']}
+        if operation=='submit_staged' and result=={'complete':True}:
+            return {'accepted':True,'complete':True}
         return {'accepted':True}
 
 
@@ -507,7 +509,12 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
                 db.execute('BEGIN')
                 evidence = prepare_stage(db, key, review.scope, plan, config, collector_id(request_id),
                                          data['observed_at'], lambda name, sha: review.photo(store.files, name, sha), direct=True)
-            return submit(c, dict(evidence=evidence, observed_at=data['observed_at']), from_direct_ledger=True)
+            count=submit(c, dict(evidence=evidence, observed_at=data['observed_at']), from_direct_ledger=True)
+            # An empty final round can seal the request inside submit. A subsequent
+            # binding_status would then be rejected by the retired lease fence.
+            if binding.get('ranked_policy') and count==0 and store.inspect(request_id).get('state')=='resolved':
+                return {'complete':True}
+            return count
         with closing(sqlite3.connect(str(ledger_path))) as db:
             row=db.execute('SELECT body FROM staged_evidence WHERE request_id=? AND lease_epoch=?',(request_id,c['lease_epoch'])).fetchone()
         if not row: raise ValueError('No evidence staged for current lease')

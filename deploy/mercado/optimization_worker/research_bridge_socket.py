@@ -7,7 +7,7 @@ import socket
 import stat
 import struct
 import sys
-from .research_bridge_protocol import handle_message, _PLAN_GUIDANCE, _VISUAL_REJECTIONS
+from .research_bridge_protocol import handle_message, staged_complete, _PLAN_GUIDANCE, _VISUAL_REJECTIONS
 
 _MAX = 23 * 1024 * 1024
 CALL_TIMEOUT = 600
@@ -103,6 +103,8 @@ def send(path,message):
         conn.settimeout(CALL_TIMEOUT);conn.connect(str(path));_send(conn,raw)
         response=json.loads(_recv(conn,65536))
     allowed=({'accepted':True},{'accepted':False}, {'accepted':False,'code':'invalid_plan','guidance':_PLAN_GUIDANCE})
+    if staged_complete(message.get('operation'),response):
+        return response
     binding=(message.get('operation')=='binding_status' and isinstance(response,dict) and set(response)=={'accepted','binding'} and response['accepted'] is True and isinstance(response['binding'],dict))
     prior=(message.get('operation')=='prior_lease_status' and isinstance(response,dict) and set(response)=={'accepted','inactive'} and response['accepted'] is True and type(response['inactive']) is bool)
     visual = (message.get('operation') in ('visual_batch_next','visual_batch_save','visual_candidate_status','submit_visual_verdict')

@@ -144,6 +144,23 @@ class Integration(unittest.TestCase):
                     served=worker.submit(server.serve_once)
                     self.assertEqual(sock.send(path,dict(operation=op,data={})),response)
                     self.assertTrue(served.result())
+                message=dict(operation='submit_staged',data={'observed_at':'2026-12-19T00:00:00Z'})
+                bridge.call.return_value={'accepted':True,'complete':True}
+                served=worker.submit(server.serve_once)
+                self.assertEqual(sock.send(path,message),bridge.call.return_value)
+                self.assertTrue(served.result())
+                served=worker.submit(server.serve_once)
+                self.assertEqual(sock.send(path,dict(operation='search_next',data={})),{'accepted':False})
+                self.assertTrue(served.result())
+
+    def test_staged_terminal_receipt(self):
+        from optimization_worker.research_return_bridge import ReturnBridge
+        request='8b4f7606-7811-4070-925d-d21cc78f13f0'
+        for result in (0, 1, None, {'complete':True}):
+            bridge=ReturnBridge(request,lambda:{'task_type':'research.bestseller'},lambda:None,
+                                {'submit_staged':lambda c,data:result})
+            reply=bridge.call(request,'submit_staged',{'observed_at':'2026-12-19T00:00:00Z'})
+            self.assertEqual(reply,{'accepted':True,'complete':True} if result=={'complete':True} else {'accepted':True})
 
     def test_cumulative_slot_check(self):
         from optimization_worker.domain import visual_ranking as vr

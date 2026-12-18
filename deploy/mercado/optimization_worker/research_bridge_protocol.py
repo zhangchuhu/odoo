@@ -70,6 +70,11 @@ def _valid_plan_input(data, *, bound=False):
     return True
 
 
+def staged_complete(operation, response):
+    return (operation=='submit_staged' and isinstance(response,dict)
+            and set(response)=={'accepted','complete'} and response['accepted'] is True and response['complete'] is True)
+
+
 def handle_message(bridge, raw):
     operation = None
     try:
@@ -89,6 +94,8 @@ def handle_message(bridge, raw):
                 data[key]=base64.b64decode(data[key],validate=True)
                 if not 0 < len(data[key]) <= 8*1024*1024: return _REJECT
         result=bridge.call(bridge.request_id,operation,data)
+        if staged_complete(operation,result):
+            return b'{"accepted":true,"complete":true}'
         if operation=='candidate_failure' and isinstance(result,dict) and set(result)=={'accepted','failure'} and result['accepted'] is True and result['failure'] in ({'decision':'retry'},{'decision':'skipped'}):
             return json.dumps(result,separators=(',',':')).encode()
         if operation=='seal_suggestions' and isinstance(result,dict) and result.get('accepted') is True and isinstance(result.get('selection'),dict):

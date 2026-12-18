@@ -179,7 +179,8 @@ def direct_collection_prompt(action):
             handoff = ('每个词使用 homepage-continuous-v1，点击「采集当前首页」一次，让扩展在同一标签连续滚动并导出全部分片。'
                        '同词续采优先使用上次核对的结果标签，应用完整 fragment，由扩展核对断点并恢复。若扩展刚重载或报告 message_unavailable，刷新同一结果标签一次，再核对完整 fragment。'
                        f'首页采集期间不做视觉、不翻页；所有分片按序原样提交，保留扩展给出的 diagnostic。{visual_gate}'
-                       '按 search_next 对已保存的首图逐件判断，视觉候选数量不限。round_end 后 submit_staged 并完成图库；结果名额未满就继续下一词，直至搜索词用尽。'
+                       '按 search_next 对已保存的首图进行判断。round_end 后 submit_staged，返回 complete=true 表示任务已结束，立即停止，不再查询 binding_status 或图库。'
+                       '否则按图库回执继续，只有回到 prepared 后才能继续搜索。'
                        '读取失败保留进度，不能视为首页用尽。')
         preparation = ('已有计划，按 search_next 恢复已保存进度。' if action.get('collector_plan') else
                        '按 binding_status 回执的 binding.next_operation 继续，已完成步骤无需重做。先看源图，用 prepare_suggestions 登记品类和核心词。'

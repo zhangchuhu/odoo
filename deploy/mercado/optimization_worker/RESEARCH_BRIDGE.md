@@ -357,6 +357,8 @@ BLIND_LABELS=/本地路径/labels.json 读取，输出含初始三词加权同�
 
 ### shein-ranked-v1
 
+若 submit_staged 回执同时包含 accepted=true 和 complete=true，最终轮已完成，立即结束。此时不要再调用 binding_status、finish 或继续搜索。仅有 accepted=true 时继续按图库协议处理。
+
 仅在 SHEIN US 单件连衣裙确认后，在 plan.data 添加 ranked_source，和候选 features 均为同一结构。所有键必填，无法观察填 null，不能从标题补全。category=dress，garment_kind=single_dress（多件填 set）。其余键和允许值如下。
 - category　dress top skirt pants shorts set jumpsuit coat
 - garment_kind　single_dress set multiple
