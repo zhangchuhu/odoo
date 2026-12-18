@@ -31,6 +31,26 @@ def fixture():
 
 
 class ResearchInputsTests(unittest.TestCase):
+    def test_shirt_dress_category_from_visual_facts(self):
+        from optimization_worker.shein_research_terms import dress_queries
+        record,claim,profile=fixture()
+        facts=record['context']['artifacts']['2']
+        words=record['context']['artifacts']['3']
+        words['payload']['keywords']=[dict(text=w,evidence_ids=['facts-input']) for w in
+            ('shirt dress','long sleeve shirt dress','button front shirt dress','A-line shirt dress')]
+        words['digest']=canonical_hash(words['payload'])
+        for category in ('衬衫式连衣裙','衬衫裙','shirt dress','衬衫裙套装','疑似衬衫式连衣裙'):
+            facts['payload']['facts']=[dict(category='visual',name=k,value=v,evidence_ids=['image:1'])
+                for k,v in [('服装类别',category),('领型','尖角翻领'),('袖型','直筒长袖'),('闭合方式','前中单排纽扣开合')]]
+            facts['digest']=canonical_hash(facts['payload'])
+            inputs=research_inputs(record,claim,profile)
+            self.assertEqual(research_inputs(record,claim,profile,revision=2)['attributes'],[])
+            if category in ('衬衫裙套装','疑似衬衫式连衣裙'):
+                self.assertEqual(inputs['attributes'],[])
+            else:
+                self.assertEqual(inputs['attributes'],['button','shirt'])
+                self.assertEqual(len(dress_queries(inputs,[],profile)),4)
+
     def test_filtered_visual_evidence(self):
         data = research_inputs(*fixture())
         accepted = {r['text'] for r in data['accepted']}

@@ -25,7 +25,11 @@ def freeze_policy(record, claim, settings):
         return
     normalized = vr.normalize_features(source,role='source')
     primary = plan['design_profile']['primary']
-    if primary.get('components') not in (None,'one_piece','single_dress',['dress']):
+    from .visual_v2_rules import _value
+    components=primary.get('components')
+    if isinstance(components,dict) and components.get('status')=='unknown':
+        return
+    if _value(components) not in (None,'one_piece','single_dress',['dress']):
         return
     for key in ('category','length','sleeve_length'):
         prior = vr.normalize_features({key:primary[key]},role='source')[key]['value']

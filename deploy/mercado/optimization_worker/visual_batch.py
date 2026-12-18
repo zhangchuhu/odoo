@@ -62,8 +62,10 @@ def primary_for(features):
 def observations(policy,features):
     source=design(policy)
     candidate=primary_for(features)
-    if candidate['components'] and source['primary']['components'] in (['dress'],'single_dress'):
-        candidate['components']=source['primary']['components']
+    from .visual_v2_rules import _value
+    components=_value(source['primary']['components'])
+    if candidate['components'] and components in (['dress'],'single_dress'):
+        candidate['components']=components
     style=vr.normalize_features(features,role='candidate')['style']['value']
     return (source['primary'],candidate,source['secondary'],[],
             list(dict.fromkeys((source['styles'] or [])+(source['occasions'] or []))),[style] if style else [])

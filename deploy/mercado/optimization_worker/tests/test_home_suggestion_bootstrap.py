@@ -265,8 +265,11 @@ class ShirtDressPilotTests(unittest.TestCase):
         from optimization_worker.home_suggestion_bootstrap import validate_v4_selection, _research_meta
         from optimization_worker.shein_research_terms import research_inputs
         selection = self.seal()
-        self.assertEqual(selection['research_meta']['filter_revision'], 2)
+        self.assertEqual(selection['research_meta']['filter_revision'], 3)
         record = self.store.inspect(self.id)
+        selection['research_meta'] = _research_meta(self.claim, research_inputs(record,self.claim,self.profile,revision=2),
+                                                   selection['search_tiers'], self.profile, revision=2)
+        validate_v4_selection(selection, record, self.claim)
         old = research_inputs(record, self.claim, self.profile, revision=1)
         selection['research_meta'] = _research_meta(
             self.claim, old, selection['search_tiers'], self.profile, revision=1)

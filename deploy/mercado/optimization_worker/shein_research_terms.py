@@ -31,8 +31,9 @@ _PHRASES = {
 def _supported(facts, profile, revision):
     values = [part for row in facts for part in re.split(
         r'[，,。；;]', re.sub(r'\s+', '', row['value'].lower()))]
-    if not any(row['name'] in ('服装类别', '类别', 'category') and
-               row['value'].casefold() in ('dress', '连衣裙') for row in facts):
+    categories = {row['value'].casefold() for row in facts if row['name'] in ('服装类别', '类别', 'category')}
+    shirt_category = revision >= 3 and bool(categories & {'衬衫式连衣裙', '衬衫连衣裙', '衬衫裙', 'shirt dress'})
+    if not shirt_category and not categories.intersection({'dress', '连衣裙'}):
         return set()
     fields = [*profile['selling_point_codes'], *profile['construction'],
               *profile['defining_features'], profile['subtype'], profile['silhouette']]
@@ -40,7 +41,8 @@ def _supported(facts, profile, revision):
     supported = set()
     for name, (cn, en) in _FEATURES.items():
         pattern = rf'\b(?:{en})\b'
-        if not any(re.search(cn, s) for s in values) or not any(re.search(pattern, s) for s in english):
+        observed = (name == 'shirt' and shirt_category) or any(re.search(cn, s) for s in values)
+        if not observed or not any(re.search(pattern, s) for s in english):
             continue
         if name == 'button' and any(
                 re.search(r'(?:纽扣|排扣|钮扣)', s) and re.search(r'装饰|假扣|仿扣', s)
@@ -137,8 +139,8 @@ def _archive(context, ref, rows):
     return artifact
 
 
-def research_inputs(record: dict, claim: dict, profile: dict, *, revision=2) -> dict:
-    if type(revision) is not int or revision not in (1, 2):
+def research_inputs(record: dict, claim: dict, profile: dict, *, revision=3) -> dict:
+    if type(revision) is not int or revision not in (1, 2, 3):
         raise ValueError('Unknown SHEIN keyword revision')
     context = record['context']
     snap = context['snapshot']

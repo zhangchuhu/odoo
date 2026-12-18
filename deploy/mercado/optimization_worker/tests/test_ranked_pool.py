@@ -44,3 +44,16 @@ class Pool(unittest.TestCase):
 
     def test_default_closed(self):
         self.assertIsNone(pool.freeze_policy({}, {}, {}))
+
+    def test_single_dress_component_status(self):
+        from test_shein_research_terms import fixture
+        record,claim,_=fixture()
+        plan=dict(platform='shein-us',strategy='shein-home-v1',category='dress',
+                  viewed_source_sha256='a'*64,design_profile={'primary':dict(DRESS)})
+        record.update(collector_plan=dict(plan=plan),ranked_source=DRESS,
+                      suggestion_selection=dict(search_term_version=4,search_tiers=[]))
+        for component,enabled in [({'status':'not_applicable','value':None},True),
+                                  ({'status':'known','value':['dress']},True),
+                                  ({'status':'unknown'},False),(['dress','jacket'],False)]:
+            plan['design_profile']['primary']['components']=component
+            self.assertEqual(bool(pool.freeze_policy(record,claim,{'SHEIN_RANKED_SNAPSHOTS':'5'})),enabled)

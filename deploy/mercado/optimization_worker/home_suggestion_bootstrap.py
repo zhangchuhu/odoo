@@ -84,7 +84,7 @@ def pilot_enabled(record: dict, claim: dict, profile: dict) -> bool:
             and profile['category_code'] == 'dress')
 
 
-def _research_meta(claim, inputs, tiers, profile, *, revision=2):
+def _research_meta(claim, inputs, tiers, profile, *, revision=3):
     from collections import Counter
     meta = dict(facts_artifact_id=claim['payload']['facts_artifact_id'],
                 keywords_artifact_id=claim['payload']['keywords_artifact_id'],
