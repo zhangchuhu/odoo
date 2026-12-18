@@ -335,3 +335,18 @@ suggestions_unavailable，浏览器失联、验证码和页面故障仍按 page_
 search_next 决定下一词。禁止手工追加属性、跳过首页、复用其他任务的读图证据。
 内层 audit.origin 区分 observed、keyword、combined、relaxed，外层只将实际读取的原文记为
 platform_suggestion。回滚时清空开关，等待空闲再重载，保留已封存计划及其证据和恢复能力。
+
+### 只读逐词报告与盲评
+
+从项目根目录执行以下命令。未执行的计划词标记为 not_run。每件商品按首次出现归属。
+
+```bash
+TASK_ID=834 .venv/bin/python odoo-bin shell -c .local/odoo.conf -d mercado --no-http < deploy/mercado/scripts/report_home_search_terms.py
+```
+
+同一命令前加 BLIND_EXPORT=1 仅输出打乱词序的匿名样本。每个完成的首页最多 10 件。
+本地保存 JSON 数组，填写每条 label 为 same、different 或 unknown。改用
+BLIND_LABELS=/本地路径/labels.json 读取，输出含初始三词加权同款率、每页同款估计数和标签的内部报告。
+同图同商品可共用判定。结果仅供人工评审。用 REVIEW_REPORTS=/路径/a.json:/路径/b.json
+读取多份已标注的报告，计算可比较扩展位置的建议顺序，首三词与末词保持原位。
+只传同一试验组、同站点、同视觉版本的完整任务报告。缺少证据或样本不够时勿据此推广。

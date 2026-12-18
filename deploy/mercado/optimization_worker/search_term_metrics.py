@@ -1,0 +1,171 @@
+"""Read-only, lease-scoped attribution and offline review helpers."""
+from collections import Counter, defaultdict
+from contextlib import closing, contextmanager
+from hashlib import sha256
+import json
+from pathlib import Path
+import sqlite3
+
+from .card_only import WHERE, qualifying_metrics
+from .domain import canonical_hash
+from .home_collection_policy import end_reason
+from .visual_candidate import VisualCandidate
+
+_PASS = {'competitor', 'broad_competitor', 'highly_similar'}
+
+
+@contextmanager
+def archived_search(directory, task_id, epoch=None):
+    """Use exactly one frozen request, never stitch together different attempts."""
+    def database(name):
+        path = (Path(directory) / (name + '.sqlite')).resolve()
+        return closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True))
+
+    with database('research-scoped-worker') as worker:
+        sql = "SELECT record FROM runs WHERE json_extract(record,'$.claim.id')=?"
+        args = [task_id]
+        if epoch is not None:
+            sql += " AND json_extract(record,'$.claim.lease_epoch')=?"
+            args.append(epoch)
+        runs = worker.execute(sql + ' ORDER BY rowid DESC LIMIT 2', args).fetchall()
+        if not runs or (epoch is not None and len(runs) != 1):
+            raise ValueError('Missing or ambiguous task attempt')
+        run = json.loads(runs[0][0])
+    request, claim = run['request_id'], run['claim']
+    with database('research-scoped-host') as host:
+        row = host.execute('SELECT record FROM requests WHERE id=?', (request,)).fetchone()
+        if not row:
+            raise ValueError('Missing host request')
+        record = json.loads(row[0])
+    binding = record.get('collector_plan') or {}
+    digest = canonical_hash({k: v for k, v in binding.items() if k != 'digest'})
+    if (binding.get('digest') != digest or binding.get('request_id') != request
+            or record.get('request_id') != request or record.get('payload') != claim['payload']
+            or any(binding.get(k) != claim[k] for k in ('company_id', 'snapshot_id', 'input_hash'))):
+        raise ValueError('Mismatched research plan')
+    with database('collector-bindings') as db:
+        db.execute('BEGIN')
+        yield db, (request, digest, claim['lease_epoch']), record, claim
+
+
+def term_report(db, scope: tuple, selection: dict, config: dict, imported: set[str]) -> list[dict]:
+    queries = dict(db.execute('SELECT query_index,query FROM card_v3_queries' + WHERE, scope))
+    if not queries:
+        raise ValueError('Missing search evidence')
+    pages = dict(db.execute('SELECT query_index,status FROM card_v3_pages' + WHERE + ' AND page=1', scope))
+    first, numeric = {}, set()
+    for index, raw in db.execute('SELECT query_index,body FROM card_v3_batches' + WHERE
+                                 + ' ORDER BY query_index,page,batch_index', scope):
+        for card in json.loads(raw):
+            pid = card['product_id']
+            first.setdefault(pid, index)
+            if qualifying_metrics(card, config):
+                numeric.add(pid)
+    visual = {pid: json.loads(body)['level'] for pid, body in db.execute(
+        'SELECT product_id,body FROM card_v3_visual' + WHERE, scope)}
+    evidence = {e['identity']: e for (raw,) in db.execute(
+        'SELECT body FROM card_v3_visual_evidence' + WHERE, scope) if (e := json.loads(raw))}
+    category = selection.get('profile', {}).get('category_code')
+    reason = end_reason(db, scope)
+    tiers = selection.get('search_tiers') or selection.get('queries', [])
+    rows = []
+    for i in sorted(set(queries) | set(range(len(tiers)))):
+        term = tiers[i] if i < len(tiers) else {}
+        audit = term.get('audit', {})
+        ids = {pid for pid, index in first.items() if index == i}
+        reviewed = ids & visual.keys()
+        decisions = Counter(visual[pid] for pid in reviewed)
+        observations = [evidence[pid] for pid in reviewed if pid in evidence]
+        matches = sum('structure' in e['result']['matches'] for e in observations)
+        unknown = Counter(k for e in observations for k in e['result']['unknown'])
+        state = ('completed' if pages.get(i) == 'home_complete' else
+                 'interrupted' if i in pages or ids else 'not_run')
+        rows.append(dict(index=i, query=queries.get(i, term.get('text')), planned=term.get('text'),
+                         actual=queries.get(i) if state != 'not_run' else None, execution=state,
+                         origin=audit.get('origin', term.get('source')), slot=audit.get('slot', term.get('text')),
+                         keyword_indices=audit.get('keyword_indices', []), new=len(ids), numeric=len(ids & numeric),
+                         reviewed=len(reviewed), category_match=sum(e['candidate']['category'] == category
+                                                                   for e in observations),
+                         structure_match=matches, structure_rate=matches / len(reviewed) if reviewed else None,
+                         pending_review=decisions['review'], reject=decisions['reject'],
+                         visual_pass=sum(decisions[k] for k in _PASS), imported=len(ids & imported),
+                         unknown_counts=dict(unknown), end_reason=reason, sample_ids=sample_ids(reviewed)))
+    return rows
+
+
+def sample_ids(product_ids: set[str], limit: int = 10) -> list[str]:
+    return sorted(product_ids, key=lambda pid: sha256(pid.encode()).digest())[:limit]
+
+
+def photo_refs(db, scope, record, claim, directory):
+    binding = record['collector_plan']
+    plan = binding['plan']
+    source = Path(record['images'][plan['source_artifact_id']])
+    if sha256(source.read_bytes()).hexdigest() != plan['viewed_source_sha256']:
+        raise ValueError('Reference image changed')
+    key = VisualCandidate(None, scope, plan, binding['collection_config'], claim).scope
+    paths = {}
+    for pid, name, digest in db.execute("""
+            SELECT v.product_id,p.file,p.sha FROM card_v3_visual v
+            JOIN visual_photos p ON p.ordinal=v.ordinal AND p.scope=? AND p.photo=1
+            WHERE v.request_id=? AND v.plan_digest=? AND v.lease_epoch=?""", (key, *scope)):
+        path = Path(directory) / 'research-scoped-host-files' / Path(name).name
+        if path.is_file() and sha256(path.read_bytes()).hexdigest() == digest:
+            paths[pid] = str(path)
+    return str(source), paths
+
+
+def blind_samples(rows, reference, photos):
+    samples = []
+    for row in rows:
+        if row['execution'] != 'completed':
+            continue
+        for pid in row['sample_ids']:
+            if not photos.get(pid):
+                raise ValueError('Missing saved first image')
+            samples.append(dict(sample=canonical_hash([reference, pid]), reference=reference,
+                                candidate=photos[pid], label=''))
+    return sorted(samples, key=lambda s: s['sample'])
+
+
+def summarize_labels(rows):
+    """Estimate total same-style items using each page's sampling fraction."""
+    hits, total = 0, 0
+    for row in rows:
+        labels = row['labels']
+        if not labels or set(labels) - {'same', 'different', 'unknown'}:
+            raise ValueError('Incomplete blind review')
+        total += row['reviewed']
+        hits += row['reviewed'] * labels.count('same') / len(labels)
+    return dict(rate=hits / total if total else None, per_page=hits / len(rows) if rows else None)
+
+
+def recommend_order(rows: list[dict]) -> list[str]:
+    """Return an advisory ordering of comparable expansion slots only."""
+    if len({(r['platform'], r['category'], r['visual_version']) for r in rows}) != 1:
+        return []
+    groups = defaultdict(list)
+    for r in rows:
+        if (r['index'] >= 3 and r['slot'] != 'dress' and r['execution'] == 'completed'
+                and r['labels'] and r['reviewed']):
+            groups[r['slot']].append(r)
+    ranked = []
+    for slot, group in groups.items():
+        if len({r['product'] for r in group}) < 3 or sum(r['reviewed'] for r in group) < 30:
+            continue
+        score = summarize_labels(group)
+        ranked.append((-score['rate'], -score['per_page'], min(r['index'] for r in group), slot))
+    return [r[-1] for r in sorted(ranked)] if len(ranked) >= 2 else []
+
+
+def apply_labels(rows, reference, samples):
+    labels = {s['sample']: s['label'] for s in samples}
+    if len(labels) != len(samples) or set(labels.values()) - {'same', 'different', 'unknown'}:
+        raise ValueError('Invalid or duplicate review labels')
+    for row in rows:
+        keys = [canonical_hash([reference, pid]) for pid in row['sample_ids']]
+        row['labels'] = []
+        if row['execution'] == 'completed':
+            if any(key not in labels for key in keys):
+                raise ValueError('Missing review labels')
+            row['labels'] = [labels[key] for key in keys]
