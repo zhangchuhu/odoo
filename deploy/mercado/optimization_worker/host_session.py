@@ -1580,17 +1580,19 @@ class SessionProvider:
         return result
 
 
-def worker_records(journal_path, *, task_id=None):
+def worker_records(journal_path, *, task_id=None, active_only=False):
     """Read authoritative Worker history without taking its writer lock."""
     uri = Path(journal_path).expanduser().resolve().as_uri() + '?mode=ro'
     db = sqlite3.connect(uri, uri=True, timeout=10)
     try:
+        from .journal import ACTIVE_RUNS
+        query = ACTIVE_RUNS if active_only else 'SELECT record FROM runs'
         if task_id is None:
-            rows = db.execute('SELECT record FROM runs')
+            rows = db.execute(query)
         else:
             if type(task_id) is not int or task_id <= 0:
                 raise ValueError('Positive task ID required')
-            rows = db.execute('SELECT record FROM runs WHERE id GLOB ?', (f'{task_id}:*',))
+            rows = db.execute(query + (' AND' if active_only else ' WHERE') + ' id GLOB ?', (f'{task_id}:*',))
         records = [json.loads(row[0]) for row in rows]
     finally:
         db.close()
@@ -1708,7 +1710,7 @@ def synchronize_live(client, store, journal_path):
 
 def fence(client, journal_path, request_id, *, task_id=None, expected_claim=None):
     """Renew the exact original lease before any new external effect."""
-    records = worker_records(journal_path, task_id=task_id)
+    records = worker_records(journal_path, task_id=task_id, active_only=True)
     matches = [r for r in records if r.get('request_id') == request_id and not r.get('done') and not r.get('recovery_pending')]
     if len(matches) != 1:
         raise ValueError('Original active worker lease required')

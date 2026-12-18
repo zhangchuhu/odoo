@@ -202,7 +202,7 @@ def process_candidate_import_step(store, client, journal, request):
                    and record['collector_pending'].get('candidate_import_v1') is True)
     if not lookup_step and (not step or step.get('stage') not in ('import','reconcile_import','finish')):return False
     if step.get('stage')=='finish' and (record.get('collector_pending') or {}).get('candidate_import_v1') is not True:return False
-    active=[row['claim'] for row in worker_records(journal) if not row.get('done') and not row.get('recovery_pending') and row.get('request_id')==request]
+    active=[row['claim'] for row in worker_records(journal, active_only=True) if not row.get('done') and not row.get('recovery_pending') and row.get('request_id')==request]
     if len(active)!=1:raise ValueError('Original active research lease required')
     def renew():
         fence(client, journal, request, expected_claim=active[0])
@@ -232,7 +232,7 @@ def settle_interrupted_upload(store, client, journal, request):
     state = record.get('state')
     if state not in ('collector_upload_unknown', 'candidate_images_pending') or record.get('retired'):
         return False
-    active = [row['claim'] for row in worker_records(journal)
+    active = [row['claim'] for row in worker_records(journal, active_only=True)
               if not row.get('done') and not row.get('recovery_pending') and row.get('request_id') == request]
     if len(active) != 1:
         return False
@@ -400,7 +400,7 @@ def main():
                       capabilities=('research.bestseller',),task_id=args.task_id,single_active=True)
         def receipt_progress(request):
             from .tab_receipt_store import TabReceiptStore
-            records=[r for r in worker_records(journal) if r.get('request_id') == request and not r.get('done')]
+            records=[r for r in worker_records(journal, active_only=True) if r.get('request_id') == request and not r.get('done')]
             if len(records) != 1: raise ValueError('Active lease required')
             record = store.inspect(request)
             bound=record.get('collector_plan') or {}
@@ -488,7 +488,7 @@ def main():
             if not Path(journal).exists():
                 return False
             try:
-                records = worker_records(journal)
+                records = worker_records(journal, active_only=True)
             except sqlite3.OperationalError as exc:
                 if 'no such table: runs' in str(exc):
                     return False
@@ -499,7 +499,7 @@ def main():
             return bool(active and not active[0].get('recovery_pending') and store.next(kinds={'research.bestseller'},request_id=active[0]['request_id']).get('action') in ALLOWED_ACTIONS)
         def local_progress():
             if not Path(journal).exists(): return False
-            try: records=worker_records(journal)
+            try: records=worker_records(journal, active_only=True)
             except sqlite3.OperationalError as exc:
                 if 'no such table: runs' in str(exc): return False
                 raise

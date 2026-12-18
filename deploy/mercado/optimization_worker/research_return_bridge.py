@@ -337,7 +337,7 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
             ingest(db,scope,body,sha,stamp,platform='shein-us' if draft.get('version')=='shein-home-v1' else 'mercado-libre-mx',
                    fence=lambda:(renew() or True),verify=lambda digest:digest==sha and stored.is_file() and hashlib.sha256(stored.read_bytes()).hexdigest()==digest)
     def claim():
-        rows=[r for r in worker_records(journal) if r.get('request_id')==request_id and not r.get('done')]
+        rows=[r for r in worker_records(journal, active_only=True) if r.get('request_id')==request_id and not r.get('done')]
         if len(rows)!=1: raise ValueError('Active lease required')
         return rows[0]['claim']
     from .direct_collection_mode import is_direct_collection
@@ -1001,7 +1001,7 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
         return bind_gallery_v2(store,request_id,c,event,lambda:renew(c))
 
     def direct_gallery_image(c,d):
-        from .gallery_download import fetch_verified_source
+        from .gallery_download import fetch_gallery_original
         from .visual_candidate import VisualCandidate
         record,binding=direct_gallery_context(c)
         step=next_gallery_step(record) or {}
@@ -1014,7 +1014,7 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
             manifest=record['collector_pending']['gallery_manifests'][step['identity']]
             raw=review.reuse_first_photo(store,step['identity'],step['source'],manifest['variant'])
         if raw is None:
-            raw=fetch_verified_source(step['source'],binding['plan']['platform'])
+            raw=fetch_gallery_original(step['source'],binding['plan']['platform'],lambda:renew(c))
         with tempfile.TemporaryDirectory(prefix='direct-gallery-') as directory:
             path=Path(directory)/'original'
             path.write_bytes(raw)

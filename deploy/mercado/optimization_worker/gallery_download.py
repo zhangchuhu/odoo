@@ -85,16 +85,28 @@ def _card_avif_to_png(raw, maximum):
         return output.getvalue()
 
 
-def fetch_verified_source(source, platform, *, card_thumbnail=False):
+def fetch_gallery_original(source, platform, renew):
+    """One slow retry of the same verified GET, before any upload intent."""
+    try:
+        return fetch_verified_source(source, platform)
+    except CollectorProgressError as exc:
+        if exc.code not in ('visual_photo_source_timeout', 'visual_photo_source_transport'):
+            raise
+    renew()
+    return fetch_verified_source(source, platform, slow_retry=True)
+
+
+def fetch_verified_source(source, platform, *, card_thumbnail=False, slow_retry=False):
     """Retrieve the exact recorded CDN URL, with no redirects or ambient credentials."""
     maximum = 8 * 1024 * 1024
     if not supported_url(source, platform):
         fail('visual_photo_source_invalid', '图片凭证中的原图地址不在平台允许范围内')
-    deadline = time.monotonic() + 8
+    deadline = time.monotonic() + (42 if slow_retry else 8)
+    timeout = (20, 20) if slow_retry else (3, 4)
     try:
         with requests.Session() as session:
             session.trust_env = False
-            with session.get(source, stream=True, timeout=(3, 4), allow_redirects=False) as response:
+            with session.get(source, stream=True, timeout=timeout, allow_redirects=False) as response:
                 if response.status_code != 200:
                     fail('visual_photo_source_http', f'已核验图片地址返回 HTTP {response.status_code}')
                 mime = response.headers.get('Content-Type', '').split(';', 1)[0].strip().lower()

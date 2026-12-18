@@ -4,15 +4,20 @@ No default probe/dispatcher is supplied. Probe implementations must be trusted,
 bounded, and cover actual browser, vision and writeback capabilities.
 """
 import logging
+import sqlite3
+import traceback
 import threading
 
 from .client import APIError
+from .journal import sqlite_contention
 
 _logger = logging.getLogger(__name__)
 
 def _report_failure(stage, exc):
     # Exception messages may contain request data or credentials.
-    _logger.error('research host stage=%s exception_type=%s', stage, type(exc).__name__)
+    frame = traceback.extract_tb(exc.__traceback__)[-1]
+    _logger.error('research host stage=%s exception_type=%s sqlite_code=%s function=%s line=%s',
+                  stage, type(exc).__name__, getattr(exc, 'sqlite_errorname', None), frame.name, frame.lineno)
 
 class ClaimGate:
     def __init__(self, probe):
@@ -104,6 +109,15 @@ class CooperativeResearchHost:
                 # journal: GatedClient checks readiness only at a new claim.
                 try:
                     outcome = self.worker.once(allow_claim=not self.stopped)
+                except sqlite3.OperationalError as exc:
+                    if not sqlite_contention(exc):
+                        raise
+                    # Retry the durable journal on the next poll, never the external
+                    # dispatch itself. Unknown side effects still require reconciliation.
+                    frame = traceback.extract_tb(exc.__traceback__)[-1]
+                    _logger.warning('research worker stage=journal sqlite_code=%s function=%s line=%s',
+                                    exc.sqlite_errorname, frame.name, frame.lineno)
+                    outcome = 'journal_busy'
                 except APIError as exc:
                     if not exc.transient:
                         raise

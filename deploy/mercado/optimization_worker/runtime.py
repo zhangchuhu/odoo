@@ -8,7 +8,7 @@ import uuid
 from .client import APIError
 from .domain import DomainError, canonical_hash
 from .handlers import CapabilityMissing, TASK_TYPES, prepare, product_facts, validate_output
-from .journal import Journal
+from .journal import Journal, sqlite_contention
 from .host_session import SessionPending, SessionFailure, SessionUnknown, SessionBlocked, SessionSkipped
 
 REGISTERED_RUN_PHASES = ('host_pending', 'calling', 'ready', 'result', 'validated', 'provider_terminal', 'provider_missing')
@@ -262,7 +262,11 @@ class Worker:
             if record['phase'] == 'calling' and getattr(self.providers.get(claim['task_type']), 'durable_session', False):
                 record['phase'] = 'ready'
                 save()
-            if record['phase'] == 'host_pending':
+            # A durable gallery poll reads the same registered request. Keep the
+            # committed host_pending checkpoint until there is an actual result.
+            polling = (record['phase'] == 'host_pending' and claim['task_type'] == 'research.bestseller'
+                       and getattr(self.providers.get(claim['task_type']), 'durable_session', False))
+            if record['phase'] == 'host_pending' and not polling:
                 record['phase'] = 'ready'
                 save()
             if record['phase'] == 'calling':
@@ -279,10 +283,12 @@ class Worker:
                     save()
                 else:
                     checkpoint('unknown')
-            if record['phase'] == 'ready':
+            if record['phase'] == 'ready' or polling:
                 pulse.check()
+                # Waiting outcomes must retain 'calling' for archived recovery.
                 record['phase'] = 'calling'
-                save()  # A crash beyond this point must never automatically call the provider again.
+                if not polling:
+                    save()  # Persist initial dispatch before calling the provider.
                 results = queue.Queue(maxsize=1)
                 provider = self.providers.get(claim['task_type'])
                 if provider is None:
@@ -303,8 +309,11 @@ class Worker:
                         results.put(('unknown', exc.user_message()))
                     except CapabilityMissing:
                         results.put(('missing', None))
-                    except Exception:
-                        results.put(('unknown', None))
+                    except Exception as exc:
+                        if polling and sqlite_contention(exc):
+                            results.put(('contention', exc))
+                        else:
+                            results.put(('unknown', None))
                 threading.Thread(target=invoke, daemon=True).start()
                 try:
                     outcome, output = results.get(timeout=self.provider_timeout)
@@ -327,9 +336,12 @@ class Worker:
                     if self.diagnostic and claim['task_type'] == 'image.generate':
                         self.diagnostic('host_wait', output.code, dict(claim, request_id=record['request_id']), None)
                     return status('wait', output.code, output.message)
+                elif outcome == 'contention':
+                    raise output
                 elif outcome == 'host_pending':
                     record['phase'] = 'host_pending'
-                    save()
+                    if not polling:
+                        save()
                     return 'host_pending'
                 elif outcome == 'unknown':
                     if claim['task_type'] == 'image.generate':
