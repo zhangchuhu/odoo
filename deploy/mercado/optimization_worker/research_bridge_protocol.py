@@ -37,6 +37,10 @@ def _valid_plan_input(data, *, bound=False):
     """Validate only caller-controlled syntax, before any fenced operation."""
     from .collector_import import _CATEGORIES, disallowed_term
     from .visual_profile import matches_plan_queries, validate_profile
+    if isinstance(data,dict) and 'ranked_source' in data:
+        if not isinstance(data['ranked_source'],dict) or data.get('strategy')!='shein-home-v1':
+            return False
+        data={k:v for k,v in data.items() if k!='ranked_source'}
     if bound and isinstance(data,dict) and 'visual_rules_version' in data:
         from .skirt_set_visual import CATEGORY, VERSIONS
         if (data['visual_rules_version'] not in VERSIONS or data.get('category')!=CATEGORY

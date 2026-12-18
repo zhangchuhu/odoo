@@ -138,7 +138,11 @@ def validate_new_query_anchor(plan):
             raise ValueError('女装裙装套装首个搜索词应为 conjunto mujer falda')
 
 
-def bind_plan(store, request_id, claim, plan, *, recovery=False):
+def bind_plan(store, request_id, claim, plan, *, recovery=False, restored_policy=None):
+    ranked_source = None
+    if isinstance(plan,dict) and 'ranked_source' in plan:
+        plan = dict(plan)
+        ranked_source = plan.pop('ranked_source')
     from .skirt_set_visual import CATEGORY, VERSION, VERSIONS
     rules_version = plan.get('visual_rules_version') if isinstance(plan, dict) else None
     if rules_version is not None:
@@ -203,6 +207,12 @@ def bind_plan(store, request_id, claim, plan, *, recovery=False):
         binding={'protocol_version':7 if plan.get('strategy')=='shein-home-v1' else 6 if plan.get('strategy')=='card-home-v4' else 5 if plan.get('strategy')=='card-visual-v3' else 4 if plan.get('strategy')=='visual-v2' else 3 if plan.get('strategy')=='staged-v1' else 2,'collection_config':config,'company_id':claim['company_id'],'case_id':snap['case_id'],'snapshot_id':claim['snapshot_id'],'request_id':request_id,'collector_id':collector_id(request_id),'input_hash':claim['input_hash'],'plan':copy.deepcopy(plan)}
         if record.get('collector_plan') and 'collection_config' not in record['collector_plan'] and 'collection_config' not in snap.get('payload', {}):
             binding.pop('collection_config')
+        from .ranked_pool import freeze_policy
+        import os
+        policy = restored_policy if recovery else freeze_policy(
+            dict(record,collector_plan=binding,ranked_source=ranked_source),claim,os.environ)
+        if policy:
+            binding['ranked_policy']=policy
         binding['digest']=canonical_hash(binding)
         if record.get('collector_plan') and record['collector_plan']!=binding:raise ValueError('Collector plan is immutable')
         record['collector_plan']=binding;store._put(db,record)

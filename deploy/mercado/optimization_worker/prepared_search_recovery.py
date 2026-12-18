@@ -279,7 +279,8 @@ def restore_card_v3_checkpoint(ledger,store,runs,client,request_id,claim,renew):
             with closing(sqlite3.connect(ledger.path)) as db,db:
                 db.execute('BEGIN IMMEDIATE')
                 restore_home_suggestions(store,rid,request_id,old_claim,claim,db,plan,authorize=lambda:True,fence=lambda:(renew() or True))
-        digest=bind_plan(store,request_id,claim,plan,recovery=True);plan_hash=canonical_hash(plan)
+        policy=store.inspect(rid)['collector_plan'].get('ranked_policy')
+        digest=bind_plan(store,request_id,claim,plan,recovery=True,restored_policy=policy);plan_hash=canonical_hash(plan)
         with closing(sqlite3.connect(ledger.path)) as db,db:
             db.execute('BEGIN IMMEDIATE')
             restore_scope(db,(rid,source_digest,epoch),(request_id,digest,claim['lease_epoch']),plan_hash,plan_hash,
@@ -291,6 +292,9 @@ def restore_card_v3_checkpoint(ledger,store,runs,client,request_id,claim,renew):
                 source_review=VisualCandidate(ledger.path,source_key,plan,None,old_claim)
                 target_review=VisualCandidate(ledger.path,target_key,plan,None,claim)
                 restore_visual_receipts(db,source_key,target_key,source_review,target_review,lambda filename,sha:source_review.photo(store.files,filename,sha))
+                if policy:
+                    from .ranked_pool import recover
+                    recover(db,source_key,target_key,policy,fence=lambda:(renew() or True))
                 renew()
         return True
     return False

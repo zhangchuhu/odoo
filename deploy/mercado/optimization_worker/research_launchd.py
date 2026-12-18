@@ -51,7 +51,9 @@ def service_environment(values, root, private, home, *, scoped=False):
         'OPTIMIZATION_USE_LIVE_ADAPTERS':'1','OPTIMIZATION_PROBE_CASE_ID':'229'}
     if scoped:
         result['OPTIMIZATION_RESEARCH_LEDGER_V1']='1'
-        # execve replaces the environment. Forward only the pilot setting.
+        for key,default in [('SNAPSHOTS','off'),('BATCH','1'),('SORTS','single')]:
+            name='SHEIN_RANKED_'+key
+            result[name]=os.environ.get(name,default)
         result['SHEIN_DRESS_V4_SNAPSHOTS'] = os.environ.get('SHEIN_DRESS_V4_SNAPSHOTS', 'all')
     return result
 
