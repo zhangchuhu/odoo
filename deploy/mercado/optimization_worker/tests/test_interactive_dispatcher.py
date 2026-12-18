@@ -665,6 +665,22 @@ class InvocationConfigTests(unittest.TestCase):
                 self.assertEqual(dispatcher.tick(),'unknown')
 
 class SafetyDefaultsTests(unittest.TestCase):
+    def test_collection_model_is_explicit_on_every_attempt(self):
+        from unittest.mock import Mock
+        with tempfile.TemporaryDirectory() as tmp:
+            runner = Mock(return_value=subprocess.CompletedProcess([], 1))
+            config = dict(home=tmp, cwd=tmp, computer_use_cwd=tmp)
+            dispatcher = Dispatcher(Path(tmp)/'journal', Store(), runner=runner,
+                                    host_probe=lambda: True, config=config)
+            dispatcher.tick()
+            dispatcher.acknowledge_reconciliation('r1')
+            dispatcher.tick()
+            self.assertEqual(runner.call_count, 2)
+            for call in runner.call_args_list:
+                argv = call.args[0]
+                self.assertEqual(argv[argv.index('-m') + 1], 'gpt-6.1-terra')
+                self.assertIn('model_reasoning_effort="medium"', argv)
+
     def test_missing_or_failed_probe_prevents_launch(self):
         calls=[]
         with tempfile.TemporaryDirectory() as tmp:

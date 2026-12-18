@@ -24,6 +24,8 @@ import shlex
 import copy
 from urllib.parse import urlsplit
 
+from .collection_model import collection_model_args
+
 
 ALLOWED_ACTIONS = {'browse_research', 'collect_candidate_images'}
 
@@ -815,7 +817,8 @@ class Dispatcher:
             thread=threading.Thread(target=drain,daemon=True);thread.start()
             try:
                 with os.fdopen(write_fd,'wb') as output, os.fdopen(err_write,'wb') as errors:
-                    result=self.runner(['codex', 'exec', '--json', *overrides, '--skip-git-repo-check', *(['--image', initial_image] if initial_image else []), '-'], input=prompt, text=True,
+                    result=self.runner(['codex', 'exec', '--json', *collection_model_args(), *overrides,
+                                        '--skip-git-repo-check', *(['--image', initial_image] if initial_image else []), '-'], input=prompt, text=True,
                                        stdout=output, stderr=errors, env=env,
                                        timeout=self.timeout, check=False,
                                        **({'cwd': self.config['cwd']} if self.config else {}))

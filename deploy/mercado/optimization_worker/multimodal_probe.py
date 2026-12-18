@@ -6,6 +6,7 @@ import tempfile
 import time
 from pathlib import Path
 from PIL import Image, ImageDraw
+from .collection_model import collection_model_args
 from .text_host import proxy_environment
 
 COLORS = {'RED': (255, 0, 0), 'GREEN': (0, 255, 0), 'BLUE': (0, 0, 255), 'YELLOW': (255, 255, 0)}
@@ -38,7 +39,7 @@ def probe_multimodal(codex_home, proxy, *, runner=subprocess.run, timeout=90):
             prompt = ('The attached image has six solid color vertical bands. Read them left to right. '
                       'Reply only with six uppercase English color names separated by spaces; use RED, GREEN, BLUE, YELLOW. '
                       'Do not use any tools.')
-            proc = runner(['codex','exec','--ignore-user-config','--disable','shell_tool','--disable','unified_exec',
+            proc = runner(['codex','exec','--ignore-user-config',*collection_model_args(),'--disable','shell_tool','--disable','unified_exec',
                            '--sandbox','read-only','--skip-git-repo-check','--ephemeral','-C',directory,
                            '--image',str(path),'--output-last-message',str(answer),'-'], input=prompt,
                           text=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env, timeout=timeout, check=False)

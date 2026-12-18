@@ -6,6 +6,8 @@ from optimization_worker.multimodal_probe import probe_multimodal, multimodal_ca
 class MultimodalProbeTest(unittest.TestCase):
     def test_reads_generated_image_and_accepts_exact_color_sequence(self):
         def runner(args, **kwargs):
+            self.assertEqual(args[args.index('-m') + 1], 'gpt-6.1-terra')
+            self.assertIn('model_reasoning_effort="medium"', args)
             from PIL import Image
             palette = {(255,0,0):'RED',(0,255,0):'GREEN',(0,0,255):'BLUE',(255,255,0):'YELLOW'}
             with Image.open(args[args.index('--image')+1]) as im:

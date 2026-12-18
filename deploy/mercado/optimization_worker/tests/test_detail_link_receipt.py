@@ -9,6 +9,28 @@ from optimization_worker.detail_link_codex import marked_link, retry_missing_win
 
 
 class DetailLinkReceiptTests(unittest.TestCase):
+    def test_link_capture_model_default_and_override(self):
+        from unittest.mock import Mock, patch
+        from optimization_worker import detail_link_codex as link
+        job = Mock(id=1, destination='library', target={'platform':'temu','item':'123'},
+                   url='https://www.temu.com/item-g-123.html')
+        binding = dict(result='created', number=1, reason='', win=1, tab=2, owner='abc')
+        for override, expected in [('', 'gpt-6.1-terra'), ('other-model', 'other-model')]:
+            with (
+                self.subTest(override=override),
+                tempfile.TemporaryDirectory() as tmp,
+                patch.dict(link.os.environ, DETAIL_LINK_CODEX_MODEL=override),
+                patch.object(link, 'codex_settings', return_value=dict(env={}, cwd=tmp, mcp_override='test')),
+                patch.object(link, 'tabs') as tabs_mock,
+                patch.object(link.subprocess, 'Popen', side_effect=OSError('stop before launch')) as popen,
+            ):
+                tabs_mock.row.return_value = binding
+                with self.assertRaisesRegex(OSError, 'stop before launch'):
+                    link.capture(job, Path(tmp), lambda: None)
+                argv = popen.call_args.args[0]
+                self.assertEqual(argv[argv.index('-m') + 1], expected)
+                self.assertIn('model_reasoning_effort="medium"', argv)
+
     def test_model_rejection_is_distinct_from_nonfatal_warning(self):
         msg = "The 'example' model is not supported when using Codex with a ChatGPT account."
         self.assertTrue(unsupported_model(dict(type='error', message=msg)))

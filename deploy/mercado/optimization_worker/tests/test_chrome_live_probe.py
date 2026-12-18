@@ -43,6 +43,8 @@ class ChromeProbeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             seen = {}
             def runner(command, **kwargs):
+                self.assertEqual(command[command.index('-m') + 1], 'gpt-6.1-terra')
+                self.assertIn('model_reasoning_effort="medium"', command)
                 seen.update(kwargs)
                 return subprocess.CompletedProcess(command, 0, json.dumps(event()) + '\n' + json.dumps(screenshot_event()) + '\n')
             self.assertTrue(probe_chrome(root, root, root, '', runner=runner))

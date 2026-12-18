@@ -12,6 +12,7 @@ import time
 from urllib.parse import urlsplit, urlunsplit
 
 from . import detail_link_tabs as tabs
+from .collection_model import COLLECTION_MODEL, collection_model_args
 from .interactive_dispatcher import codex_settings
 from .research_capability_probe import chrome_event_verified
 
@@ -68,8 +69,8 @@ def capture(job, private, check_active):
         '若按钮缺失回复 EXTENSION_UNAVAILABLE，看到“Temu 规格首图或图片顺序不匹配”回复 TEMU_GALLERY_MISMATCH，看到“有多个规格，当前选中规格无法核对”或“无法从页面核对链接指定的规格”回复 VARIANT_UNRESOLVED，其他按钮报错回复 RECEIPT_FAILED。'
         '不要编写或推测图片清单。其余异常报告实际错误。\n目标平台、商品与导航链接：'+
         json.dumps([target['platform'],target['item'],url],ensure_ascii=False))
-    model = os.getenv('DETAIL_LINK_CODEX_MODEL') or 'gpt-6-astra'
-    command=['/opt/homebrew/bin/codex','exec','-m',model,'-c',settings['mcp_override'],'--disable','shell_tool','--disable',
+    model = os.getenv('DETAIL_LINK_CODEX_MODEL') or COLLECTION_MODEL
+    command=['/opt/homebrew/bin/codex','exec',*collection_model_args(model),'-c',settings['mcp_override'],'--disable','shell_tool','--disable',
              'unified_exec','--skip-git-repo-check','--ephemeral','--json','-']
     reasons = {
         'WINDOW_UNAVAILABLE':'无法定位普通 Chrome 采集窗口',

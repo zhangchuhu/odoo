@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 import subprocess
 
+from .collection_model import collection_model_args
 from .interactive_dispatcher import codex_settings
 from .research_capability_probe import chrome_event_verified
 
@@ -97,7 +98,7 @@ def probe_chrome(codex_home, workspace, computer_use_cwd, proxy, *, runner=subpr
             return False
         env = {key: os.environ[key] for key in ('PATH', 'HOME', 'TMPDIR', 'LANG', 'LC_ALL') if key in os.environ}
         env.update(settings['env'])
-        command = ['codex', 'exec', '-c', settings['mcp_override'], '--disable', 'shell_tool',
+        command = ['codex', 'exec', *collection_model_args(), '-c', settings['mcp_override'], '--disable', 'shell_tool',
                    '--disable', 'unified_exec', '--skip-git-repo-check', '--ephemeral', '--json', '-']
         prompt = ('Read only: call exactly `let app = await cua.getApp("Google Chrome");`, then in a separate '
                   f'cua_repl.js call run exactly `{_COMPACT_CAPTURE}` to capture and verify a native screenshot. '
