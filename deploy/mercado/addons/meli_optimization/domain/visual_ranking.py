@@ -133,3 +133,42 @@ def display_number(value):
     total=Decimal(m.group(2).replace(',','')) * (1000 if m.group(3) else 1)
     if total!=total.to_integral_value(): return None
     return int(total), bool(m.group(1) or m.group(3) or m.group(4))
+
+
+def entry(item):
+    from .contracts import canonical_hash
+    key=rank_key(dict(item['ranking'],identity=item['item_id'],first_seen=item['first_seen'],
+                      sold_lower_bound=item['sold_lower_bound']))
+    proof={k:item[k] for k in ('ranking','sort_code','query_index','query','photo_sha256','screenshot_sha',
+                               'sold_display','reviews_display','rating','selection_reason','original_rank')}
+    return [*key,canonical_hash(proof)]
+
+
+def valid_manifest(manifest,company,task,snapshot,k):
+    from .contracts import canonical_hash
+    if not isinstance(manifest,dict) or set(manifest)!={
+            'version','company','task','snapshot','k','reason','source_sha','terms','order','digest'}:
+        return False
+    order=manifest['order']
+    return (manifest['version']==VERSION and manifest['company']==company and manifest['task']==task
+            and manifest['snapshot']==snapshot and manifest['k']==k
+            and manifest['reason'] in ('terms_exhausted','ranked_high','ranked_stable','ranked_budget','visual_limit_reached')
+            and all(re.fullmatch('[0-9a-f]{64}',str(manifest[field])) for field in ('terms','source_sha'))
+            and isinstance(order,list) and len(order)<=100
+            and all(isinstance(row,list) and len(row)==7 and all(type(n) is int for n in row[:5])
+                    and isinstance(row[5],str) and row[5].isdigit() and re.fullmatch('[0-9a-f]{64}',str(row[6])) for row in order)
+            and len({r[5] for r in order})==len(order) and order==sorted(order)
+            and canonical_hash({key:value for key,value in manifest.items() if key!='digest'})==manifest['digest'])
+
+
+def valid_ranked_item(item):
+    expected=metric_bounds(dict(sold_display=item.get('sold_display'),reviews_display=item.get('reviews_display')))
+    return (item.get('platform')=='shein-us' and item.get('selection_reason') in ('highly_similar','competitor','broad_competitor')
+            and item.get('sort_code') in ('default','popular','rated','recommend')
+            and type(item.get('query_index')) is int and 0<=item['query_index']<9
+            and type(item.get('first_seen')) is int and item['first_seen']>0
+            and type(item.get('original_rank')) is int and 1<=item['original_rank']<=100
+            and all(re.fullmatch('[0-9a-f]{64}',str(item.get(k))) for k in ('photo_sha256','screenshot_sha'))
+            and all(item.get(k)==expected[k] for k in ('sold_lower_bound','review_lower_bound','review_count'))
+            and (item.get('rating') is None or type(item['rating']) in (int,float) and 0<=item['rating']<=5)
+            and verify_score(item['ranking'],item,item.get('selection_reason')))

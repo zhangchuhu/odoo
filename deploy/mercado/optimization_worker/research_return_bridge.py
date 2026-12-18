@@ -476,6 +476,7 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
         return count
     def plan(c,data):
         result=bind_plan(store,request_id,c,data)
+        budget(store.inspect(request_id),c)
         ensure_supervisor()
         return result
     def submit_staged(c,data):
@@ -494,6 +495,8 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
             plan = binding['plan']
             key = (request_id, binding['digest'], c['lease_epoch'])
             config = task_config(record['context']['snapshot'], plan)
+            if binding.get('ranked_policy'):
+                config=dict(config,ranked_policy=binding['ranked_policy'])
             review = VisualCandidate(ledger_path, key, plan, config, c)
             with closing(review.open()) as db:
                 db.execute('BEGIN')
@@ -671,6 +674,21 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
             except Exception:
                 pass
 
+    def budget(record,c,waiting=False):
+        import sqlite3
+        import time
+        from contextlib import closing
+        from .ranked_gallery import heartbeat
+        item=record.get('collector_plan') or {}
+        if not item.get('ranked_policy'):
+            return False
+        key=(request_id,item['digest'],c['lease_epoch'])
+        with closing(sqlite3.connect(ledger_path,timeout=1)) as db,db:
+            db.execute('BEGIN IMMEDIATE')
+            from .ranked_pool import initialize
+            initialize(db,key,item['ranked_policy'],fence=lambda:claim()==c)
+            return heartbeat(db,key,record.get('ranked_resume'),time.time(),fence=lambda:claim()==c,waiting=waiting)
+
     def poll_progress():
         # Called serially with bridge commands. Never start a broker or renew a lease here.
         import sqlite3
@@ -685,6 +703,7 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
             return
         c=claim()
         scope=(request_id,binding['digest'],c['lease_epoch'])
+        budget(record,c)
         with closing(sqlite3.connect(ledger_path.resolve().as_uri()+'?mode=ro',uri=True,timeout=0.25)) as db:
             db.execute('BEGIN')
             queries=[q for q, in db.execute('SELECT query FROM card_v3_queries WHERE request_id=? AND plan_digest=? AND lease_epoch=? ORDER BY query_index',scope)]
@@ -812,6 +831,9 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
             return status
         if is_direct_collection(current_record) and current_record.get('state') == 'candidate_images_pending':
             step=next_gallery_step(current_record)
+            if step and step.get('stage') in ('manifest','image') and budget(current_record,c):
+                page_blocked(c,dict(code='ranked_budget_exhausted'))
+                return {'anchor_required':False,'gallery_step':{'stage':'paused','reason':'ranked_budget_exhausted'}}
             if step and step.get('stage')=='manifest' and current_record.get('collector_evidence'):
                 from .direct_gallery import reviewed_target
                 step['selected_variant'],step['primary_source']=reviewed_target(current_record,step['identity'])
@@ -958,6 +980,7 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
 
     def page_blocked(c, data):
         diagnostic = data.get('diagnostic') or {}
+        budget(store.inspect(request_id),c,waiting=True)
         target=None
         if (data['code'] in ('page_unreadable','browser_unavailable') and supervisor and
                 diagnostic.get('symptom') == 'computer_browser_enumeration_unavailable'):

@@ -22,6 +22,12 @@ def gallery_candidates(pending):
         if not isinstance(entry,dict) or set(entry)!={'identity','reason'} or entry['reason'] not in ('operator_requested','retry_exhausted','primary_unverified') or entry['identity'] not in identities or entry['identity'] in excluded:
             raise ValueError('Invalid gallery skip')
         excluded.add(entry['identity'])
+    manifest=pending['result'].get('ranking_manifest')
+    if manifest:
+        for identity,intent in pending.get('candidate_imports',{}).items():
+            if identity in excluded and intent.get('state')!='failed':
+                raise ValueError('Unresolved gallery cannot be replaced')
+        return [r for r in rows if 'shein-us:'+r['item_id'] not in excluded][:manifest['k']]
     excluded.update(identity for identity, intent in pending.get('candidate_imports', {}).items()
                     if intent.get('state') == 'deferred')
     return [row for row in rows if row['platform']+':'+row['item_id'] not in excluded]
@@ -98,6 +104,13 @@ def result_without_gallery_skips(pending,primary_imports=None):
                                       skipped=len(all_candidates(pending['result']))-len(rows))
         if result['archive_counts']['primary_only']:
             result['reason']='已保存商品主图，部分商品的完整图库尚未核验'
+    if result.get('ranking_manifest'):
+        k=result['ranking_manifest']['k']
+        for index,row in enumerate(result['candidates'],1):
+            row['import_order']=index
+        if len(result['candidates'])==k:
+            result.update(status='complete')
+            result.pop('reason',None)
     return result
 
 

@@ -167,3 +167,29 @@ def restore_ranked_rounds(db,old_scope,new_scope,*,authorize,fence,verify_photo)
         db.execute("DELETE FROM shein_term_runs"+WHERE+" AND (reason IS NULL OR reason='pending_recovery')",target)
         db.execute('DELETE FROM shein_term_packets'+WHERE,target)
     pool.guard(fence)
+
+
+def export_evidence(db,scope,result,observations):
+    saved=pool.state(db,scope)
+    observations['ranking_manifest']=result['ranking_manifest']
+    if saved['policy']['sorts']==['default']:
+        return
+    selected={i['item_id'] for i in result['candidates']}
+    for row in pool.items(db,scope):
+        if row['identity'] not in selected:
+            continue
+        exposure=row['exposure']
+        index,code,pos=(exposure[k] for k in ('query_index','sort_code','batch_index'))
+        proof=pool.checked(db.execute('SELECT proof,digest FROM ranked_packets WHERE pool=? AND term=? AND sort=? AND pos=?',
+                                      (saved['pool'],index,code,pos)).fetchone())
+        source=child(scope,code)
+        coords=(*source,index,pos)
+        raw,sha,width,height=db.execute("""SELECT b.body,e.screenshot_sha,e.width,e.height FROM card_v3_batches b
+            JOIN card_v3_batch_evidence e USING(request_id,plan_digest,lease_epoch,query_index,page,batch_index)
+            WHERE request_id=? AND plan_digest=? AND lease_epoch=? AND query_index=? AND batch_index=?""",coords).fetchone()
+        if (sha!=exposure['sha'] or sha!=proof['screenshot_sha'] or code!=proof['sort_code']
+                or json.loads(raw)[exposure['position']]!=exposure['card']):
+            raise ValueError('Wrong ranked source')
+        base=dict(query_index=index,page=1,batch_index=pos,sort_code=code)
+        observations['batches'].append(dict(base,cards=[exposure['card']]))
+        observations['batch_evidence'].append(dict(base,screenshot_sha=sha,width=width,height=height,refresh=proof['refresh']))

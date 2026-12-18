@@ -22,7 +22,16 @@ def _active(record, claim, identity):
     if digest != canonical_hash(original) or binding.get('request_id') != record.get('request_id'):
         raise ValueError('Collector plan identity changed')
     result = record['collector_pending']['result']
-    matches = [c for c in all_candidates(result) if c['platform'] + ':' + c['item_id'] == identity]
+    rows=all_candidates(result)
+    if binding.get('ranked_policy'):
+        from .domain import visual_ranking as vr
+        policy=binding['ranked_policy']
+        manifest=result.get('ranking_manifest')
+        if (not vr.valid_manifest(manifest,claim['company_id'],claim['id'],claim['snapshot_id'],policy['k'])
+                or manifest['order']!=[vr.entry(i) for i in rows]):
+            raise ValueError('Invalid ranked gallery manifest')
+        rows=gallery_candidates(record['collector_pending'])
+    matches = [c for c in rows if c['platform'] + ':' + c['item_id'] == identity]
     if len(matches) != 1: raise ValueError('Qualified candidate identity required')
     return binding, matches[0]
 
@@ -91,7 +100,7 @@ def _record_import_problem(store, request_id, claim, identity, digest, reason, p
         if intent['state'] == 'unknown' and intent.get('attempts', 0) == previous_attempts:
             intent['attempts'] = intent.get('attempts', 0) + 1
             intent['reason'] = reason
-            if intent['attempts'] >= 2:
+            if intent['attempts'] >= 2 and not record['collector_pending']['result'].get('ranking_manifest'):
                 intent['state'] = 'deferred'
             store._put(db, record)
             logging.getLogger(__name__).warning(
@@ -544,7 +553,7 @@ def finish(store, request_id, claim, fence_request, *, require_manifest=False, c
             apply_recoveries(resolved, r['collector_pending'])
             r['gallery_recoveries'] = copy.deepcopy(r['collector_pending']['gallery_recoveries'])
         if pending.get('homepage_round'):
-            selected = len(all_candidates(result))
+            selected = len(skips)+len(gallery_candidates(pending)) if result.get('ranking_manifest') else len(all_candidates(result))
             saved = sum(v.get('state')=='confirmed' for v in pending.get('candidate_imports',{}).values())
             deferred = sum(v.get('state')=='deferred' for v in pending.get('candidate_imports',{}).values())
             r['homepage_gallery_counts'] = dict(selected=selected, imported=saved, failed=len(skips), pending=deferred)

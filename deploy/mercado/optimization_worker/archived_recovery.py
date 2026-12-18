@@ -124,7 +124,7 @@ def _recover_archived(journal, store, client, request_id, on_verified=None, *, b
     captcha_verified=(current.get('state')=='waiting' and current.get('reason')=='captcha_required' and
                       bool(step) and gallery_captcha_ready(ledger,request_id,claim,step.get('identity'),
                           checkpoint=shein_recovery_checkpoint(current,step)))
-    isolated = (scoped and ((current.get('state'), current.get('reason')) in (('unknown','unknown'),('waiting','page_unreadable')) or captcha_verified
+    isolated = (scoped and ((current.get('state'), current.get('reason')) in (('unknown','unknown'),('waiting','page_unreadable'),('waiting','ranked_budget_exhausted')) or captcha_verified
                 or (browser_verified and (current.get('state'),current.get('reason')) == ('waiting','browser_unavailable')))
                 and current.get('retired') and current.get('resume_state') == 'candidate_images_pending')
     if ((current.get('state') != 'candidate_images_pending' and not isolated) or current.get('request_id') != request_id
@@ -140,6 +140,8 @@ def _recover_archived(journal, store, client, request_id, on_verified=None, *, b
             or hashlib.sha256(raw).hexdigest() != pending.get('digest')):
         raise ValueError('Original evidence receipt does not match')
     params = plan['plan']; config = plan['collection_config']; result = pending['result']
+    if plan.get('ranked_policy'):
+        config=dict(config,ranked_policy=plan['ranked_policy'])
     observed = result['evidence'][0]['observed_at']
     if params.get('strategy') in ('card-visual-v3','card-home-v4','shein-home-v1'):
         from .visual_candidate import VisualCandidate
@@ -243,7 +245,7 @@ def resume_waiting_gallery(journal, store, client, dispatcher, task_id=None, *, 
               AND json_extract(record,'$.collector_pending.ledger_v1')=1
               AND (json_extract(record,'$.state')='candidate_images_pending'
                    OR (json_extract(record,'$.state')='unknown' AND json_extract(record,'$.resume_state')='candidate_images_pending')
-                   OR (json_extract(record,'$.state')='waiting' AND json_extract(record,'$.reason') IN ('page_unreadable','captcha_required','browser_unavailable')
+                   OR (json_extract(record,'$.state')='waiting' AND json_extract(record,'$.reason') IN ('page_unreadable','captcha_required','browser_unavailable','ranked_budget_exhausted')
                        AND json_extract(record,'$.resume_state')='candidate_images_pending'))
             ORDER BY rowid DESC""")]
     for request in requests:
@@ -284,7 +286,8 @@ def resume_waiting_gallery(journal, store, client, dispatcher, task_id=None, *, 
             checkpoint = canonical_hash(checkpoint_fields)
         except (KeyError,TypeError,ValueError):
             continue
-        if not shein_checkpoint and archived.get('gallery_resume_checkpoint') == checkpoint and not archived.get('gallery_resume_in_flight'):
+        budget_wait=host.get('reason')=='ranked_budget_exhausted'
+        if not budget_wait and not shein_checkpoint and archived.get('gallery_resume_checkpoint') == checkpoint and not archived.get('gallery_resume_in_flight'):
             continue
         if shein_checkpoint:
             claim=archived['claim']
@@ -321,7 +324,9 @@ def resume_waiting_gallery(journal, store, client, dispatcher, task_id=None, *, 
             latest = journal.db.execute("SELECT record FROM runs WHERE json_extract(record,'$.request_id')=?",(request,)).fetchone()
             if latest:
                 saved = json.loads(latest[0])
-                if isinstance(exc,APIError) and exc.transient:
+                if budget_wait:
+                    saved['gallery_retry_after']=time.time()+30
+                elif isinstance(exc,APIError) and exc.transient:
                     saved['gallery_retry_after'] = time.time()+60
                 else:
                     saved.pop('gallery_resume_in_flight',None)

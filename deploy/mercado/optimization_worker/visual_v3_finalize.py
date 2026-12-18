@@ -67,6 +67,9 @@ def snapshot_evidence(db,key,photo_scope,plan,result,task_id,*,direct=False,home
         selected_details.append(detail)
     observations = dict(queries=queries,pages=pages,batches=batches,batch_evidence=batch_evidence,details=details,
                         originals={str(k):v for k,v in originals.items()},visual=visual,photos=photos)
+    if result.get('ranking_manifest'):
+        from .ranked_rounds import export_evidence
+        export_evidence(db,key,result,observations)
     if homepage_rounds:
         # All cards, decisions and viewport proofs remain in the local ledger. Bind
         # their digest and archive the exact batch supporting each selected product.
@@ -124,6 +127,11 @@ def build_result(db,key,photo_scope,plan,config,observed_at,verify_photo,*,prima
             box=card.get('bbox')
             if (not isinstance(box,list) or len(box)!=4 or any(type(v) is not int for v in box) or box[0]<0 or box[1]<0
                     or box[2]<=0 or box[3]<=0 or box[0]+box[2]>width or box[1]+box[3]>height):raise ValueError('Search card screenshot bounds invalid')
+    if config.get('ranked_policy',{}).get('sorts') not in (None,['default']):
+        from .ranked_rounds import child
+        from .card_sales_v3_recovery import validate_direct_reads
+        for sort in config['ranked_policy']['sorts']:
+            validate_direct_reads(db,child(key,sort),verify_photo)
     from .card_sales_v3_pipeline import visual_budget
     limit = visual_budget(db, key, plan, config)
     details=[json.loads(row[0]) for row in db.execute('SELECT body FROM card_v3_details WHERE request_id=? AND plan_digest=? AND lease_epoch=? ORDER BY ordinal',key)]
@@ -133,6 +141,9 @@ def build_result(db,key,photo_scope,plan,config,observed_at,verify_photo,*,prima
     eligible=[row for row in details if row['status']!='exclude']
     source=db.execute('SELECT body FROM card_v3_visual_source WHERE request_id=? AND plan_digest=? AND lease_epoch=?',key).fetchone()
     design=plan['design_profile']
+    if config.get('ranked_policy'):
+        from .visual_batch import design as ranked_design
+        design=ranked_design(config['ranked_policy'])
     if eligible:
         expected={'source':design['primary'],'secondary':design['secondary'],
                   'style':list(dict.fromkeys((design['styles'] or [])+(design['occasions'] or [])))}
@@ -210,5 +221,8 @@ def build_result(db,key,photo_scope,plan,config,observed_at,verify_photo,*,prima
             'visual_pending':[{'item_id':row['identity'],'comparison':row['visual_comparison']} for row in selected['review']],
             'evidence':[{'id':'collector','source':'collector:sha256:'+digest,'observed_at':observed_at}]}
     if not reached:result['reason']='visual_candidate_limit_reached' if len(eligible)>=limit and len(details)<len(queue) else 'search_plan_exhausted'
+    if config.get('ranked_policy'):
+        from .ranked_gallery import decorate
+        decorate(db,key,config,result)
     validate_result('research.bestseller',result)
     return result

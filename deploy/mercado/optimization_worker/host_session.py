@@ -150,6 +150,7 @@ class SessionBlocked(Exception):
         'window_registration_failed': '采集窗口登记失败，请检查扩展连接后恢复原任务',
         'captcha_required': '采集页面要求安全验证。请完成验证后恢复原任务。',
         'login_required': '采集页面要求登录。请在专用窗口登录后恢复原任务。',
+        'ranked_budget_exhausted': '采集时间已用完。点击恢复后仅继续剩余图库，追加 5 分钟。',
         'page_unreadable': '采集页面无法读取。请检查当前任务标签后恢复原任务。',
         'browser_unavailable': '采集浏览器连接未能恢复。请检查浏览器后恢复原任务。',
         'image_capability_unavailable': '图片宿主能力不可用，请在能力恢复后恢复原任务。',
@@ -388,7 +389,7 @@ class SessionStore:
             uploads = pending.get('candidate_uploads', {})
             snap = r.get('context', {}).get('snapshot', {})
             isolated_gallery = (verified_gallery and r.get('retired')
-                                and ((r.get('state'), r.get('reason')) in (('unknown', 'unknown'), ('waiting', 'page_unreadable'))
+                                and ((r.get('state'), r.get('reason')) in (('unknown', 'unknown'), ('waiting', 'page_unreadable'), ('waiting','ranked_budget_exhausted'))
                                      or (verified_browser and (r.get('state'),r.get('reason')) == ('waiting','browser_unavailable'))
                                      or (verified_captcha and (r.get('state'),r.get('reason')) == ('waiting','captcha_required')))
                                 and r.get('resume_state') == 'candidate_images_pending')
@@ -405,6 +406,8 @@ class SessionStore:
                 raise ValueError('Original verified gallery checkpoint required')
             if not validate_only:
                 if isolated_gallery:
+                    if r.get('reason')=='ranked_budget_exhausted':
+                        r['ranked_resume']=r.get('ranked_resume',0)+1
                     r['state'] = 'candidate_images_pending'
                     r.pop('resume_state',None)
                     r.pop('reason',None)

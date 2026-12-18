@@ -246,8 +246,8 @@ def validate_research_candidates(result):
             _require(field in item and (item[field] is None or _integer(item[field], 1 if field == 'position' else 0)),
                      'invalid_result', 'Invalid ' + field)
         if 'ranking' in item:
-            from .visual_ranking import verify_score
-            _require(item['platform']=='shein-us' and verify_score(item['ranking'],item,item.get('match_level')),
+            from .visual_ranking import valid_ranked_item
+            _require(valid_ranked_item(item),
                      'invalid_result','Invalid dress score')
         lower, upper = item['sold_lower_bound'], item['sold_upper_bound']
         _require(lower is None or upper is None or lower <= upper, 'invalid_result', 'Contradictory sold bounds')

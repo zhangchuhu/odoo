@@ -158,7 +158,31 @@ class LibraryArtifact(models.Model):
 class GalleryTaskAutomation(models.Model):
     _inherit = PREFIX + 'task'
 
+    def _check_ranked_manifest(self,manifest,rows):
+        from ..domain import visual_ranking as vr
+        config=self.snapshot_id.payload['collection_config']
+        if (config.get('strategy')!='shein-home-v1' or not config.get('full_homepage') or not config.get('homepage_rounds')
+                or not vr.valid_manifest(manifest,self.company_id.id,self.id,self.snapshot_id.id,config['result_limit'])
+                or len(rows)>manifest['k']):
+            raise ValidationError('评分名单与任务范围不符')
+        ranks=[]
+        for row in rows:
+            rank=row.get('original_rank')
+            if (not row.get('ranking') or not vr.valid_ranked_item(row) or rank>len(manifest['order'])
+                    or vr.entry(row)!=manifest['order'][rank-1]):
+                raise ValidationError('入选商品或评分证据已更改')
+            ranks.append(rank)
+        if sorted(set(ranks))!=ranks:
+            raise ValidationError('入选次序不符')
+
     def _validate_card_only_result(self, result):
+        if 'ranking_manifest' in result or any('ranking' in i for i in result['candidates']):
+            self._check_ranked_manifest(result.get('ranking_manifest'),result['candidates'])
+            skipped={i['identity'] for i in result.get('gallery_skips',[])}
+            manifest=result['ranking_manifest']
+            expected=[r[5] for r in manifest['order'] if 'shein-us:'+r[5] not in skipped][:manifest['k']]
+            if expected!=[i['item_id'] for i in result['candidates']]:
+                raise ValidationError('递补商品与已确认跳过的记录不符')
         if result.get('supplemental_candidates'):
             raise ValidationError('卡片筛选不接受补充候选')
         for candidate in result['candidates']:
@@ -412,6 +436,16 @@ class GalleryTaskAutomation(models.Model):
             metrics=[x for x in original['details'] if str(x.get('identity'))==candidate['item_id']]
             visuals=[x for x in original['visual'] if str(x.get('identity'))==candidate['item_id']]
             card_only = self.snapshot_id.payload.get('collection_mode') == 'card-only-v1'
+            if 'ranking_manifest' in original or 'ranking' in candidate:
+                from ..domain.visual_ranking import metric_bounds
+                self._check_ranked_manifest(original.get('ranking_manifest'),[candidate])
+                if (not card_only or len(metrics)!=1 or metric_bounds(metrics[0])['rating']!=candidate.get('rating')
+                        or len(visuals)!=1 or visuals[0]['result']!=candidate['design_comparison']
+                        or not any(p['identity']==identity and p['images'][0]['sha256']==candidate['photo_sha256']
+                                   for p in original['photos'])
+                        or not any(e['query_index']==candidate['query_index'] and e['screenshot_sha']==candidate['screenshot_sha']
+                                   and e.get('sort_code','default')==candidate['sort_code'] for e in original['batch_evidence'])):
+                    raise ValueError('Ranked evidence mismatch')
             if card_only and urlsplit(candidate['raw_url'])._replace(query='', fragment='').geturl() != candidate['url']:
                 raise ValueError()
             if card_only and (len(metrics) != 1 or metrics[0].get('metric_source') != 'search_card'
