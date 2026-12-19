@@ -174,7 +174,9 @@ def restore_ranked_rounds(db,old_scope,new_scope,*,authorize,fence,verify_photo)
         source,target=child(old_scope,code),child(new_scope,code)
         if not db.execute('SELECT 1 FROM card_v3_queries'+WHERE,source).fetchone():
             continue
-        validate_direct_reads(db,source,verify_photo)
+        # The caller checks expiry after restore and retires expired, unsubmitted pages.
+        validate_direct_reads(db,source,verify_photo,
+                              fresh_from=saved['term']+1 if hp.enabled(saved['policy']) else 0)
         for i,pos,sha in db.execute('SELECT query_index,batch_index,screenshot_sha FROM shein_direct_search_reads_v1'+WHERE,source):
             proof=pool.checked(db.execute('SELECT proof,digest FROM ranked_packets WHERE pool=? AND term=? AND sort=? AND pos=?',
                                           (saved['pool'],i,code,pos)).fetchone())
@@ -189,6 +191,12 @@ def restore_ranked_rounds(db,old_scope,new_scope,*,authorize,fence,verify_photo)
 def export_evidence(db,scope,result,observations):
     saved=pool.state(db,scope)
     observations['ranking_manifest']=result['ranking_manifest']
+    if saved['policy'].get('proof_version') == 2:
+        from .homepage_pool import archive_pages
+        proof = archive_pages(db,scope,saved)
+        if not hp.check_proof(result['ranking_manifest'],proof):
+            raise ValueError('Homepage read and decision ledger mismatch')
+        observations['homepage_proof'] = proof
     if saved['policy']['sorts']==['default']:
         return
     selected={i['item_id'] for i in result['candidates']}

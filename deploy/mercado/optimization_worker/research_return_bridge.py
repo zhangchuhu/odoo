@@ -803,7 +803,10 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
                 page_blocked(c,dict(code=code))
         if progress_only or step.get('stage') != 'round_end':
             return step
-        return maybe_submit_round(c, step)
+        result = maybe_submit_round(c, step)
+        if result.get('reason')=='homepage_evidence_expired':
+            page_blocked(c,dict(code='homepage_evidence_expired'))
+        return result
 
     def round_event(index, name):
         try:
@@ -1249,6 +1252,14 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
                 raise ValueError('Candidate failure outside the current gallery step')
         else:
             require_gallery_identity(d)
+        result = record['collector_pending']['result']
+        if (result.get('ranking_manifest') or {}).get('proof_version') == 2:
+            receipt = client.request('POST','/internal/meli-optimization/tasks/%s/homepage-failure' % c['id'],
+                dict(lease_token=c['lease_token'],lease_epoch=c['lease_epoch'],request_id=request_id,
+                     evidence=result['evidence'][0]['source'],failure=dict(identity=d['identity'],
+                     stage=d['stage'],code=d['code'],attempt_id=attempt_id)))
+            if receipt != dict(identity=d['identity'],attempt_id=attempt_id):
+                raise ValueError('Unconfirmed gallery failure')
         return {'decision':record_candidate_failure(store,request_id,d['identity'],d['stage'],d['code'],attempt_id)}
 
     def image(c,d):
@@ -1260,7 +1271,10 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
         if not bridge.save_directory or not store.inspect(request_id)['collector_plan'].get('ranked_policy'):
             raise ValueError('Ranked visual unavailable')
         require_live_guard()
-        return dispatch(direct_review(c),store,bridge.save_directory,data,fence=lambda:claim()==c)
+        result = dispatch(direct_review(c),store,bridge.save_directory,data,fence=lambda:claim()==c)
+        if result.get('reason') == 'homepage_budget_exhausted':
+            page_blocked(c,dict(code='homepage_budget_exhausted'))
+        return result
 
     def visual(c, data):
         if store.inspect(request_id).get('collector_plan',{}).get('ranked_policy'):

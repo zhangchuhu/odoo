@@ -153,6 +153,7 @@ class SessionBlocked(Exception):
         'ranked_browser_retry': '采集浏览器连接中断，正在检查连接并保留入选结果。',
         'ranked_browser_wait': '浏览器重连后仍未完成。检查浏览器后点击恢复，仅继续剩余图库。',
         'missing_search_evidence': '缺少有效搜索词。请核对类别和套装信息，补充适用人群后创建新快照。',
+        'homepage_evidence_expired': '当前词首页证据已超过 24 小时。恢复后重采这个词，保留此前已入库商品。',
         'homepage_budget_exhausted': '本轮已到时间上限，已保存首页与评分进度。点击恢复后继续剩余部分，追加 30 分钟。',
         'ranked_budget_exhausted': '采集时间已用完。点击恢复后仅继续剩余图库，追加 5 分钟。',
         'page_unreadable': '采集页面无法读取。请检查当前任务标签后恢复原任务。',

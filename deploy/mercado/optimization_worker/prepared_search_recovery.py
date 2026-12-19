@@ -215,6 +215,28 @@ def _read_visual_v2(path, record, claim, binding):
             'plan_finished':finished,'requires_new_browser_binding':True}
 
 
+def prior_gallery_digest(pending):
+    from .research_upload import intent_id
+    from .research_result_candidates import gallery_candidates
+    if not pending.get('candidate_import_v1') or pending['homepage_round']['final']:
+        raise ValueError('Unverified homepage handoff')
+    evidence = dict(pending.get('previous_round_receipts',{}))
+    index = pending['homepage_round']['index']
+    evidence[pending['homepage_round']['evidence_key']] = pending
+    if set(evidence) != {'homepage-round-'+str(i) for i in range(index+1)}:
+        raise ValueError('Incomplete prior receipt history')
+    intents = {intent_id('evidence',key):[str(row['artifact_id']),row['digest']] for key,row in evidence.items()}
+    for key,row in pending.get('candidate_uploads',{}).items():
+        if row['state'] != 'confirmed':
+            raise ValueError('Unresolved previous gallery image')
+        intents[intent_id('image',key)] = [str(row['artifact_id']),row['digest']]
+    imports = pending.get('candidate_imports',{})
+    if any(row['state']!='confirmed' for row in imports.values()) or set(imports)!={
+            i['platform']+':'+i['item_id'] for i in gallery_candidates(pending)}:
+        raise ValueError('Unresolved previous gallery')
+    return canonical_hash([intents,{pid:r['receipt'] for pid,r in imports.items()}])
+
+
 def restore_card_v3_checkpoint(ledger,store,runs,client,request_id,claim,renew):
     """Recover only recent, independently authorized v3 business checkpoints."""
     from .card_sales_v3_recovery import validate_source_receipts,validate_direct_reads,restore_scope
@@ -239,7 +261,7 @@ def restore_card_v3_checkpoint(ledger,store,runs,client,request_id,claim,renew):
                 or any(prior.get(k)!=claim.get(k) for k in ('id','company_id','snapshot_id','input_hash','task_type'))):continue
         try:
             record=store.inspect(rid);binding=record.get('collector_plan') or {};signed=dict(binding);digest=signed.pop('digest',None);plan=binding.get('plan') or {}
-            manual_pause=(record.get('state')=='waiting' and record.get('reason') in ('captcha_required','login_required','page_unreadable','browser_unavailable','homepage_budget_exhausted')
+            manual_pause=(record.get('state')=='waiting' and record.get('reason') in ('captcha_required','login_required','page_unreadable','browser_unavailable','homepage_budget_exhausted','homepage_evidence_expired')
                           and record.get('resume_state')=='prepared')
             recoverable=record.get('state')=='prepared' or manual_pause or (record.get('state')=='unknown' and record.get('resume_state')=='prepared')
             if (not binding and not fixed and recoverable and is_direct_collection(target)
@@ -257,6 +279,7 @@ def restore_card_v3_checkpoint(ledger,store,runs,client,request_id,claim,renew):
                     or (fixed is not None and fixed!=plan)):continue
             scope=(rid,digest,prior['lease_epoch'])
             with closing(sqlite3.connect(ledger.path)) as db:
+                pool = db.execute("SELECT 1 FROM sqlite_master WHERE name='ranked_state'").fetchone()
                 if binding.get('search_group_digest') and is_direct_collection(target):
                     from .shein_four_groups import verify_binding
                     verify_binding(record,prior)
@@ -278,7 +301,10 @@ def restore_card_v3_checkpoint(ledger,store,runs,client,request_id,claim,renew):
                 if is_direct_collection(target):
                     if not is_direct_collection(record):
                         continue
-                    validate_direct_reads(db,scope,verify_photo,plan['platform'])
+                    from .domain import homepage_selection as hp
+                    from .ranked_pool import state
+                    first = state(db,scope)['term']+1 if hp.enabled(binding.get('ranked_policy')) and pool else 0
+                    validate_direct_reads(db,scope,verify_photo,plan['platform'],fresh_from=first)
                 else:
                     validate_source_receipts(db,scope,verify_photo=verify_photo,homepage_only=plan.get('strategy') in ('card-home-v4','shein-home-v1'),platform=plan['platform'])
                 count=sum(db.execute('SELECT count(*) FROM '+table+' WHERE request_id=? AND plan_digest=? AND lease_epoch=?',scope).fetchone()[0]
@@ -293,6 +319,11 @@ def restore_card_v3_checkpoint(ledger,store,runs,client,request_id,claim,renew):
         except (ValueError,TypeError,KeyError,sqlite3.Error):continue
     for count,epoch,rid,source_digest,plan in sorted(candidates,key=lambda row:row[:2],reverse=True):
         params={'task_id':claim['id'],'lease_epoch':claim['lease_epoch'],'request_id':request_id,'source_request_id':rid,'source_epoch':epoch}
+        from .domain import homepage_selection as hp
+        prior_record = store.inspect(rid)
+        carried = prior_record.get('completed_homepage_gallery')
+        if carried and hp.enabled((prior_record.get('collector_plan') or {}).get('ranked_policy')):
+            params['carry_digest'] = prior_gallery_digest(carried)
         reply=client.request('POST','/internal/meli-optimization/research-search-checkpoint',dict(params,lease_token=claim['lease_token']))
         if reply=={'allowed':False}:continue
         if reply!=dict(params,allowed=True,snapshot_id=claim['snapshot_id'],input_hash=claim['input_hash']):raise ValueError('Invalid checkpoint authorization receipt')
@@ -307,10 +338,18 @@ def restore_card_v3_checkpoint(ledger,store,runs,client,request_id,claim,renew):
         source = store.inspect(rid)
         policy = source['collector_plan'].get('ranked_policy')
         auto = source.get('auto_round_version') == 1
-        if auto and (source.get('completed_homepage_gallery') or source.get('collector_pending')):
+        if auto and (source.get('collector_pending') or (carried and (
+                'carry_digest' not in params or carried != source.get('completed_homepage_gallery')))):
             raise ValueError('Original round receipts require reconciliation')
         digest = bind_plan(store, request_id, claim, plan, recovery=True, restored_policy=policy,
                            **({'restore_auto': True} if auto else {}))
+        if carried and 'carry_digest' in params:
+            with store._db() as session:
+                restored = store._get(session,request_id)
+                if restored.get('completed_homepage_gallery',carried) != carried or restored.get('collector_pending'):
+                    raise ValueError('Conflicting gallery during handoff')
+                restored['completed_homepage_gallery'] = carried
+                store._put(session,restored)
         plan_hash = canonical_hash(plan)
         if not count:
             return True
@@ -331,6 +370,10 @@ def restore_card_v3_checkpoint(ledger,store,runs,client,request_id,claim,renew):
                         WHERE request_id=? AND plan_digest=? AND lease_epoch=?''', (*target_key, *source_key))
                 if policy:
                     from .ranked_pool import recover
+                    if hp.enabled(policy) and policy['batch'] > 1:
+                        from .visual_batch import restore_partial
+                        restore_partial(db,source_key,source_review.scope,target_review.scope,
+                                        lambda name,sha:source_review.photo(store.files,name,sha))
                     from .ranked_rounds import restore_ranked_rounds
                     restore_ranked_rounds(db,source_key,target_key,authorize=lambda:True,fence=lambda:(renew() or True),
                                           verify_photo=lambda name,sha:source_review.photo(store.files,name,sha))
@@ -340,6 +383,9 @@ def restore_card_v3_checkpoint(ledger,store,runs,client,request_id,claim,renew):
                         db.execute('DELETE FROM shein_term_packets'+where,target_key)
                     recover(db,source_key,target_key,policy,fence=lambda:(renew() or True),
                             resume_budget=source.get('reason') == 'homepage_budget_exhausted')
+                    if hp.enabled(policy):
+                        from .homepage_pool import retire_expired
+                        retire_expired(db,target_key,target_review.scope,fence=lambda:(renew() or True))
                 renew()
         return True
     return False

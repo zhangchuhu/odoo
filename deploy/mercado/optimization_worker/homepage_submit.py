@@ -18,9 +18,11 @@ def submit_ready(store, record, c, step, *, client, ledger_path, require_live_gu
     require_live_guard()
     renew(c)
     from .client import APIError
-    from .shein_round_submit import observation
+    from .shein_round_submit import observation, HomepageExpired
     try:
         stamp = observation(ledger_path, record, c, step)
+    except HomepageExpired:
+        return dict(step,stage='paused',reason='homepage_evidence_expired')
     except ValueError:
         return outcome('blocked')
     reservation = reserve_round(store, request_id, c, step, stamp)

@@ -44,9 +44,21 @@ def seal_page(db, scope, state, config, fence):
                     usable = valid_item(card)
                 entries.append(dict(query_index=index, sort_code=code, batch_index=pos, position=n,
                                     sha=sha, card=card, usable=usable))
-        if not shots:
+        reads = db.execute('SELECT batch_index,obs_json,screenshot_sha,digest FROM shein_direct_search_reads_v1'
+                           +WHERE+' AND query_index=? ORDER BY batch_index', coords).fetchall()
+        if not reads:
             raise ValueError('Missing homepage evidence')
-        pages.append(dict(sort=code, shots=shots))
+        tail, raw, sha, digest = reads[-1]
+        obs = json.loads(raw)
+        empty = obs.get('no_results') is True
+        if (tail != len(reads)-1 or canonical_hash([obs,sha]) != digest
+                or not (empty or obs.get('end') is True) or empty != (not shots)
+                or (empty and (tail or obs.get('observations')))
+                or shots != [s for _,body,s,_ in reads if json.loads(body).get('observations')]):
+            raise ValueError('Missing or inconsistent homepage boundary')
+        if len(shots) == tail:
+            shots.append(sha)
+        pages.append(dict(sort=code, shots=shots, empty=empty, end=sha))
     # Resolve evidence across both sorts, including cards below the configured threshold.
     parse = sales_parser(policy['platform'])
     bounds = {}
@@ -87,6 +99,8 @@ def seal_page(db, scope, state, config, fence):
             previous.add(pid)
             expected.append(pid)
             reason = 'candidate'
+        if not exp['usable']:
+            exp['excluded'] = reason
         audit.append([pid, exp['sort_code'], exp['batch_index'], exp['position'], reason])
         pool.record_exposure(db, scope, exp, fence=fence)
     state.update(expected=expected, pages=pages, audit=audit)
@@ -126,6 +140,18 @@ def next_page_step(db, scope, state, terms, config, fence):
     return step
 
 
+def verdict(row):
+    decision = row.get('decision')
+    if decision:
+        return dict(features=decision['features'], level=decision['level'],
+                              photo=row['photo_sha256'], first_seen=row['first_seen'],
+                              sold=row['metrics']['sold_lower_bound'])
+    elif row.get('unavailable'):
+        return dict(unavailable=row['unavailable'])
+    else:
+        raise ValueError('Unfinished candidate')
+
+
 def decorate_result(db, key, state, result):
     policy = state['policy']
     if not state.get('frozen') or state['manifest'] != canonical_hash([policy,state['rounds'],state['order']]):
@@ -133,17 +159,7 @@ def decorate_result(db, key, state, result):
     rows = {row['identity']:row for row in pool.items(db,key)}
     passed = {r['item_id']:r for r in result['candidates']}
     candidates = []
-    decisions = {}
-    for pid, row in rows.items():
-        decision = row.get('decision')
-        if decision:
-            decisions[pid] = dict(features=decision['features'], level=decision['level'],
-                                  photo=row['photo_sha256'], first_seen=row['first_seen'],
-                                  sold=row['metrics']['sold_lower_bound'])
-        elif row.get('unavailable'):
-            decisions[pid] = dict(unavailable=row['unavailable'])
-        else:
-            raise ValueError('Unfinished candidate')
+    decisions = {pid:verdict(row) for pid,row in rows.items()}
     for rank,pid in enumerate(state['order'],1):
         row = rows[pid]
         exposure = row['exposure']
@@ -155,6 +171,8 @@ def decorate_result(db, key, state, result):
         candidates.append(item)
     manifest = {k:policy[k] for k in ('version','company','task','snapshot','k','terms','profile','platform',
                                       'source','sha','min_sold','sorts')}
+    if policy.get('proof_version') == 2:
+        manifest['proof_version'] = 2
     manifest.update(rounds=state['rounds'], decisions=decisions, order=[hp.entry(i) for i in candidates])
     result.update(ranking_manifest=dict(manifest,digest=canonical_hash(manifest)),candidates=candidates,
                   status='complete' if len(candidates)>=policy['k'] else 'partial' if candidates else 'empty')
@@ -162,3 +180,91 @@ def decorate_result(db, key, state, result):
         result.pop('reason',None)
     else:
         result['reason']=state['reason']
+
+
+def archive_pages(db, key, saved):
+    """Reconstruct the page sequence from direct reads and the immutable exposure ledger."""
+    from .ranked_rounds import child
+    rows = {r['identity']:r for r in pool.items(db,key)}
+    proof = []
+    for idx in range(len(saved['rounds'])):
+        group = []
+        proof.append(group)
+        for code in saved['policy']['sorts']:
+            source = key if code == 'default' else child(key,code)
+            batches = []
+            exposures = {(i,j):pool.checked((body,digest)) for i,j,body,digest in db.execute(
+                'SELECT batch,pos,body,digest FROM ranked_exposures WHERE pool=? AND term=? AND sort=?',
+                (saved['pool'],idx,code))}
+            reads = db.execute('SELECT batch_index,obs_json,screenshot_sha,digest FROM shein_direct_search_reads_v1'
+                               +WHERE+' AND query_index=? ORDER BY batch_index', (*source,idx)).fetchall()
+            query = None
+            for pos,raw,sha,digest in reads:
+                obs = json.loads(raw)
+                query = query or obs['search_query']
+                if (pos != len(batches) or query != obs['search_query'] or canonical_hash([obs,sha]) != digest
+                        or bool(obs.get('no_results') or obs.get('end')) != (pos == len(reads)-1)):
+                    raise ValueError('Invalid archived page')
+                cards = []
+                for j, card in enumerate(obs['observations']):
+                    exp = exposures.pop((pos,j))
+                    pid = card['product_id']
+                    if exp['sha'] != sha or exp['card']['product_id'] != pid:
+                        raise ValueError('Exposure differs from original page')
+                    digest = None
+                    if exp['usable']:
+                        row = rows[pid]
+                        reason = 'candidate' if row['exposure']==exp else 'duplicate'
+                        if reason == 'candidate':
+                            if row.get('unavailable') and len(row.get('failed_reads',[]))!=2:
+                                raise ValueError('Missing thumbnail attempts')
+                            digest = canonical_hash(verdict(row))
+                    else:
+                        reason = exp['excluded']
+                    cards.append([pid,reason,digest])
+                batches.append([sha,cards])
+            if not batches or exposures:
+                raise ValueError('Page proof is incomplete')
+            group.append(dict(sort=code,query=query,batches=batches,empty=obs.get('no_results') is True))
+    return proof
+
+
+def retire_expired(db,key,photo_scope,*,fence):
+    """On an authorized new lease discard only the copied, unsubmitted stale suffix."""
+    from .ranked_rounds import child
+    state = pool.state(db,key)
+    idx = state['term']
+    scopes = [key if code=='default' else child(key,code) for code in state['policy']['sorts']]
+    if not any(db.execute('SELECT 1 FROM shein_direct_search_reads_v1'+WHERE+
+                          " AND query_index=? AND julianday(observed_at)<=julianday('now','-1 day')",
+                          (*scope,idx)).fetchone() for scope in scopes):
+        return
+    pool.guard(fence)
+    for scope in scopes:
+        for table in ('card_v3_batches','card_v3_batch_evidence','card_v3_pages','card_v3_page_evidence',
+                      'shein_direct_search_reads_v1','shein_term_runs'):
+            db.execute('DELETE FROM '+table+WHERE+' AND query_index=?',(*scope,idx))
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='shein_round_ready'").fetchone():
+        db.execute('DELETE FROM shein_round_ready'+WHERE+' AND query_index=?',(*key,idx))
+    rows = pool.items(db,key)
+    start = sum('ordinal' in r for r in rows if r['exposure']['query_index']<idx)
+    visual = sum('ordinal' in r and not r.get('unavailable') for r in rows if r['exposure']['query_index']<idx)
+    for table in ('card_v3_queue','card_v3_details','card_v3_detail_observations','card_v3_visual','card_v3_visual_evidence'):
+        db.execute('DELETE FROM '+table+WHERE+' AND ordinal>=?',(*key,visual if 'visual' in table else start))
+    for table in ('visual_photos','visual_verdicts'):
+        if db.execute('SELECT 1 FROM sqlite_master WHERE name=?',(table,)).fetchone():
+            db.execute('DELETE FROM '+table+' WHERE scope=? AND ordinal>=?',(photo_scope,visual))
+    # Keep the old request and its immutable ledger available for audit.
+    archived = canonical_hash([state['pool'],list(key),idx,'expired'])
+    for table in ('ranked_exposures','ranked_rounds','ranked_packets'):
+        if db.execute('SELECT 1 FROM sqlite_master WHERE name=?',(table,)).fetchone():
+            db.execute('UPDATE '+table+' SET pool=? WHERE pool=? AND term=?',(archived,state['pool'],idx))
+    db.execute("UPDATE ranked_items SET pool=? WHERE pool=? AND json_extract(body,'$.exposure.query_index')=?",
+               (archived,state['pool'],idx))
+    for name in ('expected','pages','audit','reason','manifest','frozen','active_sort','started'):
+        state.pop(name,None)
+    state['rounds'] = state.get('rounds',[])[:idx]
+    state.update(order=[pid for r in state['rounds'] for pid in r['order']],phase='search')
+    state.setdefault('expired',[]).append(archived)
+    pool.put(db,key,state)
+    pool.guard(fence)

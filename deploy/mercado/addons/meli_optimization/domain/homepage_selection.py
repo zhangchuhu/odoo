@@ -19,7 +19,7 @@ def settings(platform, get):
     if platform == 'mercado-libre-mx':
         requested = {key.strip() for key in (get('mx') or '').split(',')}
         allowed = [key for key in profiles.CATEGORIES if key in requested]
-        return dict(version=VERSION, platform=platform, profiles=allowed,
+        return dict(version=VERSION, proof_version=2, platform=platform, profiles=allowed,
                     sorts=list(required_sorts(platform)), batch=5 if get('batch') == '5' else 1) if allowed else None
     if platform != 'shein-us' or get('shein') not in ('dress', 'apparel'):
         return None
@@ -27,7 +27,7 @@ def settings(platform, get):
     if get('shein') == 'apparel':
         requested = {key.strip() for key in (get('profiles') or '').split(',')}
         allowed.extend(key for key in profiles.WEIGHTS if key in requested)
-    return dict(version=VERSION, platform=platform, profiles=allowed,
+    return dict(version=VERSION, proof_version=2, platform=platform, profiles=allowed,
                 sorts=list(required_sorts(platform)), batch=5 if get('batch') == '5' else 1)
 
 
@@ -52,7 +52,7 @@ def rank_key(row):
 
 
 def ordered_ids(rows):
-    eligible = (row for row in rows if row['score']['eligibility'] == 'qualified')
+    eligible = (row for row in rows if not row.get('unavailable') and row['score']['eligibility'] == 'qualified')
     return [row['identity'] for row in sorted(eligible, key=rank_key)]
 
 
@@ -145,7 +145,50 @@ def bound_item(manifest, item):
             and item['ranking']==score(manifest['profile'],manifest['source'],decision['features'],decision['level']))
 
 
-def valid_slot(manifest, confirmed, skips, identity):
+def reference(manifest):
+    return dict({k:manifest[k] for k in ('version','digest','company','task','snapshot','k')},
+                decision_count=len(manifest['decisions']))
+
+
+def check_proof(manifest, proof):
+    from .contracts import canonical_hash
+    try:
+        if not proof or len(proof) != len(manifest['rounds']):
+            return False
+        seen = set()
+        for idx, (record, group) in enumerate(zip(manifest['rounds'],proof)):
+            if (record['index'] != idx or [p['sort'] for p in group] != manifest['sorts']
+                    or len(record['pages']) != len(group)):
+                return False
+            audit, expected = [], []
+            for page, read in zip(record['pages'],group):
+                shots = [s for s, _ in read['batches']]
+                if (not shots or page != dict(sort=read['sort'], shots=shots, end=shots[-1], empty=read['empty'])
+                        or read['empty'] != (not any(cards for _,cards in read['batches']))
+                        or not read['query'] or read['query'] != group[0]['query']):
+                    return False
+                for i, (_, cards) in enumerate(read['batches']):
+                    for j, (pid, reason, verdict) in enumerate(cards):
+                        audit.append([pid,read['sort'],i,j,reason])
+                        if reason == 'duplicate' and pid not in seen:
+                            return False
+                        if reason != 'candidate':
+                            continue
+                        if pid in seen or canonical_hash(manifest['decisions'][pid]) != verdict:
+                            return False
+                        expected.append(pid)
+                        seen.add(pid)
+            if record['audit'] != audit or record['expected'] != expected:
+                return False
+        return seen == set(manifest['decisions'])
+    except (IndexError, KeyError, ValueError, TypeError, AttributeError):
+        return False
+
+
+def valid_slot(manifest, confirmed, skips, identity, *, registered=None):
+    if not isinstance(skips,list) or any(not isinstance(s,dict) or s.get('reason') != 'retry_exhausted'
+           or (registered or {}).get(s.get('identity')) != s.get('attempts') for s in skips):
+        return False
     return vr.valid_slot(manifest, confirmed, skips, identity, platform=manifest['platform'])
 
 

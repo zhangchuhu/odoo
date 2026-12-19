@@ -188,6 +188,90 @@ class GalleryTaskAutomation(models.Model):
         if sorted(set(ranks))!=ranks:
             raise ValidationError('入选次序不符')
 
+    def _homepage_observations(self, source):
+        match = re.fullmatch(r'odoo-artifact:([0-9]+):sha256:([a-f0-9]{64})',source or '')
+        if not match:
+            raise ValidationError('缺少已登记的首页证据')
+        artifact_id, digest = int(match[1]),match[2]
+        events = self.env[PREFIX+'event'].sudo().search([
+            ('task_id','=',self.id),('company_id','=',self.company_id.id),('kind','=','research_artifact')])
+        allowed = self._round_evidence_keys() | {'evidence:'+hashlib.sha256(b'').hexdigest()}
+        if not any(e.receipt.get('artifact_id') == artifact_id and e.receipt.get('digest') == digest
+                   and e.payload.get('intent_id') in allowed for e in events):
+            raise ValidationError('首页证据不属于当前任务')
+        art = self.env[PREFIX+'artifact'].sudo().browse(artifact_id).exists()
+        if not art or art.company_id != self.company_id or art.case_id != self.case_id or art.digest != digest:
+            raise ValidationError('首页证据归属不符')
+        raw = base64.b64decode(art.data, validate=True)
+        if hashlib.sha256(raw).hexdigest()!=digest:
+            raise ValidationError('首页证据已改变')
+        return json.loads(raw)['v3_observations']
+
+    def _expanded_homepage_result(self, result):
+        from ..domain import homepage_selection as hp
+        policy = self.snapshot_id.payload.get('homepage_selection') or {}
+        if policy.get('proof_version') != 2:
+            return result
+        original = self._homepage_observations(result['evidence'][0]['source'])
+        manifest = original.get('ranking_manifest')
+        if not hp.enabled(manifest):
+            if ('ranking_manifest' in result or 'homepage_category' not in original or
+                    hp.profiles.resolve_profile(original['homepage_category']) in policy['profiles']):
+                raise ValidationError('缺少本轮完整首页证据')
+            return result
+        if (manifest.get('proof_version') != 2 or result.get('ranking_manifest') != hp.reference(manifest)
+                or not hp.check_proof(manifest,original.get('homepage_proof'))):
+            raise ValidationError('评分结果与封存的首页不一致')
+        return dict(result,ranking_manifest=manifest)
+
+    def _homepage_failures(self):
+        registered = {}
+        for event in self.env[PREFIX+'event'].sudo().search([
+                ('task_id','=',self.id),('kind','=','homepage_failure')],order='id'):
+            registered.setdefault(event.payload['identity'],[]).append(event.payload['attempt_id'])
+        return registered
+
+    def register_homepage_failure(self, token, epoch, request_id, evidence, failure):
+        from ..domain import homepage_selection as hp
+        self.ensure_one()
+        self.case_id._lock()
+        self._lock()
+        if (not isinstance(failure,dict) or set(failure)!={'identity','attempt_id','stage','code'}
+                or failure['stage'] not in ('detail','gallery','image')
+                or failure['code'] not in ('gallery_navigation_failed','gallery_not_available',
+                                           'product_not_available','gallery_image_failed')
+                or not isinstance(failure['attempt_id'],str) or not 1<=len(failure['attempt_id'])<=80):
+            raise ValidationError('无效的图库失败回执')
+        identity = failure['identity']
+        if self.research_candidate_import_status(token,epoch,request_id,identity):
+            raise ValidationError('已入库商品不可跳过')
+        original = self._homepage_observations(evidence)
+        m = original['ranking_manifest']
+        self._check_ranked_manifest(m,[])
+        if not hp.check_proof(m,original.get('homepage_proof')):
+            raise ValidationError('缺少已封存的首页')
+        events = self.env[PREFIX+'event'].sudo()
+        key = 'homepage-failure:'+canonical_hash([identity,failure['attempt_id']])
+        prior = events.search([('task_id','=',self.id),('submission_key','=',key)],limit=1)
+        payload = dict(failure,source=evidence)
+        if prior:
+            if prior.payload != payload or prior.worker_uid!=self.env.user:
+                raise ValidationError('重复回执内容不一致')
+            return prior.receipt
+        failures = self._homepage_failures()
+        skips = [dict(identity=pid,attempts=ids,reason='retry_exhausted') for pid,ids in failures.items()
+                 if len(ids)==2]
+        confirmed = [e.receipt['identity'] for e in events.search([
+            ('task_id','=',self.id),('kind','=','candidate_import')],order='id')]
+        if not hp.valid_slot(m,confirmed,skips,identity,registered=failures):
+            raise ValidationError('只能登记当前候选的失败回执')
+        receipt = dict(identity=identity,attempt_id=failure['attempt_id'])
+        events._append(dict(task_id=self.id,company_id=self.company_id.id,kind='homepage_failure',
+                            payload=payload,digest=bounded(payload),submission_key=key,
+                            receipt=receipt,worker_uid=self.env.uid))
+        self._set({'research_heartbeat_at':fields.Datetime.now()})
+        return receipt
+
     def _require_homepage_manifest(self, manifest, rows):
         from ..domain import homepage_selection as hp
         policy = self.snapshot_id.payload.get('homepage_selection')
@@ -196,11 +280,24 @@ class GalleryTaskAutomation(models.Model):
             raise ValidationError('缺少首页评分证据')
 
     def _validate_card_only_result(self, result):
+        result = self._expanded_homepage_result(result)
         self._require_homepage_manifest(result.get('ranking_manifest'), result['candidates'])
         if 'ranking_manifest' in result or any('ranking' in i for i in result['candidates']):
             self._check_ranked_manifest(result.get('ranking_manifest'),result['candidates'])
             skipped={i['identity'] for i in result.get('gallery_skips',[])}
             manifest=result['ranking_manifest']
+            if manifest.get('proof_version') == 2:
+                registered = self._homepage_failures()
+                if (skipped != {pid for pid,ids in registered.items() if len(ids)==2}
+                        or any(s.get('reason')!='retry_exhausted' or
+                               [a['attempt_id'] for a in s['failures']]!=registered.get(s['identity'])
+                               for s in result.get('gallery_skips',[]))):
+                    raise ValidationError('缺少已确认的递补回执')
+                receipts = self.env[PREFIX+'event'].sudo().search([
+                    ('task_id','=',self.id),('kind','=','candidate_import')],order='id')
+                if [e.receipt['identity'] for e in receipts] != [
+                        manifest['platform']+':'+r['item_id'] for r in result['candidates']]:
+                    raise ValidationError('实际入库回执与结果不一致')
             expected=[r[5] for r in manifest['order'] if manifest.get('platform','shein-us')+':'+r[5] not in skipped][:manifest['k']]
             if expected!=[i['item_id'] for i in result['candidates']]:
                 raise ValidationError('递补商品与已确认跳过的记录不符')
@@ -539,7 +636,13 @@ class GalleryTaskAutomation(models.Model):
             confirmed = [event.receipt['identity'] for event in receipts]
             from ..domain import homepage_selection as hp
             if hp.enabled(original['ranking_manifest']):
-                valid_slot = hp.valid_slot
+                from functools import partial
+                manifest = original['ranking_manifest']
+                if ((self.snapshot_id.payload.get('homepage_selection') or {}).get('proof_version') == 2
+                        and (manifest.get('proof_version') != 2 or
+                             not hp.check_proof(manifest,original.get('homepage_proof')))):
+                    raise ValidationError('首页采集证据不完整')
+                valid_slot = partial(hp.valid_slot,registered=self._homepage_failures())
             if not valid_slot(original['ranking_manifest'],confirmed,result.get('ranked_skips',[]),identity):
                 raise ValidationError('入库名额已满或递补顺序与已确认回执不符')
         output=case._library_research_import_result(case,self,result,{},allow_same_gallery=True,scope=scope)

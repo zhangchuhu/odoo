@@ -281,6 +281,14 @@ def _receive(db,scope,data,tiers,config,fence,store_photo):
             if digest!=stored[1]:
                 raise ValueError('Term batch replay conflict')
             continue
+        if platform == 'mercado-libre-mx' and obs.get('end') is True:
+            from .domain import homepage_selection as hp
+            if hp.enabled(config.get('ranked_policy')):
+                proof = obs.get('checkpoint')
+                if (not isinstance(proof,dict) or proof.get('bottom_checks') != 2
+                        or type(proof.get('scroll_y')) is not int or proof['scroll_y'] < 0
+                        or type(proof.get('step')) is not int or proof['step'] <= 0):
+                    raise ValueError('Mercado homepage bottom not confirmed')
         if _shein_home(config) and obs.get('end') is True:
             proof = obs.get('checkpoint')
             if (not isinstance(proof, dict) or proof.get('pagination_visible') is not True

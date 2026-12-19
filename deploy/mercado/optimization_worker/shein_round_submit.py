@@ -6,6 +6,10 @@ from .domain import canonical_hash
 from .shein_four_groups import eligible, verify_binding
 
 
+class HomepageExpired(ValueError):
+    pass
+
+
 def auto_round_scope() -> str:
     return 'v5' if os.environ.get('SHEIN_AUTO_ROUND_SUBMIT') == 'v5' else 'off'
 
@@ -119,9 +123,13 @@ def observation(path, record, claim, step):
         # The last verdict can predate a restart even if round_end is
         # returned for the first time now. Check the actual page timestamps.
         now = datetime.now(timezone.utc)
-        reads = [datetime.fromisoformat(raw) for scope in scopes for raw, in db.execute(
-            '''SELECT observed_at FROM shein_direct_search_reads_v1
-               WHERE request_id=? AND plan_digest=? AND lease_epoch=?''', scope)]
+        from .domain import homepage_selection as hp
+        reads = [datetime.fromisoformat(raw) for scope in scopes for raw, index in db.execute(
+            '''SELECT observed_at,query_index FROM shein_direct_search_reads_v1
+               WHERE request_id=? AND plan_digest=? AND lease_epoch=?''', scope)
+                 if not hp.enabled(policy) or index==key[3]]
+        if hp.enabled(policy) and any(at.utcoffset()==timedelta(0) and at<=now-timedelta(hours=24) for at in reads):
+            raise HomepageExpired('Expired homepage observations')
         if not reads or any(at.utcoffset() != timedelta(0) or not now-timedelta(hours=24) < at <= now for at in reads):
             raise ValueError('Stale search observation')
         if policy:

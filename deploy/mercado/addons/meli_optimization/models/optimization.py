@@ -314,7 +314,7 @@ class Task(models.Model):
         old._lock()
         return bool(old.state!='running' or (old.lease_expires_at and old.lease_expires_at<=fields.Datetime.now()))
 
-    def authorize_search_checkpoint(self, token, epoch, request_id, source_request, source_epoch):
+    def authorize_search_checkpoint(self, token, epoch, request_id, source_request, source_epoch, carry_digest=None):
         """Authorize reuse of observations only. Both requests remain immutable."""
         self.ensure_one()
         self._fence(token, epoch)
@@ -339,9 +339,41 @@ class Task(models.Model):
                                    ('worker_uid', '=', self.env.uid)], limit=1)
             if not event or event.payload != {'request_id': rid, 'initial_epoch': initial_epoch}:
                 return {'allowed': False}
-        return {'allowed': True, 'task_id': self.id, 'snapshot_id': self.snapshot_id.id,
-                'input_hash': canonical_hash(self.payload), 'request_id': request_id, 'lease_epoch': epoch,
-                'source_request_id': source_request, 'source_epoch': source_epoch}
+        answer = {'allowed': True, 'task_id': self.id, 'snapshot_id': self.snapshot_id.id,
+                  'input_hash': canonical_hash(self.payload), 'request_id': request_id, 'lease_epoch': epoch,
+                  'source_request_id': source_request, 'source_epoch': source_epoch}
+        if carry_digest is not None:
+            self._lock()
+            self._fence(token,epoch)
+            self._carry_homepage_receipts(source_request,request_id,carry_digest)
+            answer['carry_digest'] = carry_digest
+        return answer
+
+    def _carry_homepage_receipts(self, source, target, digest):
+        from ..domain import homepage_selection as hp
+        if not hp.enabled(self.snapshot_id.payload.get('homepage_selection')):
+            raise ValidationError('本任务不支持跨轮图库恢复')
+        events = self.env[PREFIX+'event'].sudo()
+        domain = [('task_id','=',self.id),('company_id','=',self.company_id.id)]
+        previous = events.search(domain+[('kind','=','research_artifact')]).filtered(
+            lambda e:e.payload.get('request_id')==source and not self._primary_artifact_intent(e.payload.get('intent_id')))
+        imports = events.search(domain+[('kind','=','candidate_import')])
+        intents = {e.payload['intent_id']:[str(e.receipt['artifact_id']),e.receipt['digest']] for e in previous}
+        confirmed = {e.receipt['identity']:e.receipt for e in imports}
+        if (not self._round_evidence_keys().intersection(intents) or len(intents)!=len(previous)
+                or len(confirmed)!=len(imports) or any(e.worker_uid!=self.env.user for e in previous|imports)
+                or canonical_hash([intents,confirmed])!=digest):
+            raise ValidationError('上一轮图库回执不完整或未对账')
+        for event in previous:
+            key = self._research_intent_key(target,event.payload['intent_id'])
+            prior = events.search(domain+[('submission_key','=',key)],limit=1)
+            if prior:
+                if prior.receipt != event.receipt or prior.digest != event.digest or prior.worker_uid!=self.env.user:
+                    raise ValidationError('目标轮回执冲突')
+                continue
+            events._append(dict(task_id=self.id,company_id=self.company_id.id,submission_key=key,
+                                kind='research_artifact',payload=dict(event.payload,request_id=target),
+                                receipt=event.receipt,digest=event.digest,worker_uid=self.env.uid))
 
     @staticmethod
     def _primary_artifact_intent(intent):
@@ -1121,7 +1153,7 @@ class Task(models.Model):
         if automatic:
             if (self.status_detail or {}).get('code') in (
                     'captcha_required', 'login_required', 'page_unreadable', 'browser_unavailable',
-                    'missing_search_evidence', 'homepage_budget_exhausted'):
+                    'missing_search_evidence', 'homepage_evidence_expired', 'homepage_budget_exhausted'):
                 return {'task_id': self.id, 'source_task_id': self.id, 'state': 'waiting'}
             if self.scoped_research and self._has_registered_evidence(
                 self.request_ids.filtered(lambda r: not r.retry_superseded and r.state in ('unknown', 'dispatched'))
@@ -1186,7 +1218,7 @@ class Task(models.Model):
             # blocked case on each poll. Eligible tasks still recheck under lock.
             if (task.status_detail or {}).get('code') in (
                     'captcha_required', 'login_required', 'page_unreadable',
-                    'missing_search_evidence', 'browser_unavailable', 'research_retry_limit', 'homepage_budget_exhausted',
+                    'missing_search_evidence', 'browser_unavailable', 'research_retry_limit', 'homepage_evidence_expired', 'homepage_budget_exhausted',
                     'ranked_browser_retry', 'ranked_browser_wait', 'ranked_budget_exhausted'):
                 continue
             if not task._collection_start_authorized():

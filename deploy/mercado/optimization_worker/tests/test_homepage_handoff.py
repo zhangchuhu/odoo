@@ -12,6 +12,14 @@ class Handoff(unittest.TestCase):
         self.assertEqual(gallery.next_slot(order,2,{'C':'failed','D':'confirmed'})['identity'],'A')
         self.assertEqual(gallery.next_slot(order,2,{'C':'failed','D':'confirmed','A':'confirmed'})['success_ids'],['D','A'])
 
+    def test_skip_needs_registered_failure(self):
+        m=dict(k=1,platform='shein-us',order=[[0]*5+[i] for i in ('1','2')])
+        skip=dict(identity='shein-us:1',reason='operator_requested',attempts=[])
+        self.assertFalse(hp.valid_slot(m,[],[skip],'shein-us:2'))
+        skip.update(reason='retry_exhausted',attempts=['a','b'])
+        self.assertFalse(hp.valid_slot(m,[],[skip],'shein-us:2'))
+        self.assertTrue(hp.valid_slot(m,[],[skip],'shein-us:2',registered={'shein-us:1':['a','b']}))
+
     def test_resume_once(self):
         db=setup(version=hp.VERSION,soft=1500,budget=1800)
         self.addCleanup(db.close)

@@ -31,6 +31,12 @@ class Flow(unittest.TestCase):
     def send(self,case,step,sold):
         packet=case.page(step,sold)
         batch=packet['batches'][0]
+        if sold is None:
+            packet['reason']='no_results'
+            obs=batch['observation']
+            obs.pop('end')
+            obs.pop('checkpoint')
+            obs.update(observations=[],no_results=True)
         self.jpeg=base64.b64decode(batch['screenshot'])
         batch['sort_proof']=dict(sort_code=step['sort_code'],sort_label=step['sort_label'],
             round_id=step['term_id'],query=step['query'],page=1,refresh='initial',
@@ -72,6 +78,80 @@ class Flow(unittest.TestCase):
             self.assertEqual(step['round_submission'],'continue' if i<3 else 'complete')
         self.assertEqual(case.client.create_research_artifact.call_count,4)
 
+    def test_verified_empty_both_sorts(self):
+        case=self.make()
+        step=self.send(case,self.send(case,case.step(),None),None)
+        self.assertEqual(step['round_submission'],'continue')
+        self.assertEqual(case.step()['query_index'],1)
+
+    def test_unavailable_is_terminal(self):
+        case=self.make()
+        self.send(case,self.send(case,case.step(),1500),1500)
+        from optimization_worker.visual_candidate import ThumbnailUnavailable,VisualCandidate
+        with patch.object(VisualCandidate,'stage_card_photo',side_effect=ThumbnailUnavailable) as stage:
+            case.bridge.call(case.id,'visual_batch_next',{})
+            self.assertEqual(stage.call_count,2)
+        self.assertEqual(case.step()['round_submission'],'continue')
+
+    def test_budget_expires_before_reservation(self):
+        import sqlite3
+        from optimization_worker import ranked_pool
+        case=self.make()
+        self.send(case,self.send(case,case.step(),1500),1500)
+        key=(case.id,case.store.inspect(case.id)['collector_plan']['digest'],case.claim['lease_epoch'])
+        with sqlite3.connect(case.path) as db:
+            state=ranked_pool.state(db,key)
+            ranked_pool.put(db,key,dict(state,elapsed=1501))
+        with patch('optimization_worker.gallery_download.fetch_verified_source',return_value=self.jpeg):
+            case.bridge.call(case.id,'visual_batch_next',{})
+        self.assertEqual(case.store.inspect(case.id).get('reason'),'homepage_budget_exhausted')
+        with sqlite3.connect(case.path) as db:
+            self.assertNotIn('reservation',ranked_pool.state(db,key))
+
+    def test_stale_current_term_requires_recapture(self):
+        from datetime import datetime,timezone,timedelta
+        case=self.make()
+        step=self.send(case,case.step(),1)
+        with case.db:
+            case.db.execute('UPDATE shein_direct_search_reads_v1 SET observed_at=?',
+                            ((datetime.now(timezone.utc)-timedelta(hours=25)).isoformat(),))
+        response=self.send(case,step,1)
+        self.assertEqual(response.get('reason'),'homepage_evidence_expired')
+        self.assertEqual(case.store.inspect(case.id)['state'],'waiting')
+        case.client.create_research_artifact.assert_not_called()
+        new=self.recover(case)
+        from optimization_worker import ranked_pool,ranked_rounds
+        key=(new['request_id'],new['collector_plan']['digest'],2)
+        self.assertEqual(ranked_pool.state(case.db,key)['term'],0)
+        self.assertEqual(ranked_rounds.next_sort_round(case.db,key,['dress'],fence=lambda:True)['sort_code'],'popular')
+
+    def test_second_term_resume(self):
+        case=self.make()
+        self.assertEqual(self.send(case,self.send(case,case.step(),1),1)['round_submission'],'continue')
+        self.assertEqual(case.step()['query_index'],1)
+        new=self.recover(case)
+        src=case.store.inspect(case.id)
+        self.assertEqual(new['completed_homepage_gallery'],src['completed_homepage_gallery'])
+        self.assertNotIn('auto_round',new)
+        self.assertEqual(case.client.create_research_artifact.call_count,1)
+
+    def recover(self,case):
+        from optimization_worker.prepared_search_recovery import restore_search_checkpoint
+        from optimization_worker.tab_receipt_store import TabReceiptStore
+        src=case.store.inspect(case.id)
+        claim=dict(case.claim,lease_epoch=2,lease_token='new')
+        target='c'+case.id[1:]
+        case.context['snapshot']['payload']=src['context']['snapshot']['payload']
+        case.store.enqueue(target,'research.bestseller',claim['payload'],case.context)
+        def permit(method,path,params):
+            params.pop('lease_token')
+            return dict(params,allowed=True,snapshot_id=claim['snapshot_id'],input_hash=claim['input_hash'])
+        case.client.request.side_effect=permit
+        runs=[dict(claim=case.claim,done=True,request_id=case.id)]
+        self.assertTrue(restore_search_checkpoint(TabReceiptStore(str(case.path)),case.store,runs,
+                                                 case.client,target,claim,lambda:True))
+        return case.store.inspect(target)
+
     def test_full_flow(self):
         case=self.make()
         step=self.send(case,self.send(case,case.step(),1500),1500)
@@ -90,6 +170,28 @@ class Flow(unittest.TestCase):
         from optimization_worker.domain import canonical_hash
         self.assertTrue(hp.bound_item(manifest,result['candidates'][0]))
         self.assertFalse(hp.bound_item(manifest,dict(result['candidates'][0],sort_code='recommend')))
+        import copy
+        from optimization_worker.research_result_candidates import result_without_gallery_skips
+        pending = case.store.inspect(case.id)['collector_pending']
+        proof = pending['data']['v3_observations'].get('homepage_proof')
+        self.assertTrue(proof)
+        self.assertTrue(hp.check_proof(manifest, proof))
+        compact = result_without_gallery_skips(pending)
+        self.assertEqual(compact['ranking_manifest'], hp.reference(manifest))
+        for mode in ('removed', 'unavailable', 'end'):
+            altered=copy.deepcopy(manifest)
+            r=altered['rounds'][0]
+            if mode=='removed':
+                r.update(audit=[],expected=[])
+                altered['decisions']={}
+            elif mode=='unavailable':
+                altered['decisions'][r['expected'][0]]={'unavailable':'thumbnail_failed_twice'}
+            else:
+                r['pages'][1]['end']='0'*64
+            r['order']=[]
+            altered['order']=[]
+            altered['digest']=canonical_hash({k:v for k,v in altered.items() if k!='digest'})
+            self.assertFalse(hp.check_proof(altered,proof))
         page = hp.decision_page(result,0)
         self.assertTrue(page['rows'][0]['selected'])
         self.assertNotIn('photo',page['rows'][0])

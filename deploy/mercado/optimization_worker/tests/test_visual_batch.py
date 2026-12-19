@@ -34,6 +34,22 @@ class Batch(unittest.TestCase):
         self.assertEqual(self.save(retry)['review_ids'],['C'])
         self.assertEqual(len([r for r in pool.items(self.db,SCOPE) if 'score' in r]),5)
 
+    def test_restore_unprojected(self):
+        import json
+        from optimization_worker import visual_batch
+        self.batch['items'].pop(0)
+        self.assertEqual(self.save(self.batch)['accepted_ids'],list('BCDE'))
+        self.db.execute('CREATE TABLE visual_photos(id,scope,ordinal,photo,metadata,download,sha,file,observed_at,download_id,final_url)')
+        self.db.execute('CREATE TABLE visual_verdicts(scope,ordinal)')
+        for n,pid in enumerate('ABCDE'):
+            self.db.execute('INSERT INTO visual_photos VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+                (str(n)*32,'old',n,1,json.dumps({'detail':{'product_id':pid}}),'dir',str(n)*64,
+                 str(n)+'.jpg','stamp',None,None))
+        seen=[]
+        visual_batch.restore_partial(self.db,SCOPE,'old','new',lambda name,sha:seen.append(name))
+        self.assertEqual(seen,['1.jpg','2.jpg','3.jpg','4.jpg'])
+        self.assertEqual(self.db.execute("SELECT count(*) FROM visual_photos WHERE scope='new'").fetchone()[0],4)
+
     def test_duplicate_and_lease(self):
         self.batch['items'].append(self.batch['items'][0])
         self.assertEqual(self.save(self.batch)['retry_ids'],['A'])

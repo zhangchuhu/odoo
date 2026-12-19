@@ -49,12 +49,16 @@ class MercadoHomepage(unittest.TestCase):
         packet = c.packet(step, [[1,2,3]], 'end')
         obs = packet['batches'][0]['observation']
         obs.update(page_url='https://listado.mercadolibre.com.mx/vestido',end=True,
-                   checkpoint=dict(pagination_visible=True,last_card_visible=True))
+                   checkpoint=dict(scroll_y=60,step=500,bottom_checks=2))
         for i, card in enumerate(obs['observations']):
             pid = str(123456789+min(i,1))
             card.update(product_id='MLM'+pid, sales_text='1,200 vendidos',
                         url='https://articulo.mercadolibre.com.mx/MLM-'+pid+'-vestido',
                         thumbnail_url='https://http2.mlstatic.com/abc.jpg')
+        obs['checkpoint']['bottom_checks']=1
+        with self.assertRaisesRegex(ValueError,'Mercado'):
+            c.run_term(packet)
+        obs['checkpoint']['bottom_checks']=2
         self.assertEqual(c.run_term(packet)['stage'],'visual_batch')
         rows = items(c.db,('task','digest',1))
         self.assertEqual([r['metrics']['sold_lower_bound'] for r in rows],[1200,1200])
@@ -100,7 +104,8 @@ class MercadoHomepage(unittest.TestCase):
             obs = packet['batches'][0]['observation']
             import unicodedata
             slug = unicodedata.normalize('NFD',step['query']).encode('ascii','ignore').decode().replace(' ','-')
-            obs.update(page_url='https://listado.mercadolibre.com.mx/'+slug)
+            obs.update(page_url='https://listado.mercadolibre.com.mx/'+slug,
+                       checkpoint=dict(scroll_y=120,step=560,bottom_checks=2))
             pid = str(123456789 + index)
             obs['observations'][0].update(product_id='MLM'+pid, sales_text='1,200 vendidos' if index else '10 vendidos',
                         url='https://articulo.mercadolibre.com.mx/MLM-'+pid+'-vestido',

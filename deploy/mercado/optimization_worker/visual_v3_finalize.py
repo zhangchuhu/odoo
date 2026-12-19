@@ -67,6 +67,8 @@ def snapshot_evidence(db,key,photo_scope,plan,result,task_id,*,direct=False,home
         selected_details.append(detail)
     observations = dict(queries=queries,pages=pages,batches=batches,batch_evidence=batch_evidence,details=details,
                         originals={str(k):v for k,v in originals.items()},visual=visual,photos=photos)
+    if homepage_rounds:
+        observations['homepage_category'] = plan.get('category')
     if result.get('ranking_manifest'):
         from .ranked_rounds import export_evidence
         export_evidence(db,key,result,observations)
@@ -130,8 +132,11 @@ def build_result(db,key,photo_scope,plan,config,observed_at,verify_photo,*,prima
     if config.get('ranked_policy',{}).get('sorts') not in (None,['default']):
         from .ranked_rounds import child
         from .card_sales_v3_recovery import validate_direct_reads
+        from .domain import homepage_selection as hp
+        from .ranked_pool import state
+        first = state(db,key)['term'] if hp.enabled(config['ranked_policy']) else 0
         for sort in config['ranked_policy']['sorts']:
-            validate_direct_reads(db,child(key,sort),verify_photo)
+            validate_direct_reads(db,child(key,sort),verify_photo,fresh_from=first)
     from .card_sales_v3_pipeline import visual_budget
     limit = visual_budget(db, key, plan, config)
     details=[json.loads(row[0]) for row in db.execute('SELECT body FROM card_v3_details WHERE request_id=? AND plan_digest=? AND lease_epoch=? ORDER BY ordinal',key)]

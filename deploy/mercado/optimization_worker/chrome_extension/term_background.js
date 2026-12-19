@@ -173,7 +173,18 @@
           if(s.fullPage){
             view=await retry(async()=>{
               let result=needsRestore ? await restore(s) : await capture(s);
-              if(result.at_end && result.batch.observation.observations.length){await delay(limits.delay);result=await capture(s);}
+              if(result.at_end && !result.batch.observation.no_results){
+                const first=result;
+                await delay(limits.delay);
+                result=await capture(s);
+                if(first.document_id!==result.document_id ||
+                   first.batch.observation.checkpoint.scroll_y!==result.batch.observation.checkpoint.scroll_y)
+                  throw Error('viewport_changed');
+                if(result.at_end){
+                  result.batch.observation.checkpoint.bottom_checks=2;
+                  if(!first.batch.observation.observations.length) result.batch.observation.observations=[];
+                }
+              }
               if(result.batch.observation.observations.length && !needsRestore && result.batch.observation.next_y<=(s.nextY ?? s.viewport ?? 0))
                 throw Error('duplicate_viewport');
               return result;

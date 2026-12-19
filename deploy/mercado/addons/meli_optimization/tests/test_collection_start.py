@@ -73,6 +73,55 @@ class CollectionStartCase(TransactionCase):
     def test_verified_captcha_gallery_continues_original_request(self):
         self._check_waiting_gallery('captcha_required')
 
+    def test_homepage_evidence_is_scoped_and_required_even_if_empty(self):
+        import base64
+        import hashlib
+        import json
+        from ..domain import homepage_selection as hp,canonical_hash
+        params = self.env['ir.config_parameter'].sudo()
+        params.set_param('meli_optimization.homepage_rounds','1')
+        params.set_param('meli_optimization.homepage_visual_mx','dress.v1')
+        detail = self.collection()
+        self.succeed(self.task(detail,'product.facts'))
+        self.start(detail)
+        self.succeed(self.task(detail,'research.keywords'))
+        self.start(detail)
+        task = self.task(detail,'research.bestseller')
+        task.prepare_scoped_research()
+        worker = self.env['res.users'].create({'name':'Scoring','login':'homepage-proof-test',
+            'company_id':task.company_id.id,'company_ids':[(6,0,task.company_id.ids)],
+            'group_ids':[(6,0,[self.env.ref('meli_optimization.group_research_worker').id])]})
+        task = task.with_user(worker)
+        claim = task.claim(['research.bestseller'])
+        epoch,token = claim['lease_epoch'],claim['lease_token']
+        rid='proof-request'
+        task.checkpoint(token,epoch,'registered',dict(request_id=rid,state='unknown'))
+        policy = task.snapshot_id.payload['homepage_selection']
+        art = self.env['meli.optimization.artifact'].browse(task.snapshot_id.payload['source_image_artifact_ids'][0])
+        groups,proof = [],[]
+        for idx in range(4):
+            shot = str(idx)*64
+            cards = [['MLM'+str(100000000+idx*2000+i),'below_threshold',None] for i in range(1500)]
+            batches = [[shot,cards[i:i+50]] for i in range(0,len(cards),50)]
+            proof.append([dict(sort='default',query='vestido '+str(idx),batches=batches,empty=False)])
+            groups.append(dict(index=idx,pages=[dict(sort='default',empty=False,shots=[shot]*len(batches),end=shot)],
+                audit=[[pid,'default',i//50,i%50,reason] for i,(pid,reason,_) in enumerate(cards)],expected=[],order=[]))
+        m = dict(policy,rounds=groups,decisions={},order=[],profile='dress.v1',company=task.company_id.id,
+                 task=task.id,snapshot=task.snapshot_id.id,sha=art.digest,min_sold=500,k=15)
+        m['digest']=canonical_hash(m)
+        raw=json.dumps(dict(v3_observations=dict(ranking_manifest=m,homepage_proof=proof))).encode()
+        self.assertGreater(len(raw),256*1024)
+        intent='evidence:'+hashlib.sha256(b'').hexdigest()
+        receipt=task.research_artifact(token,epoch,rid,intent,dict(data=base64.b64encode(raw).decode(),
+                    digest=hashlib.sha256(raw).hexdigest(),mime_type='application/json'))
+        source='odoo-artifact:%s:sha256:%s' % (receipt['artifact_id'],receipt['digest'])
+        result=dict(candidates=[],evidence=[dict(source=source)],ranking_manifest=hp.reference(m))
+        task._validate_card_only_result(result)
+        with self.assertRaises(ValidationError):
+            task._validate_card_only_result(dict(result,ranking_manifest=None))
+        with self.assertRaises(ValidationError):
+            task._validate_card_only_result(dict(result,ranking_manifest=dict(hp.reference(m),digest='e'*64)))
+
     def _check_waiting_gallery(self, reason):
         import base64
         import hashlib

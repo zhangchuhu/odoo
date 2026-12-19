@@ -18,6 +18,29 @@ def ordered(db,scope):
     return rows
 
 
+def restore_partial(db,key,source,target,verify):
+    """Keep valid decisions beyond the first missing item, with a fresh local photo receipt."""
+    import secrets
+    for row in ordered(db,key):
+        ordinal = row['visual_index']
+        if not row.get('decision') or db.execute(
+                'SELECT 1 FROM visual_verdicts WHERE scope=? AND ordinal=?',(target,ordinal)).fetchone():
+            continue
+        photo = db.execute('SELECT metadata,sha,file,observed_at,download_id,final_url FROM visual_photos '
+                           'WHERE scope=? AND ordinal=? AND photo=1 AND id=?',
+                           (source,ordinal,row['receipt_id'])).fetchone()
+        if (not photo or photo[1]!=row['decision']['photo_sha256']
+                or json.loads(photo[0])['detail']['product_id']!=row['identity']):
+            raise ValueError('Missing unprojected batch photo')
+        verify(photo[2],photo[1])
+        token = secrets.token_hex(16)
+        db.execute('INSERT INTO visual_photos(id,scope,ordinal,photo,metadata,download,sha,file,observed_at,download_id,final_url)'
+                   ' VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+                   (token,target,ordinal,1,photo[0],token+Path(photo[2]).suffix,*photo[1:]))
+        row['receipt_id'] = token
+        pool.update_item(db,key,row)
+
+
 def reserve_batch(db,scope,size,*,fence):
     pool.guard(fence)
     state=pool.state(db,scope)
@@ -186,19 +209,31 @@ def dispatch(review,store,directory,packet,*,fence):
     record=store.inspect(review.key[0])
     validate_source(record,review.claim,review.plan)
     policy=record['collector_plan']['ranked_policy']
+    def budget_expired(db):
+        import time
+        if not hp.enabled(policy):
+            return False
+        state = pool.tick(db,review.key,time.time(),fence=fence)
+        return not state.get('reservation') and state['elapsed'] >= policy['soft'] + state.get('extension',0)
+
     if not packet:
-        with closing(review.open()) as db:
+        with closing(review.open()) as db,db:
+            db.execute('BEGIN IMMEDIATE')
+            if budget_expired(db):
+                return dict(items=[],next_stage='paused',reason='homepage_budget_exhausted')
             pending=[i for i in ordered(db,review.key) if not i.get('decision')]
         from .visual_candidate import ThumbnailUnavailable
         from .card_only import WHERE
         missing=[]
         for row in pending:
             index=row['visual_index']-len(missing)
+            failures=[]
             for attempt in range(2):
                 try:
                     review.stage_card_photo(store,lambda:pool.guard(fence),ranked=(index,row['identity']))
                     break
                 except ThumbnailUnavailable:
+                    failures.append(datetime.now(timezone.utc).isoformat())
                     if attempt==0:
                         continue
                     with closing(review.open()) as db,db:
@@ -206,7 +241,7 @@ def dispatch(review,store,directory,packet,*,fence):
                         pool.guard(fence)
                         if row.get('receipt_id') or pool.state(db,review.key).get('reservation'):
                             raise ValueError('Cannot replace reserved image')
-                        row['unavailable']='thumbnail_failed_twice'
+                        row.update(unavailable='thumbnail_failed_twice',failed_reads=failures)
                         pool.update_item(db,review.key,row)
                         db.execute("UPDATE card_v3_details SET body=json_set(body,'$.status','exclude','$.reason',?)"
                                    +WHERE+' AND ordinal=? AND product_id=?',
@@ -242,6 +277,8 @@ def dispatch(review,store,directory,packet,*,fence):
                 paths[token]=str(target)
                 row.update(receipt_id=token,photo_sha256=sha)
                 pool.update_item(db,review.key,row)
+            if budget_expired(db):
+                return dict(items=[],next_stage='paused',reason='homepage_budget_exhausted')
             reservation=reserve_batch(db,review.key,policy['batch'],fence=fence)
             result=dict(reservation,items=[dict(i,path=paths[i['receipt_id']]) for i in reservation['items']])
         pool.guard(fence)

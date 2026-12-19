@@ -30,7 +30,7 @@ def ranked_public_result(result, company, task, snapshot):
     public['ranked'] = True
     from ..domain import homepage_selection as hp
     if hp.enabled(manifest):
-        public['decision_count'] = len(manifest['decisions'])
+        public['decision_count'] = manifest.get('decision_count',len(manifest.get('decisions',{})))
     public['candidates'] = [{key:value for key,value in item.items()
                              if key not in ('photo_sha256','screenshot_sha','first_seen')}
                             for item in result['candidates']]
@@ -467,11 +467,12 @@ class OperationsWorkbench(models.Model):
         if not task or task.case_id != case or task.task_type != 'research.bestseller':
             raise ValidationError('任务归属无效')
         task._authorize('worker')
-        manifest = (task.result or {}).get('ranking_manifest')
+        result = task._expanded_homepage_result(task.result) if task.result else {}
+        manifest = result.get('ranking_manifest')
         if (not hp.enabled(manifest) or type(page) is not int or not 0 <= page <= len(manifest['decisions'])//20
                 or (manifest['company'],manifest['task'],manifest['snapshot']) != (case.company_id.id,task.id,task.snapshot_id.id)):
             raise ValidationError('评分记录不可用')
-        return hp.decision_page(task.result,page)
+        return hp.decision_page(result,page)
 
     @api.model
     def workbench_control(self, case_id, task_id, operation):

@@ -53,16 +53,27 @@ class ScopedPreflightAPI(http.Controller):
             return reply({'inactive':task.prior_research_lease_inactive(data['lease_token'],data['lease_epoch'],data['old_request_id'])})
         return operation(run)
 
+    @http.route('/internal/meli-optimization/tasks/<int:task_id>/homepage-failure', type='http',
+                auth='meli_optimization', methods=['POST'], csrf=False)
+    def homepage_failure(self, task_id):
+        def run():
+            data = body()
+            if set(data) != {'request_id','lease_epoch','lease_token','evidence','failure'}:
+                raise ValueError('Expected scoped failure')
+            return reply(record('task',task_id).register_homepage_failure(
+                data['lease_token'],data['lease_epoch'],data['request_id'],data['evidence'],data['failure']))
+        return operation(run)
+
     @http.route('/internal/meli-optimization/research-search-checkpoint', type='http', auth='meli_optimization', methods=['POST'], csrf=False)
     def search_checkpoint(self):
         def run():
             data = body()
-            if (set(data) != {'task_id', 'request_id', 'lease_epoch', 'lease_token', 'source_request_id', 'source_epoch'}
+            if (set(data)-{'carry_digest'} != {'task_id', 'request_id', 'lease_epoch', 'lease_token', 'source_request_id', 'source_epoch'}
                     or type(data['task_id']) is not int):
                 raise ValueError('Task and both request identities required')
             task = record('task', data['task_id'])
             return reply(task.authorize_search_checkpoint(data['lease_token'], data['lease_epoch'], data['request_id'],
-                                                          data['source_request_id'], data['source_epoch']))
+                                                          data['source_request_id'], data['source_epoch'],data.get('carry_digest')))
         return operation(run)
 
     @http.route('/internal/meli-optimization/continue-registered-research', type='http', auth='meli_optimization', methods=['POST'], csrf=False)

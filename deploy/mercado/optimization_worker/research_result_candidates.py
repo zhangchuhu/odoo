@@ -106,6 +106,10 @@ def result_without_gallery_skips(pending,primary_imports=None):
             result['reason']='已保存商品主图，部分商品的完整图库尚未核验'
     if result.get('ranking_manifest'):
         k=result['ranking_manifest']['k']
+        from .domain import homepage_selection as hp
+        manifest = result['ranking_manifest']
+        if hp.enabled(manifest) and manifest.get('proof_version') == 2:
+            result['ranking_manifest'] = hp.reference(manifest)
         for index,row in enumerate(result['candidates'],1):
             row['import_order']=index
         if len(result['candidates'])==k:

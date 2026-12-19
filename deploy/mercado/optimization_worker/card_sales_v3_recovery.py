@@ -79,7 +79,7 @@ def validate_source_receipts(db,scope,*,verify_photo=None,homepage_only=False,pl
     return True
 
 
-def validate_direct_reads(db, scope, verify_photo, platform='shein-us'):
+def validate_direct_reads(db, scope, verify_photo, platform='shein-us', *, fresh_from=0):
     """Check every saved viewport and term boundary against its original read."""
     from .domain import canonical_hash
     from .card_only import sales_parser
@@ -102,7 +102,7 @@ def validate_direct_reads(db, scope, verify_photo, platform='shein-us'):
     for op, digest, index, batch, url, body, sha, stamp in rows:
         obs = json.loads(body)
         at = datetime.fromisoformat(stamp)
-        if at.tzinfo is None or not 0 <= (datetime.now(timezone.utc)-at).total_seconds() < 86400:
+        if at.tzinfo is None or not 0 <= (datetime.now(timezone.utc)-at).total_seconds() < (86400 if index>=fresh_from else float('inf')):
             raise ValueError('Stale direct search observation')
         if (op not in {canonical_hash([*key,index,batch]) for key in ancestors}
                 or op != obs['operation_id'] or digest != canonical_hash([obs,sha]) or url != obs['page_url']
