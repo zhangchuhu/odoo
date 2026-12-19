@@ -791,6 +791,27 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
         publish_card_progress(c,report)
 
     def direct_search(c, data):
+        step = search_step(c, data)
+        if progress_only or step.get('stage') != 'round_end':
+            return step
+        return maybe_submit_round(c, step)
+
+    def maybe_submit_round(c, step):
+        from .shein_round_submit import classify_round, eligible_round, reserve_round
+        record = store.inspect(request_id)
+        if not record.get('auto_round_version'):
+            return step
+        scoped = getattr(client, 'research_ledger_enabled', False) is True
+        if not eligible_round(record, c, scoped=scoped):
+            return dict(step, round_submission='blocked')
+        require_live_guard()
+        renew(c)
+        reservation = reserve_round(store, request_id, c, step, datetime.now(timezone.utc).isoformat())
+        submit_staged(c, {'observed_at': reservation['observed_at']})
+        current = store.inspect(request_id)
+        return dict(step, round_submission=classify_round(current, step['query_index']))
+
+    def search_step(c, data):
         import sqlite3
         from contextlib import closing
         from .direct_collection_mode import is_direct_collection
