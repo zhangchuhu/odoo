@@ -69,7 +69,8 @@
     const [tab]=await chrome.tabs.query({active:true,windowId:s.window});
     if(tab?.id!==s.tab||tab.url!==s.url)throw Error('window_unavailable');
   }
-  const diagnosticCodes=new Set(['message_unavailable','unreadable','empty_viewport','viewport_changed',
+  const diagnosticCodes=new Set(['sort_timeout','sort_wrong_page','sort_changed','sort_extension_upgrade_required',
+    'query_mismatch','document_changed','message_unavailable','unreadable','empty_viewport','viewport_changed',
     'capture_failed','document_changed','scroll_failed','scroll_clamped','anchor_mismatch','duplicate_viewport']);
   async function readViewport(s){
     let page;
@@ -78,11 +79,13 @@
         viewport:s.fullPage || s.viewport!=null,fullPage:s.fullPage});
     }catch{throw Error('message_unavailable');}
     if(page?.blocked)throw Error('verification_required');
-    if(!page?.document_id || page.error || page.page_url!==s.url ||
-      normalize(page.search_query||'')!==normalize(s.query))throw Error('unreadable');
+    if(!page?.document_id || page.error)throw Error('unreadable');
+    if(page.page_url!==s.url)throw Error('document_changed');
+    if(normalize(page.search_query||'')!==normalize(s.query))throw Error('query_mismatch');
     if(s.sort){
       const proof=await chrome.tabs.sendMessage(s.tab,{type:'SHEIN_SORT_CONFIRM',code:s.sort,id:s.id,query:s.query});
       if(proof?.blocked)throw Error('verification_required');
+      if(proof?.error && diagnosticCodes.has(proof.error))throw Error(proof.error);
       if(proof?.sort_code!==s.sort||proof.round_id!==s.id)throw Error('sort_extension_upgrade_required');
       page.sortProof=proof;
     }

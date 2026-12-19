@@ -26,3 +26,19 @@ test('keyboard selection cannot attest old cards as initial',async()=>{
   label.innerText='Sort By Most Popular';
   await assert.rejects(context.SheinSort.waitForSortedPage({...expected,id:'t',blocked:()=>false},undefined,350),/sort_timeout/);
 });
+
+test('visible Sort By combobox attests the selected input, never a menu option',()=>{
+  const vm=require('node:vm');
+  const ctx={getComputedStyle:()=>({visibility:'visible'})};
+  vm.runInNewContext(require('node:fs').readFileSync(require.resolve('../shein_extension/sort_guard.js'),'utf8'),ctx);
+  const combo={innerText:'Sort By',childElementCount:2,getClientRects:()=>[{}],
+    matches:selector=>selector.includes('combobox'),getAttribute:key=>key==='aria-label'?'Sort By: Most Popular':null,
+    querySelector:()=>({value:'Most Popular'})};
+  const doc={querySelectorAll:()=>[combo]};
+  assert.equal(ctx.SheinSort.readSort(doc),'popular');
+  combo.getAttribute=()=>null;
+  combo.querySelector=()=>({value:'Top Rated'});
+  assert.equal(ctx.SheinSort.readSort(doc),'rated');
+  combo.innerText='Search';
+  assert.equal(ctx.SheinSort.readSort(doc),null);
+});

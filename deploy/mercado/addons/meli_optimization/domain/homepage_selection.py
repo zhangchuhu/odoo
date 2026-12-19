@@ -140,6 +140,30 @@ def valid_slot(manifest, confirmed, skips, identity):
     return vr.valid_slot(manifest, confirmed, skips, identity, platform=manifest['platform'])
 
 
+def decision_page(result, page):
+    manifest = result['ranking_manifest']
+    if not enabled(manifest) or type(page) is not int or page < 0:
+        raise ValueError('Invalid decision page')
+    ranks = {row[5]:rank for rank,row in enumerate(manifest['order'],1)}
+    selected = {item['item_id'] for item in result['candidates']}
+    items = [(r['index'],pid) for r in manifest['rounds'] for pid in r['expected']]
+    items.sort(key=lambda pair:ranks.get(pair[1],len(items)+1))
+    rows = []
+    for term,pid in items[page*20:page*20+20]:
+        d = manifest['decisions'][pid]
+        row = dict(term=term+1, item_id=pid, selected=pid in selected, rank=ranks.get(pid))
+        if d.get('unavailable'):
+            row.update(reason='图片不可用',score=None)
+        else:
+            v = score(manifest['profile'],manifest['source'],d['features'],d['level'])
+            reason = {'reject':'硬条件不符','review':'待复核','qualified':'已入选' if pid in selected else '未入选'}
+            row.update(reason=reason.get(v['eligibility'],'相似度不足'),score=v['visual']/10000,
+                       differences=[key for key,part in v['parts'].items() if part['status']=='difference'],
+                       missing=[key for key,part in v['parts'].items() if part['status']=='unknown'])
+        rows.append(row)
+    return dict(rows=rows,page=page,more=len(items)>(page+1)*20)
+
+
 def valid_progress(data, k):
     counts = {'term','sort_count','sort_total','expected','processed','unavailable','review','round_passed',
               'unique_count','evaluated_count','qualified_count','k'}

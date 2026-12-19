@@ -262,6 +262,10 @@ export function rankedTaskVisible(task, snapshotId) {
 
 export function rankingProgressText(p) {
     if (p.version === 'homepage-visual-v1') {
+        if (p.phase === 'search') {
+            const prior = p.sort === 'rated' && p.sort_count === 1 ? 'Most Popular 已完成 · ' : '';
+            return '第 '+p.term+' 词 · '+prior+sortNames[p.sort]+' 采集中 · 首页 '+p.sort_count+'/'+p.sort_total;
+        }
         const phase = {search:'采集首页', visual:'尚未录取', gallery:'排名已确定', paused:'暂停待恢复'};
         return '第 '+p.term+' 词 · '+sortNames[p.sort]+' · 首页 '+p.sort_count+'/'+p.sort_total+
             ' · 去重后已处理 '+p.processed+'/'+p.expected+' · 本轮合格 '+p.round_passed+

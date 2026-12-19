@@ -43,7 +43,8 @@ def _last_row(observation):
     return [str(row['product_id']) for row in rows if last_y - row['bbox'][1] <= 8][-8:]
 
 
-_DIAGNOSTIC_CODES = {'message_unavailable', 'unreadable', 'empty_viewport', 'viewport_changed',
+_DIAGNOSTIC_CODES = {'sort_timeout','sort_wrong_page','sort_changed','sort_extension_upgrade_required',
+                     'message_unavailable', 'unreadable', 'empty_viewport', 'viewport_changed',
                      'capture_failed', 'document_changed', 'scroll_failed', 'scroll_clamped',
                      'anchor_mismatch', 'duplicate_viewport', 'idle_timeout', 'query_mismatch',
                      'results_region_missing', 'card_link_or_image_missing', 'incomplete_card'}

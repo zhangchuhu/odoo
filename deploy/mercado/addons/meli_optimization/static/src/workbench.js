@@ -69,7 +69,7 @@ export class OptimizationWorkbench extends Component {
         const initialList = workbenchListPosition(storedLocation?.list);
         this.initialScrollTop = initialLocation.scrollTop;
         this.locationReady = false;
-        this.state = useState({ tokenRows:[], garments:this.newGarments(), loading: false, priceBusy: false, priceProgress: '', metricBusy: false, metricProgress: '', effects: null, effectError: '', effectDraft: {date:'', type:'price', note:''}, effectScope:'listing', error: '', data: null, detail: null, tab: 'snapshot', query: '', page: 0,
+        this.state = useState({ decisionPages:{}, tokenRows:[], garments:this.newGarments(), loading: false, priceBusy: false, priceProgress: '', metricBusy: false, metricProgress: '', effects: null, effectError: '', effectDraft: {date:'', type:'price', note:''}, effectScope:'listing', error: '', data: null, detail: null, tab: 'snapshot', query: '', page: 0,
             batch: '', status: '', shop: '', site: '', section: 'cases',
             screening: null, screeningShowCases: false, screeningQuery: '', screeningDisposition: '', screeningPage: 0, modal: '', form: {}, variantShops: [], variantForm: {}, variantPreview: null, variantSelection: [], variantResults: null, taskType: 'product.facts',
             taskValues: {}, selections: {}, imagePlanSelections: {}, preview: null, imagePublishPreview: null, imagePublishVariant: '', imagePublishSkuConfirmed: false, imageDecision: null, collections: [], collectionStartStatus: null, collectionFilters: {query:'',platform:''}, collectionApplied: {}, library: [], librarySelection: null, libraryContext: null, libraryIndices: [], garmentArtifact: '', garmentUploadBusy: false, detailLinkUrl: '', detailLinkPreview: '', detailLinkJobs: [], detailLinkError: '', libraryQuery: '', librarySite: '', libraryFilters: {query:'', platform:'', dateFrom:'', dateTo:''}, libraryApplied: {}, libraryPage: 0, libraryPageSize: 20, libraryTotal: 0, libraryResults: [] });
@@ -1805,6 +1805,16 @@ export class OptimizationWorkbench extends Component {
         return detail?.host_status?.online === false && (detail.tasks || []).some(task => task.state === 'running' && ['research.keywords','title.generate'].includes(task.task_type));
     }
     get factsView() { return productFactsView(this.state.detail); }
+    async showDecisions(task, page) {
+        if (page === null) {
+            delete this.state.decisionPages[task.id];
+            return;
+        }
+        await this.perform(async () => {
+            this.state.decisionPages[task.id] = await this.rpc('workbench_homepage_decisions',
+                [this.state.detail.id, task.id, page]);
+        }, '', true);
+    }
     rankingDetails(row) { return rankingDetails(row); }
     searchGroupRows(task) { return searchGroupRows(task.research_operator_progress?.search_groups_v5); }
     rankingProgressText(data) { return rankingProgressText(data); }

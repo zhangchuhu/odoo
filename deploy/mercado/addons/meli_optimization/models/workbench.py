@@ -30,11 +30,7 @@ def ranked_public_result(result, company, task, snapshot):
     public['ranked'] = True
     from ..domain import homepage_selection as hp
     if hp.enabled(manifest):
-        winners = {row['item_id'] for row in result['candidates']}
-        public['ranking_summary'] = [
-            dict(item_id=pid, rank=rank, score=score/10000, term=index+1, selected=pid in winners)
-            for rank,(index,_,_,_,score,pid,_) in enumerate(manifest['order'],1)
-        ]
+        public['decision_count'] = len(manifest['decisions'])
     public['candidates'] = [{key:value for key,value in item.items()
                              if key not in ('photo_sha256','screenshot_sha','first_seen')}
                             for item in result['candidates']]
@@ -462,6 +458,20 @@ class OperationsWorkbench(models.Model):
         return artifacts._append({'company_id': case.company_id.id, 'case_id': case.id,
             'payload': task.result, 'digest': bounded(task.result), 'mime_type': 'application/json',
             'result_task_id': task.id, 'result_snapshot_id': snapshot.id, 'result_hash': result_hash}).id
+
+    @api.model
+    def workbench_homepage_decisions(self, case_id, task_id, page):
+        from ..domain import homepage_selection as hp
+        case = self._wb_case(case_id)
+        task = self.env[PREFIX + 'task'].browse(int(task_id)).exists()
+        if not task or task.case_id != case or task.task_type != 'research.bestseller':
+            raise ValidationError('任务归属无效')
+        task._authorize('worker')
+        manifest = (task.result or {}).get('ranking_manifest')
+        if (not hp.enabled(manifest) or type(page) is not int or not 0 <= page <= len(manifest['decisions'])//20
+                or (manifest['company'],manifest['task'],manifest['snapshot']) != (case.company_id.id,task.id,task.snapshot_id.id)):
+            raise ValidationError('评分记录不可用')
+        return hp.decision_page(task.result,page)
 
     @api.model
     def workbench_control(self, case_id, task_id, operation):

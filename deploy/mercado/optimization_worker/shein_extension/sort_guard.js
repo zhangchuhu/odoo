@@ -6,6 +6,21 @@ globalThis.SheinSort = (() => {
   const visible=node=>node.getClientRects().length && getComputedStyle(node).visibility!=='hidden';
   function readSort(doc){
     const found=new Set();
+    // The current sort is a combobox with a nested input on the US desktop page.
+    // Its input value is absent from innerText, and the open menu lists every sort.
+    for(const node of doc.querySelectorAll('[role="combobox"],input[aria-label]')){
+      if(!visible(node))continue;
+      const label=normalize(node.getAttribute?.('aria-label'));
+      const text=normalize(node.innerText);
+      const prefix=/^sort by(?:\s*:\s*|\s+|$)/;
+      if(!prefix.test(label) && !prefix.test(text))continue;
+      const input=node.querySelector?.('input');
+      for(const value of [label.replace(prefix,''),text.replace(prefix,''),node.value,input?.value]){
+        const current=code(value);
+        if(current)found.add(current);
+      }
+    }
+    if(found.size)return found.size===1?[...found][0]:null;
     for(const node of doc.querySelectorAll('select,[aria-selected=true],[aria-checked=true],button,span,div')){
       if(node.childElementCount>6 || !visible(node))continue;
       const text=node.selectedOptions?.[0]?.textContent||node.innerText;

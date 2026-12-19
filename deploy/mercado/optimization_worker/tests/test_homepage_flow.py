@@ -66,6 +66,10 @@ class Flow(unittest.TestCase):
         from optimization_worker.domain import canonical_hash
         self.assertTrue(hp.bound_item(manifest,result['candidates'][0]))
         self.assertFalse(hp.bound_item(manifest,dict(result['candidates'][0],sort_code='recommend')))
+        page = hp.decision_page(result,0)
+        self.assertTrue(page['rows'][0]['selected'])
+        self.assertNotIn('photo',page['rows'][0])
+        self.assertEqual(page['rows'][0]['score'],100)
         manifest['rounds'][0]['pages'][0]['shots'] = ['bad']
         manifest['digest']=canonical_hash({k:v for k,v in manifest.items() if k!='digest'})
         self.assertFalse(hp.valid_manifest(manifest,7,case.claim['id'],case.claim['snapshot_id'],1))
