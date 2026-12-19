@@ -118,3 +118,18 @@ class ResearchLaunchdTest(unittest.TestCase):
             home=Path(tmp); (home/'Library').mkdir(); d=home/'Library/LaunchAgents'; d.mkdir()
             (d/'local.odoo.optimization-research-host.plist').symlink_to(home/'victim')
             with self.assertRaises((ValueError,PermissionError,OSError)): install_launch_agent(home,b'x')
+
+
+class V5LaunchTest(unittest.TestCase):
+    def test_scope(self):
+        import os, plistlib
+        from unittest.mock import patch
+        from optimization_worker.research_launchd import SOURCE_KEYS
+        key='SHEIN_FOUR_GROUP_SNAPSHOTS'
+        values=dict.fromkeys(SOURCE_KEYS,'value')
+        values['ODOO_OPTIMIZATION_URL']='http://127.0.0.1:8069'
+        for value,expected in [('all','all'),('123','off'),('off','off')]:
+            with patch.dict(os.environ,{key:value}):
+                self.assertEqual(service_environment(values,'/r','/p','/h',scoped=True).get(key),expected)
+                self.assertNotIn(key,service_environment(values,'/r','/p','/h'))
+                self.assertEqual(plistlib.loads(plist_bytes('/r','/p',scoped=True))['EnvironmentVariables'][key],expected)

@@ -127,6 +127,13 @@ def _verify_observed_terms(selection, observations):
             raise ValueError('Missing sealed suggestion observation')
 
 
+def _v5_suggestions(profile, read_rows, rows):
+    from .shein_four_groups import observed_texts
+    if not any(r['state']=='observed' for r in read_rows):
+        return None
+    return observed_texts(profile,rows)
+
+
 def seal_suggestion_plan(store,request_id,claim,db,profile,*,fence):
     from .home_suggestion_checkpoint import observations,reads
     from .home_suggestions import rank_suggestions,initial_queries
@@ -150,6 +157,20 @@ def seal_suggestion_plan(store,request_id,claim,db,profile,*,fence):
         if any((r['prefix'],r['evidence_sha256']) not in verified for r in observed):
             raise ValueError('Suggestion observation lacks matching read evidence')
         previous = record.get('suggestion_selection')
+        from .shein_four_groups import enabled, seal, validate_v5_selection
+        if previous and previous.get('search_term_version') == 5:
+            validate_v5_selection(previous,record,claim)
+            if (previous['profile'] != checked or previous['suggestions'] != _v5_suggestions(checked,read_rows,observed)
+                    or fence() is not True):
+                raise ValueError('V5 profile, suggestions or lease changed')
+            return previous['queries']
+        if previous is None and platform=='shein-us' and enabled(record):
+            selection = seal(record,claim,checked,_v5_suggestions(checked,read_rows,observed))
+            if fence() is not True:
+                raise ValueError('Active lease required')
+            record['suggestion_selection']=selection
+            store._put(host_db,record)
+            return selection['queries']
         if previous and previous.get('search_term_version') == 4:
             validate_v4_selection(previous, record, claim)
             _verify_observed_terms(previous, observed)
@@ -266,6 +287,11 @@ def available_expansion(store,request_id,claim,db,used,*,fence):
     verified={(r['prefix'],r['evidence_sha256']) for r in reads(db,scope) if r['state']=='observed'}
     rows=observations(db,scope)
     if any((r['prefix'],r['evidence_sha256']) not in verified for r in rows):raise ValueError('Suggestion observation lacks matching read evidence')
+    if selection.get('search_term_version') == 5:
+        from .shein_four_groups import verified_queries
+        if tuple(used)!=verified_queries(record,claim) or fence() is not True:
+            raise ValueError('V5 expansion forbidden')
+        return []
     seen = {_normalized(q) for q in used}
     if selection.get('search_term_version') == 4:
         validate_v4_selection(selection, record, claim)
@@ -332,6 +358,12 @@ def restore_home_suggestions(store,old_request,new_request,old_claim,new_claim,d
         _verify_observed_terms(selection, rows)
         validate_v4_selection(selection, original, old_claim)
         validate_v4_selection(selection, target_record, new_claim)
+    if selection.get('search_term_version') == 5:
+        from .shein_four_groups import validate_v5_selection
+        if selection['suggestions'] != _v5_suggestions(selection['profile'],read_rows,rows):
+            raise ValueError('Missing V5 suggestion evidence')
+        validate_v5_selection(selection,original,old_claim)
+        validate_v5_selection(selection,target_record,new_claim)
     if not validate_bootstrap(target_draft,new_claim,new_request):
         target_draft=bind_bootstrap(store,new_request,new_claim,plan['source_artifact_id'],plan['viewed_source_sha256'],draft['category'],draft['anchor'],fence=fence)
     target=(new_request,target_draft['digest'],new_claim['lease_epoch'])
