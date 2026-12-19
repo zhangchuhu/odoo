@@ -31,6 +31,9 @@ def ranked_public_result(result, company, task, snapshot):
     from ..domain import homepage_selection as hp
     if hp.enabled(manifest):
         public['decision_count'] = manifest.get('decision_count',len(manifest.get('decisions',{})))
+    if any(i.get('admission') == 'reserve' for i in result['candidates']):
+        reserve = sum(i.get('admission') == 'reserve' for i in result['candidates'])
+        public['admissions'] = dict(regular=len(result['candidates'])-reserve,reserve=reserve)
     public['candidates'] = [{key:value for key,value in item.items()
                              if key not in ('photo_sha256','screenshot_sha','first_seen')}
                             for item in result['candidates']]

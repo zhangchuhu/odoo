@@ -259,6 +259,9 @@
               <div t-foreach="decisions.rows" t-as="item" t-key="item.item_id" class="mw-note">
                 第 <t t-esc="item.term"/> 词 · <t t-esc="item.item_id"/>
                 <t t-if="item.rank"> · 排名 <t t-esc="item.rank"/></t>
+                <t t-if="item.channel"> · <t t-esc="item.sort"/> 第 <t t-esc="item.page_position"/> 位 · <t t-esc="item.channel"/> · 文字分 <t t-esc="item.text_score"/>
+                  <t t-if="item.matches.length">（<t t-esc="item.matches.join('、')"/>）</t>
+                </t>
                 <t t-if="item.score !== null"> · 相似度 <t t-esc="item.score"/></t> · <t t-esc="item.reason"/>
                 <t t-if="item.differences?.length"> · 差异 <t t-esc="item.differences.join('、')"/></t>
                 <t t-if="item.missing?.length"> · 未知 <t t-esc="item.missing.join('、')"/></t>
@@ -273,7 +276,8 @@
           <t t-set="roundTarget" t-value="task.status_detail?.target ?? task.research_operator_progress?.target"/>
           <t t-set="roundCounts" t-value="task.result?.homepage_gallery_counts"/>
           <p t-if="task.status_detail?.ranking_progress and !task.result?.ranked" class="mw-note" t-esc="rankingProgressText(task.status_detail.ranking_progress)"/>
-          <p t-elif="task.result?.ranked" class="mw-note">最终入选 <t t-esc="task.result.candidates.length"/> 件 · 已入库 <t t-esc="roundCounts?.imported ?? '未提供'"/> · 跳过 <t t-esc="roundCounts?.failed ?? 0"/> · 待核对 <t t-esc="roundCounts?.pending ?? 0"/></p>
+          <p t-elif="task.result?.admissions" class="mw-note">已入库 <t t-esc="roundCounts.imported"/> / <t t-esc="roundTarget ?? task.payload?.collection_config?.result_limit"/> 件 · 常规录取 <t t-esc="task.result.admissions.regular"/> 件 · 择优递补 <t t-esc="task.result.admissions.reserve"/> 件</p>
+          <p t-elif="task.result?.ranked"  class="mw-note">最终入选 <t t-esc="task.result.candidates.length"/> 件 · 已入库 <t t-esc="roundCounts?.imported ?? '未提供'"/> · 跳过 <t t-esc="roundCounts?.failed ?? 0"/> · 待核对 <t t-esc="roundCounts?.pending ?? 0"/></p>
           <p t-elif="roundCounts" class="mw-note">已入选 <t t-esc="roundCounts.selected"/> / <t t-esc="roundTarget ?? task.payload?.collection_config?.result_limit ?? '—'"/> · 已入库 <t t-esc="roundCounts.imported"/> · 失败 <t t-esc="roundCounts.failed"/> · 待核对 <t t-esc="roundCounts.pending"/></p>
           <p t-elif="rounds and cardFilter" class="mw-note">已入选 <t t-esc="cardFilter.visual_passed"/> / <t t-esc="roundTarget"/> · 已入库 <t t-esc="task.research_gallery_progress?.completed ?? 0"/> · 失败 <t t-esc="task.research_gallery_progress?.skipped ?? 0"/> · 待处理 <t t-esc="Math.max(0, cardFilter.visual_passed - (task.research_gallery_progress?.completed ?? 0) - (task.research_gallery_progress?.skipped ?? 0))"/><t t-if="cardFilter.visual_passed === roundTarget and task.state === 'running'"> · 筛选已完成</t></p>
           <p t-elif="cardFilter" class="mw-note">已读取卡片 <t t-esc="cardFilter.seen"/> · 数值达标 <t t-esc="cardFilter.numeric_passed"/> · 已视觉核验 <t t-esc="cardFilter.visual_reviewed"/> · 视觉通过 <t t-esc="cardFilter.visual_passed"/> · 已入库 <t t-esc="task.research_gallery_progress?.completed ?? 0"/></p>

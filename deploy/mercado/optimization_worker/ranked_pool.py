@@ -321,7 +321,10 @@ def ranking_progress(db, scope):
         current = [r for r in rows if r['exposure']['query_index']==data['term']]
         missing = sum(bool(r.get('unavailable')) for r in current)
         phase = 'visual' if data['phase']=='visual_batch' else data['phase']
-        return dict(version=hp.VERSION, term=data['term']+1, sort=active[1], phase=phase,
+        extra = {}
+        if 'shortlist_counts' in data:
+            extra['shortlist_counts'] = data['shortlist_counts']
+        return dict(**extra, version=hp.VERSION, term=data['term']+1, sort=active[1], phase=phase,
                     sort_count=len(data.get('pages',[])) or policy['sorts'].index(active[1]) * int('active_sort' in data),
                     sort_total=len(policy['sorts']), expected=len(current),
                     processed=sum('score' in r for r in current)+missing, unavailable=missing,

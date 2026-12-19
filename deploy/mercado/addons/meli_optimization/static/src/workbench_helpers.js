@@ -266,6 +266,19 @@ export function rankingProgressText(p) {
             const prior = p.sort === 'rated' && p.sort_count === 1 ? 'Most Popular 已完成 · ' : '';
             return '第 '+p.term+' 词 · '+prior+sortNames[p.sort]+' 采集中 · 首页 '+p.sort_count+'/'+p.sort_total;
         }
+        if (p.shortlist_counts) {
+            const {eligible, by_sort: counts} = p.shortlist_counts;
+            const prefix = '第 '+p.term+' 词 · 去重后合格 '+eligible+' 件 · ';
+            if (!p.expected) return prefix+'本词无可评分商品';
+            const sum = row => row.text + row.page;
+            const sorts = counts.default ? '默认排序 '+sum(counts.default) :
+                '热门 '+sum(counts.popular)+' / 高分 '+sum(counts.rated);
+            const text = Object.values(counts).reduce((n,row) => n+row.text,0);
+            const phase = {visual:'待评分完成后入库',gallery:'排名已确定',paused:'暂停待恢复'};
+            return prefix+'入围 '+p.expected+' 件（'+sorts+'） · 文字择优 '+text+' / 排名补充 '+(p.expected-text)+
+                ' · 已处理 '+p.processed+'/'+p.expected+' · 常规合格 '+p.round_passed+
+                ' · 复核 '+p.review+' · 图片不可用 '+p.unavailable+' · '+phase[p.phase]+' · 目标 '+p.k+' 件';
+        }
         const phase = {search:'采集首页', visual:'尚未录取', gallery:'排名已确定', paused:'暂停待恢复'};
         return '第 '+p.term+' 词 · '+sortNames[p.sort]+' · 首页 '+p.sort_count+'/'+p.sort_total+
             ' · 去重后已处理 '+p.processed+'/'+p.expected+' · 本轮合格 '+p.round_passed+
@@ -287,7 +300,7 @@ export function rankingDetails(row) {
     }
     const replaced = row.import_order && row.import_order < row.original_rank;
     return {
-        summary:'排名 '+row.original_rank+' · 视觉 '+points(score.visual)+(score.total == null ? '' : ' · 综合 '+points(score.total))+
+        summary:(row.admission === 'reserve' ? '择优递补 · ' : '')+'排名 '+row.original_rank+' · 视觉 '+points(score.visual)+(score.total == null ? '' : ' · 综合 '+points(score.total))+
             (row.import_order ? ' · '+(replaced?'递补':'入选')+'第 '+row.import_order+' 件' : ''),
         details:['首次命中第 '+(row.query_index+1)+' 词 · '+sortNames[row.sort_code],
             '销量下限 '+(row.sold_lower_bound ?? '未提供')+' · 评论下限 '+(row.review_lower_bound ?? '未提供'),

@@ -70,6 +70,11 @@ class Flow(unittest.TestCase):
         self.assertEqual(len(ranked_pool.items(case.db,key)),20)
         self.assertEqual(state['expected'][-1],'12505')
         self.assertEqual(state['shortlist_counts']['excluded'],141)
+        progress = ranked_pool.ranking_progress(case.db,key)
+        self.assertTrue(hp.valid_progress(progress,1,state['policy']))
+        self.assertFalse(hp.valid_progress(progress,1))
+        progress['shortlist_counts']['by_sort']['rated']['page']=True
+        self.assertFalse(hp.valid_progress(progress,1,state['policy']))
         self.assertEqual(sum(r[4]=='page' for r in state['picks']),4)
 
     def test_pause_is_persisted_and_can_resume_without_recollecting(self):
@@ -250,6 +255,7 @@ class Flow(unittest.TestCase):
         pending=case.store.inspect(case.id)['collector_pending']
         result=pending['result']
         m=result['ranking_manifest']
+        self.assertEqual(hp.decision_page(result,0)['rows'][0]['reason'],'择优递补入库')
         self.assertEqual(m['reserve_ids'],['12346','12345','12347'])
         self.assertTrue(hp.valid_manifest(m,7,case.claim['id'],case.claim['snapshot_id'],3))
         self.assertTrue(all(hp.bound_item(m,row) for row in result['candidates']))

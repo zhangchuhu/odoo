@@ -281,11 +281,53 @@ def decision_page(result, page):
             row.update(reason=reason.get(v['eligibility'],'相似度不足'),score=v['visual']/10000,
                        differences=[key for key,part in v['parts'].items() if part['status']=='difference'],
                        missing=[key for key,part in v['parts'].items() if part['status']=='unknown'])
+        if 'shortlist' in manifest:
+            record = manifest['rounds'][term]
+            pick = next(p for p in record['picks'] if p[0] == pid)
+            labels = dict(category='品类',structure='结构',length='长度',collar='领型',
+                          sleeve_length='袖长',texture='材质',style='风格')
+            row.update(channel='文字择优' if pick[4]=='text' else '排名补充',
+                       text_score=pick[5], matches=[labels[key] for key in pick[6]],
+                       sort={'popular':'Most Popular','rated':'Top Rated','default':'默认排序'}[pick[1]],
+                       page_position=1+sum(a[1]==pick[1] and a[2:4]<pick[2:4] for a in record['audit']))
+            if pid in manifest['reserve_ids']:
+                row['reason'] = '择优递补入库' if pid in selected else '递补候选未入库'
+            elif pid in selected:
+                row['reason'] = '常规录取'
         rows.append(row)
     return dict(rows=rows,page=page,more=len(items)>(page+1)*20)
 
 
-def valid_progress(data, k):
+def valid_counts(data, policy):
+    info = data['shortlist_counts']
+    if not isinstance(info,dict) or set(info) != {'by_sort','eligible','zero','excluded'}:
+        return False
+    if any(type(info[k]) is not int or info[k]<0 for k in ('eligible','zero','excluded')):
+        return False
+    by_sort = info['by_sort']
+    caps = policy['shortlist']['by_sort']
+    if not isinstance(by_sort,dict) or set(by_sort)!=set(caps):
+        return False
+    total = 0
+    for code, count in by_sort.items():
+        if (not isinstance(count,dict) or set(count)!=set(caps[code])
+                or any(type(v) is not int or not 0 <= v <= caps[code][k] for k,v in count.items())
+                or (count['page'] and count['text'] != caps[code]['text'])):
+            return False
+        total += count['text'] + count['page']
+    return (info['zero'] <= total == data.get('expected') == info['eligible']-info['excluded']
+            and data.get('sort') in caps and data.get('sort_total') == len(caps)
+            and data.get('term') in range(1,5))
+
+
+def valid_progress(data, k, policy=None):
+    if 'shortlist_counts' in data:
+        if not policy or not shortlist.active(policy) or not valid_counts(data,policy):
+            return False
+        data = dict(data)
+        del data['shortlist_counts']
+    elif policy and shortlist.active(policy) and data.get('phase') in ('visual','gallery'):
+        return False
     counts = {'term','sort_count','sort_total','expected','processed','unavailable','review','round_passed',
               'unique_count','evaluated_count','qualified_count','k'}
     return (enabled(data) and set(data)==counts|{'version','phase','sort','stop_reason'}

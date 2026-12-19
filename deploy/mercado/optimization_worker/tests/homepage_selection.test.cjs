@@ -13,3 +13,12 @@ test('scoring progress does not claim an early selection', async () => {
     assert.match(progress,/首页 2\/2.*114\/120.*尚未录取/);
     assert.doesNotMatch(rankingDetails({ranking:{version:'homepage-visual-v1',visual:990000,parts:{}}}).summary,/综合/);
 });
+test('hybrid quotas distinguish selection from admission',async()=>{
+    const {rankingProgressText,rankingDetails}=await helpers;
+    const p={version:'homepage-visual-v1',term:2,phase:'visual',processed:9,expected:16,k:3,
+        shortlist_counts:{eligible:35,excluded:19,by_sort:{popular:{text:6,page:0},rated:{text:8,page:2}}}};
+    assert.match(rankingProgressText(p),/热门 6.*高分 10.*文字择优 14.*排名补充 2.*9\/16/);
+    p.expected=0;
+    assert.doesNotMatch(rankingProgressText(p),/0\/0/);
+    assert.match(rankingDetails({admission:'reserve',ranking:{visual:640000,parts:{}}}).summary,/择优递补/);
+});
