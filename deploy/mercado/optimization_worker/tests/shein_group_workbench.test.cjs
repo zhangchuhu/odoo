@@ -15,8 +15,11 @@ test('resume or stop without replacing unknown metrics by zero',async () => {
     data.rows[0].status='completed';
     assert.match(searchGroupRows(data)[0].label,/已完成/);
 });
-test('style evidence is optional and scoped to SHEIN',async () => {
+test('both platforms accept optional style and audience',async () => {
     const {collectionSubmission}=await helpers;
     assert.equal(collectionSubmission({platform:'shein-us',garment:'休闲衬衫裙'}).garment,'休闲衬衫裙');
-    assert.equal(collectionSubmission({platform:'mercado-libre-mx',garment:'休闲衬衫裙'}).garment,undefined);
+    const mx=collectionSubmission({platform:'mercado-libre-mx',garment:'休闲衬衫裙',search_audience:'women'});
+    assert.equal(mx.garment,'休闲衬衫裙');
+    assert.equal(mx.search_audience,'women');
+    assert.equal(mx.strategy,undefined);
 });

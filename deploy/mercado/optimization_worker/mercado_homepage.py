@@ -25,8 +25,15 @@ def validate_search(record, claim):
     terms = selection.get('search_tiers') or []
     if (snapshot.get('site_id') != 'MLM' or claim['payload'].get('site_id') != 'MLM'
             or plan['platform'] != PLATFORM or plan['strategy'] != 'card-home-v4'
-            or binding.get('search_group_digest') or snapshot.get('search_group_schema') == 5
-            or selection.get('search_term_version') in (4,5) or selection['profile'] != plan['visual_profile']
+            or selection['profile'] != plan['visual_profile']):
+        raise ValueError('Invalid Mercado homepage search')
+    if snapshot.get('search_group_schema') == 5:
+        from .shein_four_groups import verify_binding
+        if selection.get('search_term_version') != 5 or not binding.get('search_group_digest'):
+            raise ValueError('Missing Mercado V5 binding')
+        verify_binding(record, claim)
+        return canonical_hash(terms)
+    if (binding.get('search_group_digest') or selection.get('search_term_version') in (4,5)
             or not 3 <= len(terms) <= 9 or terms[:3] != selection['queries']
             or plan['queries'] != [row['text'] for row in terms[:3]]
             or any(not isinstance(row.get('text'),str) or not row['text'].strip() for row in terms)

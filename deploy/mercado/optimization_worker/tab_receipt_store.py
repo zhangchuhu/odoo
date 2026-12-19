@@ -167,7 +167,7 @@ class TabReceiptStore:
         from .card_sales_v3_pipeline import initialize_pipeline,progress,freeze_queue
         from .home_collection_policy import next_home_query,record_end_reason,end_reason,shein_known_count
         if (not isinstance(initial_queries,list) or not callable(fence) or fence() is not True
-                or (not (platform=='shein-us' and homepage_rounds and 1<=len(initial_queries)<=4)
+                or (not (platform in ('shein-us','mercado-libre-mx') and homepage_rounds and 1<=len(initial_queries)<=4)
                     if verified_v5 else len(initial_queries)!=3)):
             raise ValueError('Current homepage plan required')
         scope=(request_id,plan_digest,lease_epoch)

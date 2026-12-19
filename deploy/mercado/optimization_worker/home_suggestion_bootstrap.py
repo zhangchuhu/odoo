@@ -164,7 +164,7 @@ def seal_suggestion_plan(store,request_id,claim,db,profile,*,fence):
                     or fence() is not True):
                 raise ValueError('V5 profile, suggestions or lease changed')
             return previous['queries']
-        if previous is None and platform=='shein-us' and enabled(record):
+        if previous is None and enabled(record):
             selection = seal(record,claim,checked,_v5_suggestions(checked,read_rows,observed))
             if fence() is not True:
                 raise ValueError('Active lease required')

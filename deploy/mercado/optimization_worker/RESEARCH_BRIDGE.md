@@ -114,18 +114,21 @@ be captured because the browser or page is unavailable, report
 `page_unavailable`, or `suggestions_unavailable`. This is a host report, not
 an observed empty list. A CAPTCHA is not an unavailable-suggestions report.
 
-Call `seal_suggestions` with the source `visual_profile`; its response contains
-the initial three query texts and their source labels. Submit `plan` using those
-texts in order, `strategy: "card-home-v4"`, and the `design_profile` schema
-below. For Mercado card-only skirt sets, all three sealed queries may differ
-from the category anchor. Use that anchor to look up suggestions and use the
-sealed texts verbatim for search. After reporting unavailable suggestions,
-continue in the same invocation with the verified source profile and
-`seal_suggestions`. Its fact-derived fallback works without another browser read.
-Keep actual observed suggestions verbatim in the evidence. The worker combines
-eligible suggestions with source facts and reserves the broad category and
-audience for the final tier.
+Call `seal_suggestions` with the source `visual_profile`. Keep the three
+Spanish profile seeds separate from the queries returned by the worker.
+For new Mercado México card-only homepage rounds with `search_group_schema=5`,
+the worker seals one to four Spanish searches in exact, similar, expand and
+fallback order. Expand uses category, audience and verified style. Fallback
+uses category and audience. Missing evidence can skip groups or pause the task.
+Submit every returned text in order with `card-home-v4` and the same profile.
+Do not add terms, use `seal_expansion`, change sorting or pad a short list.
+Use `search_next` for the first page of each search. Resume the original terms
+and digest when the lease changes. Keep all observed suggestions verbatim.
+If suggestions are unavailable, continue with the verified source profile
+and `seal_suggestions` after reporting unavailability.
 
+The following expansion instructions apply only to legacy Mercado plans
+with three initial queries. The initial queries can differ from the anchor.
 Use `binding_status.card_v3.next_page` and `queries` for the next task-owned
 search. Search and scroll only the first result page. When all selected home
 pages are complete and expansion is needed, call `home_expansion_options`
@@ -182,7 +185,7 @@ and the server snapshot marker search_group_schema=5. The sealed list then has
 one to four nonempty entries in exact, similar, expand, fallback order. Never
 pad, reorder, append or replace them. Missing evidence may pause the task.
 Resume with its original digest and queries even after the switch is off.
-Other snapshots keep the original three initial queries.
+Other SHEIN snapshots keep the original three initial queries.
 Use `seal_suggestions` and bind its returned queries with strategy `shein-home-v1`
 and the same design-profile schema below. Use the task's existing minimum sales,
 minimum reviews and result limit.

@@ -2,6 +2,7 @@
 import re
 
 from .visual_profile import CATEGORY_CODES
+from . import mercado_group_terms as es
 
 AUDIENCES = {'women': '女装|女士|女性', 'men': '男装|男士|男性',
              'girls': '女童', 'boys': '男童', 'baby': '婴儿|婴幼儿'}
@@ -46,14 +47,25 @@ def normalize_group_features(*, snapshot: dict, profile: dict, facts: dict, keyw
     if code not in CATEGORY_CODES:
         raise ValueError('Unknown garment category')
     category = code.removeprefix('womens_').replace('_', ' ')
-    garment = _text(snapshot.get('garment') or '')
+    mx = snapshot.get('site_id') == 'MLM'
+
+    def text(raw):
+        value = _text(raw)
+        return es.fold(value) if mx else value
+
+    def negative(value):
+        return NEGATIVE.search(value) or (mx and re.search(r'\b(?:sin(?! mangas?\b)|incierto|ningun[oa]?)\b',value))
+
+    garment = text(snapshot.get('garment') or '')
     rows = [r for r in facts['facts'] if r.get('category') == 'visual']
-    categories = [_text(r['value']) for r in rows if r['name'] in ('服装类别','类别','category')]
+    categories = [text(r['value']) for r in rows if r['name'] in ('服装类别','类别','category')]
     is_set = category.endswith(' set') or category == 'suit'
     components = {'pants':r'pants|trousers|长裤|阔腿裤|裤装|(?<!短)裤套装',
                   'shorts':r'shorts|短裤', 'skirt':r'skirt|半身裙|短裙|长裙'}
     for value in categories:
-        if not NEGATIVE.search(value):
+        if not negative(value):
+            if mx:
+                value = es.category_evidence(value)
             if code == 'dress' and _matches(r'top|blouse|上衣|半身裙|连体裤|短裤|夹克|外套',value):
                 raise ValueError('Conflicting garment category')
             if is_set and category.endswith(' set') and any(
@@ -65,12 +77,13 @@ def normalize_group_features(*, snapshot: dict, profile: dict, facts: dict, keyw
                     (is_set and not stated_set and _matches(r'dress|连衣裙|单件', value)) or
                     (code == 'dress' and _matches(r'pants|shorts|裤装|长裤', value))):
                 raise ValueError('Conflicting garment category')
-    sources = [garment, *categories, *(_text(r['value']) for r in rows
+    sources = [garment, *categories, *(text(r['value']) for r in rows
         if r['name'] in ('适用人群','目标人群','性别','audience'))]
-    style_sources = [garment, *categories, *(_text(r['value']) for r in rows
+    style_sources = [garment, *categories, *(text(r['value']) for r in rows
         if r['name'] in ('风格','主风格','服装风格','style'))]
     audiences = {a for a, cn in AUDIENCES.items() if any(
-        _matches(a+'|'+cn, s) for s in sources if not NEGATIVE.search(s))}
+        _matches(a+'|'+cn+('|'+es.fold(es.AUDIENCES[a]) if mx else ''), s)
+        for s in sources if not negative(s))}
     if code.startswith('womens_'):
         audiences.add('women')
     explicit = snapshot.get('search_audience')
@@ -83,21 +96,24 @@ def normalize_group_features(*, snapshot: dict, profile: dict, facts: dict, keyw
     audience = next(iter(audiences)) if len(audiences) == 1 else None
     style = next((s for s in profile['style_codes'] if s in STYLES and
                   (s != 'sexy' or audience in ('women','men')) and
-                  any(_matches(s+'|'+STYLES[s], v) for v in style_sources if not NEGATIVE.search(v))), None)
+                  any(_matches(s+'|'+STYLES[s]+('|'+es.fold(es.STYLES[s][0]) if mx else ''), v)
+                      for v in style_sources if not negative(v))), None)
     observations = [(part, 'profile') for part in
                     [*profile['selling_point_codes'], *profile.get('construction', []),
                      *profile.get('defining_features', []), profile.get('subtype',''), profile.get('silhouette','')]]
     observations.extend((row['value'], 'fact:'+str(i)) for i, row in enumerate(rows))
     axes = {}
     for raw, ref in observations:
-        for part in re.split(r'[，,。；;]', _text(raw)):
-            if NEGATIVE.search(part):
+        for part in re.split(r'[，,。；;]', text(raw)):
+            if negative(part):
                 continue
             for key, (axis, phrase, pattern, weight) in RULES.items():
                 if key == 'shirt' and code != 'dress':
                     continue
                 if axis == 'length' and code not in ('dress','formal_gown','skirt','womens_skirt_set'):
                     continue
+                if mx:
+                    pattern += '|' + es.PATTERNS[key]
                 if _matches(pattern, part):
                     axes.setdefault(axis, {}).setdefault(key, set()).add(ref)
     warnings, items = [], []
@@ -114,6 +130,7 @@ def normalize_group_features(*, snapshot: dict, profile: dict, facts: dict, keyw
                key=lambda f: (priority[f['axis']], not f['dual'], f['code']), default=None)
     secondary = sorted((f for f in items if f != core and f['weight']),
                        key=lambda f: (-f['weight'], not f['dual'], f['code']))[:6]
-    return dict(category=category, components='set' if is_set else 'single', audience=audience,
+    features = dict(category=category, components='set' if is_set else 'single', audience=audience,
                 style=style, core=core, features=secondary, warnings=warnings,
                 evidence={'fact:'+str(i):r['evidence_ids'] for i,r in enumerate(rows)})
+    return es.localized(features, code) if mx else features

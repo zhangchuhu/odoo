@@ -165,9 +165,13 @@ def bind_plan(store, request_id, claim, plan, *, recovery=False, restored_policy
             raise ValueError('Mercado selection is not enabled for this snapshot')
         selection = record.get('suggestion_selection') or {}
         v5 = selection.get('search_term_version') == 5
+        if snap['payload'].get('site_id') == 'MLM' and snap['payload'].get('search_group_schema') == 5 and not v5:
+            raise ValueError('Missing Mercado V5 selection')
         if v5:
             from .shein_four_groups import verified_queries
-            if (plan.get('strategy')!='shein-home-v1' or plan.get('visual_profile')!=selection['profile']
+            config = snap['payload']['collection_config']
+            if (plan.get('strategy')!=config['strategy'] or plan['platform']!=config['platform']
+                    or plan.get('visual_profile')!=selection['profile']
                     or tuple(plan['queries'])!=verified_queries(record,claim)):
                 raise ValueError('Verified suggestion selection required')
         elif len(plan['queries'])!=3:
@@ -231,7 +235,7 @@ def bind_plan(store, request_id, claim, plan, *, recovery=False, restored_policy
         if record.get('collector_plan') and record['collector_plan']!=binding:raise ValueError('Collector plan is immutable')
         record['collector_plan'] = binding
         mx = bool(policy and policy.get('platform') == 'mercado-libre-mx')
-        if (v5 or mx) and not existing:
+        if (mx or (v5 and plan['platform']=='shein-us')) and not existing:
             from .shein_round_submit import auto_round_scope
             new_auto = (not recovery and os.environ.get('OPTIMIZATION_RESEARCH_LEDGER_V1') == '1'
                         and (mx or auto_round_scope() == 'v5'))

@@ -70,7 +70,7 @@ def public_progress(progress, import_receipts=None, *, finished=False):
     return visible
 
 
-def validate_groups(data, terms, previous):
+def validate_groups(data, terms, previous, *, platform='shein-us'):
     """Bind the public projection to the first report, including across leases."""
     if (not isinstance(data,dict) or set(data) != {'version','digest','rows','owners'}
             or data['version'] != 5 or not isinstance(data['digest'],str)
@@ -78,6 +78,14 @@ def validate_groups(data, terms, previous):
             or not isinstance(data['rows'],list) or len(data['rows']) != 4
             or not isinstance(data['owners'],dict) or len(data['owners']) > 900
             or not 1 <= len(terms) <= 4 or len({t['text'] for t in terms}) != len(terms)):
+        return False
+    if platform == 'mercado-libre-mx':
+        phrase = r'[a-záéíóúüñ]+(?: [a-záéíóúüñ]+){0,7}'
+        identity = r'mercado-libre-mx:MLM[0-9]{1,40}'
+    elif platform == 'shein-us':
+        phrase = r'[a-z]+(?: [a-z]+){0,7}'
+        identity = r'shein-us:[0-9]{1,40}'
+    else:
         return False
     fields = {'group','text','score','query_index','reason','status','new_items','passed','selected','imported','sorts'}
     i = 0
@@ -103,7 +111,7 @@ def validate_groups(data, terms, previous):
                 return False
             continue
         if (type(row['query_index']) is not int or row['query_index'] != i or i>=len(terms)
-                or terms[i]['text'] != row['text'] or not re.fullmatch('[a-z]+(?: [a-z]+){0,7}',row['text'])
+                or terms[i]['text'] != row['text'] or not re.fullmatch(phrase,row['text'])
                 or row['reason'] not in (None,'early_stop')
                 or (terms[i]['source']=='category_anchor') != (group=='fallback')):
             return False
@@ -113,7 +121,7 @@ def validate_groups(data, terms, previous):
         elif row['score'] is not None:
             return False
         i += 1
-    if i!=len(terms) or any(not isinstance(pid,str) or not re.fullmatch('shein-us:[0-9]{1,40}',pid)
+    if i!=len(terms) or any(not isinstance(pid,str) or not re.fullmatch(identity,pid)
                             or type(index) is not int or not 0<=index<i for pid,index in data['owners'].items()):
         return False
     if any(row['passed'] is not None and row['passed']!=list(data['owners'].values()).count(row['query_index'])

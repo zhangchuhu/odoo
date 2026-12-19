@@ -813,6 +813,11 @@ class SheinGroupCreation(TransactionCase):
         payload = self.env['meli.optimization.snapshot'].browse(detail['snapshot']['id']).payload
         self.assertEqual(payload.get('search_group_schema'), 5)
         self.assertEqual(payload.get('search_audience'), 'women')
-        for invalid in [dict(search_group_schema=5), dict(search_audience='other'), dict(platform='mercado-libre-mx')]:
+        mx = cases.workbench_collection_create(dict(values, platform='mercado-libre-mx'))
+        payload = self.env['meli.optimization.snapshot'].browse(mx['snapshot']['id']).payload
+        self.assertEqual(payload.get('search_group_schema'), 5)
+        self.assertEqual(payload.get('search_audience'), 'women')
+        self.assertEqual(payload['collection_config']['strategy'], 'card-home-v4')
+        for invalid in [dict(search_group_schema=5), dict(search_audience='other'), dict(platform='invalid')]:
             with self.assertRaises(ValidationError):
                 cases.workbench_collection_create(dict(values, **invalid))

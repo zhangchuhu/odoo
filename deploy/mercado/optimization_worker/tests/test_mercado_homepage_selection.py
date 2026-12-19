@@ -64,6 +64,15 @@ class MercadoHomepage(unittest.TestCase):
         self.assertEqual([r['metrics']['sold_lower_bound'] for r in rows],[1200,1200])
 
     def test_bridge(self):
+        self.run_bridge(v5=False)
+
+    def test_four_group_bridge(self):
+        self.run_bridge(v5=True)
+
+    def test_four_groups_without_visual_ranking_and_new_lease(self):
+        self.run_bridge(v5=True, ranked=False)
+
+    def run_bridge(self, v5, ranked=True):
         from pathlib import Path
         import re, json, base64
         from unittest.mock import patch
@@ -85,6 +94,10 @@ class MercadoHomepage(unittest.TestCase):
                 payload = rec['context']['snapshot']['payload']
                 payload.update(site_id='MLM',search_mode='continuous-v1',
                                homepage_selection=hp.settings(MX,{'mx':'dress.v1'}.get))
+                if not ranked:
+                    payload.pop('homepage_selection')
+                if v5:
+                    payload.update(search_group_schema=5, search_audience='women', garment='派对风')
                 payload['collection_config'].update(platform=MX,strategy='card-home-v4',sales_known_target=100)
                 case.store._put(db,rec)
             case.draft = bind_bootstrap(case.store,case.id,case.claim,'1',case.sha,'dress',
@@ -92,12 +105,45 @@ class MercadoHomepage(unittest.TestCase):
             return case
         original = collector_cli.bind_plan
         def bind(store, rid, claim, plan):
-            return original(store,rid,claim,dict(plan,platform=MX,strategy='card-home-v4',
-                            ranked_source=dict(DRESS,length='long')))
+            mx_plan = dict(plan, platform=MX, strategy='card-home-v4')
+            if ranked:
+                mx_plan.update(ranked_source=dict(DRESS,length='long'))
+            return original(store,rid,claim,mx_plan)
         with patch.object(collector_cli,'bind_plan',side_effect=bind), patch('test_shein_round_submit.v5case',setup):
             case = round_case(self,limit=1,gate='off')
+        if v5:
+            from optimization_worker.research_bridge_protocol import _valid_plan_input
+            from optimization_worker.mercado_homepage import validate_search
+            from optimization_worker.home_suggestion_bootstrap import available_expansion
+            record = case.store.inspect(case.id)
+            plan = record['collector_plan']['plan']
+            self.assertEqual(record['suggestion_selection'].get('search_term_version'), 5)
+            self.assertEqual(len(plan['queries']), 4)
+            self.assertEqual(plan['queries'][2:], ['vestido mujer fiesta', 'vestido mujer'])
+            self.assertTrue(_valid_plan_input(plan))
+            self.assertEqual(available_expansion(case.store,case.id,case.claim,case.db,plan['queries'],fence=lambda:True), [])
+            if not ranked:
+                from optimization_worker.home_suggestion_bootstrap import restore_home_suggestions
+                step = case.step()
+                self.assertEqual(step['query'], plan['queries'][0])
+                case.bridge.poll_progress()
+                progress = case.client.research_progress.call_args.args[2]
+                self.assertEqual(progress['search_terms'],record['suggestion_selection']['queries'])
+                self.assertEqual(progress['search_groups_v5']['rows'][0]['status'],'active')
+                target = 'b' + case.id[1:]
+                claim = dict(case.claim,lease_epoch=2)
+                case.context['snapshot'] = record['context']['snapshot']
+                case.store.enqueue(target,'research.bestseller',claim['payload'],case.context)
+                restore_home_suggestions(case.store,case.id,target,case.claim,claim,case.db,plan,
+                                         authorize=lambda:True,fence=lambda:True)
+                self.assertEqual(case.store.inspect(target)['suggestion_selection'],record['suggestion_selection'])
+                return
+            plan['queries'].reverse()
+            with self.assertRaises(ValueError):
+                validate_search(record, case.claim)
         case.bridge.save_directory = case.root
-        for index in range(2):
+        last = 3 if v5 else 1
+        for index in range(last+1):
             step = case.step()
             self.assertEqual(step['query_index'],index)
             packet = case.page(step)
@@ -107,11 +153,11 @@ class MercadoHomepage(unittest.TestCase):
             obs.update(page_url='https://listado.mercadolibre.com.mx/'+slug,
                        checkpoint=dict(scroll_y=120,step=560,bottom_checks=2))
             pid = str(123456789 + index)
-            obs['observations'][0].update(product_id='MLM'+pid, sales_text='1,200 vendidos' if index else '10 vendidos',
+            obs['observations'][0].update(product_id='MLM'+pid, sales_text='1,200 vendidos' if index==last else '10 vendidos',
                         url='https://articulo.mercadolibre.com.mx/MLM-'+pid+'-vestido',
                         thumbnail_url='https://http2.mlstatic.com/abc.jpg')
             reply = case.step('search_term_save',packet)
-            if index == 0:
+            if index < last:
                 self.assertEqual(reply['round_submission'],'continue')
         self.assertEqual(reply['stage'],'visual_batch')
         raw = base64.b64decode(packet['batches'][0]['screenshot'])
@@ -126,3 +172,12 @@ class MercadoHomepage(unittest.TestCase):
         winner, = result['candidates']
         self.assertEqual((winner['platform'],winner['ranking']['visual'],winner['sold_lower_bound']),(MX,1000000,1200))
         self.assertTrue(hp.bound_item(result['ranking_manifest'],winner))
+
+        if v5:
+            from optimization_worker.search_term_metrics import live_groups
+            record = case.store.inspect(case.id)
+            binding = record['collector_plan']
+            with case.db:
+                report = live_groups(case.db,(case.id,binding['digest'],1),record['suggestion_selection'],
+                                     binding['collection_config'],[1,1,1,1],binding['ranked_policy'],True)
+            self.assertEqual(report['owners'], {'mercado-libre-mx:MLM123456792':3})

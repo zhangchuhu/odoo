@@ -697,8 +697,9 @@ class GalleryTaskAutomation(models.Model):
         v5=isinstance(progress,dict) and 'search_groups_v5' in progress
         if v5:
             snapshot=self.snapshot_id.payload
-            if (not rounds or config.get('strategy')!='shein-home-v1' or config.get('platform')!='shein-us'
-                    or config.get('full_homepage') is not True or snapshot.get('site_id')!='SHEIN_US'
+            if (not rounds or (snapshot.get('site_id'),config.get('platform'),config.get('strategy')) not in (
+                    ('SHEIN_US','shein-us','shein-home-v1'), ('MLM','mercado-libre-mx','card-home-v4'))
+                    or config.get('full_homepage') is not True
                     or snapshot.get('search_group_schema')!=5 or snapshot.get('collection_mode')!='card-only-v1'):
                 raise ValidationError('快照不支持四组搜索')
             base.add('search_groups_v5')
@@ -770,7 +771,7 @@ class GalleryTaskAutomation(models.Model):
             raise ValidationError('无效的搜索词来源')
         if v5:
             from ..domain.operator_progress import validate_groups
-            if not validate_groups(progress['search_groups_v5'],progress['search_terms'],prior_groups):
+            if not validate_groups(progress['search_groups_v5'],progress['search_terms'],prior_groups,platform=config['platform']):
                 raise ValidationError('无效的搜索分组、词序或采集统计')
         if isinstance(config,dict) and config.get('result_limit')!=progress['target']:
             raise ValidationError('采集目标与任务快照不一致')
@@ -1449,7 +1450,7 @@ class CollectionWorkbench(models.Model):
             raise ValidationError('采集信息无效')
         audience = values.get('search_audience')
         if ('search_group_schema' in values or 'search_audience' in values and (
-                values.get('platform') != 'shein-us' or audience not in ('women','men','girls','boys','baby'))):
+                values.get('platform') not in ('shein-us','mercado-libre-mx') or audience not in ('women','men','girls','boys','baby'))):
             raise ValidationError('采集人群或搜索版本无效')
         config_keys = ('platform', 'min_sold', 'min_reviews', 'min_rating', 'result_limit')
         config = None
@@ -1516,7 +1517,7 @@ class CollectionWorkbench(models.Model):
             snapshot_payload['source_provenance'] = source_provenance
         if config is not None:
             snapshot_payload['collection_config'] = config
-            if config['platform'] == 'shein-us' and homepage_rounds and card_only and config.get('strategy') == 'shein-home-v1':
+            if homepage_rounds and card_only and config.get('strategy') in ('shein-home-v1','card-home-v4'):
                 snapshot_payload['search_group_schema'] = 5
                 if audience:
                     snapshot_payload['search_audience'] = audience

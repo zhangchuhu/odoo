@@ -271,7 +271,7 @@ def live_groups(db, scope, selection, config, pages, ranked, finished):
     owners = {}
     for pid, i, usable in exposures:
         if usable and pid in passed:
-            owners.setdefault('shein-us:'+pid.split(':')[-1], i)
+            owners.setdefault(config['platform']+':'+pid.split(':')[-1], i)
     return dict(version=5, digest=selection['search_digest'], rows=group_progress(selection,ledger), owners=owners)
 
 

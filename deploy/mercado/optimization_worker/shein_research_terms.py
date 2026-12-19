@@ -139,14 +139,12 @@ def _archive(context, ref, rows):
     return artifact
 
 
-def research_inputs(record: dict, claim: dict, profile: dict, *, revision=3) -> dict:
-    if type(revision) is not int or revision not in (1, 2, 3):
-        raise ValueError('Unknown SHEIN keyword revision')
+def verified_archives(record, claim, site):
     context = record['context']
     snap = context['snapshot']
     payload = claim['payload']
     if (record.get('payload') != payload or snap['snapshot_id'] != claim['snapshot_id']
-            or snap['company_id'] != claim['company_id'] or payload.get('site_id') != 'SHEIN_US'
+            or snap['company_id'] != claim['company_id'] or payload.get('site_id') != site
             or snap['payload'].get('site_id') != payload['site_id']):
         raise ValueError('Research snapshot mismatch')
     facts = _archive(context, payload.get('facts_artifact_id'), 'facts')
@@ -163,12 +161,20 @@ def research_inputs(record: dict, claim: dict, profile: dict, *, revision=3) -> 
         if (artifact.get('case_id') != snap['case_id'] or artifact.get('company_id') != claim['company_id']
                 or proofs[ref] != f"artifact:{key}:sha256:{artifact.get('digest')}"):
             raise ValueError('Research source image digest mismatch')
-    supported = _supported(verified, profile, revision)
-    accepted, rejected = [], []
     status = words['payload'].get('status')
     keywords = words['payload']['keywords']
     if status not in ('complete', 'partial', 'empty') or (status == 'empty') != (not keywords):
         raise ValueError('Invalid keyword status')
+    return facts, words, verified
+
+
+def research_inputs(record: dict, claim: dict, profile: dict, *, revision=3) -> dict:
+    if type(revision) is not int or revision not in (1, 2, 3):
+        raise ValueError('Unknown SHEIN keyword revision')
+    facts, words, verified = verified_archives(record, claim, 'SHEIN_US')
+    supported = _supported(verified, profile, revision)
+    accepted, rejected = [], []
+    keywords = words['payload']['keywords']
     for i, row in enumerate(keywords, 1):
         text = row.get('text')
         attrs, reason = parse_term(text, supported)

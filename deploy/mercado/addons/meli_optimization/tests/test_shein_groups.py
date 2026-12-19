@@ -1,14 +1,22 @@
 from odoo.tests import TransactionCase, tagged
 from odoo.exceptions import ValidationError
-from ..domain.operator_progress import public_progress
 
 
 @tagged('post_install','-at_install')
 class SheinGroups(TransactionCase):
     def test_verified_receipts_and_indices(self):
+        self.check_groups(False)
+
+    def test_mercado_receipts_and_indices(self):
+        self.check_groups(True)
+
+    def check_groups(self, mx):
         payload = dict(site_id='SHEIN_US',search_group_schema=5,collection_mode='card-only-v1',
                        collection_config=dict(platform='shein-us',strategy='shein-home-v1',
                                               full_homepage=True,homepage_rounds=True,result_limit=5))
+        if mx:
+            payload.update(site_id='MLM')
+            payload['collection_config'].update(platform='mercado-libre-mx',strategy='card-home-v4')
         batch=self.env['meli.optimization.batch'].create({'name':'Group progress'})
         case=self.env['meli.optimization.case'].create({'name':'Group progress','batch_id':batch.id})
         snap=self.env['meli.optimization.snapshot'].create({'case_id':case.id,'payload':payload})
@@ -23,6 +31,9 @@ class SheinGroups(TransactionCase):
         args=(claim['lease_token'],claim['lease_epoch'])
         worker.checkpoint(*args,'initial',dict(request_id='v5-request',state='unknown'))
         terms=[dict(text='lace maxi dress',source='image_fallback'),dict(text='dress women',source='category_anchor')]
+        if mx:
+            terms[0]['text']='vestido camisero cinturón'
+            terms[1]['text']='vestido mujer'
         rows=[dict(group=g,text=None,reason='missing_style' if g=='expand' else 'insufficient_features',
                    score=None,status='not_generated',query_index=None,sorts=None,new_items=None,
                    selected=None,passed=None,imported=None) for g in ('exact','similar','expand','fallback')]
@@ -34,8 +45,21 @@ class SheinGroups(TransactionCase):
             visual_supplemental_passed=0,reviews_met=1,reviews_below=0,reviews_unknown=1)
         p=dict(stage='visual',queries=1,reviewed=1,qualified=1,target=5,card_v3=card,
                strategy='shein-home-v1',end_reason=None,search_terms=terms,search_groups_v5=groups)
+        if mx:
+            p['strategy']='card-home-v4'
+            for field in ('reviews_met','reviews_below','reviews_unknown'):
+                card.pop(field)
+            with self.assertRaises(ValidationError):
+                worker.research_progress(*args,'v5-request',p)
+            groups['owners']={'mercado-libre-mx:MLM123456789':0}
         worker.research_progress(*args,'v5-request',p)
-        public=public_progress(task.research_operator_progress,{'shein-us:123':None})
+        identity = next(iter(groups['owners']))
+        self.env['meli.optimization.event']._append(dict(
+            task_id=task.id, company_id=task.company_id.id, submission_key='test-group-import',
+            digest='b'*64, kind='candidate_import', payload={'identity':identity},
+            receipt={'identity':identity,'library_id':1}, worker_uid=user.id))
+        detail = case.workbench_detail(case.id)
+        public = next(t['research_operator_progress'] for t in detail['tasks'] if t['id']==task.id)
         self.assertNotIn('owners', public['search_groups_v5'])
         self.assertEqual(public['search_groups_v5']['rows'][1]['imported'],1)
         self.assertNotIn('owners',str(task.status_detail))

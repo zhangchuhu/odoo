@@ -78,7 +78,7 @@ def _valid_plan_input(data, *, bound=False):
     if (data.get('platform') not in ('shein-us','mercado-libre-mx') or data.get('category') not in _CATEGORIES
         or type(data.get('result_limit')) is not int or data['result_limit'] < 1
         or not isinstance(data.get('source_artifact_id'),str) or not isinstance(data.get('viewed_source_sha256'),str)
-        or not isinstance(queries,list) or (not 1<=len(queries)<=4 if data.get('strategy')=='shein-home-v1' else len(queries)!=3)
+        or not isinstance(queries,list) or (not 1<=len(queries)<=4 if data.get('strategy') in ('shein-home-v1','card-home-v4') else len(queries)!=3)
         or any(not isinstance(q,str) or not q.strip() or len(q)>200 or disallowed_term(q) for q in queries) or len(set(queries))!=len(queries)):
         return False
     if 'visual_profile' in data:

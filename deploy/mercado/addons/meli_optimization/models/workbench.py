@@ -306,7 +306,7 @@ class OperationsWorkbench(models.Model):
                 ('task_id','in',tasks.ids), ('company_id','=',case.company_id.id), ('kind','=','candidate_import')]):
             receipt = event.receipt or {}
             identity = receipt.get('identity')
-            if isinstance(identity,str) and identity.startswith('shein-us:') and receipt.get('library_id'):
+            if isinstance(identity,str) and identity.startswith(('shein-us:', 'mercado-libre-mx:MLM')) and receipt.get('library_id'):
                 at = event.create_date.replace(tzinfo=timezone.utc).isoformat(timespec='microseconds') if event.create_date else None
                 imports.setdefault(event.task_id.id, {}).setdefault(identity,at)
                 state = receipt.get('gallery_state')
