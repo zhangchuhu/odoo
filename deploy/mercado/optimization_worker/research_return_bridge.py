@@ -506,10 +506,15 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
         count=import_evidence(store,request_id,c,data['evidence'],observed.isoformat(),client,renew,tab_receipts=receipts)
         if count == 0 and getattr(client,'research_ledger_enabled',False) is True:
             require_live_guard()
-            return finish(store,request_id,c,lambda:renew(c),require_manifest=True,client=client)
+            return finish_round(c)
         if count and getattr(client,'research_ledger_enabled',False) is True:
             after_reconcile()
         return count
+    def finish_round(c):
+        if (store.inspect(request_id).get('collector_plan') or {}).get('search_group_digest'):
+            poll_progress()
+        return finish(store,request_id,c,lambda:renew(c),require_manifest=True,client=client)
+
     def plan(c,data):
         result=bind_plan(store,request_id,c,data)
         budget(store.inspect(request_id),c)
@@ -541,7 +546,7 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
             count=submit(c, dict(evidence=evidence, observed_at=data['observed_at']), from_direct_ledger=True)
             # An empty final round can seal the request inside submit. A subsequent
             # binding_status would then be rejected by the retired lease fence.
-            if binding.get('ranked_policy') and count==0 and store.inspect(request_id).get('state')=='resolved':
+            if (binding.get('ranked_policy') or binding.get('search_group_digest')) and count==0 and store.inspect(request_id).get('state')=='resolved':
                 return {'complete':True}
             return count
         with closing(sqlite3.connect(str(ledger_path))) as db:
@@ -731,6 +736,9 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
                 except (sqlite3.Error, KeyError, ValueError, TypeError):
                     # A legacy or unreadable display checkpoint cannot block collection.
                     pass
+        if item.get('search_group_digest') and item.get('ranked_policy',{}).get('sorts',['default'])!=['default']:
+            from .search_term_metrics import sync_ranked_pages
+            sync_ranked_pages(progress)
         return progress
 
     def publish_card_progress(c,progress):
@@ -886,6 +894,10 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
                 status['next_operation'] = 'search_next'
             elif selection:
                 status.update(next_operation='plan', queries=selection['queries'])
+                if selection.get('search_term_version')==5:
+                    from .shein_four_groups import validate_v5_selection
+                    validate_v5_selection(selection,current_record,c)
+                    status['visual_profile']=selection['profile']
             elif current_record.get('suggestion_unavailable'):
                 status['next_operation'] = 'seal_suggestions'
             elif draft:
@@ -1280,7 +1292,7 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
         'submit_staged':submit_staged, 'image_saved':image_saved,
         'manifest':manifest,
         'image':image,
-        'finish':lambda c,d: finish(store,request_id,c,lambda:renew(c),require_manifest=True,client=client),
+        'finish':lambda c,d: finish_round(c),
         'reconcile_evidence':reconcile_original_evidence,
         'reconcile_image':reconcile_original_image,
     }

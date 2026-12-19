@@ -82,3 +82,41 @@ class Rollout(unittest.TestCase):
                 self.assertEqual(report['search_terms'],selection['queries'])
                 self.assertEqual(len(report['card_v3']['completed_pages']),len(terms))
                 self.assertEqual(report['search_groups_v5']['rows'][0]['status'],'active')
+
+    def test_handoff_before_search(self):
+        from unittest.mock import Mock
+        from optimization_worker.prepared_search_recovery import restore_search_checkpoint
+        from optimization_worker.tab_receipt_store import TabReceiptStore
+        for bound in (False,True):
+            with self.subTest(bound=bound):
+                case=v5case(self)
+                selection=case.seal()
+                if bound:
+                    case.bind(selection)
+                incoming='c'+case.id[1:]
+                claim=dict(case.claim,lease_epoch=2,lease_token='active')
+                case.store.enqueue(incoming,'research.bestseller',claim['payload'],case.context)
+                runs=[dict(claim=case.claim,done=True,request_id=case.id)]
+                client=Mock()
+                def permit(method,path,params):
+                    params.pop('lease_token')
+                    return dict(params,allowed=True,snapshot_id=claim['snapshot_id'],input_hash=claim['input_hash'])
+                client.request.side_effect=permit
+                with patch.dict(os.environ,SHEIN_FOUR_GROUP_SNAPSHOTS='off'):
+                    self.assertTrue(restore_search_checkpoint(TabReceiptStore(str(case.path)),case.store,
+                        runs,client,incoming,claim,lambda:True))
+                current=case.store.inspect(incoming)
+                self.assertEqual(current['suggestion_selection'],selection)
+                self.assertEqual(bool(current.get('collector_plan')),bound)
+
+    def test_conflicting_categories(self):
+        from test_shein_group_features import features
+        for code,category in [('dress','女装上衣'),('womens_pants_set','女士半身裙套装')]:
+            with self.assertRaises(ValueError):
+                features(category=code,facts=[('服装类别',category)])
+
+    def test_observed_plural(self):
+        from optimization_worker.shein_four_groups import observed_texts, concepts
+        text='long sleeves button-down shirt dresses'
+        self.assertEqual([concepts(s) for s in observed_texts(v5case(self).profile,[dict(text=text,position=1)])],
+                         [concepts('long sleeve button front shirt dress')])

@@ -50,14 +50,25 @@ def normalize_group_features(*, snapshot: dict, profile: dict, facts: dict, keyw
     rows = [r for r in facts['facts'] if r.get('category') == 'visual']
     categories = [_text(r['value']) for r in rows if r['name'] in ('服装类别','类别','category')]
     is_set = category.endswith(' set') or category == 'suit'
+    components = {'pants':r'pants|trousers|长裤|阔腿裤|裤装|(?<!短)裤套装',
+                  'shorts':r'shorts|短裤', 'skirt':r'skirt|半身裙|短裙|长裙'}
     for value in categories:
         if not NEGATIVE.search(value):
+            if code == 'dress' and _matches(r'top|blouse|上衣|半身裙|连体裤|短裤|夹克|外套',value):
+                raise ValueError('Conflicting garment category')
+            if is_set and category.endswith(' set') and any(
+                    category != part+' set' and _matches(pattern,value)
+                    for part,pattern in components.items()):
+                raise ValueError('Conflicting set component')
             stated_set = bool(_matches(r'set|suit|套装|两件套', value))
             if ((stated_set and not is_set) or
                     (is_set and not stated_set and _matches(r'dress|连衣裙|单件', value)) or
                     (code == 'dress' and _matches(r'pants|shorts|裤装|长裤', value))):
                 raise ValueError('Conflicting garment category')
-    sources = [garment, *categories]
+    sources = [garment, *categories, *(_text(r['value']) for r in rows
+        if r['name'] in ('适用人群','目标人群','性别','audience'))]
+    style_sources = [garment, *categories, *(_text(r['value']) for r in rows
+        if r['name'] in ('风格','主风格','服装风格','style'))]
     audiences = {a for a, cn in AUDIENCES.items() if any(
         _matches(a+'|'+cn, s) for s in sources if not NEGATIVE.search(s))}
     if code.startswith('womens_'):
@@ -72,7 +83,7 @@ def normalize_group_features(*, snapshot: dict, profile: dict, facts: dict, keyw
     audience = next(iter(audiences)) if len(audiences) == 1 else None
     style = next((s for s in profile['style_codes'] if s in STYLES and
                   (s != 'sexy' or audience in ('women','men')) and
-                  any(_matches(s+'|'+STYLES[s], v) for v in sources if not NEGATIVE.search(v))), None)
+                  any(_matches(s+'|'+STYLES[s], v) for v in style_sources if not NEGATIVE.search(v))), None)
     observations = [(part, 'profile') for part in
                     [*profile['selling_point_codes'], *profile.get('construction', []),
                      *profile.get('defining_features', []), profile.get('subtype',''), profile.get('silhouette','')]]

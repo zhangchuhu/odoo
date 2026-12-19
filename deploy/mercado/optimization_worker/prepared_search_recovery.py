@@ -242,6 +242,13 @@ def restore_card_v3_checkpoint(ledger,store,runs,client,request_id,claim,renew):
             manual_pause=(record.get('state')=='waiting' and record.get('reason') in ('captcha_required','login_required','page_unreadable','browser_unavailable')
                           and record.get('resume_state')=='prepared')
             recoverable=record.get('state')=='prepared' or manual_pause or (record.get('state')=='unknown' and record.get('resume_state')=='prepared')
+            if (not binding and not fixed and recoverable and is_direct_collection(target)
+                    and (record.get('suggestion_selection') or {}).get('search_term_version')==5
+                    and record.get('task_type')=='research.bestseller' and record.get('payload')==claim['payload']
+                    and (not record.get('retired') or record.get('retirement_reason')=='original_worker_lease_inactive')
+                    and not any(record.get(k) for k in ('collector_pending','collector_evidence','collector_artifact_id','result'))):
+                candidates.append((0,prior['lease_epoch'],rid,None,None))
+                continue
             if (digest!=canonical_hash(signed) or binding.get('request_id')!=rid or plan.get('strategy') not in ('card-visual-v3','card-home-v4','shein-home-v1')
                     or any(binding.get(k)!=claim.get(k) for k in ('company_id','snapshot_id','input_hash'))
                     or record.get('task_type')!='research.bestseller' or record.get('payload')!=claim.get('payload')
@@ -250,6 +257,20 @@ def restore_card_v3_checkpoint(ledger,store,runs,client,request_id,claim,renew):
                     or (fixed is not None and fixed!=plan)):continue
             scope=(rid,digest,prior['lease_epoch'])
             with closing(sqlite3.connect(ledger.path)) as db:
+                if binding.get('search_group_digest') and is_direct_collection(target):
+                    from .shein_four_groups import verify_binding
+                    verify_binding(record,prior)
+                    # No search state to copy before the first operation. Never
+                    # treat an invalid existing page or term as an empty ledger.
+                    tables={row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+                    evidence=any(db.execute('SELECT 1 FROM '+table+
+                        ' WHERE request_id=? AND plan_digest=? AND lease_epoch=? LIMIT 1',scope).fetchone()
+                        for table in ('card_v3_pages','card_v3_batches','card_v3_details','shein_term_runs') if table in tables)
+                    pool='ranked_state' in tables and db.execute(
+                        'SELECT 1 FROM ranked_state WHERE request=? AND plan=? AND epoch=?',scope).fetchone()
+                    if not evidence and not pool:
+                        candidates.append((0,prior['lease_epoch'],rid,digest,plan))
+                        continue
                 from .visual_candidate import VisualCandidate
                 review=VisualCandidate(ledger.path,scope,plan,None,prior)
                 def verify_photo(filename,sha):
@@ -270,19 +291,23 @@ def restore_card_v3_checkpoint(ledger,store,runs,client,request_id,claim,renew):
                     count+=db.execute('SELECT count(*) FROM ranked_state WHERE request=? AND plan=? AND epoch=?',scope).fetchone()[0]
             if count:candidates.append((count,prior['lease_epoch'],rid,digest,plan))
         except (ValueError,TypeError,KeyError,sqlite3.Error):continue
-    for _,epoch,rid,source_digest,plan in sorted(candidates,key=lambda row:row[:2],reverse=True):
+    for count,epoch,rid,source_digest,plan in sorted(candidates,key=lambda row:row[:2],reverse=True):
         params={'task_id':claim['id'],'lease_epoch':claim['lease_epoch'],'request_id':request_id,'source_request_id':rid,'source_epoch':epoch}
         reply=client.request('POST','/internal/meli-optimization/research-search-checkpoint',dict(params,lease_token=claim['lease_token']))
         if reply=={'allowed':False}:continue
         if reply!=dict(params,allowed=True,snapshot_id=claim['snapshot_id'],input_hash=claim['input_hash']):raise ValueError('Invalid checkpoint authorization receipt')
-        if plan.get('strategy') in ('card-home-v4','shein-home-v1'):
+        if plan is None or plan.get('strategy') in ('card-home-v4','shein-home-v1'):
             from .home_suggestion_bootstrap import restore_home_suggestions
             old_claim=next(run['claim'] for run in runs if run.get('request_id')==rid and run.get('claim',{}).get('lease_epoch')==epoch)
             with closing(sqlite3.connect(ledger.path)) as db,db:
                 db.execute('BEGIN IMMEDIATE')
                 restore_home_suggestions(store,rid,request_id,old_claim,claim,db,plan,authorize=lambda:True,fence=lambda:(renew() or True))
+        if plan is None:
+            return True
         policy=store.inspect(rid)['collector_plan'].get('ranked_policy')
         digest=bind_plan(store,request_id,claim,plan,recovery=True,restored_policy=policy);plan_hash=canonical_hash(plan)
+        if not count:
+            return True
         with closing(sqlite3.connect(ledger.path)) as db,db:
             db.execute('BEGIN IMMEDIATE')
             restore_scope(db,(rid,source_digest,epoch),(request_id,digest,claim['lease_epoch']),plan_hash,plan_hash,

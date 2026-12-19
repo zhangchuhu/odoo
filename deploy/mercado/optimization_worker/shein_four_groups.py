@@ -103,7 +103,10 @@ def build_groups(features: dict, suggestions: list[str] | None) -> list[dict]:
 
 
 def observed_texts(profile, rows):
-    return [r['text'] for r in rank_shein_suggestions(profile['category_code'], rows,
+    # Canonicalize for category filtering only. Retain the observed wording.
+    normalized = [dict(r,text=re.sub(r'\bdresses\b','dress',r['text'],flags=re.I)) for r in rows]
+    originals = {(n['position'],n['text'].strip()):r['text'].strip() for r,n in zip(rows,normalized)}
+    return [originals[r['position'],r['text']] for r in rank_shein_suggestions(profile['category_code'], normalized,
             profile['construction']+profile['selling_points']+profile['style'])]
 
 

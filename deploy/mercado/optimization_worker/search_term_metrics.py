@@ -246,7 +246,8 @@ def live_groups(db, scope, selection, config, pages, ranked, finished):
                 sorts[i] += int(status == 'complete')
             if saved.get('active_sort'):
                 started.add(saved['active_sort'][0])
-            complete = {i for i,n in sorts.items() if n == len(saved['policy']['sorts'])}
+            terminal = Counter(i for i, in db.execute('SELECT term FROM ranked_rounds WHERE pool=?', key))
+            complete = {i for i,n in terminal.items() if n == len(saved['policy']['sorts']) and sorts[i]}
         for raw in db.execute('SELECT body,digest FROM ranked_exposures WHERE pool=? ORDER BY rowid', key):
             e = checked(raw)
             exposures.append((e['card']['product_id'], e['query_index'], e['usable']))
@@ -272,3 +273,11 @@ def live_groups(db, scope, selection, config, pages, ranked, finished):
         if usable and pid in passed:
             owners.setdefault('shein-us:'+pid.split(':')[-1], i)
     return dict(version=5, digest=selection['search_digest'], rows=group_progress(selection,ledger), owners=owners)
+
+
+def sync_ranked_pages(progress):
+    """Multi-sort batches live under child scopes, one logical page per term."""
+    rows = [r for r in progress['search_groups_v5']['rows'] if r['query_index'] is not None]
+    pages = [int(r['status']=='completed') for r in rows]
+    progress['card_v3'].update(completed_pages=pages, selected_per_query=[r['passed'] for r in rows])
+    progress['queries'] = sum(pages)

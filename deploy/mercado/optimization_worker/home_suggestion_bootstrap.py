@@ -326,7 +326,13 @@ def restore_home_suggestions(store,old_request,new_request,old_claim,new_claim,d
             or any(old_claim.get(k)!=new_claim.get(k) for k in ('id','company_id','snapshot_id','input_hash','task_type','payload'))):
         raise ValueError('Suggestion recovery authorization mismatch')
     original=store.inspect(old_request);draft=original.get('suggestion_bootstrap');selection=original.get('suggestion_selection')
-    if (not validate_bootstrap(draft,old_claim,old_request) or not isinstance(selection,dict)
+    if plan is None:
+        if (original.get('collector_plan') or not validate_bootstrap(draft,old_claim,old_request)
+                or not isinstance(selection,dict) or selection.get('search_term_version')!=5):
+            raise ValueError('Missing unbound V5 selection')
+        image_id=original['context']['snapshot']['payload']['source_image_artifact_ids'][0]
+        plan=dict(source_artifact_id=str(image_id),viewed_source_sha256=draft['source_sha256'])
+    elif (not validate_bootstrap(draft,old_claim,old_request) or not isinstance(selection,dict)
             or selection.get('profile')!=plan.get('visual_profile')
             or [r.get('text') for r in selection.get('queries',[]) if isinstance(r,dict)]!=plan.get('queries')
             or (original.get('collector_plan') or {}).get('plan')!=plan):

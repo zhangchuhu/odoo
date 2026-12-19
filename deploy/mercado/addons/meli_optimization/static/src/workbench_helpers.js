@@ -4,6 +4,7 @@ export function collectionSubmission(source) {
     for (const key of ['min_sold','min_reviews','min_rating','result_limit']) form[key] = Number(form[key]);
     if (form.platform === 'shein-us') form.strategy = 'shein-home-v1';
     else delete form.strategy;
+    if (form.platform !== 'shein-us' || !form.garment?.trim()) delete form.garment;
     if (form.platform !== 'shein-us' || !form.search_audience) delete form.search_audience;
     return form;
 }

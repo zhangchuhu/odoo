@@ -515,7 +515,10 @@ class CollectionStartCase(TransactionCase):
         event = self.env['meli.optimization.event'].search([('task_id', '=', task.id), ('kind', '=', 'unknown_research_retry')])
         self.assertEqual(event.worker_uid, worker)
 
-    def test_page_blocked_task_only_restarts_on_operator_resume(self, verified=False):
+    def test_missing_search_evidence_waits_for_new_snapshot(self):
+        self.test_page_blocked_task_only_restarts_on_operator_resume(code='missing_search_evidence')
+
+    def test_page_blocked_task_only_restarts_on_operator_resume(self, verified=False, code='captcha_required'):
         detail = self.collection()
         self.succeed(self.task(detail, 'product.facts'))
         self.start(detail)
@@ -530,12 +533,16 @@ class CollectionStartCase(TransactionCase):
         lease = scoped.claim(['research.bestseller'])
         token, epoch = lease['lease_token'], lease['lease_epoch']
         scoped.checkpoint(token, epoch, 'intent', {'request_id': 'paused-original', 'state': 'unknown'})
-        scoped.wait(token, epoch, 'wait', {'code': 'captcha_required', 'message': 'Complete the page challenge'})
+        scoped.wait(token, epoch, 'wait', {'code': code, 'message': 'Complete the page challenge'})
         # Automatic scans should skip known operator-only waits before locking.
         from unittest.mock import patch
         with patch.object(type(task), '_retry_unknown_research', side_effect=AssertionError('blocked task locked')):
             self.assertEqual(scoped.retry_unknown_research_batch(1)['retried'], [])
-        self.assertEqual(self.start(detail)['code'], 'captcha_required')
+        self.assertEqual(self.start(detail)['code'], code)
+        if code=='missing_search_evidence':
+            self.assertEqual(task.state,'waiting')
+            self.assertFalse(task.request_ids.retry_superseded)
+            return
         self.assertEqual(task.state, 'waiting')
         self.assertFalse(task.request_ids.retry_superseded)
         if verified:

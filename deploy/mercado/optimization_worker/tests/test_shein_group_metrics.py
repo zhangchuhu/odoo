@@ -19,3 +19,13 @@ class Metrics(unittest.TestCase):
     def test_wrong_index(self):
         with self.assertRaises(ValueError):
             group_progress(v5case(self).seal(),dict(exposures=[('13',4,True)]))
+
+    def test_three_sorts_report_one_completed_page_per_query(self):
+        from optimization_worker.search_term_metrics import sync_ranked_pages
+        progress=dict(card_v3=dict(completed_pages=[0,0,0]),search_groups_v5=dict(rows=[
+            dict(query_index=0,status='completed',passed=3),dict(query_index=1,status='active',passed=0),
+            dict(query_index=None,status='not_generated',passed=None),dict(query_index=2,status='not_run',passed=None)]))
+        sync_ranked_pages(progress)
+        self.assertEqual(progress['card_v3']['completed_pages'],[1,0,0])
+        self.assertEqual(progress['card_v3']['selected_per_query'],[3,0,None])
+        self.assertEqual(progress['queries'],1)

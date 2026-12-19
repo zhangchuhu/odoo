@@ -1119,7 +1119,9 @@ class Task(models.Model):
         if (self.status_detail or {}).get('code') in ('ranked_browser_retry','ranked_browser_wait','ranked_budget_exhausted'):
             return {'task_id': self.id, 'source_task_id': self.id, 'state': 'waiting'}
         if automatic:
-            if (self.status_detail or {}).get('code') in ('captcha_required', 'login_required', 'page_unreadable', 'browser_unavailable'):
+            if (self.status_detail or {}).get('code') in (
+                    'captcha_required', 'login_required', 'page_unreadable', 'browser_unavailable',
+                    'missing_search_evidence'):
                 return {'task_id': self.id, 'source_task_id': self.id, 'state': 'waiting'}
             if self.scoped_research and self._has_registered_evidence(
                 self.request_ids.filtered(lambda r: not r.retry_superseded and r.state in ('unknown', 'dispatched'))
@@ -1184,7 +1186,8 @@ class Task(models.Model):
             # blocked case on each poll. Eligible tasks still recheck under lock.
             if (task.status_detail or {}).get('code') in (
                     'captcha_required', 'login_required', 'page_unreadable',
-                    'browser_unavailable', 'research_retry_limit','ranked_browser_retry','ranked_browser_wait','ranked_budget_exhausted'):
+                    'missing_search_evidence', 'browser_unavailable', 'research_retry_limit',
+                    'ranked_browser_retry', 'ranked_browser_wait', 'ranked_budget_exhausted'):
                 continue
             if not task._collection_start_authorized():
                 continue
