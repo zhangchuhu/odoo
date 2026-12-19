@@ -52,13 +52,21 @@ def enabled(policy):
     return isinstance(policy, dict) and policy.get('version') == VERSION
 
 
-def score(profile, source, candidate, level):
+def score_for(policy, source, candidate, level):
+    return score(policy['profile'], source, candidate, level,
+                 weights_version=global_pool.WEIGHTS if global_pool.active(policy) else 'legacy')
+
+
+def score(profile, source, candidate, level, *, weights_version='legacy'):
+    if weights_version not in ('legacy',global_pool.WEIGHTS):
+        raise ValueError('Unknown scoring table')
+    extra = {} if weights_version == 'legacy' else dict(weights_version=weights_version)
     if profile != 'dress.v1':
-        return dict(profiles.score(profile, source, candidate, level), version=VERSION, profile=profile)
-    result = vr.score_dress(source, candidate, {}, level)
+        return dict(profiles.score(profile, source, candidate, level, **extra), version=VERSION, profile=profile, **extra)
+    result = vr.score_dress(source, candidate, {}, level, **extra)
     result.pop('market')
     result.pop('total')
-    return dict(result, version=VERSION, profile=profile)
+    return dict(result, version=VERSION, profile=profile, **extra)
 
 
 def rank_key(row):
@@ -102,7 +110,8 @@ def valid_ranked_item(item):
         allowed = (reservable(value) if item.get('admission') == 'reserve'
                    else 'admission' not in item and value['eligibility'] == 'qualified')
         return (allowed and item['sort_code'] in required_sorts(item['platform'])
-                and value == score(value['profile'],source,candidate,item['selection_reason']))
+                and value == score(value['profile'],source,candidate,item['selection_reason'],
+                                   weights_version=value.get('weights_version','legacy')))
     except (ValueError, KeyError, TypeError, AttributeError):
         return False
 
@@ -150,7 +159,7 @@ def valid_manifest(manifest, company, task, snapshot, k):
                 d = m['decisions'][pid]
                 if d == {'unavailable':'thumbnail_failed_twice'}:
                     continue
-                value = score(m['profile'],m['source'],d['features'],d['level'])
+                value = score_for(m,m['source'],d['features'],d['level'])
                 if (d['sold'] < m['min_sold'] or not re.fullmatch('[a-f0-9]{64}', d['photo'])
                         or d['first_seen'] <= last_seen):
                     return False
@@ -198,7 +207,7 @@ def bound_item(manifest, item):
     return (decision and decision.get('first_seen') == item['first_seen']
             and decision.get('sold') == item['sold_lower_bound'] and decision.get('photo') == item['photo_sha256']
             and item['platform']==manifest['platform'] and decision['level']==item['selection_reason']
-            and item['ranking']==score(manifest['profile'],manifest['source'],decision['features'],decision['level']))
+            and item['ranking']==score_for(manifest,manifest['source'],decision['features'],decision['level']))
 
 
 def reference(manifest):
@@ -309,7 +318,7 @@ def decision_page(result, page):
         if d.get('unavailable'):
             row.update(reason='图片不可用',score=None)
         else:
-            v = score(manifest['profile'],manifest['source'],d['features'],d['level'])
+            v = score_for(manifest,manifest['source'],d['features'],d['level'])
             reason = {'reject':'硬条件不符','review':'待复核','qualified':'已入选' if pid in selected else '未入选'}
             row.update(reason=reason.get(v['eligibility'],'相似度不足'),score=v['visual']/10000,
                        differences=[key for key,part in v['parts'].items() if part['status']=='difference'],

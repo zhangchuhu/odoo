@@ -55,7 +55,13 @@ def reserve_batch(db,scope,size,*,fence):
     chosen=retries[:1] or rows[:size]
     sequence=state.get('sequence',0)+1
     entries=[{k:r[k] for k in ('identity','photo_sha256','receipt_id')} for r in chosen]
-    token=canonical_hash([list(scope),state['pool'],sequence,entries])
+    marker = state['pool']
+    if hp.global_pool.active(state['policy']):
+        marker = state['pool_digest']
+        if (state.get('expired_frozen') or marker != hp.global_pool.digest(state['policy'],state['rounds'],state['reason'])
+                or any(r['identity'] not in state['expected'] for r in chosen)):
+            raise ValueError('Invalid frozen pool reservation')
+    token=canonical_hash([list(scope),marker,sequence,entries])
     for entry in entries:
         entry['submission_id']=canonical_hash([token,entry])
     result=dict(batch_id=token,items=entries)
@@ -123,6 +129,10 @@ def observations(policy,features):
 def accept_batch(db,scope,packet,*,fence):
     pool.guard(fence)
     state=pool.state(db,scope)
+    if hp.global_pool.active(state['policy']):
+        if state.get('expired_frozen') or state['pool_digest'] != hp.global_pool.digest(
+                state['policy'],state['rounds'],state['reason']):
+            raise ValueError('Invalid pool at submission')
     digest=canonical_hash(packet)
     cache=state.setdefault('accepted',{})
     if digest in cache:

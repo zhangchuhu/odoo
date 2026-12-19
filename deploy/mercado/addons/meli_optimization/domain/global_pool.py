@@ -5,6 +5,14 @@ VERSION = 'global-pool-v2'
 ADMISSION = 'global-fill-v2'
 WEIGHTS = 'structure-v2'
 LIMIT = 50
+STRUCTURE = {
+    'dress.v1': dict(silhouette=16, fit=10, collar=15, length=15, sleeve_length=6, sleeve_shape=4,
+                     closure=10, texture=5, cutout=3, belt=4, waist=6, pattern=2, decoration=1, style=3),
+    'pants_set.v1': dict(top_shape=16, collar=10, sleeve_length=10, waist=11, pants_shape=20,
+                         pants_length=15, texture=8, pattern=5, style=5),
+    'skirt_set.v1': dict(top_shape=16, collar=10, sleeve_length=10, waist=11, skirt_shape=20,
+                         skirt_length=15, texture=8, pattern=5, style=5),
+}
 PROFILES = ('dress.v1', 'pants_set.v1', 'skirt_set.v1')
 
 

@@ -36,3 +36,13 @@ class Pool(unittest.TestCase):
         picks = gp.select_term(policy(True),rows,[])['picks']
         self.assertEqual([p[0] for p in picks],list(map(str,range(50))))
         self.assertEqual(sum(p[4]=='text' for p in picks),40)
+
+    def test_structure_weights_sum_100(self):
+        for weights in gp.STRUCTURE.values():
+            self.assertEqual(sum(weights.values()),100)
+        def grade(**changes):
+            return hp.score('dress.v1',DRESS,dict(DRESS,**changes),'competitor',weights_version=gp.WEIGHTS)
+        self.assertEqual(grade(silhouette='straight')['matched_weight'],84)
+        self.assertEqual(grade(length='mini')['eligibility'],'reject')
+        self.assertEqual(grade(silhouette=None,fit=None)['eligibility'],'review')
+        self.assertEqual(hp.score('dress.v1',DRESS,dict(DRESS,silhouette='straight'),'competitor')['matched_weight'],88)

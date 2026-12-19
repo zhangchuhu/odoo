@@ -75,7 +75,9 @@ def normalize_observation(profile, raw):
     return result
 
 
-def score(profile, source, candidate, level):
+def score(profile, source, candidate, level, *, weights_version='legacy'):
+    from .global_pool import STRUCTURE, WEIGHTS as version
+    weights = {'legacy': WEIGHTS, version: STRUCTURE}[weights_version][profile]
     a, b = normalize_observation(profile, source), normalize_observation(profile, candidate)
     conflicts, unknown, parts = [], [], {}
     total = comparable = matched = 0
@@ -89,7 +91,7 @@ def score(profile, source, candidate, level):
             elif status == 'unknown':
                 unknown.append(key)
         if x:
-            weight = WEIGHTS[profile].get(key, 0)
+            weight = weights.get(key, 0)
             total += weight
             if y:
                 comparable += weight

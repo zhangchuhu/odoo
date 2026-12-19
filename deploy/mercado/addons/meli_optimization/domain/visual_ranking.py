@@ -70,7 +70,9 @@ def market_score(metrics):
     return 10*contribution('sold_lower_bound',5000)+5*contribution('review_lower_bound',1000)+bound('rating',5)
 
 
-def score_dress(source, candidate, metrics, hard_level):
+def score_dress(source, candidate, metrics, hard_level, *, weights_version='legacy'):
+    from .global_pool import STRUCTURE, WEIGHTS as version
+    weights = {'legacy': WEIGHTS, version: STRUCTURE['dress.v1']}[weights_version]
     a,b = [normalize_features(obj,role=role) for obj,role in ((source,'source'),(candidate,'candidate'))]
     parts, conflicts, unknown = {}, [], []
     denominator = comparable = matched = 0
@@ -84,12 +86,12 @@ def score_dress(source, candidate, metrics, hard_level):
                 conflicts.append(key)
             elif status=='unknown':
                 unknown.append(key)
-        if x and key in WEIGHTS:
-            denominator += WEIGHTS[key]
+        if x and key in weights:
+            denominator += weights[key]
             if y:
-                comparable += WEIGHTS[key]
+                comparable += weights[key]
                 if x==y:
-                    matched += WEIGHTS[key]
+                    matched += weights[key]
     if denominator<70:
         unknown.append('source_coverage')
     if comparable*5<denominator*4:

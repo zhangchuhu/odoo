@@ -144,7 +144,7 @@ def save_decision(db,scope,decision,*,fence):
         raise ValueError('Invalid ranked decision')
     policy = data['policy']
     if hp.enabled(policy):
-        score = hp.score(policy['profile'],policy['source'],decision['features'],decision['level'])
+        score = hp.score_for(policy,policy['source'],decision['features'],decision['level'])
     else:
         score=vr.score_dress(policy['source'],decision['features'],row['metrics'],decision['level'])
     row.update(decision=decision,score=score)
