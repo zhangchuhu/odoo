@@ -816,6 +816,11 @@ class Dispatcher:
         checkpoint_state = {'action': action, 'state': initial_record.get('state'),
                             'collector_plan': initial_record.get('collector_plan'),
                             'collector_pending': initial_record.get('collector_pending'), 'verified_receipts': progress[0]}
+        # These immutable preparation steps precede the first page receipt.
+        preparation = ('suggestion_bootstrap', 'suggestion_unavailable', 'suggestion_selection')
+        for key in preparation:
+            if initial_record.get(key):
+                checkpoint_state[key] = initial_record[key]
         if initial_record.get('completed_homepage_gallery'):
             checkpoint_state['completed_homepage_digest'] = initial_record['completed_homepage_gallery']['digest']
         if progress[1]:
@@ -1039,7 +1044,7 @@ class Dispatcher:
                 final_progress = progress
         else:
             final_progress = progress
-        progress_fields = ('state', 'collector_plan', 'collector_pending', 'completed_homepage_gallery', 'result', 'retired')
+        progress_fields = preparation + ('state', 'collector_plan', 'collector_pending', 'completed_homepage_gallery', 'result', 'retired')
         if any(end < start for start, end in zip(progress, final_progress)):
             raise ValueError('Invalid verified receipt progress')
         if final_progress == progress and all(current.get(key) == initial_record.get(key) for key in progress_fields):

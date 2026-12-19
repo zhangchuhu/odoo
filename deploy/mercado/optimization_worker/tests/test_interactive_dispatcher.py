@@ -15,6 +15,20 @@ class Store:
         return dict(self.action)
 
 class StopDiagnosticTests(unittest.TestCase):
+    def test_preparation_checkpoint_advances_only_once(self):
+        store = Store()
+        fields = {}
+        store.inspect = lambda _: dict(store.action, **fields)
+        def runner(*args, **kwargs):
+            fields['suggestion_bootstrap'] = {'digest': 'a'*64}
+            return subprocess.CompletedProcess(args[0], 0)
+        with tempfile.TemporaryDirectory() as tmp:
+            dispatcher = Dispatcher(Path(tmp)/'journal', store, runner=runner, host_probe=lambda:True)
+            self.assertEqual(dispatcher.tick(), 'progress')
+            self.assertEqual(dispatcher.tick(), 'unknown')
+            self.assertEqual(dispatcher.failure_diagnostic('r1')['code'], 'no_persisted_progress')
+
+
     def test_verification_tool_telemetry_never_records_raw_input_or_output(self):
         from optimization_worker.interactive_dispatcher import _captcha_tool_signal
         item={'type':'mcp_tool_call','server':'computer-use','tool':'click','status':'completed','arguments':{'secret':'PRIVATE'},'result':{'content':[{'text':'CAPTCHA'}]}}
