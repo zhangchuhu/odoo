@@ -276,7 +276,7 @@ class ReturnBridge:
             if not isinstance(result,dict): raise ValueError('Invalid visual response')
             return {'accepted':True,'visual':result}
         if operation=='seal_suggestions':
-            if not isinstance(result,dict) or set(result)!={'queries'} or not isinstance(result['queries'],list) or len(result['queries'])!=3:
+            if not isinstance(result,dict) or set(result)!={'queries'} or not isinstance(result['queries'],list) or not 1<=len(result['queries'])<=4:
                 raise ValueError('Invalid suggestion selection')
             return {'accepted':True,'selection':result}
         if operation=='home_expansion_options':
@@ -332,6 +332,8 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
     def renew(expected=None): fence(client,journal,request_id,expected_claim=expected)
     def home_options(binding):
         options = {'sales_known_target':binding.get('collection_config',{}).get('sales_known_target',100)}
+        if binding.get('search_group_digest'):
+            options['verified_v5']=True
         if binding.get('collection_config',{}).get('homepage_rounds'):
             options['homepage_rounds'] = True
         if (binding.get('plan') or {}).get('strategy')=='shein-home-v1':
@@ -352,7 +354,17 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
         from .home_suggestion_checkpoint import initialize
         with closing(sqlite3.connect(str(ledger_path))) as db,db:
             initialize(db)
-            selected=seal_suggestion_plan(store,request_id,c,db,data['profile'],fence=lambda:(renew() or True))
+            from .shein_four_groups import MissingSearchEvidence
+            try:
+                selected=seal_suggestion_plan(store,request_id,c,db,data['profile'],fence=lambda:(renew() or True))
+            except MissingSearchEvidence:
+                renew()
+                with store._db() as host_db:
+                    row=store._get(host_db,request_id)
+                    if row.get('state')=='prepared' and not row.get('collector_plan') and not row.get('retired'):
+                        row.update(state='waiting',reason='missing_search_evidence',resume_state='prepared')
+                        store._put(host_db,row)
+                raise
         return {'queries':selected}
     def suggestions_unavailable(c,data):
         from .home_suggestion_bootstrap import mark_suggestions_unavailable
@@ -537,6 +549,8 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
         if not row: raise ValueError('No evidence staged for current lease')
         return submit(c,{'evidence':json.loads(row[0]),'observed_at':data['observed_at']})
     def seal_expansion(c,data):
+        if (store.inspect(request_id).get('collector_plan') or {}).get('search_group_digest'):
+            raise ValueError('V5 expansion forbidden')
         from .collector_progress import handle_progress
         broker=supervisor.active_broker if supervisor else None
         if not broker or not broker.watch_only or not supervisor.fresh_confirmation():
@@ -642,14 +656,20 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
         progress=dict(stage=stage,queries=saved_groups,reviewed=cp['detail_count'],qualified=min(cp['visual_threshold_passed'],plan['result_limit']),target=plan['result_limit'],card_v3={k:cp[k] for k in keys})
         if card_home:
             selected=(current_record.get('suggestion_selection') or {}).get('queries')
-            if (not isinstance(selected,list) or len(selected)!=3 or any(not isinstance(row,dict) for row in selected)
+            if (not isinstance(selected,list) or len(selected)!=(len(plan['queries']) if item.get('search_group_digest') else 3) or any(not isinstance(row,dict) for row in selected)
                     or [row.get('text') for row in selected]!=plan['queries']
                     or any(row.get('source') not in ('category_anchor','platform_suggestion','image_fallback') for row in selected)):
                 raise ValueError('Original search sources required')
             progress['strategy']=plan['strategy']
             progress['end_reason']=card_state['end_reason']
             selection = current_record['suggestion_selection']
-            if selection.get('search_term_version') == 4:
+            if selection.get('search_term_version') == 5:
+                from .shein_four_groups import verify_binding
+                verify_binding(current_record,c)
+                if queries!=plan['queries']:
+                    raise ValueError('V5 search rows changed')
+                progress['search_terms']=selected
+            elif selection.get('search_term_version') == 4:
                 from .home_suggestion_bootstrap import validate_v4_selection
                 validate_v4_selection(selection, current_record, c)
                 progress['search_terms'] = v4_progress_terms(selection, queries)
@@ -749,7 +769,7 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
         with closing(sqlite3.connect(ledger_path.resolve().as_uri()+'?mode=ro',uri=True,timeout=0.25)) as db:
             db.execute('BEGIN')
             queries=[q for q, in db.execute('SELECT query FROM card_v3_queries WHERE request_id=? AND plan_digest=? AND lease_epoch=? ORDER BY query_index',scope)]
-            if queries[:3]!=plan['queries']:
+            if (queries if binding.get('search_group_digest') else queries[:3])!=plan['queries']:
                 return
             counts=checkpoint_counts(db,scope,homepage_only=True,platform=plan['platform'] if card_only else 'shein-us',threshold=binding['collection_config']['min_sold'],homepage_rounds=binding['collection_config'].get('homepage_rounds',False))
             from .home_collection_policy import end_reason
@@ -776,6 +796,9 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
         scope = (request_id,item['digest'],c['lease_epoch'])
         continuous = uses_continuous_search(record)
         selection = record.get('suggestion_selection') or {}
+        if item.get('search_group_digest'):
+            from .shein_four_groups import verify_binding
+            verify_binding(record,c)
         if selection.get('search_term_version') == 4:
             from .home_suggestion_bootstrap import validate_v4_selection
             validate_v4_selection(selection, record, c)
@@ -789,6 +812,8 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
                     raise ValueError('Continuous search snapshot requires a term packet')
                 from .direct_search import run_term
                 config = dict(item['collection_config'],card_only=record['context']['snapshot']['payload'].get('collection_mode')=='card-only-v1')
+                if item.get('search_group_digest'):
+                    config['search_term_version']=5
                 if item.get('ranked_policy'):
                     config['ranked_policy']=item['ranked_policy']
                     if item['ranked_policy']['sorts']!=['default']:
@@ -888,7 +913,7 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
         card_v3=plan.get('strategy')=='card-visual-v3'
         card_home=plan.get('strategy') in ('card-home-v4','shein-home-v1')
         card_state=None
-        if card_home and isinstance(queries,list) and len(queries)==3:
+        if card_home and isinstance(queries,list) and (item.get('search_group_digest') or len(queries)==3):
             card_state=ledger.card_home_state(request_id,item['digest'],c['lease_epoch'],queries,lambda:(renew() or True),**home_options(item))
             queries=card_state['queries'];completed=sum(card_state['progress']['completed_pages'])
             card_state['resume_step']=card_state['next_page'] or ((card_state.get('anchor_index',len(queries)-1),0) if not binding else None)

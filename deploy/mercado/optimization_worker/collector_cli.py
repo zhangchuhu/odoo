@@ -150,7 +150,7 @@ def bind_plan(store, request_id, claim, plan, *, recovery=False, restored_policy
             raise ValueError('Invalid visual rules version')
         plan = {key: value for key, value in plan.items() if key != 'visual_rules_version'}
     required={'platform','queries','category','result_limit','source_artifact_id','viewed_source_sha256'}
-    if not isinstance(plan,dict) or set(plan) not in (required, required | {'visual_profile'},required | {'visual_profile','strategy'},required | {'visual_profile','strategy','design_profile'}) or plan['platform'] not in ('shein-us','mercado-libre-mx') or ('strategy' in plan and not ((plan['strategy'] in ('staged-v1','visual-v2','card-visual-v3','card-home-v4') and plan['platform']=='mercado-libre-mx') or (plan['strategy']=='shein-home-v1' and plan['platform']=='shein-us'))) or (('design_profile' in plan) != (plan.get('strategy') in ('visual-v2','card-visual-v3','card-home-v4','shein-home-v1'))) or not isinstance(plan['queries'],list) or len(plan['queries'])!=3 or any(not isinstance(x,str) or not x.strip() or len(x)>200 or disallowed_term(x) for x in plan['queries']) or len(set(plan['queries']))!=3 or plan['category'] not in _CATEGORIES or type(plan['result_limit'])!=int or plan['result_limit']<1:
+    if not isinstance(plan,dict) or set(plan) not in (required, required | {'visual_profile'},required | {'visual_profile','strategy'},required | {'visual_profile','strategy','design_profile'}) or plan['platform'] not in ('shein-us','mercado-libre-mx') or ('strategy' in plan and not ((plan['strategy'] in ('staged-v1','visual-v2','card-visual-v3','card-home-v4') and plan['platform']=='mercado-libre-mx') or (plan['strategy']=='shein-home-v1' and plan['platform']=='shein-us'))) or (('design_profile' in plan) != (plan.get('strategy') in ('visual-v2','card-visual-v3','card-home-v4','shein-home-v1'))) or not isinstance(plan['queries'],list) or not 1<=len(plan['queries'])<=4 or any(not isinstance(x,str) or not x.strip() or len(x)>200 or disallowed_term(x) for x in plan['queries']) or len(set(plan['queries']))!=len(plan['queries']) or plan['category'] not in _CATEGORIES or type(plan['result_limit'])!=int or plan['result_limit']<1:
         raise ValueError('Invalid collector plan')
     if claim['task_type']!='research.bestseller':raise ValueError('Research task required')
     with store._db() as db:
@@ -162,11 +162,21 @@ def bind_plan(store, request_id, claim, plan, *, recovery=False, restored_policy
         if rules_version and plan.get('strategy')=='card-home-v4' and not card_only:
             raise ValueError('Unexpected visual rules version')
         selection = record.get('suggestion_selection') or {}
+        v5 = selection.get('search_term_version') == 5
+        if v5:
+            from .shein_four_groups import verified_queries
+            if (plan.get('strategy')!='shein-home-v1' or plan.get('visual_profile')!=selection['profile']
+                    or tuple(plan['queries'])!=verified_queries(record,claim)):
+                raise ValueError('Verified suggestion selection required')
+        elif len(plan['queries'])!=3:
+            raise ValueError('Invalid collector plan')
         if selection.get('search_term_version') == 4:
             from .home_suggestion_bootstrap import validate_v4_selection
             validate_v4_selection(selection, record, claim)
         existing = record.get('collector_plan')
         if existing:
+            if existing.get('search_group_digest') != (selection['search_digest'] if v5 else None):
+                raise ValueError('Search group digest changed')
             signed = dict(existing); digest = signed.pop('digest', None)
             if (canonical_hash(signed) != digest or existing.get('protocol_version', 1) not in (1, 2, 3, 4, 5, 6, 7)
                     or (existing.get('protocol_version')==3) != (plan.get('strategy')=='staged-v1')
@@ -207,6 +217,8 @@ def bind_plan(store, request_id, claim, plan, *, recovery=False, restored_policy
         binding={'protocol_version':7 if plan.get('strategy')=='shein-home-v1' else 6 if plan.get('strategy')=='card-home-v4' else 5 if plan.get('strategy')=='card-visual-v3' else 4 if plan.get('strategy')=='visual-v2' else 3 if plan.get('strategy')=='staged-v1' else 2,'collection_config':config,'company_id':claim['company_id'],'case_id':snap['case_id'],'snapshot_id':claim['snapshot_id'],'request_id':request_id,'collector_id':collector_id(request_id),'input_hash':claim['input_hash'],'plan':copy.deepcopy(plan)}
         if record.get('collector_plan') and 'collection_config' not in record['collector_plan'] and 'collection_config' not in snap.get('payload', {}):
             binding.pop('collection_config')
+        if v5:
+            binding['search_group_digest']=selection['search_digest']
         from .ranked_pool import freeze_policy
         import os
         policy = restored_policy if recovery else freeze_policy(
@@ -230,6 +242,9 @@ def import_evidence(store, request_id, claim, data, observed_at, client=None, fe
         if canonical_hash(original)!=digest:raise ValueError('Collector plan changed')
         if binding.get('collector_id') != collector_id(request_id): raise ValueError('Collector ID mapping mismatch')
         plan=binding['plan']
+        if binding.get('search_group_digest'):
+            from .shein_four_groups import verify_binding
+            verify_binding(record,claim)
         historical = binding.get('protocol_version', 1) == 1
         if not protocol_matches(binding.get('protocol_version',1),plan): raise ValueError('Unsupported plan version')
         validate_source(record,claim,plan,historical=historical)

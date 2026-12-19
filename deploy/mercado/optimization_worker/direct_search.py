@@ -22,7 +22,7 @@ WHERE = ' WHERE request_id=? AND plan_digest=? AND lease_epoch=?'
 def run_search(db, scope, initial, config, data, fence, store_photo, expand=lambda used: [], *, tiers=None):
     with db:
         db.execute('BEGIN IMMEDIATE')
-        _initialize(db,scope,initial,tiers,fence)
+        _initialize(db,scope,initial,tiers,fence,v5=config.get('search_term_version')==5)
 
         def next_step():
             known = shein_known_count(db, scope)
@@ -140,7 +140,7 @@ def _save(db,scope,step,obs,raw,sha,fence,store_photo, *, tiered=False, platform
         raise ValueError('No readable cards')
 
 
-def _initialize(db,scope,initial,tiers,fence):
+def _initialize(db,scope,initial,tiers,fence,*,v5=False):
     cards.initialize(db)
     initialize_pipeline(db)
     db.execute('''CREATE TABLE IF NOT EXISTS shein_direct_search_reads_v1
@@ -149,7 +149,13 @@ def _initialize(db,scope,initial,tiers,fence):
          observed_url TEXT NOT NULL, obs_json TEXT NOT NULL, screenshot_sha TEXT NOT NULL, observed_at TEXT NOT NULL, PRIMARY KEY(request_id,plan_digest,lease_epoch,operation_id))''')
     if tiers:
         from .tiered_search import initialize
-        if not 3 <= len(tiers) <= 9 or tiers[:3] != initial:
+        if v5:
+            if not 1 <= len(tiers) <= 4 or initial != tiers or len(set(tiers)) != len(tiers):
+                raise ValueError('Invalid V5 search plan')
+            stored = db.execute('SELECT query_index,query FROM card_v3_queries'+WHERE+' ORDER BY query_index',scope).fetchall()
+            if stored and stored != list(enumerate(tiers)):
+                raise ValueError('V5 ledger differs from sealed terms')
+        elif not 3 <= len(tiers) <= 9 or tiers[:3] != initial:
             raise ValueError('Invalid tiered search plan')
         initialize(db,scope)
     for index, query in enumerate(tiers or initial):

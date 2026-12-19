@@ -469,7 +469,10 @@ def main():
             bound=record.get('collector_plan') or {}
             plan=bound.get('plan') or {}
             queries=plan.get('queries')
-            if not isinstance(queries,list) or len(queries)!=3: return 0
+            if bound.get('search_group_digest'):
+                from .shein_four_groups import verify_binding
+                verify_binding(record,records[0]['claim'])
+            elif not isinstance(queries,list) or len(queries)!=3: return 0
             ledger=Path(journal).parent/'collector-bindings.sqlite'
             c = records[0]['claim']
             key = (request,bound.get('digest'),c['lease_epoch'])
@@ -480,6 +483,8 @@ def main():
                 from .visual_candidate import VisualCandidate
                 if plan.get('strategy') in ('card-home-v4','shein-home-v1'):
                     options={'platform':'shein-us','threshold':bound['collection_config']['min_sold']} if plan.get('strategy')=='shein-home-v1' else {}
+                    if bound.get('search_group_digest'):
+                        options.update(verified_v5=True,homepage_rounds=True)
                     state=receipts.card_home_state(*key,queries,lambda:(fence(client,journal,request) or True),sales_known_target=bound.get('collection_config',{}).get('sales_known_target',100),**options)
                     groups=sum(state['progress']['completed_pages'])
                 else:

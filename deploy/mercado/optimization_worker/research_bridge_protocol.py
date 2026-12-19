@@ -78,14 +78,14 @@ def _valid_plan_input(data, *, bound=False):
     if (data.get('platform') not in ('shein-us','mercado-libre-mx') or data.get('category') not in _CATEGORIES
         or type(data.get('result_limit')) is not int or data['result_limit'] < 1
         or not isinstance(data.get('source_artifact_id'),str) or not isinstance(data.get('viewed_source_sha256'),str)
-        or not isinstance(queries,list) or len(queries)!=3 or len(set(queries))!=3
-        or any(not isinstance(q,str) or not q.strip() or len(q)>200 or disallowed_term(q) for q in queries)):
+        or not isinstance(queries,list) or (not 1<=len(queries)<=4 if data.get('strategy')=='shein-home-v1' else len(queries)!=3)
+        or any(not isinstance(q,str) or not q.strip() or len(q)>200 or disallowed_term(q) for q in queries) or len(set(queries))!=len(queries)):
         return False
     if 'visual_profile' in data:
         try: profile=validate_profile(data['visual_profile'],data['platform'])
         except (TypeError,ValueError,KeyError): return False
         if (profile != data['visual_profile'] or profile['category_code'] != data['category']
-                or (data.get('strategy')!='card-home-v4' and not matches_plan_queries(profile, data.get('strategy'), queries))): return False
+                or (data.get('strategy')!='card-home-v4' and len(queries)==3 and not matches_plan_queries(profile, data.get('strategy'), queries))): return False
     if data.get('strategy') in ('visual-v2','card-visual-v3','card-home-v4','shein-home-v1'):
         from .visual_v2_rules import validate_design_profile
         try: validate_design_profile(data['design_profile'],data['category'])

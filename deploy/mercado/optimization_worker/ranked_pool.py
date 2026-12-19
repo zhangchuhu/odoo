@@ -20,7 +20,9 @@ def freeze_policy(record, claim, settings):
     if (payload.get('collection_mode')!='card-only-v1' or not cfg.get('full_homepage')
             or not cfg.get('homepage_rounds') or plan.get('category')!='dress'
             or plan.get('strategy')!='shein-home-v1' or plan.get('platform')!='shein-us'
-            or selection.get('search_term_version')!=4 or source.get('garment_kind')!='single_dress'
+            or not (selection.get('search_term_version')==4 or (selection.get('search_term_version')==5
+                and record['collector_plan'].get('search_group_digest')
+                and record['collector_plan']['search_group_digest']==selection.get('search_digest'))) or source.get('garment_kind')!='single_dress'
             or source.get('category')!='dress'):
         return
     normalized = vr.normalize_features(source,role='source')

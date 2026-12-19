@@ -66,7 +66,7 @@ def run(db,scope,initial,config,data,fence,store_photo,*,tiers):
     policy=config['ranked_policy']
     with db:
         db.execute('BEGIN IMMEDIATE')
-        _initialize(db,scope,initial,tiers,fence)
+        _initialize(db,scope,initial,tiers,fence,v5=config.get('search_term_version')==5)
         pool.initialize(db,scope,policy,fence=fence)
         db.execute('''CREATE TABLE IF NOT EXISTS ranked_packets(pool TEXT,term INTEGER,sort TEXT,pos INTEGER,
                    proof TEXT,digest TEXT,PRIMARY KEY(pool,term,sort,pos))''')
@@ -98,7 +98,7 @@ def run(db,scope,initial,config,data,fence,store_photo,*,tiers):
                 break
             code=current['sort_code']
             key=child(scope,code)
-            _initialize(db,key,initial,tiers,fence)
+            _initialize(db,key,initial,tiers,fence,v5=config.get('search_term_version')==5)
             db.execute('INSERT OR IGNORE INTO shein_search_rounds VALUES (?,?,?,?,0)',(*key,index))
             packet=None
             if data and not receipt:

@@ -188,7 +188,7 @@ def direct_collection_prompt(action):
                        '如实提交 {"operation":"suggestions_unavailable","data":{"reason":"suggestions_unavailable"}}，'
                        '调用 seal_suggestions 时将源图 visual_profile 放在 data.profile。'
                        '若返回 invalid_profile，依据 guidance 和 visual_profile.py 对照原图修正，原任务内重试 seal_suggestions，不要重复采集联想词或更改事实。'
-                       'plan 的 data.queries 只传 selection.queries[].text 原序三条字符串，保留同一份 visual_profile、任务 strategy 和 design_profile，禁止编造平台证据。')
+                       'plan 的 data.queries 只传 selection.queries[].text 原序全部字符串（1 至 4 条，以实际返回为准，不补词、不截断），保留同一份 visual_profile、任务 strategy 和 design_profile，禁止编造平台证据。')
         instructions = (
             f'采集平台 {platform}，按 {bridge} 的 card-only-v1 小节执行。首先读取 binding_status。已有 gallery_step 时直接从该步恢复。'
             '当前模式无需绑定窗口或连接旧采集器。首次搜索自行新开目标站点标签并在该标签实际搜索；已有多个同名结果页时一律新开，不需运营选择。后续只使用本轮已核对的标签。'

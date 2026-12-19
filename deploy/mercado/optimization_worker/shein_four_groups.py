@@ -143,3 +143,10 @@ def verified_queries(record: dict, claim: dict) -> tuple[str, ...]:
     selection = record['suggestion_selection']
     validate_v5_selection(selection, record, claim)
     return tuple(r['text'] for r in selection['queries'])
+
+
+def verify_binding(record,claim):
+    binding = record['collector_plan']
+    if (tuple(binding['plan']['queries']) != verified_queries(record,claim)
+            or binding['search_group_digest'] != record['suggestion_selection']['search_digest']):
+        raise ValueError('V5 binding changed')

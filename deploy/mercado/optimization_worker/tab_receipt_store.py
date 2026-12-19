@@ -161,19 +161,21 @@ class TabReceiptStore:
             initialize(db)
             return read_queries(db,(request_id,plan_digest,lease_epoch))
 
-    def card_home_state(self,request_id,plan_digest,lease_epoch,initial_queries,fence,*,platform='mercado-libre-mx',threshold=None,sales_known_target=100,homepage_rounds=False):
+    def card_home_state(self,request_id,plan_digest,lease_epoch,initial_queries,fence,*,platform='mercado-libre-mx',threshold=None,sales_known_target=100,homepage_rounds=False,verified_v5=False):
         """Read homepage checkpoints without requiring historical tab receipts."""
         from .card_sales_v3_checkpoints import initialize,seal_query,known_count
         from .card_sales_v3_pipeline import initialize_pipeline,progress,freeze_queue
         from .home_collection_policy import next_home_query,record_end_reason,end_reason,shein_known_count
-        if not isinstance(initial_queries,list) or len(initial_queries)!=3 or not callable(fence) or fence() is not True:
+        if (not isinstance(initial_queries,list) or not callable(fence) or fence() is not True
+                or (not (platform=='shein-us' and homepage_rounds and 1<=len(initial_queries)<=4)
+                    if verified_v5 else len(initial_queries)!=3)):
             raise ValueError('Current homepage plan required')
         scope=(request_id,plan_digest,lease_epoch)
         with closing(sqlite3.connect(self.path)) as db,db:
             db.execute('BEGIN IMMEDIATE');initialize(db);initialize_pipeline(db)
             for index,query in enumerate(initial_queries):seal_query(db,scope,index,query,fence=fence)
             queries=[row[0] for row in db.execute('SELECT query FROM card_v3_queries WHERE request_id=? AND plan_digest=? AND lease_epoch=? ORDER BY query_index',scope)]
-            if queries[:3]!=initial_queries:raise ValueError('Original homepage plan changed')
+            if (queries if verified_v5 else queries[:3])!=initial_queries:raise ValueError('Original homepage plan changed')
             page=next_home_query(db,scope);known=shein_known_count(db,scope) if platform=='shein-us' else known_count(db,scope,include_plus_hundred=True)
             from .tiered_search import active
             tiered = active(db,scope)

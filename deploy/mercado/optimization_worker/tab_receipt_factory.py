@@ -57,8 +57,13 @@ def build_native_broker(path, ledger, request_id, query_index, store, client, jo
             or digest != canonical_hash(signed) or binding.get('request_id')!=request_id
             or binding.get('snapshot_id')!=claim['snapshot_id'] or binding.get('company_id')!=claim['company_id']
             or binding.get('input_hash')!=claim['input_hash'] or plan.get('platform') not in ('mercado-libre-mx','shein-us')
-            or not isinstance(queries,list) or len(queries)!=3 or type(query_index) is not int or not 0<=query_index<(9 if plan.get('strategy') in ('visual-v2','card-visual-v3','card-home-v4','shein-home-v1') else 6 if plan.get('strategy')=='staged-v1' else 3)):
+            or not isinstance(queries,list) or (not 1<=len(queries)<=4 if binding.get('search_group_digest') else len(queries)!=3) or type(query_index) is not int or not 0<=query_index<(9 if plan.get('strategy') in ('visual-v2','card-visual-v3','card-home-v4','shein-home-v1') else 6 if plan.get('strategy')=='staged-v1' else 3)):
         raise ValueError('Valid signed current plan required')
+    if binding.get('search_group_digest'):
+        from .shein_four_groups import verify_binding
+        verify_binding(record,claim)
+        if query_index >= len(queries):
+            raise ValueError('Query outside sealed V5 plan')
     if plan.get('strategy') in ('card-visual-v3','card-home-v4','shein-home-v1'):
         from .card_sales_v3_checkpoints import initialize, seal_query
         with closing(sqlite3.connect(str(ledger))) as db, db:

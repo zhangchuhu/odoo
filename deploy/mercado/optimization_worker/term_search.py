@@ -70,7 +70,7 @@ def run_term(db, scope, initial, config, data, fence, store_photo, *, tiers):
             db.execute('BEGIN IMMEDIATE')
         if not fence() or not tiers:
             raise ValueError('Active tiered search lease required')
-        _initialize(db, scope, initial, tiers, fence)
+        _initialize(db, scope, initial, tiers, fence,v5=config.get('search_term_version')==5)
         db.execute('''CREATE TABLE IF NOT EXISTS shein_term_runs (
             request_id TEXT, plan_digest TEXT, lease_epoch INTEGER, term_id TEXT,
             query_index INTEGER, start_batch INTEGER, confirmed INTEGER, reason TEXT,

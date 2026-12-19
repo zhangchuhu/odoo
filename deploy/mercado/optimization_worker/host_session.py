@@ -152,6 +152,7 @@ class SessionBlocked(Exception):
         'login_required': '采集页面要求登录。请在专用窗口登录后恢复原任务。',
         'ranked_browser_retry': '采集浏览器连接中断，正在检查连接并保留入选结果。',
         'ranked_browser_wait': '浏览器重连后仍未完成。检查浏览器后点击恢复，仅继续剩余图库。',
+        'missing_search_evidence': '缺少有效搜索词。请核对类别和套装信息，补充适用人群后创建新快照。',
         'ranked_budget_exhausted': '采集时间已用完。点击恢复后仅继续剩余图库，追加 5 分钟。',
         'page_unreadable': '采集页面无法读取。请检查当前任务标签后恢复原任务。',
         'browser_unavailable': '采集浏览器连接未能恢复。请检查浏览器后恢复原任务。',
