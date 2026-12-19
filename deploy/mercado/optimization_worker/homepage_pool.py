@@ -82,6 +82,7 @@ def seal_page(db, scope, state, config, fence):
         bounds = {pid:(1,0) if resolve_sales(values)['status'] == 'conflict' else (0,0)
                   for pid,values in labels.items()}
     previous = {r['identity'] for r in pool.items(db, scope)}
+    limited = hp.shortlist.active(policy)
     expected, audit = [], []
     for exp in entries:
         pid = exp['card']['product_id']
@@ -93,6 +94,8 @@ def seal_page(db, scope, state, config, fence):
             sold = parse(exp['card'].get('sales_text'))
             reason = ('unknown_sales' if sold is None else 'below_threshold'
                       if sold < config['min_sold'] else 'missing_or_invalid_evidence')
+        elif limited:
+            continue
         elif pid in previous:
             reason = 'duplicate'
         else:
@@ -101,8 +104,22 @@ def seal_page(db, scope, state, config, fence):
             reason = 'candidate'
         if not exp['usable']:
             exp['excluded'] = reason
+        if limited:
+            continue
         audit.append([pid, exp['sort_code'], exp['batch_index'], exp['position'], reason])
         pool.record_exposure(db, scope, exp, fence=fence)
+    if limited:
+        result = hp.shortlist.select(policy, entries, previous)
+        audit = result['audit']
+        expected = [r[0] for r in result['picks']]
+        for exp, row in zip(entries, audit, strict=True):
+            exp['base_usable'] = exp['usable']
+            exp['base_reason'] = exp.get('excluded')
+            exp['usable'] = row[4] == 'candidate'
+            if not exp['usable']:
+                exp['excluded'] = row[4]
+            pool.record_exposure(db, scope, exp, fence=fence)
+        state.update(picks=result['picks'], shortlist_counts=result['counts'])
     state.update(expected=expected, pages=pages, audit=audit)
 
 
@@ -130,6 +147,8 @@ def next_page_step(db, scope, state, terms, config, fence):
                 raise ValueError('Unexpected term sequence')
             history.append(dict(index=index, pages=state['pages'], audit=state['audit'],
                                 expected=state['expected'], order=ordered))
+            if 'picks' in state:
+                history[-1].update(picks=state['picks'], shortlist_counts=state['shortlist_counts'])
             state.setdefault('order', []).extend(ordered)
             state.update(frozen=True, reason='terms_exhausted' if index+1 == len(terms) else 'homepage_exhausted')
             state['manifest'] = canonical_hash([policy, history, state['order']])
@@ -261,7 +280,7 @@ def retire_expired(db,key,photo_scope,*,fence):
             db.execute('UPDATE '+table+' SET pool=? WHERE pool=? AND term=?',(archived,state['pool'],idx))
     db.execute("UPDATE ranked_items SET pool=? WHERE pool=? AND json_extract(body,'$.exposure.query_index')=?",
                (archived,state['pool'],idx))
-    for name in ('expected','pages','audit','reason','manifest','frozen','active_sort','started'):
+    for name in ('expected','pages','audit','picks','shortlist_counts','reason','manifest','frozen','active_sort','started'):
         state.pop(name,None)
     state['rounds'] = state.get('rounds',[])[:idx]
     state.update(order=[pid for r in state['rounds'] for pid in r['order']],phase='search')

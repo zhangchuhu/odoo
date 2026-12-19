@@ -9,7 +9,7 @@ from optimization_worker.domain import homepage_selection as hp
 
 
 class Flow(unittest.TestCase):
-    def make(self):
+    def make(self, shortlist=None, limit=1):
         from test_shein_four_groups import v5case
         def setup(test):
             case=v5case(test)
@@ -17,14 +17,14 @@ class Flow(unittest.TestCase):
                 rec=case.store._get(db,case.id)
                 payload=rec['context']['snapshot']['payload']
                 payload['search_mode']='continuous-v1'
-                payload['homepage_selection']=hp.settings('shein-us',{'shein':'dress'}.get)
+                payload['homepage_selection']=hp.settings('shein-us',{'shein':'dress','shortlist':shortlist}.get)
                 case.store._put(db,rec)
             return case
         original = collector_cli.bind_plan
         def bind(store, rid, claim, plan):
             return original(store,rid,claim,dict(plan,ranked_source=dict(DRESS,length='long')))
         with patch.object(collector_cli,'bind_plan',side_effect=bind), patch('test_shein_round_submit.v5case',setup):
-            case=round_case(self,limit=1)
+            case=round_case(self,limit=limit)
         case.bridge.save_directory=case.root
         return case
 
@@ -42,6 +42,35 @@ class Flow(unittest.TestCase):
             round_id=step['term_id'],query=step['query'],page=1,refresh='initial',
             screenshot_sha=hashlib.sha256(self.jpeg).hexdigest())
         return case.step('search_term_save',packet)
+
+    def test_20_of_161(self):
+        from optimization_worker import ranked_pool
+        case = self.make(hp.shortlist.VERSION)
+        original = case.page
+        def many(step, sold):
+            packet = original(step,sold)
+            obs = packet['batches'][0]['observation']
+            start, stop = (0,80) if step['sort_code']=='popular' else (80,161)
+            obs['observations'] = [
+                dict(obs['observations'][0], product_id=str(i+12345), rank=i-start+1,
+                     title='A-line lace dress' if i==stop-1 else 'Dress',
+                     url=f'https://us.shein.com/Dress-p-{i+12345}.html')
+                for i in range(start,stop)]
+            return packet
+        case.page = many
+        step = self.send(case,case.step(),1500)
+        self.assertEqual(step['sort_code'],'rated')
+        self.assertEqual(case.db.execute('SELECT count(*) FROM ranked_items').fetchone()[0],0)
+        self.assertEqual(self.send(case,step,1500)['stage'],'visual_batch')
+        record = case.store.inspect(case.id)
+        key = (case.id,record['collector_plan']['digest'],case.claim['lease_epoch'])
+        state = ranked_pool.state(case.db,key)
+        self.assertEqual(len(state['audit']),161)
+        self.assertEqual(len(state['expected']),20)
+        self.assertEqual(len(ranked_pool.items(case.db,key)),20)
+        self.assertEqual(state['expected'][-1],'12505')
+        self.assertEqual(state['shortlist_counts']['excluded'],141)
+        self.assertEqual(sum(r[4]=='page' for r in state['picks']),4)
 
     def test_pause_is_persisted_and_can_resume_without_recollecting(self):
         import sqlite3

@@ -434,3 +434,12 @@ export PYTHONPATH=deploy/mercado
 
 达到时间预算后在安全边界暂停，先查原任务回执，工作台恢复原任务只追加 5 分钟图库预算。结果未知时禁止直接跳过。发生串图、越权、重复导入或恢复异常时将 SHEIN_RANKED_SNAPSHOTS 设为 off，检查 scoped Worker 生效环境。仅性能问题可先改回 1 或 single。保留 V4、在途租约、数据和新旧读取代码，核对未知回执，等待完成或明确暂停后再降级。部署顺序为备份、Odoo 与前端、扩展、空闲 Worker，须单独获准。
 批量缩略图若两次均无法取得，系统仅排除该件。visual_batch_next 返回 items 为空且 next_stage 为 search_next 时，直接回到 search_next，不提交空批次。
+
+### V5 title-rank-v1 / fill-to-k-v1
+
+For snapshots with this policy use only the worker's sealed queue. Finish both SHEIN first pages
+(Most Popular, then Top Rated) or the default Mercado first page before any scoring.
+Never change sort, add a page, hand-pick replacements or infer a score from the title.
+The worker allocates 8 title + 2 page slots per SHEIN sort, or 16 + 4 on Mercado.
+Submit a visual receipt for each requested identity. Only the worker may advance
+a round or offer lower-scoring eligible reserves after the last term.

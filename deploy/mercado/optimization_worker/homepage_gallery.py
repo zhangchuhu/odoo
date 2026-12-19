@@ -23,7 +23,7 @@ def close_page(db, scope, index, pending, *, fence):
     decision = next_slot([platform+pid for pid in saved['order']], saved['policy']['k'], receipts)
     if decision['stage'] != 'finished' or len(decision['success_ids']) >= saved['policy']['k']:
         raise ValueError('Cannot advance a full or unresolved gallery')
-    for key in ('expected','pages','audit','reason','manifest','frozen','active_sort'):
+    for key in ('expected','pages','audit','picks','shortlist_counts','reason','manifest','frozen','active_sort'):
         saved.pop(key, None)
     saved.update(term=index+1, phase='search', confirmed=decision['success_ids'])
     db.execute('INSERT INTO shein_search_rounds VALUES (?,?,?,?,0)', (*scope,index+1))
