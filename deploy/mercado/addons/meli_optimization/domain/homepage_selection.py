@@ -16,6 +16,12 @@ def required_sorts(platform):
     raise ValueError('Unsupported homepage platform')
 
 
+def snapshot_settings(platform, get, *, ordinary_v5):
+    # Once deployed the ordinary V5 protocol is fixed. Only profile permissions vary.
+    return settings(platform, lambda key: (global_pool.VERSION if ordinary_v5 else None)
+                    if key == 'shortlist' else get(key))
+
+
 def settings(platform, get):
     policy = _settings(platform, get)
     if get('shortlist') == global_pool.VERSION and platform in ('shein-us', 'mercado-libre-mx'):
@@ -131,6 +137,7 @@ def valid_manifest(manifest, company, task, snapshot, k):
         shared = global_pool.active(m)
         if shared and not valid_pool(m):
             return False
+        sightings = global_pool.first_seen(m['rounds']) if shared else {}
         all_rows = {}
         seen, order, reserves = set(), [], {}
         reasons = {'duplicate','candidate','unknown_sales','below_threshold','missing_or_invalid_evidence','conflict'}
@@ -165,7 +172,8 @@ def valid_manifest(manifest, company, task, snapshot, k):
                     continue
                 value = score_for(m,m['source'],d['features'],d['level'])
                 if (d['sold'] < m['min_sold'] or not re.fullmatch('[a-f0-9]{64}', d['photo'])
-                        or d['first_seen'] <= last_seen):
+                        or type(d['first_seen']) is not int
+                        or (d['first_seen'] != sightings[pid] if shared else d['first_seen'] <= last_seen)):
                     return False
                 last_seen = d['first_seen']
                 rows.append(dict(identity=pid,score=value,first_seen=d['first_seen'],metrics={'sold_lower_bound':d['sold']}))

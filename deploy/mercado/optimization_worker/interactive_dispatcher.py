@@ -192,8 +192,10 @@ def direct_collection_prompt(action):
                        + (auto_handoff if auto else
                           'round_end 后 submit_staged，返回 complete=true 表示任务已结束，立即停止，不再查询 binding_status 或图库。'
                           '否则按图库回执继续，只有回到 prepared 后才能继续搜索。')
-                       + '图库完成且回到 prepared 后才能继续搜索。'
-                       '读取失败保留进度，不能视为首页用尽。')
+                       + ('按 search_next 补足候选，整池评分结束才可进入图库。'
+                          if (payload.get('homepage_selection') or {}).get('shortlist',{}).get('version')=='global-pool-v2'
+                          else '图库完成且回到 prepared 后才能继续搜索。')
+                       + '读取失败保留进度，不能视为首页用尽。')
         preparation = ('已有计划，按 search_next 恢复已保存进度。' if action.get('collector_plan') else
                        '按 binding_status 回执的 binding.next_operation 继续，已完成步骤无需重做。先看源图，用 prepare_suggestions 登记品类和核心词。'
                        '在目标站真实搜索框读取联想词，有截图证据用 record_suggestions。若搜索可用但无法取得联想词或截图，'

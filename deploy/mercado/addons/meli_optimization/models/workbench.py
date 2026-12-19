@@ -8,7 +8,7 @@ from ..domain.title_suggestions import STRATEGY
 from odoo import api, fields, models
 from odoo.exceptions import AccessError, UserError, ValidationError
 from .optimization import PREFIX, bounded
-from ..domain import canonical_hash, validate_result
+from ..domain import canonical_hash, global_pool, validate_result
 
 TASK_INPUTS = {
     'product.facts': [], 'research.keywords': ['facts_artifact_id', 'site_id'],
@@ -347,7 +347,7 @@ class OperationsWorkbench(models.Model):
         return {'id': case.id, 'name': case.name, 'revision': case.revision, 'batch': case.batch_id.name,
             'prices': self._local_product_prices(case, snap.payload if snap else {}),
             'shop_id':case.shop_id.id or False, 'variant_scoped':bool(case.variant_identity),
-            'collection': case.collection, 'collection_started': bool(case.collection and snap and case.collection_started_snapshot_id == snap), 'snapshot': {'id': snap.id, 'payload': snap.payload, 'digest': snap.digest, 'source_images': self._wb_source_images(case, snap)} if snap else None,
+            'collection': case.collection, 'collection_started': bool(case.collection and snap and case.collection_started_snapshot_id == snap), 'snapshot': {'id': snap.id, 'retired_homepage': global_pool.retired(snap.payload), 'payload': snap.payload, 'digest': snap.digest, 'source_images': self._wb_source_images(case, snap)} if snap else None,
             'retry_events': self.env[PREFIX + 'event'].search_read([('task_id', 'in', tasks.ids), ('kind', '=', 'unknown_research_retry')], ['kind', 'task_id', 'receipt'], order='id asc'),
             'tasks': [{'id': t.id, 'task_type': t.task_type, 'state': t.state,
                 'lease_epoch': t.lease_epoch,
@@ -470,12 +470,12 @@ class OperationsWorkbench(models.Model):
 
     @api.model
     def workbench_collection_original(self, case_id, snapshot_id):
-        from ..domain import global_pool
         case = self._wb_case(case_id, True)
         snap = self._wb_snapshot(case)
         if (not case.collection or case.company_id != self.env.company or not snap or snap.id != snapshot_id
-                or not global_pool.retired(snap.payload, self.env['ir.config_parameter'].sudo().get_param(
-                    'meli_optimization.homepage_visual_shortlist'))):
+                or not (global_pool.retired(snap.payload) or any(
+                    t._is_retired_homepage_task() for t in self.env[PREFIX+'task'].search([
+                        ('case_id','=',case.id), ('snapshot_id','=',snap.id)])))):
             raise ValidationError('仅支持当前公司的历史采集快照')
         ids = snap.payload.get('source_image_artifact_ids') or []
         image = self.env[PREFIX+'artifact'].browse(ids[:1]).exists()

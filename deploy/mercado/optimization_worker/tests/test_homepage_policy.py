@@ -42,3 +42,23 @@ class Policy(unittest.TestCase):
         self.snap['homepage_selection']['shortlist']['limit']=51
         with self.assertRaises(ValueError):
             freeze_homepage_policy(self.rec,self.claim,DRESS)
+
+    def test_disabled_scope_blocks_only_target_garments(self):
+        from optimization_worker.homepage_policy import HomepageUnavailable
+        self.snap['homepage_selection']=dict(hp.settings('shein-us',dict(shein='off',shortlist='global-pool-v2').get),k=1)
+        with self.assertRaises(HomepageUnavailable):
+            freeze_homepage_policy(self.rec,self.claim,DRESS)
+        self.plan.update(category='top')
+        self.assertIsNone(freeze_homepage_policy(self.rec,self.claim,None))
+
+    def test_global_handoff_does_not_wait_for_gallery(self):
+        from optimization_worker.interactive_dispatcher import direct_collection_prompt
+        self.snap['homepage_selection']=dict(hp.settings('shein-us',dict(shein='dress',shortlist='global-pool-v2').get),k=1)
+        prompt=direct_collection_prompt(dict(context=self.rec['context']))
+        self.assertNotIn('图库完成且回到 prepared',prompt)
+
+    def test_unmarked_ordinary_task_is_blocked_when_category_resolved(self):
+        from optimization_worker.homepage_policy import HomepageUnavailable
+        from optimization_worker.ranked_pool import freeze_policy
+        with self.assertRaises(HomepageUnavailable):
+            freeze_policy(self.rec,self.claim,{})

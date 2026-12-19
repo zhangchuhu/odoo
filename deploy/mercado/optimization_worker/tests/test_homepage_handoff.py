@@ -20,6 +20,26 @@ class Handoff(unittest.TestCase):
         self.assertFalse(hp.valid_slot(m,[],[skip],'shein-us:2'))
         self.assertTrue(hp.valid_slot(m,[],[skip],'shein-us:2',registered={'shein-us:1':['a','b']}))
 
+    def test_three_of_four_on_new_lease(self):
+        db=setup(version=hp.VERSION,k=4,soft=1500,budget=1800)
+        self.addCleanup(db.close)
+        saved=pool.state(db,SCOPE)
+        saved.update(frozen=True,order=list('ABCDE'),phase='gallery',confirmed=list('ABC'))
+        pool.put(db,SCOPE,saved)
+        new=('resume','new-plan',2)
+        pool.recover(db,SCOPE,new,saved['policy'],fence=LIVE)
+        restored=pool.state(db,new)
+        with self.assertRaises(ValueError):
+            pool.state(db,SCOPE)
+        receipts=dict.fromkeys(restored['confirmed'],'confirmed')
+        def route():
+            return gallery.next_slot(restored['order'],restored['policy']['k'],receipts)
+        self.assertEqual(route(),dict(stage='next',identity='D'))
+        receipts['D']='unknown'
+        self.assertEqual(route(),dict(stage='reconcile',identity='D'))
+        receipts['D']='confirmed'
+        self.assertEqual(route(),dict(stage='finished',success_ids=list('ABCD')))
+
     def test_resume_once(self):
         db=setup(version=hp.VERSION,soft=1500,budget=1800)
         self.addCleanup(db.close)

@@ -182,8 +182,9 @@ class WorkbenchBrowserCase(HttpCase):
               const input=document.querySelector('.mw-modal input[placeholder="MLM1234567890"]');input.value='MLM1';input.dispatchEvent(new Event('input',{bubbles:true}));
               (await wait(()=>{let b=button('读取商品');return b&&!b.disabled&&b})).click();await wait(()=>document.querySelector('.mw-modal')?.textContent.includes('Violeta'));
               if(!document.querySelector('.mw-modal').textContent.includes('Gray'))throw Error('第二个变体缺失');
-              (await wait(()=>{let b=button('创建优化记录');return b&&!b.disabled&&b})).click();await wait(()=>document.querySelector('.mw-modal')?.textContent.includes('已创建，原图同步完成'));
-              if([...document.querySelectorAll('.mw-modal p')].filter(e=>e.textContent.includes('已创建，原图同步完成')).length!==2)throw Error('变体未分开创建');
+              (await wait(()=>{let b=button('创建优化记录');return b&&!b.disabled&&b})).click();
+              // Each color completes in a separate RPC and render.
+              await wait(()=>[...document.querySelectorAll('.mw-modal p')].filter(e=>e.textContent.includes('已创建，原图同步完成')).length===2);
               console.log('test successful')})().catch(e=>console.error(e));
             """,login='admin',timeout=50)
 

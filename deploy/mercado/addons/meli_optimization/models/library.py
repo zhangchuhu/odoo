@@ -176,6 +176,8 @@ class GalleryTaskAutomation(models.Model):
                 raise ValidationError('全局择优参数与快照不符')
             if frozen.get('shortlist'):
                 terms = ((self.research_operator_progress or {}).get('search_groups_v5') or {}).get('terms')
+                if hp.global_pool.active(frozen) and canonical_hash(terms) != manifest.get('terms'):
+                    raise ValidationError('封存搜索词摘要不符')
                 if not terms or manifest.get('term_count') != len(terms):
                     raise ValidationError('搜索词数量与封存分组不符')
             if (not hp.enabled(frozen) or manifest.get('profile') not in frozen['profiles']
@@ -1552,9 +1554,9 @@ class CollectionWorkbench(models.Model):
                     from ..domain import homepage_selection
                     params = self.env['ir.config_parameter'].sudo()
                     ordinary_v5 = not pilot and snapshot_payload.get('search_group_schema') == 5
-                    policy = homepage_selection.settings(config['platform'], lambda key:
-                        None if key == 'shortlist' and not ordinary_v5 else
-                        params.get_param('meli_optimization.homepage_visual_' + key))
+                    policy = homepage_selection.snapshot_settings(
+                        config['platform'], lambda key: params.get_param('meli_optimization.homepage_visual_' + key),
+                        ordinary_v5=ordinary_v5)
                     if policy and homepage_selection.global_pool.active(policy):
                         if config['result_limit'] > 50:
                             raise ValidationError('目标入库数量须为 1 至 50 件')

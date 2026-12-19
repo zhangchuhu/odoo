@@ -23,7 +23,8 @@ def policy(platform):
 
 
 def active(data):
-    return (data.get('shortlist') or {}).get('version') == VERSION
+    return (isinstance(data, dict) and isinstance(data.get('shortlist'), dict)
+            and data['shortlist'].get('version') == VERSION)
 
 
 def validate(data):
@@ -35,11 +36,25 @@ def validate(data):
         raise ValueError('Invalid frozen global pool')
 
 
-def retired(payload, current):
+def retired(payload, *, category=None):
     old = payload.get('homepage_selection') or {}
-    return (current == VERSION and payload.get('search_group_schema') == 5
-            and not payload.get('card_only_acceptance') and not active(old)
-            and bool(set(old.get('profiles', ())).intersection(PROFILES)))
+    if (payload.get('search_group_schema') != 5
+            or payload.get('card_only_acceptance') or active(old)):
+        return False
+    # Before category rollout an ordinary V5 snapshot could have no policy.
+    from .homepage_profiles import resolve_profile
+    if category is not None:
+        return resolve_profile(category) in PROFILES
+    garment = str(payload.get('garment') or '').strip().lower()
+    profile = resolve_profile(garment)
+    if profile:
+        return profile in PROFILES
+    if old:
+        return bool(set(old.get('profiles', ())).intersection(PROFILES))
+    config = payload.get('collection_config') or {}
+    return (payload.get('collection_mode') == 'card-only-v1' and config.get('homepage_rounds') is True
+            and config.get('platform') in ('shein-us','mercado-libre-mx')
+            and any(tag in garment for tag in ('连衣裙', '裤装套装', '裙装套装', '长裤套装', '短裤套装', '半身裙套装')))
 
 
 def _quotas(groups, prior, n):
@@ -125,6 +140,15 @@ def digest(policy, rounds, reason):
                                    'threshold','batch','terms','term_count','k','profile','source','sha','min_sold')}
     evidence = [{k:r[k] for k in ('index','pages','audit','expected','picks','shortlist_counts')} for r in rounds]
     return canonical_hash([scope, evidence, reason])
+
+
+def first_seen(rounds):
+    # The credited sort can differ from the first valid sighting of the same item.
+    seen = {}
+    for i, exposure in enumerate((a for r in rounds for a in r['audit']), 1):
+        if exposure[4] in ('candidate','duplicate','quota_excluded'):
+            seen.setdefault(exposure[0], i)
+    return seen
 
 
 def rank(rows):

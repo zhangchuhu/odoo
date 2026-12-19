@@ -22,7 +22,9 @@ def submit_ready(store, record, c, step, *, client, ledger_path, require_live_gu
     try:
         stamp = observation(ledger_path, record, c, step)
     except HomepageExpired:
-        return dict(step,stage='paused',reason='homepage_evidence_expired')
+        from .domain import global_pool
+        shared = global_pool.active(record['collector_plan'].get('ranked_policy') or {})
+        return dict(step,stage='paused',reason='homepage_pool_expired' if shared else 'homepage_evidence_expired')
     except ValueError:
         return outcome('blocked')
     reservation = reserve_round(store, request_id, c, step, stamp)

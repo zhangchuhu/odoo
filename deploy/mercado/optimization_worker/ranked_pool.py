@@ -5,7 +5,12 @@ from .domain import canonical_hash, visual_ranking as vr, homepage_selection as 
 
 
 def freeze_policy(record, claim, settings):
-    if 'homepage_selection' in record.get('context', {}).get('snapshot', {}).get('payload', {}):
+    snapshot = record.get('context', {}).get('snapshot', {}).get('payload', {})
+    if (snapshot.get('card_only_acceptance') is False and hp.global_pool.retired(
+            snapshot, category=record['collector_plan']['plan'].get('category'))):
+        from .homepage_policy import HomepageUnavailable
+        raise HomepageUnavailable('历史采集仅供查看，请用原图新建任务')
+    if 'homepage_selection' in snapshot:
         from .homepage_policy import freeze_homepage_policy
         return freeze_homepage_policy(record, claim, record.get('ranked_source'))
     gate = settings.get('SHEIN_RANKED_SNAPSHOTS','off')
@@ -91,8 +96,10 @@ def items(db,scope):
 
 
 def update_item(db,scope,row):
-    db.execute('INSERT OR REPLACE INTO ranked_items VALUES (?,?,?,?)',
-               (state(db,scope)['pool'],row['identity'],json.dumps(row),canonical_hash(row)))
+    # REPLACE moves an existing record to the tail of the persisted queue.
+    if db.execute('UPDATE ranked_items SET body=?,digest=? WHERE pool=? AND pid=?',
+                  (json.dumps(row),canonical_hash(row),state(db,scope)['pool'],row['identity'])).rowcount != 1:
+        raise ValueError('Missing ranked candidate')
 
 
 def recover(db,old,new,policy,*,fence,resume_budget=False):

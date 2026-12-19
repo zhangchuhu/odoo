@@ -277,9 +277,11 @@ class Task(models.Model):
 
     def _is_retired_homepage_task(self):
         from ..domain import global_pool
+        if (self.task_type == 'research.bestseller' and
+                (self.status_detail or {}).get('code') in ('homepage_profile_closed','homepage_pool_expired')):
+            return True
         return (self.task_type in ('product.facts', 'research.keywords', 'research.bestseller')
-                and self.snapshot_id and global_pool.retired(self.snapshot_id.payload,
-                    self.env['ir.config_parameter'].sudo().get_param('meli_optimization.homepage_visual_shortlist')))
+                and self.snapshot_id and global_pool.retired(self.snapshot_id.payload))
 
     def _collection_start_authorized(self):
         self.ensure_one()

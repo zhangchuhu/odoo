@@ -121,6 +121,10 @@ def commit_term(db, scope, state, config, *, fence):
     history.append(dict(index=index, **{k:state.pop(k) for k in
                         ('pages','audit','expected','picks','shortlist_counts')}))
     expected = [pid for r in history for pid in r['expected']]
+    seen = hp.global_pool.first_seen(history)
+    for row in pool.items(db,scope):
+        if row['exposure']['query_index'] == index:
+            pool.update_item(db,scope,dict(row,first_seen=seen[row['identity']]))
     reason = hp.global_pool.pool_stop(len(expected), len(history), policy['term_count'])
     if reason:
         state.update(expected=expected, reason=reason, pages=history[-1]['pages'],
@@ -139,7 +143,8 @@ def next_page_step(db, scope, state, terms, config, fence):
     shared = hp.global_pool.active(policy)
     if shared:
         if state.get('expired_frozen') or any(expired_pages(db, scope, state)):
-            return dict(stage='paused', reason='homepage_evidence_expired', query_index=index)
+            return dict(stage='paused', query_index=index,
+                        reason='homepage_pool_expired' if state.get('pool_digest') else 'homepage_evidence_expired')
         if len(terms) != policy['term_count']:
             raise ValueError('Search terms changed')
         if 'pool_digest' not in state:
@@ -162,7 +167,9 @@ def next_page_step(db, scope, state, terms, config, fence):
     if stage == 'visual_batch':
         active = [r for r in rows if 'ordinal' in r and 'score' not in r and not r.get('unavailable')]
         if not active:
-            active = sorted((r for r in rows if 'ordinal' not in r), key=lambda r:r['first_seen'])[:policy['batch']]
+            pending = [r for r in rows if 'ordinal' not in r]
+            active = sorted(pending, key=lambda r:state['expected'].index(r['identity']) if shared
+                            else r['first_seen'])[:policy['batch']]
             pool.enqueue(db, scope, active, config)
         step['pending'] = len(active)
     elif stage == 'paused':

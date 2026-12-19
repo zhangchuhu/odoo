@@ -81,7 +81,7 @@ class CollectionStartCase(TransactionCase):
         params = self.env['ir.config_parameter'].sudo()
         params.set_param('meli_optimization.homepage_rounds','1')
         params.set_param('meli_optimization.homepage_visual_mx','dress.v1')
-        detail = self.collection()
+        detail = self.collection(pilot=True)
         self.succeed(self.task(detail,'product.facts'))
         self.start(detail)
         self.succeed(self.task(detail,'research.keywords'))
@@ -345,14 +345,38 @@ class CollectionStartCase(TransactionCase):
         self.tasks = self.env['meli.optimization.task']
         self.assertTrue(hasattr(self.ui, 'workbench_collection_start'), 'one-click collection API missing')
 
+    def legacy_collection(self, policy=None):
+        from unittest.mock import patch
+        from ..domain import homepage_selection as hp
+        # Recreate pre-release records, then restore the new guards before any assertions.
+        with patch.object(hp, 'snapshot_settings', return_value=policy), patch.object(hp.global_pool, 'retired', return_value=False):
+            return self.collection()
+
+    def test_legacy_unmarked_dress_and_disabled_target(self):
+        params = self.env['ir.config_parameter'].sudo()
+        params.set_param('meli_optimization.homepage_rounds','1')
+        params.set_param('meli_optimization.homepage_visual_mx','off')
+        old = self.legacy_collection()
+        self.assertFalse(self.task(old,'product.facts')._collection_start_authorized())
+        detail=self.collection()
+        self.assertEqual(detail['snapshot']['payload']['homepage_selection']['profiles'],[])
+        self.succeed(self.task(detail,'product.facts'))
+        self.succeed(self.task(detail,'research.keywords'))
+        task=self.task(detail,'research.bestseller')
+        task._set(dict(state='waiting',status_detail=dict(code='homepage_profile_closed')))
+        self.assertFalse(task._collection_start_authorized())
+        self.assertTrue(self.ui.workbench_collection_original(detail['id'],task.snapshot_id.id)['image_data'])
+        with self.assertRaises(ValidationError):
+            task.resume()
+
     def test_legacy_read_only(self):
         params = self.env['ir.config_parameter'].sudo()
         params.set_param('meli_optimization.homepage_rounds','1')
         params.set_param('meli_optimization.homepage_visual_mx','dress.v1')
+        from ..domain import homepage_selection as hp
         params.set_param('meli_optimization.homepage_visual_shortlist','title-rank-v1')
-        detail = self.collection()
+        detail = self.legacy_collection(hp.settings('mercado-libre-mx',dict(mx='dress.v1',shortlist='title-rank-v1').get))
         task = self.task(detail,'product.facts')
-        params.set_param('meli_optimization.homepage_visual_shortlist','global-pool-v2')
         self.assertFalse(task._collection_start_authorized())
         self.assertTrue(self.ui.workbench_collection_original(detail['id'],task.snapshot_id.id)['image_data'])
         with self.assertRaises(ValidationError):
@@ -363,10 +387,10 @@ class CollectionStartCase(TransactionCase):
         self.assertTrue(fresh._collection_start_authorized())
         self.assertEqual(fresh.snapshot_id.payload['homepage_selection']['shortlist']['limit'],50)
 
-    def collection(self, configured=True):
+    def collection(self, configured=True, *, pilot=False):
         values = {'garment': 'dress'}
         if configured:
-            values.update(source_sku='SKU', image_data=IMAGE, image_mime='image/png',
+            values.update(source_sku='SKU', image_data=IMAGE, image_mime='image/png',card_only_acceptance=pilot,
                           platform='mercado-libre-mx', min_sold=500,
                           min_reviews=50, min_rating=4.1, result_limit=15)
         detail = self.ui.workbench_collection_create(values)

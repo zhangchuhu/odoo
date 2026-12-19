@@ -71,3 +71,22 @@ class Pool(unittest.TestCase):
         self.assertEqual(grade(length='mini')['eligibility'],'reject')
         self.assertEqual(grade(silhouette=None,fit=None)['eligibility'],'review')
         self.assertEqual(hp.score('dress.v1',DRESS,dict(DRESS,silhouette='straight'),'competitor')['matched_weight'],88)
+
+    def test_legacy_v5_target_before_profile_rollout(self):
+        payload=dict(search_group_schema=5, collection_mode='card-only-v1',
+                     collection_config=dict(platform='shein-us',homepage_rounds=True), garment='女式单件连衣裙')
+        self.assertTrue(gp.retired(payload))
+        self.assertFalse(gp.retired(dict(payload,card_only_acceptance=True)))
+        self.assertFalse(gp.retired(dict(payload,garment='shirt')))
+        self.assertFalse(gp.retired(dict(payload,garment='shirt',homepage_selection=policy())))
+        self.assertFalse(gp.retired(dict(payload,homepage_selection=policy())))
+
+    def test_release_cannot_downgrade_existing_or_new_v5(self):
+        old=dict(search_group_schema=5, homepage_selection=dict(profiles=['dress.v1']))
+        self.assertTrue(gp.retired(old))
+        for flag in (None,'','title-rank-v1','global-pool-v2'):
+            get=dict(shortlist=flag,shein='off').get
+            frozen=hp.snapshot_settings('shein-us',get,ordinary_v5=True)
+            self.assertTrue(gp.active(frozen))
+            self.assertEqual(frozen['profiles'],[])
+            self.assertIsNone(hp.snapshot_settings('shein-us',get,ordinary_v5=False))

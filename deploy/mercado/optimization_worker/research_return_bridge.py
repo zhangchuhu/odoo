@@ -516,7 +516,13 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
         return finish(store,request_id,c,lambda:renew(c),require_manifest=True,client=client)
 
     def plan(c,data):
-        result=bind_plan(store,request_id,c,data)
+        from .homepage_policy import HomepageUnavailable
+        try:
+            result=bind_plan(store,request_id,c,data)
+        except HomepageUnavailable:
+            renew(c)
+            page_blocked(c,dict(code='homepage_profile_closed'))
+            raise
         budget(store.inspect(request_id),c)
         ensure_supervisor()
         return result
@@ -799,15 +805,15 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
             policy = store.inspect(request_id)['collector_plan'].get('ranked_policy')
             if hp.enabled(policy):
                 code = ('homepage_budget_exhausted' if step.get('reason') == 'ranked_budget_exhausted'
-                        else 'homepage_evidence_expired' if step.get('reason') == 'homepage_evidence_expired'
+                        else step['reason'] if step.get('reason') in ('homepage_evidence_expired','homepage_pool_expired')
                         else 'homepage_no_eligible' if step.get('reason') == 'homepage_no_candidates'
                         else 'page_unreadable')
                 page_blocked(c,dict(code=code))
         if progress_only or step.get('stage') != 'round_end':
             return step
         result = maybe_submit_round(c, step)
-        if result.get('reason')=='homepage_evidence_expired':
-            page_blocked(c,dict(code='homepage_evidence_expired'))
+        if result.get('reason') in ('homepage_evidence_expired','homepage_pool_expired'):
+            page_blocked(c,dict(code=result['reason']))
         return result
 
     def round_event(index, name):
@@ -1274,8 +1280,8 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
             raise ValueError('Ranked visual unavailable')
         require_live_guard()
         result = dispatch(direct_review(c),store,bridge.save_directory,data,fence=lambda:claim()==c)
-        if result.get('reason') == 'homepage_budget_exhausted':
-            page_blocked(c,dict(code='homepage_budget_exhausted'))
+        if result.get('reason') in ('homepage_budget_exhausted','homepage_pool_expired'):
+            page_blocked(c,dict(code=result['reason']))
         return result
 
     def visual(c, data):

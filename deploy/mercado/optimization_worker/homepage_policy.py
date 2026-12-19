@@ -3,6 +3,10 @@ from .domain import canonical_hash, homepage_selection as hp, visual_ranking as 
 from .visual_v2_rules import _value
 
 
+class HomepageUnavailable(ValueError):
+    """The immutable snapshot does not authorize this target category."""
+
+
 def freeze_homepage_policy(record, claim, source):
     snapshot = record['context']['snapshot']['payload']
     settings = snapshot.get('homepage_selection')
@@ -38,7 +42,7 @@ def freeze_homepage_policy(record, claim, source):
     profile = hp.profiles.resolve_profile(plan['category'], plan['design_profile']['primary'].get('components'))
     if profile not in settings['profiles']:
         if hp.global_pool.active(settings) and profile in hp.global_pool.PROFILES:
-            raise ValueError('source_review_required: 当前品类暂未开放全局择优')
+            raise HomepageUnavailable('当前品类暂未开放全局择优')
         return None
     primary = plan['design_profile']['primary']
     if profile != 'dress.v1':

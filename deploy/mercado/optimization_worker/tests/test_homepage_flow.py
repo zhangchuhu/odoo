@@ -45,7 +45,7 @@ class Flow(unittest.TestCase):
             screenshot_sha=hashlib.sha256(self.jpeg).hexdigest())
         return case.step('search_term_save',packet)
 
-    def global_case(self, sizes):
+    def global_case(self, sizes, page_size=None):
         from optimization_worker import ranked_pool
         case = self.make('global-pool-v2')
         original = case.page
@@ -55,7 +55,8 @@ class Flow(unittest.TestCase):
             i = step['query_index']
             start = 12345 + 100*i
             obs['observations'] = [dict(obs['observations'][0], product_id=str(start+j), rank=j+1,
-                title='Dress', url=f'https://us.shein.com/Dress-p-{start+j}.html') for j in range(sizes[i])]
+                title='Dress', url=f'https://us.shein.com/Dress-p-{start+j}.html',
+                is_ad=j>=sizes[i]) for j in range(page_size or sizes[i])]
             return packet
         case.page = many
         key = (case.id,case.store.inspect(case.id)['collector_plan']['digest'],case.claim['lease_epoch'])
@@ -79,10 +80,67 @@ class Flow(unittest.TestCase):
         self.assertEqual(state['reason'],'pool_full' if n==50 else 'terms_exhausted')
         return case,key
 
+    def test_five_batches_before_interruption(self):
+        from test_term_search import TermSearchTests
+        from optimization_worker import ranked_pool
+        case=self.make('global-pool-v2')
+        step=case.step()
+        packet=TermSearchTests()
+        packet.setUp()
+        self.addCleanup(packet.doCleanups)
+        data=packet.packet(step,[[10001+i] for i in range(5)],'read_failure')
+        for i,batch in enumerate(data['batches']):
+            batch['observation']['next_y']=(i+1)*640
+            batch['sort_proof']=dict(sort_code=step['sort_code'],sort_label=step['sort_label'],
+                round_id=step['term_id'],query=step['query'],page=1,refresh='initial',
+                screenshot_sha=hashlib.sha256(base64.b64decode(batch['screenshot'])).hexdigest())
+        resume=case.step('search_term_save',data)
+        self.assertEqual((resume['stage'],resume['sort_code'],resume['start_batch']),('search','popular',5))
+        key=(case.id,case.store.inspect(case.id)['collector_plan']['digest'],1)
+        self.assertFalse(ranked_pool.items(case.db,key))
+        self.assertEqual(case.db.execute('SELECT count(*) FROM card_v3_queue').fetchone()[0],0)
+        case.client.create_research_artifact.assert_not_called()
+
+    def test_510_exposures(self):
+        from optimization_worker import ranked_pool
+        case,key=self.global_case([20,18,12],page_size=85)
+        self.assertEqual(ranked_pool.ranking_progress(case.db,key)['exposures'],510)
+
     def test_fill_across_terms(self):
         for sizes in ([55],[36,25],[20,18,12],[8,10,9,6]):
             with self.subTest(sizes=sizes):
                 self.global_case(sizes)
+
+    def test_first_seen_before_quota_split(self):
+        from optimization_worker import ranked_pool
+        case,key = self.global_case([55])
+        rows=ranked_pool.items(case.db,key)
+        self.assertEqual([r['first_seen'] for r in rows],list(range(1,51)))
+
+    def test_resume_after_43(self):
+        from optimization_worker import ranked_pool
+        case,key = self.global_case([50])
+        with patch('optimization_worker.gallery_download.fetch_verified_source',return_value=self.jpeg):
+            for i in range(43):
+                batch=case.bridge.call(case.id,'visual_batch_next',{})['visual']
+                item,=batch['items']
+                item.pop('path')
+                item.update(features=dict(DRESS,length='long'),differences=[])
+                case.bridge.call(case.id,'visual_batch_save',batch)
+                self.assertEqual(case.step()['stage'],'visual_batch')
+        with case.db:
+            state=ranked_pool.state(case.db,key)
+            ranked_pool.put(case.db,key,dict(state,elapsed=1501))
+        self.assertEqual(case.step()['stage'],'paused')
+        new=self.recover(case)
+        target=(new['request_id'],new['collector_plan']['digest'],2)
+        saved=ranked_pool.state(case.db,target)
+        self.assertEqual(saved['extension'],1800)
+        self.assertEqual(saved['pool_digest'],state['pool_digest'])
+        self.assertEqual([r['identity'] for r in ranked_pool.items(case.db,target) if 'score' not in r],
+                         state['expected'][43:])
+        with self.assertRaises(ValueError):
+            ranked_pool.state(case.db,key)
 
     def test_early_full_reserve(self):
         case,key = self.global_case([60])
@@ -237,6 +295,16 @@ class Flow(unittest.TestCase):
         self.assertEqual(case.store.inspect(case.id).get('reason'),'homepage_budget_exhausted')
         with sqlite3.connect(case.path) as db:
             self.assertNotIn('reservation',ranked_pool.state(db,key))
+
+    def test_expired_sealed_pool_stops_before_scoring(self):
+        case,key=self.global_case([50])
+        with case.db:
+            case.db.execute("UPDATE shein_direct_search_reads_v1 SET observed_at='2020-01-01T00:00:00+00:00'")
+        with patch('optimization_worker.gallery_download.fetch_verified_source',return_value=self.jpeg) as fetch:
+            result=case.bridge.call(case.id,'visual_batch_next',{})['visual']
+            self.assertEqual(result.get('reason'),'homepage_pool_expired')
+            self.assertEqual(case.store.inspect(case.id)['state'],'waiting')
+            fetch.assert_not_called()
 
     def test_expired_first_page(self):
         from optimization_worker import ranked_pool, ranked_rounds

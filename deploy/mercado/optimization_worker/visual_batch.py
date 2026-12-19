@@ -219,6 +219,13 @@ def dispatch(review,store,directory,packet,*,fence):
     record=store.inspect(review.key[0])
     validate_source(record,review.claim,review.plan)
     policy=record['collector_plan']['ranked_policy']
+    def sealed_expired(db):
+        from .homepage_pool import expired_pages
+        if not hp.global_pool.active(policy):
+            return False
+        state = pool.state(db,review.key)
+        return state.get('expired_frozen') or any(expired_pages(db,review.key,state))
+
     def budget_expired(db):
         import time
         if not hp.enabled(policy):
@@ -229,6 +236,8 @@ def dispatch(review,store,directory,packet,*,fence):
     if not packet:
         with closing(review.open()) as db,db:
             db.execute('BEGIN IMMEDIATE')
+            if sealed_expired(db):
+                return dict(items=[],next_stage='paused',reason='homepage_pool_expired')
             if budget_expired(db):
                 return dict(items=[],next_stage='paused',reason='homepage_budget_exhausted')
             pending=[i for i in ordered(db,review.key) if not i.get('decision')]
@@ -266,6 +275,8 @@ def dispatch(review,store,directory,packet,*,fence):
         db.execute('BEGIN IMMEDIATE')
         if pool.state(db,review.key)['policy']!=policy:
             raise ValueError('Wrong ranked policy')
+        if sealed_expired(db):
+            return dict(items=[],next_stage='paused',reason='homepage_pool_expired')
         if packet:
             result=accept_batch(db,review.key,packet,fence=fence)
             project(db,review,store,policy,fence)
