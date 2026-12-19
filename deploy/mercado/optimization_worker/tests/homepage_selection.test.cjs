@@ -22,3 +22,11 @@ test('hybrid quotas distinguish selection from admission',async()=>{
     assert.doesNotMatch(rankingProgressText(p),/0\/0/);
     assert.match(rankingDetails({admission:'reserve',ranking:{visual:640000,parts:{}}}).summary,/择优递补/);
 });
+test('global progress distinguishes the pool from decisions',async()=>{
+    const {rankingProgressText}=await helpers;
+    const p={version:'homepage-visual-v1',pool_limit:50,term:2,sort:'rated',sort_count:1,sort_total:2,
+        phase:'search',expected:36,processed:0,exposures:90};
+    assert.match(rankingProgressText(p),/Top Rated.*累计入围 36\/50/);
+    Object.assign(p,{phase:'visual',processed:33,expected:33,evaluated_count:32,unavailable:1});
+    assert.match(rankingProgressText(p),/已处理 33\/33.*已评分 32.*图片不可用 1/);
+});

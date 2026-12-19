@@ -262,6 +262,17 @@ export function rankedTaskVisible(task, snapshotId) {
 
 export function rankingProgressText(p) {
     if (p.version === 'homepage-visual-v1') {
+        if (p.pool_limit === 50) {
+            const prefix = '第 '+p.term+' 词 · ';
+            if (p.phase === 'search') {
+                const saved = p.sort === 'rated' && p.sort_count === 1 ? ' · 热门页已保存' : '';
+                return prefix+sortNames[p.sort]+saved+' · 累计入围 '+p.expected+'/50 · 已保存 '+p.completed_terms+' 词';
+            }
+            const reason = p.pool_stop === 'pool_full' ? '候选已满' : '搜索词已用完';
+            return reason+' · 曝光 '+p.exposures+' · 去重合格 '+p.shortlist_counts?.eligible+
+                ' · 已处理 '+p.processed+'/'+p.expected+' · 已评分 '+p.evaluated_count+' · 图片不可用 '+p.unavailable+
+                ' · 硬拒 '+p.rejected+' · 待复核 '+p.review+' · 常规合格 '+p.round_passed;
+        }
         if (p.phase === 'search') {
             const prior = p.sort === 'rated' && p.sort_count === 1 ? 'Most Popular 已完成 · ' : '';
             return '第 '+p.term+' 词 · '+prior+sortNames[p.sort]+' 采集中 · 首页 '+p.sort_count+'/'+p.sort_total;

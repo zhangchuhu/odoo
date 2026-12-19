@@ -305,6 +305,7 @@ class OperationsWorkbench(models.Model):
             attempt_rows.setdefault(attempt.task_id.id, []).append({'epoch': attempt.epoch, 'created_at': fields.Datetime.to_string(attempt.create_date)})
         imports = {}
         gallery_states = {}
+        reserve_imports = {}
         for event in self.env[PREFIX + 'event'].sudo().search([
                 ('task_id','in',tasks.ids), ('company_id','=',case.company_id.id), ('kind','=','candidate_import')]):
             receipt = event.receipt or {}
@@ -312,6 +313,9 @@ class OperationsWorkbench(models.Model):
             if isinstance(identity,str) and identity.startswith(('shein-us:', 'mercado-libre-mx:MLM')) and receipt.get('library_id'):
                 at = event.create_date.replace(tzinfo=timezone.utc).isoformat(timespec='microseconds') if event.create_date else None
                 imports.setdefault(event.task_id.id, {}).setdefault(identity,at)
+                candidates = ((event.payload or {}).get('result') or {}).get('candidates') or []
+                if candidates and candidates[0].get('admission') == 'reserve':
+                    reserve_imports.setdefault(event.task_id.id,set()).add(identity)
                 state = receipt.get('gallery_state')
                 if not state and (receipt.get('gallery_evidence_sha256') or receipt.get('screenshot_artifact_id')):
                     state = 'complete'
@@ -347,6 +351,8 @@ class OperationsWorkbench(models.Model):
             'retry_events': self.env[PREFIX + 'event'].search_read([('task_id', 'in', tasks.ids), ('kind', '=', 'unknown_research_retry')], ['kind', 'task_id', 'receipt'], order='id asc'),
             'tasks': [{'id': t.id, 'task_type': t.task_type, 'state': t.state,
                 'lease_epoch': t.lease_epoch,
+                'retired_homepage': bool(t._is_retired_homepage_task()),
+                'confirmed_imports':len(imports.get(t.id,{})), 'reserve_imports':len(reserve_imports.get(t.id,())),
                 'lease_expired': bool(t.state == 'running' and t.lease_expires_at and t.lease_expires_at <= fields.Datetime.now()),
                 'snapshot_id': t.snapshot_id.id, 'result': ranked_public_result(t.result, t.company_id.id, t.id, t.snapshot_id.id),
                 'generation_plan_id': t.payload.get('generation_plan_id') if t.task_type == 'image.generate' else False,
@@ -461,6 +467,22 @@ class OperationsWorkbench(models.Model):
         return artifacts._append({'company_id': case.company_id.id, 'case_id': case.id,
             'payload': task.result, 'digest': bounded(task.result), 'mime_type': 'application/json',
             'result_task_id': task.id, 'result_snapshot_id': snapshot.id, 'result_hash': result_hash}).id
+
+    @api.model
+    def workbench_collection_original(self, case_id, snapshot_id):
+        from ..domain import global_pool
+        case = self._wb_case(case_id, True)
+        snap = self._wb_snapshot(case)
+        if (not case.collection or case.company_id != self.env.company or not snap or snap.id != snapshot_id
+                or not global_pool.retired(snap.payload, self.env['ir.config_parameter'].sudo().get_param(
+                    'meli_optimization.homepage_visual_shortlist'))):
+            raise ValidationError('仅支持当前公司的历史采集快照')
+        ids = snap.payload.get('source_image_artifact_ids') or []
+        image = self.env[PREFIX+'artifact'].browse(ids[:1]).exists()
+        if not image or image.case_id != case or image.company_id != case.company_id or not image.data:
+            raise ValidationError('原图不可用，请重新选择商品')
+        return dict(image_data=image.data.decode() if isinstance(image.data,bytes) else image.data,
+                    image_mime=image.mime_type)
 
     @api.model
     def workbench_homepage_decisions(self, case_id, task_id, page):

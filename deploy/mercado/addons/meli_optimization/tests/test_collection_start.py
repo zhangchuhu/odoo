@@ -354,6 +354,9 @@ class CollectionStartCase(TransactionCase):
         task = self.task(detail,'product.facts')
         params.set_param('meli_optimization.homepage_visual_shortlist','global-pool-v2')
         self.assertFalse(task._collection_start_authorized())
+        self.assertTrue(self.ui.workbench_collection_original(detail['id'],task.snapshot_id.id)['image_data'])
+        with self.assertRaises(ValidationError):
+            self.ui.workbench_collection_original(detail['id'],task.snapshot_id.id+1)
         with self.assertRaises(ValidationError):
             self.start(detail)
         fresh = self.task(self.collection(),'product.facts')

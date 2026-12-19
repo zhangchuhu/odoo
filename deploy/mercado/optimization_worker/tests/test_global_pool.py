@@ -37,6 +37,21 @@ class Pool(unittest.TestCase):
         self.assertEqual([p[0] for p in picks],list(map(str,range(50))))
         self.assertEqual(sum(p[4]=='text' for p in picks),40)
 
+    def test_all_sort_overlaps(self):
+        import random
+        rng=random.Random(865)
+        for p in (0,1,18,25,32,50,80):
+            for t in (0,1,18,25,32,50,80):
+                for offset in {0,p//2,p}:
+                    rows=cards('popular',range(p))+cards('rated',range(offset,offset+t))
+                    result=gp.select_term(policy(),rows,[])
+                    picks=result['picks']
+                    self.assertEqual(len(picks),min(50,max(p,offset+t)))
+                    self.assertEqual(len(set(x[0] for x in picks)),len(picks))
+                    self.assertEqual(sum(x[4]=='page' for x in picks),len(picks)//5)
+                    rng.shuffle(rows)
+                    self.assertEqual(result,gp.select_term(policy(),rows,[]))
+
     def test_reconcile_before_replace(self):
         from optimization_worker.ranked_gallery import route
         ids = list('abcde')

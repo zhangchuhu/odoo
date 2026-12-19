@@ -219,7 +219,7 @@ def direct_collection_prompt(action):
             '验证码或登录阻塞分别用 page_blocked 的 captcha_required 或 login_required，确认 accepted=true 后停止，不得通过关键词回退绕过。'
             f'{preparation}按 search_next 返回的搜索词、fragment 和批次协议操作。'
             '若 step 指定 sort_code，先核实采集器至少 0.5.0，在可见 Sort By 菜单选择 sort_label，确认词和首页后再设置完整 fragment。缺少排序能力请停止并提示重载扩展。'
-            '若快照含 homepage_selection，SHEIN 每词依次只采 Most Popular、Top Rated 首页，不能采 Recommend。两页完成才开始视觉。paused 时保留进度停止。'
+            '若快照含 homepage_selection，SHEIN 每词依次只采 Most Popular、Top Rated 首页，不能采 Recommend。两页完成后按返回阶段继续。global-pool-v2 仅在候选满 50 件或搜索词用尽后逐件评分，禁止自行提前入库。paused 时保留进度停止。'
             '命中 homepage_selection.profiles 的品类按 RESEARCH_BRIDGE.md 对应模板补齐 ranked_source，单件裙沿用 shein-ranked-v1。返回 visual_batch 时仅用 visual_batch_next 和 visual_batch_save 逐图绑定并一次提交整批，依 next_stage 继续。'
             '普通 visual 阶段仅调用 visual_candidate_status 取得当前卡片图片，查看文件并调用 submit_visual_verdict。'
             f'若图片清晰但品类或款式不符，提交视觉不匹配{verdict_count}；不可因为款式不符而报缺图。仅缺图、模糊、串图或任务明确指定的颜色不能核实，调用 direct_visual_unavailable({{identity,attempt_id}}) 跳过；确认清晰后才判断款式。'

@@ -154,6 +154,8 @@ def save_decision(db,scope,decision,*,fence):
 
 
 def key_for(row):
+    if row['score'].get('weights_version') == hp.global_pool.WEIGHTS:
+        return hp.rank_key(row)
     if hp.enabled(row['score']):
         return (row['exposure']['query_index'], *hp.rank_key(row))
     return vr.rank_key(dict(row['score'],identity=row['identity'],first_seen=row['first_seen'],
@@ -324,11 +326,23 @@ def ranking_progress(db, scope):
     scores = [row['score']['visual'] for row in winners]
     active = data.get('active_sort') or [data['term'], policy['sorts'][-1]]
     if hp.enabled(policy):
-        current = [r for r in rows if r['exposure']['query_index']==data['term']]
+        shared = hp.global_pool.active(policy)
+        current = rows if shared else [r for r in rows if r['exposure']['query_index']==data['term']]
         missing = sum(bool(r.get('unavailable')) for r in current)
         phase = 'visual' if data['phase']=='visual_batch' else data['phase']
         extra = {}
-        if 'shortlist_counts' in data:
+        if shared:
+            history = data.get('rounds', [])
+            picks = [pick for r in history for pick in r['picks']]
+            eligible = len({a[0] for r in history for a in r['audit'] if a[4] in ('candidate','quota_excluded')})
+            by_sort = {code: {channel:sum(p[1]==code and p[4]==channel for p in picks)
+                              for channel in ('text','page')} for code in policy['sorts']}
+            extra.update(pool_limit=hp.global_pool.LIMIT, exposures=sum(len(r['audit']) for r in history),
+                         rejected=sum(r.get('score',{}).get('eligibility')=='reject' for r in rows),
+                         pool_stop=data.get('reason'), completed_terms=len(history),
+                         shortlist_counts=dict(eligible=eligible,excluded=eligible-len(rows),by_sort=by_sort,
+                                               zero=sum(p[5]==0 for p in picks)))
+        elif 'shortlist_counts' in data:
             extra['shortlist_counts'] = data['shortlist_counts']
         return dict(**extra, version=hp.VERSION, term=data['term']+1, sort=active[1], phase=phase,
                     sort_count=len(data.get('pages',[])) or policy['sorts'].index(active[1]) * int('active_sort' in data),

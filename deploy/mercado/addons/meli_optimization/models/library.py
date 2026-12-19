@@ -836,6 +836,10 @@ class GalleryTaskAutomation(models.Model):
             operator_progress=values.get('research_operator_progress',self.research_operator_progress) or {}
             values['research_operator_progress']=dict(operator_progress,
                 search_groups_v5=dict(groups,terms=progress['search_terms']))
+        if ranked and progress['ranking_progress'].get('pool_limit'):
+            values['research_operator_progress'] = dict(
+                values.get('research_operator_progress', self.research_operator_progress) or {},
+                pool_progress=progress['ranking_progress'])
         if gallery is not None:values['research_gallery_progress']=gallery
         self._set(values)
         return self._envelope()

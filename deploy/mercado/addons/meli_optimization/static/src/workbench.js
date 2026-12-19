@@ -866,6 +866,19 @@ export class OptimizationWorkbench extends Component {
         this.state.collectionResults=null;this.state.collectionSelected=null;this.state.collectionRequestKey=globalThis.crypto.randomUUID().replaceAll('-','');
         this.state.collectionRequestPayload=null;this.state.modal='collection';
     }
+    async collectionFromOriginal() {
+        const {id, snapshot} = this.state.detail;
+        const version = this.navigationVersion;
+        await this.perform(async () => {
+            const image = await this.rpc('workbench_collection_original', [id, snapshot.id]);
+            if (this.disposed || this.navigationVersion !== version) return;
+            this.collectionForm();
+            const {platform, min_sold, result_limit} = snapshot.payload.collection_config;
+            Object.assign(this.state.form, image, {source_mode:'manual', platform, min_sold, result_limit,
+                source_sku:snapshot.payload.source_sku, source_url:snapshot.payload.source_url || '',
+                garment:snapshot.payload.garment || '', search_audience:snapshot.payload.search_audience || ''});
+        });
+    }
     collectionSourceMode(mode) {
         this.state.form.source_mode=mode;this.state.collectionResults=null;this.state.collectionSelected=null;
         for (const k of ['source_case_id','source_snapshot_id','source_revision','source_artifact_id','image_data','image_mime']) delete this.state.form[k];
@@ -1816,7 +1829,14 @@ export class OptimizationWorkbench extends Component {
         }, '', true);
     }
     rankingDetails(row) { return rankingDetails(row); }
-    searchGroupRows(task) { return searchGroupRows(task.research_operator_progress?.search_groups_v5); }
+    searchGroupRows(task) {
+        const progress = task.research_operator_progress;
+        const rows = searchGroupRows(progress?.search_groups_v5);
+        if (progress?.pool_progress?.pool_stop === 'pool_full') {
+            for (const row of rows) if (row.status === 'not_run') row.label = '候选已满，未搜索';
+        }
+        return rows;
+    }
     rankingProgressText(data) { return rankingProgressText(data); }
     rows(result) { return candidateRows(result); }
     value(value) { return displayValue(value); }

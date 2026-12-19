@@ -386,6 +386,16 @@ def valid_counts(data, policy):
     if any(type(info[k]) is not int or info[k]<0 for k in ('eligible','zero','excluded')):
         return False
     by_sort = info['by_sort']
+    if global_pool.active(policy):
+        n = data.get('expected')
+        return (type(n) is int and 0 <= n <= global_pool.LIMIT and info['zero'] <= n
+                and info['eligible']-info['excluded'] == n and isinstance(by_sort,dict)
+                and set(by_sort) == set(policy['sorts']) and data.get('sort') in by_sort
+                and data.get('sort_total') == len(by_sort)
+                and all(isinstance(c,dict) and set(c)=={'text','page'}
+                        and all(type(v) is int and v>=0 for v in c.values()) for c in by_sort.values())
+                and sum(c['page'] for c in by_sort.values()) == n//5
+                and sum(c['text'] for c in by_sort.values()) == n-n//5)
     caps = policy['shortlist']['by_sort']
     if not isinstance(by_sort,dict) or set(by_sort)!=set(caps):
         return False
@@ -402,6 +412,7 @@ def valid_counts(data, policy):
 
 
 def valid_progress(data, k, policy=None):
+    info = data.get('shortlist_counts') or {}
     if 'shortlist_counts' in data:
         if not policy or not shortlist.active(policy) or not valid_counts(data,policy):
             return False
@@ -409,6 +420,23 @@ def valid_progress(data, k, policy=None):
         del data['shortlist_counts']
     elif policy and shortlist.active(policy) and data.get('phase') in ('visual','gallery'):
         return False
+    if policy and global_pool.active(policy):
+        fields = ('pool_limit','exposures','rejected','completed_terms','expected','processed','term',
+                  'unavailable','review','round_passed','evaluated_count')
+        if any(type(data.get(key)) is not int or data[key]<0 for key in fields):
+            return False
+        n, done, phase = data['expected'], data['completed_terms'], data.get('phase')
+        if ('pool_stop' not in data or data['pool_limit'] != global_pool.LIMIT or data['term'] > 4
+                or data['pool_stop'] not in (None,'pool_full','terms_exhausted')
+                or (data['pool_stop']=='pool_full') != (n==global_pool.LIMIT)
+                or (phase in ('visual','gallery') and not data['pool_stop'])
+                or done != data['term'] - int(not data['pool_stop'])
+                or data['exposures'] < info.get('eligible',0)
+                or n != data.get('unique_count') or data['processed'] != data['evaluated_count']+data['unavailable']
+                or data['review']+data['rejected']+data['round_passed'] > data['evaluated_count']
+                or (phase=='gallery' and n != data['processed'])):
+            return False
+        data = {k:v for k,v in data.items() if k not in ('pool_limit','exposures','rejected','completed_terms','pool_stop')}
     counts = {'term','sort_count','sort_total','expected','processed','unavailable','review','round_passed',
               'unique_count','evaluated_count','qualified_count','k'}
     return (enabled(data) and set(data)==counts|{'version','phase','sort','stop_reason'}
