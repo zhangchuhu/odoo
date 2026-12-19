@@ -39,6 +39,43 @@ class Sorts(unittest.TestCase):
         self.assertEqual(step['stage'],'round_end')
         self.assertEqual(self.db.execute('select count(*) from ranked_rounds').fetchone()[0],27)
 
+    def test_two_sort_barrier(self):
+        from optimization_worker.domain import homepage_selection as hp
+        self.db=setup(k=1, sorts=['popular','rated'], version=hp.VERSION, profile='dress.v1',platform='shein-us',soft=1500,budget=1800)
+        self.addCleanup(self.db.close)
+        self.db.commit()
+        self.cfg.update(result_limit=1,ranked_policy=pool.state(self.db,SCOPE)['policy'])
+        self.terms=self.terms[:4]
+        first=self.step()
+        self.assertEqual(first['sort_code'],'popular')
+        second=self.send(first)
+        self.assertEqual(second['sort_code'],'rated')
+        self.assertEqual(self.step()['term_id'],second['term_id'])
+        self.assertEqual(self.send(second)['stage'],'round_end')
+
+    def test_new_policy_deduplicates_both_pages(self):
+        from optimization_worker.domain import homepage_selection as hp
+        self.db=setup(k=1,sorts=['popular','rated'],version=hp.VERSION,profile='dress.v1',platform='shein-us',soft=1500,budget=1800)
+        self.addCleanup(self.db.close)
+        self.db.commit()
+        self.cfg.update(result_limit=1,ranked_policy=pool.state(self.db,SCOPE)['policy'])
+        step=self.step()
+        for code, ids in [('popular',[12345,12346]),('rated',[12346,12347])]:
+            self.assertEqual(step['sort_code'],code)
+            self.assertFalse(pool.items(self.db,SCOPE))
+            data=self.packet.packet(step,[ids],'end')
+            batch=data['batches'][0]
+            obs=batch['observation']
+            obs.update(end=True,checkpoint=dict(pagination_visible=True,last_card_visible=True))
+            for card in obs['observations']:
+                card.update(sales_text='1500 sold',thumbnail_url='https://img.ltwebstatic.com/abc.jpg')
+            batch['sort_proof']=dict(sort_code=code,sort_label=step['sort_label'],round_id=step['term_id'],
+                query=step['query'],page=1,refresh='initial',screenshot_sha=hashlib.sha256(base64.b64decode(batch['screenshot'])).hexdigest())
+            step=self.step(data)
+        self.assertEqual(step['stage'],'visual_batch')
+        self.assertEqual(len(pool.items(self.db,SCOPE)),3)
+        self.assertEqual(len(pool.state(self.db,SCOPE)['audit']),4)
+
     def test_resume_second_sort(self):
         step=self.send(self.step())
         self.assertEqual(step['sort_code'],'rated')

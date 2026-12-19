@@ -6,7 +6,7 @@ import time
 
 from . import ranked_pool as pool
 from .card_only import WHERE
-from .domain import canonical_hash
+from .domain import canonical_hash, homepage_selection as hp
 
 LABELS={'popular':'Most Popular','rated':'Top Rated','recommend':'Recommend'}
 
@@ -85,11 +85,24 @@ def run(db,scope,initial,config,data,fence,store_photo,*,tiers):
             saved=pool.tick(db,scope,time.time(),fence=fence)
             current=next_sort_round(db,scope,tiers,fence=fence)
             index=current['query_index']
+            if hp.enabled(policy):
+                if saved.get('blocked_sort'):
+                    step = dict(stage='paused', reason='sorts_unavailable')
+                    break
+                if current.get('stage') == 'complete':
+                    if data and not receipt:
+                        raise ValueError('Unexpected sort packet')
+                    from .homepage_pool import next_page_step
+                    step = next_page_step(db, scope, saved, tiers, config, fence)
+                    break
+                if not saved.get('active_sort') and saved['elapsed'] >= policy['soft'] + saved.get('extension', 0):
+                    step = dict(stage='paused', reason='ranked_budget_exhausted')
+                    break
             if current.get('stage')=='paused':
                 step=dict(stage='paused',reason='sorts_unavailable')
                 break
             if ('stage' in current or saved.get('frozen') or
-                    (saved['elapsed']>=policy.get('soft',1500) and (not data or receipt) and not saved.get('active_sort'))):
+                    (not hp.enabled(policy) and saved['elapsed']>=policy.get('soft',1500) and (not data or receipt) and not saved.get('active_sort'))):
                 if data and not receipt:
                     raise ValueError('Unexpected sort submission')
                 step=pool.next_ranked(db,scope,tiers,config,index,0,fence,page='home_complete',pending=None)
@@ -113,6 +126,9 @@ def run(db,scope,initial,config,data,fence,store_photo,*,tiers):
                             or not all(isinstance(s,str) and 0<len(s)<64 for s in menu)
                             or LABELS[code] in menu or not {'New Arrivals','Price Low to High','Price High to Low'}<=set(menu)):
                         raise ValueError('Confirmed sort menu required')
+                    if hp.enabled(policy):
+                        step = dict(stage='paused', reason='sorts_unavailable', sort_code=code)
+                        break
                     db.execute("UPDATE shein_term_runs SET reason='sort_unavailable'"+WHERE+' AND term_id=?',(*key,active[0]))
                     db.execute('INSERT INTO ranked_rounds VALUES (?,?,?,?,?)',
                                (saved['pool'],index,code,'unavailable',saved['elapsed']-saved.pop('started')))
@@ -129,7 +145,8 @@ def run(db,scope,initial,config,data,fence,store_photo,*,tiers):
             if packet:
                 receipt=step.pop('receipt')
             if step['stage']=='sort_complete':
-                pool.collect_cards(db,scope,index,config,fence,code,key)
+                if not hp.enabled(policy):
+                    pool.collect_cards(db,scope,index,config,fence,code,key)
                 db.execute('INSERT INTO ranked_rounds VALUES (?,?,?,?,?)',
                            (saved['pool'],index,code,'complete',saved['elapsed']-saved.pop('started')))
                 saved.pop('active_sort')

@@ -101,6 +101,9 @@ def accept_batch(db,scope,packet,*,fence):
             response['retry_ids'].append(pid)
             continue
         if not valid:
+            from .domain import homepage_selection
+            if homepage_selection.enabled(state['policy']):
+                raise ValueError('Invalid repeated visual receipt, resume current batch')
             features,diff={},[]
         level=assess_visual(*observations(state['policy'],features),homepage_rounds=True)['level']
         decision=dict(expected,features=features,differences=diff,level=level)

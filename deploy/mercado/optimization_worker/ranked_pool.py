@@ -1,7 +1,7 @@
 """Private ranked ledger. Mutations share the caller's IMMEDIATE transaction."""
 import json
 import re
-from .domain import canonical_hash, visual_ranking as vr
+from .domain import canonical_hash, visual_ranking as vr, homepage_selection as hp
 
 
 def freeze_policy(record, claim, settings):
@@ -135,7 +135,11 @@ def save_decision(db,scope,decision,*,fence):
     if (not row or not row.get('photo_sha256') or row['photo_sha256']!=decision['photo_sha256']
             or row.get('decision',decision)!=decision or data.get('frozen')):
         raise ValueError('Invalid ranked decision')
-    score=vr.score_dress(data['policy']['source'],decision['features'],row['metrics'],decision['level'])
+    policy = data['policy']
+    if hp.enabled(policy):
+        score = hp.score(policy['profile'],policy['source'],decision['features'],decision['level'])
+    else:
+        score=vr.score_dress(policy['source'],decision['features'],row['metrics'],decision['level'])
     row.update(decision=decision,score=score)
     update_item(db,scope,row)
     guard(fence)
@@ -143,6 +147,8 @@ def save_decision(db,scope,decision,*,fence):
 
 
 def key_for(row):
+    if hp.enabled(row['score']):
+        return (row['exposure']['query_index'], *hp.rank_key(row))
     return vr.rank_key(dict(row['score'],identity=row['identity'],first_seen=row['first_seen'],
                             sold_lower_bound=row['metrics'].get('sold_lower_bound')))
 
