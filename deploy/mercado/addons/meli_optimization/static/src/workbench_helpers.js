@@ -284,3 +284,13 @@ export function rankingDetails(row) {
             '未知 '+(groups.unknown.join('、')||'无'),replaced?'前序商品已跳过，按原排名顺延。':''].filter(Boolean).join(' · ')
     };
 }
+
+export function searchGroupRows(data) {
+    if (data?.version !== 5 || !Array.isArray(data.rows)) return [];
+    const names = {exact:"精准", similar:"相似款", expand:"扩展", fallback:"兜底"};
+    const states = {not_generated:"未生成", not_run:"未执行", active:"采集中", completed:"已完成"};
+    const reasons = {missing_core:"缺少核心特征", insufficient_features:"特征不足",
+        missing_style:"缺少可靠风格", missing_audience:"缺少适用人群", duplicate:"搜索词重复", early_stop:"已提前结束"};
+    return data.rows.map(row => ({...row, name:names[row.group],
+        label:[states[row.status], reasons[row.reason]].filter(Boolean).join(" · ")}));
+}

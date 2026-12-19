@@ -31,3 +31,4 @@ from . import test_garment_flow
 from . import test_mango_video
 from . import test_store_scope, test_screening_run
 from . import test_ranked_gallery
+from . import test_shein_groups

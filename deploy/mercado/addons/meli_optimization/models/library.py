@@ -565,6 +565,17 @@ class GalleryTaskAutomation(models.Model):
                     or any(counts[a] < counts[b] for a, b in zip(keys, keys[1:]))):
                 raise ValidationError('无效的卡片筛选进度')
             base.add('card_filter')
+        prior_groups=(self.research_operator_progress or {}).get('search_groups_v5')
+        v5=isinstance(progress,dict) and 'search_groups_v5' in progress
+        if v5:
+            snapshot=self.snapshot_id.payload
+            if (not rounds or config.get('strategy')!='shein-home-v1' or config.get('platform')!='shein-us'
+                    or config.get('full_homepage') is not True or snapshot.get('site_id')!='SHEIN_US'
+                    or snapshot.get('search_group_schema')!=5 or snapshot.get('collection_mode')!='card-only-v1'):
+                raise ValidationError('快照不支持四组搜索')
+            base.add('search_groups_v5')
+        elif prior_groups:
+            raise ValidationError('缺少已封存的搜索分组')
         ranked = isinstance(progress,dict) and 'ranking_progress' in progress
         if ranked:
             from ..domain.visual_ranking import valid_progress
@@ -613,7 +624,7 @@ class GalleryTaskAutomation(models.Model):
         if card_v3 and (not isinstance(card,dict) or set(card)!=card_fields
                 or any(type(card[k]) is not int or card[k]<0 for k in card_fields-{'completed_pages','selected_per_query'})
                 or not isinstance(card['completed_pages'],list) or not isinstance(card['selected_per_query'],list)
-                or len(card['completed_pages'])!=len(card['selected_per_query']) or not 3<=len(card['completed_pages'])<=9
+                or len(card['completed_pages'])!=len(card['selected_per_query']) or not (1<=len(card['completed_pages'])<=4 if v5 else 3<=len(card['completed_pages'])<=9)
                 or any(type(n) is not int or not 0<=n<=(1 if home else 3) for n in card['completed_pages'])
                 or any(n is not None and (type(n) is not int or n<0 or (not rounds and n>30)) for n in card['selected_per_query'])
                 or card['visual_done']>card['visual_required'] or (not rounds and card['visual_required']>config.get('visual_limit',30))
@@ -624,6 +635,10 @@ class GalleryTaskAutomation(models.Model):
                        or not row['text'].strip() or len(row['text'])>200
                        or row['source'] not in ('category_anchor','platform_suggestion','image_fallback') for row in progress['search_terms'])):
             raise ValidationError('无效的搜索词来源')
+        if v5:
+            from ..domain.operator_progress import validate_groups
+            if not validate_groups(progress['search_groups_v5'],progress['search_terms'],prior_groups):
+                raise ValidationError('无效的搜索分组、词序或采集统计')
         if isinstance(config,dict) and config.get('result_limit')!=progress['target']:
             raise ValidationError('采集目标与任务快照不一致')
         requests=self.env[PREFIX+'external.request'].search([('task_id','=',self.id),('request_id','=',request_id),('state','=','unknown')])
@@ -660,6 +675,11 @@ class GalleryTaskAutomation(models.Model):
                 values['research_operator_progress'] = dict(operator_progress, card_filter=counts)
                 if rounds:
                     values['research_operator_progress'].update(homepage_rounds=True, target=config['result_limit'])
+        if v5:
+            groups=values['status_detail'].pop('search_groups_v5')
+            operator_progress=values.get('research_operator_progress',self.research_operator_progress) or {}
+            values['research_operator_progress']=dict(operator_progress,
+                search_groups_v5=dict(groups,terms=progress['search_terms']))
         if gallery is not None:values['research_gallery_progress']=gallery
         self._set(values)
         return self._envelope()

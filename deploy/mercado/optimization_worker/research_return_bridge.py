@@ -701,6 +701,11 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
                             visual_done=reviewed,visual_threshold_passed=passed)
                     else:
                         progress['card_filter'] = card_filter_progress(db,scope,config)
+                    if selection.get('search_term_version') == 5:
+                        from .search_term_metrics import live_groups
+                        progress['search_groups_v5'] = live_groups(
+                            db,scope,selection,config,cp['completed_pages'],item.get('ranked_policy'),
+                            bool(progress.get('end_reason')) or stage=='finished')
             gallery=gallery_progress(current_record)
             if gallery is not None: progress['gallery']=gallery
             if plan['strategy']=='shein-home-v1':

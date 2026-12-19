@@ -199,3 +199,76 @@ def ranked_metrics(db, scope, imported):
             imported=sum(i['identity'] in imported for i in first),
             overlap={c:len(group['ids']&v['ids']) for (t,c),v in groups.items() if t==index and c!=code}))
     return result
+
+
+def group_progress(selection: dict, ledger: dict) -> list[dict]:
+    """Exposure and qualification have different first-occurrence rules."""
+    first, owners = {}, {}
+    indices = range(len(selection['queries']))
+    for pid, index, usable in ledger['exposures']:
+        if type(index) is not int or index not in indices:
+            raise ValueError('Unknown search group')
+        first.setdefault(pid, index)
+        if usable:
+            owners.setdefault(pid, index)
+    rows = []
+    for group in selection['groups']:
+        row = {field: group[field] for field in ('group','text','query_index','score','reason')}
+        i = row['query_index']
+        row.update(status='not_generated', sorts=None, new_items=None, passed=None, selected=None, imported=None)
+        rows.append(row)
+        if i is None:
+            continue
+        if i not in ledger['started'] and i not in ledger['complete'] and i not in first.values():
+            row.update(status='not_run', reason='early_stop' if ledger['finished'] else None)
+            continue
+        row.update(status='completed' if i in ledger['complete'] else 'active',
+                   sorts=ledger['sorts'].get(i,0), new_items=sum(index == i for index in first.values()))
+        for field in ('passed','selected','imported'):
+            if ledger.get(field) is not None:
+                row[field] = sum(owners.get(pid) == i for pid in ledger[field])
+    return rows
+
+
+def live_groups(db, scope, selection, config, pages, ranked, finished):
+    from .card_only import evidence
+    complete = {i for i, done in enumerate(pages) if done}
+    started, sorts = set(complete), Counter(complete)
+    exposures, passed, selected = [], set(), None
+    if ranked:
+        from .ranked_pool import state, items, checked, rank_pool
+        saved = state(db, scope)
+        key = (saved['pool'],)
+        if saved['policy']['sorts'] != ['default']:
+            sorts.clear()
+            for i, status in db.execute('SELECT term,status FROM ranked_rounds WHERE pool=?', key):
+                started.add(i)
+                sorts[i] += int(status == 'complete')
+            if saved.get('active_sort'):
+                started.add(saved['active_sort'][0])
+            complete = {i for i,n in sorts.items() if n == len(saved['policy']['sorts'])}
+        for raw in db.execute('SELECT body,digest FROM ranked_exposures WHERE pool=? ORDER BY rowid', key):
+            e = checked(raw)
+            exposures.append((e['card']['product_id'], e['query_index'], e['usable']))
+            started.add(e['query_index'])
+        winners, reserve = rank_pool(items(db,scope), saved['policy']['k'])
+        passed = {r['identity'] for r in winners + reserve}
+        if saved.get('frozen'):
+            selected = {r['identity'] for r in winners}
+    else:
+        for i, raw in db.execute('SELECT query_index,body FROM card_v3_batches'+WHERE+
+                                 ' ORDER BY query_index,page,batch_index',scope):
+            started.add(i)
+            for card in json.loads(raw):
+                exposures.append((card['product_id'], i, bool(evidence(card,config))))
+        passed = {pid for pid,raw in db.execute('SELECT product_id,body FROM card_v3_visual'+WHERE,scope)
+                  if json.loads(raw)['level'] in _PASS}
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='shein_term_runs'").fetchone():
+        started.update(i for i, in db.execute('SELECT DISTINCT query_index FROM shein_term_runs'+WHERE, scope))
+    ledger = dict(exposures=exposures, passed=passed, selected=selected, started=started,
+                  complete=complete, sorts=sorts, finished=finished)
+    owners = {}
+    for pid, i, usable in exposures:
+        if usable and pid in passed:
+            owners.setdefault('shein-us:'+pid.split(':')[-1], i)
+    return dict(version=5, digest=selection['search_digest'], rows=group_progress(selection,ledger), owners=owners)

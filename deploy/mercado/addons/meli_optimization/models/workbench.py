@@ -350,7 +350,7 @@ class OperationsWorkbench(models.Model):
                 'target_artifact_id': t.payload.get('target_artifact_id') if t.task_type == 'image.generate' else False,
                 'result_hash': canonical_hash(t.result), 'status_detail': t.status_detail, 'shein_home':t.task_type=='research.bestseller' and ((t.snapshot_id.payload or {}).get('collection_config') or {}).get('strategy')=='shein-home-v1',
                 'gallery_counts':gallery_counts.get(t.id),
-                'research_operator_progress':public_progress(t.research_operator_progress,imports.get(t.id)),
+                'research_operator_progress':public_progress(t.research_operator_progress,imports.get(t.id),finished=t.state=='succeeded'),
                 'research_heartbeat_at':fields.Datetime.to_string(t.research_heartbeat_at), 'research_gallery_progress':t.research_gallery_progress, 'attempts': attempt_rows.get(t.id, [])} for t in tasks],
             'artifacts': self.env[PREFIX + 'artifact'].search_read([('case_id', '=', case.id)], ['digest', 'mime_type', 'payload', 'result_task_id', 'result_snapshot_id', 'result_hash', 'library_origin_id', 'library_artifact_id']),
             'proposals': [{'id': p.id, 'digest': p.digest, 'payload': p.payload,

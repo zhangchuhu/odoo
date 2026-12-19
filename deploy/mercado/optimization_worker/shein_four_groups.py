@@ -121,8 +121,8 @@ def seal(record, claim, profile, suggestions):
     except ValueError as exc:
         raise MissingSearchEvidence('请核对商品类别、套装和人群后创建新快照') from exc
     groups = build_groups(features,suggestions)
-    queries = [dict(text=r['text'],source='platform_suggestion' if r['text'] in (suggestions or []) else
-                    'category_anchor' if r['group']=='fallback' else 'image_fallback') for r in groups if r['text']]
+    queries = [dict(text=r['text'],source='category_anchor' if r['group']=='fallback' else
+                    'platform_suggestion' if r['text'] in (suggestions or []) else 'image_fallback') for r in groups if r['text']]
     if not queries:
         raise MissingSearchEvidence('缺少可用设计特征和适用人群，请补充人群后创建新快照')
     meta = dict(revision=1, task=claim['id'], company=claim['company_id'], snapshot=claim['snapshot_id'],

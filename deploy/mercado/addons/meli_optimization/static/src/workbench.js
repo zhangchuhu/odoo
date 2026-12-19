@@ -5,7 +5,7 @@ import { useService } from '@web/core/utils/hooks';
 import { user } from '@web/core/user';
 import { ScreeningRunPanel } from './screening_run';
 import { session } from '@web/session';
-import { rankingDetails, rankingProgressText, rankedTaskVisible, garmentUsage, garmentScope, garmentPrice, candidateRows, displayValue, moveSelection, productFactsView, libraryGalleryLabel, libraryMetadataOrigin, productSourceImages, groupResearchRetries, visibleCollectionTasks, groupImageTasks, imagePlanGroups, imageReviewWaiting, workbenchLocation, workbenchListPosition, collectionSubmission } from './workbench_helpers';
+import { searchGroupRows, rankingDetails, rankingProgressText, rankedTaskVisible, garmentUsage, garmentScope, garmentPrice, candidateRows, displayValue, moveSelection, productFactsView, libraryGalleryLabel, libraryMetadataOrigin, productSourceImages, groupResearchRetries, visibleCollectionTasks, groupImageTasks, imagePlanGroups, imageReviewWaiting, workbenchLocation, workbenchListPosition, collectionSubmission } from './workbench_helpers';
 
 const SIZE_CHART_FIELDS = {
     bust:'胸围', waist:'腰围', skirt_length:'裙长', dress_length:'连衣裙长', hip:'臀围',
@@ -1806,6 +1806,7 @@ export class OptimizationWorkbench extends Component {
     }
     get factsView() { return productFactsView(this.state.detail); }
     rankingDetails(row) { return rankingDetails(row); }
+    searchGroupRows(task) { return searchGroupRows(task.research_operator_progress?.search_groups_v5); }
     rankingProgressText(data) { return rankingProgressText(data); }
     rows(result) { return candidateRows(result); }
     value(value) { return displayValue(value); }
