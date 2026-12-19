@@ -27,3 +27,13 @@ class TestHomepageSelection(TransactionCase):
         self.assertTrue(hp.valid_slot(manifest,[],[],'shein-us:1'))
         self.assertFalse(hp.valid_slot(manifest,['shein-us:1'],[],'shein-us:2'))
         self.assertFalse(hp.valid_manifest({},1,2,3,1))
+
+    def test_quota_admission_requires_complete_policy(self):
+        for platform,sorts in [('shein-us',['popular','rated']),('mercado-libre-mx',['default'])]:
+            p=hp.settings(platform,dict(shein='apparel',mx='dress.v1',profiles='top.v1',shortlist='title-rank-v1').get)
+            self.assertEqual(p['profiles'],['dress.v1'])
+            self.assertEqual(p['sorts'],sorts)
+            self.assertTrue(hp.shortlist.active(p))
+            p.pop('admission')
+            with self.assertRaises(ValueError):
+                hp.shortlist.active(p)

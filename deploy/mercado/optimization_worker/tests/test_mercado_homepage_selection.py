@@ -72,7 +72,10 @@ class MercadoHomepage(unittest.TestCase):
     def test_four_groups_without_visual_ranking_and_new_lease(self):
         self.run_bridge(v5=True, ranked=False)
 
-    def run_bridge(self, v5, ranked=True):
+    def test_shortlist_bridge(self):
+        self.run_bridge(v5=True, limited=True)
+
+    def run_bridge(self, v5, ranked=True, limited=False):
         from pathlib import Path
         import re, json, base64
         from unittest.mock import patch
@@ -93,7 +96,7 @@ class MercadoHomepage(unittest.TestCase):
                 rec['payload'] = case.claim['payload']
                 payload = rec['context']['snapshot']['payload']
                 payload.update(site_id='MLM',search_mode='continuous-v1',
-                               homepage_selection=hp.settings(MX,{'mx':'dress.v1'}.get))
+                               homepage_selection=hp.settings(MX,{'mx':'dress.v1','shortlist':hp.shortlist.VERSION if limited else None}.get))
                 if not ranked:
                     payload.pop('homepage_selection')
                 if v5:
@@ -172,6 +175,10 @@ class MercadoHomepage(unittest.TestCase):
         winner, = result['candidates']
         self.assertEqual((winner['platform'],winner['ranking']['visual'],winner['sold_lower_bound']),(MX,1000000,1200))
         self.assertTrue(hp.bound_item(result['ranking_manifest'],winner))
+        if limited:
+            manifest = result['ranking_manifest']
+            self.assertEqual(manifest['rounds'][-1]['shortlist_counts']['by_sort']['default'],dict(text=1,page=0))
+            self.assertTrue(hp.valid_manifest(manifest,7,case.claim['id'],case.claim['snapshot_id'],1))
 
         if v5:
             from optimization_worker.search_term_metrics import live_groups

@@ -150,6 +150,9 @@ def next_page_step(db, scope, state, terms, config, fence):
             if 'picks' in state:
                 history[-1].update(picks=state['picks'], shortlist_counts=state['shortlist_counts'])
             state.setdefault('order', []).extend(ordered)
+            if 'picks' in state and index + 1 == len(terms):
+                state['reserve_ids'] = hp.final_reserve_ids(pool.items(db,scope))
+                state['order'].extend(state['reserve_ids'])
             state.update(frozen=True, reason='terms_exhausted' if index+1 == len(terms) else 'homepage_exhausted')
             state['manifest'] = canonical_hash([policy, history, state['order']])
         step.update(end_reason=state['reason'], final=index+1 == len(terms))
@@ -187,11 +190,19 @@ def decorate_result(db, key, state, result):
                     sort_code=exposure['sort_code'], query_index=exposure['query_index'],
                     photo_sha256=row['photo_sha256'], screenshot_sha=exposure['sha'],
                     review_lower_bound=row['metrics']['review_lower_bound'])
+        if pid in state.get('reserve_ids', []):
+            item['admission'] = 'reserve'
         candidates.append(item)
     manifest = {k:policy[k] for k in ('version','company','task','snapshot','k','terms','profile','platform',
                                       'source','sha','min_sold','sorts')}
     if policy.get('proof_version') == 2:
         manifest['proof_version'] = 2
+    if hp.shortlist.active(policy):
+        manifest.update(shortlist=policy['shortlist'], admission=policy['admission'],
+                        term_count=policy['term_count'], reserve_ids=state.get('reserve_ids', []))
+        proof = archive_pages(db, key, state)
+        state = dict(state, rounds=[dict(r, cards_digest=canonical_hash(g))
+                                    for r,g in zip(state['rounds'],proof,strict=True)])
     manifest.update(rounds=state['rounds'], decisions=decisions, order=[hp.entry(i) for i in candidates])
     result.update(ranking_manifest=dict(manifest,digest=canonical_hash(manifest)),candidates=candidates,
                   status='complete' if len(candidates)>=policy['k'] else 'partial' if candidates else 'empty')
@@ -240,7 +251,13 @@ def archive_pages(db, key, saved):
                             digest = canonical_hash(verdict(row))
                     else:
                         reason = exp['excluded']
-                    cards.append([pid,reason,digest])
+                    fields = [pid,reason,digest]
+                    if 'shortlist' in saved['policy']:
+                        values = [card.get(k) for k in ('title','is_ad','sales_text')]
+                        if values != [exp['card'].get(k) for k in ('title','is_ad','sales_text')]:
+                            raise ValueError('Shortlist exposure changed')
+                        fields.extend([*values, exp['base_reason']])
+                    cards.append(fields)
                 batches.append([sha,cards])
             if not batches or exposures:
                 raise ValueError('Page proof is incomplete')
@@ -280,7 +297,7 @@ def retire_expired(db,key,photo_scope,*,fence):
             db.execute('UPDATE '+table+' SET pool=? WHERE pool=? AND term=?',(archived,state['pool'],idx))
     db.execute("UPDATE ranked_items SET pool=? WHERE pool=? AND json_extract(body,'$.exposure.query_index')=?",
                (archived,state['pool'],idx))
-    for name in ('expected','pages','audit','picks','shortlist_counts','reason','manifest','frozen','active_sort','started'):
+    for name in ('expected','pages','audit','picks','shortlist_counts','reserve_ids','reason','manifest','frozen','active_sort','started'):
         state.pop(name,None)
     state['rounds'] = state.get('rounds',[])[:idx]
     state.update(order=[pid for r in state['rounds'] for pid in r['order']],phase='search')

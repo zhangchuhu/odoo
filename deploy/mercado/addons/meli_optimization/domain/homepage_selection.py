@@ -67,10 +67,23 @@ def ordered_ids(rows):
     return [row['identity'] for row in sorted(eligible, key=rank_key)]
 
 
+def reservable(value):
+    return (value['eligibility'] in ('record', 'exclude') and not value['reasons']
+            and value['source_weight'] >= 70 and value['comparable_weight'] * 5 >= value['source_weight'] * 4
+            and value['matched_weight'] * 100 < value['source_weight'] * 75)
+
+
+def final_reserve_ids(rows):
+    pool = (r for r in rows if not r.get('unavailable') and reservable(r['score']))
+    return [row['identity'] for row in sorted(pool, key=rank_key)]
+
+
 def entry(item):
     from .contracts import canonical_hash
     proof = {k:item[k] for k in ('ranking','sort_code','query_index','query','photo_sha256','screenshot_sha',
                                   'sold_display','sold_lower_bound','selection_reason','original_rank','first_seen')}
+    if 'admission' in item:
+        proof['admission'] = item['admission']
     return [item['query_index'],item['original_rank'],item['first_seen'],item['sold_lower_bound'],
             item['ranking']['visual'],item['item_id'],canonical_hash(proof)]
 
@@ -80,7 +93,9 @@ def valid_ranked_item(item):
         value = item['ranking']
         source = {k:v['source'] for k,v in value['parts'].items()}
         candidate = {k:v['candidate'] for k,v in value['parts'].items()}
-        return (value['eligibility']=='qualified' and item['sort_code'] in required_sorts(item['platform'])
+        allowed = (reservable(value) if item.get('admission') == 'reserve'
+                   else 'admission' not in item and value['eligibility'] == 'qualified')
+        return (allowed and item['sort_code'] in required_sorts(item['platform'])
                 and value == score(value['profile'],source,candidate,item['selection_reason']))
     except (ValueError, KeyError, TypeError, AttributeError):
         return False
@@ -94,7 +109,14 @@ def valid_manifest(manifest, company, task, snapshot, k):
                 or m['digest'] != canonical_hash({a:b for a,b in m.items() if a!='digest'})
                 or m['sorts'] != list(required_sorts(m['platform'])) or not 1 <= len(m['rounds']) <= (4 if m['platform']=='shein-us' else 9)):
             return False
-        seen, order = set(), []
+        limited = shortlist.active(m)
+        if limited and (m.get('proof_version') != 2 or type(m['term_count']) is not int
+                        or not 1 <= len(m['rounds']) <= m['term_count'] <= 4):
+            return False
+        seen, order, reserves = set(), [], {}
+        reasons = {'duplicate','candidate','unknown_sales','below_threshold','missing_or_invalid_evidence','conflict'}
+        if limited:
+            reasons.update(('ad','quota_excluded'))
         last_seen = 0
         for index, record in enumerate(m['rounds']):
             if (index != record['index'] or [p['sort'] for p in record['pages']] != m['sorts']
@@ -106,11 +128,12 @@ def valid_manifest(manifest, company, task, snapshot, k):
             positions = {}
             for pid, code, batch, position, reason in record['audit']:
                 if (not 0 <= batch < len(shots[code]) or position != positions.get((code,batch),0)
-                        or reason not in ('duplicate','candidate','unknown_sales','below_threshold',
-                                          'missing_or_invalid_evidence','conflict')):
+                        or reason not in reasons):
                     return False
                 positions[code,batch] = position+1
             expected = [r[0] for r in record['audit'] if r[4]=='candidate']
+            if limited and (len(expected) > 20 or expected != [pick[0] for pick in record['picks']]):
+                return False
             if record['expected'] != expected:
                 return False
             rows = []
@@ -130,9 +153,23 @@ def valid_manifest(manifest, company, task, snapshot, k):
             if record['order'] != ordered_ids(rows):
                 return False
             by_id = {r['identity']:r for r in rows}
+            if limited:
+                for row in rows:
+                    if reservable(row['score']):
+                        reserves[row['identity']] = dict(row, index=index)
             for pid in record['order']:
                 row = by_id[pid]
                 order.append([index,len(order)+1,row['first_seen'],row['metrics']['sold_lower_bound'],row['score']['visual'],pid])
+        if limited:
+            ids = final_reserve_ids(reserves.values()) if len(m['rounds']) == m['term_count'] else []
+            if m['reserve_ids'] != ids:
+                return False
+            for pid in ids:
+                row = reserves[pid]
+                order.append([row['index'],len(order)+1,row['first_seen'],row['metrics']['sold_lower_bound'],
+                              row['score']['visual'],pid])
+        elif 'reserve_ids' in m:
+            return False
         return set(m['decisions']) == seen and [entry[:6] for entry in m['order']] == order
     except (ValueError, TypeError, KeyError, IndexError, AttributeError):
         return False
@@ -150,6 +187,8 @@ def bound_item(manifest, item):
             return False
     except (KeyError, StopIteration, IndexError, TypeError):
         return False
+    if (item.get('admission') == 'reserve') != (item['item_id'] in manifest.get('reserve_ids', [])):
+        return False
     return (decision and decision.get('first_seen') == item['first_seen']
             and decision.get('sold') == item['sold_lower_bound'] and decision.get('photo') == item['photo_sha256']
             and item['platform']==manifest['platform'] and decision['level']==item['selection_reason']
@@ -166,12 +205,14 @@ def check_proof(manifest, proof):
     try:
         if not proof or len(proof) != len(manifest['rounds']):
             return False
+        limited = shortlist.active(manifest)
         seen = set()
         for idx, (record, group) in enumerate(zip(manifest['rounds'],proof)):
             if (record['index'] != idx or [p['sort'] for p in group] != manifest['sorts']
                     or len(record['pages']) != len(group)):
                 return False
-            audit, expected = [], []
+            audit, expected, entries = [], [], []
+            prior = set(seen)
             for page, read in zip(record['pages'],group):
                 shots = [s for s, _ in read['batches']]
                 if (not shots or page != dict(sort=read['sort'], shots=shots, end=shots[-1], empty=read['empty'])
@@ -179,9 +220,20 @@ def check_proof(manifest, proof):
                         or not read['query'] or read['query'] != group[0]['query']):
                     return False
                 for i, (_, cards) in enumerate(read['batches']):
-                    for j, (pid, reason, verdict) in enumerate(cards):
+                    for j, raw in enumerate(cards):
+                        if limited:
+                            pid, reason, verdict, title, ad, sales, base = raw
+                            if (type(ad) is not bool or not isinstance(title,str) or not title.strip()
+                                    or base not in (None, 'unknown_sales','below_threshold','conflict','missing_or_invalid_evidence')
+                                    or (not base and not sales)):
+                                return False
+                            entries.append(dict(card=dict(product_id=pid,title=title,is_ad=ad,sales_text=sales),
+                                                sort_code=read['sort'],batch_index=i,position=j,
+                                                usable=base is None, excluded=base))
+                        else:
+                            pid, reason, verdict = raw
                         audit.append([pid,read['sort'],i,j,reason])
-                        if reason == 'duplicate' and pid not in seen:
+                        if not limited and reason == 'duplicate' and pid not in seen:
                             return False
                         if reason != 'candidate':
                             continue
@@ -189,6 +241,12 @@ def check_proof(manifest, proof):
                             return False
                         expected.append(pid)
                         seen.add(pid)
+            if limited:
+                replay = shortlist.select(manifest, entries, prior)
+                if (replay['audit'] != audit or record['cards_digest'] != canonical_hash(group)
+                        or canonical_hash([record['picks'], record['shortlist_counts']]) !=
+                           canonical_hash([replay['picks'], replay['counts']])):
+                    return False
             if record['audit'] != audit or record['expected'] != expected:
                 return False
         return seen == set(manifest['decisions'])

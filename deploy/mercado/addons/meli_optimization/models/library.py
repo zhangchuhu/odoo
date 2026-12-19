@@ -168,6 +168,13 @@ class GalleryTaskAutomation(models.Model):
             sources = self.env[PREFIX+'artifact'].sudo().browse(self.snapshot_id.payload['source_image_artifact_ids'])
             if manifest.get('sha') not in sources.mapped('digest'):
                 raise ValidationError('评分原图与快照不符')
+            if (frozen.get('shortlist') != manifest.get('shortlist')
+                    or frozen.get('admission') != manifest.get('admission')):
+                raise ValidationError('初筛或递补规则与快照不符')
+            if frozen.get('shortlist'):
+                terms = ((self.research_operator_progress or {}).get('search_groups_v5') or {}).get('terms')
+                if not terms or manifest.get('term_count') != len(terms):
+                    raise ValidationError('搜索词数量与封存分组不符')
             if (not hp.enabled(frozen) or manifest.get('profile') not in frozen['profiles']
                     or manifest.get('sorts') != frozen['sorts'] or manifest.get('platform') != config['platform']
                     or manifest.get('min_sold') != config['min_sold']):
@@ -295,6 +302,8 @@ class GalleryTaskAutomation(models.Model):
                     raise ValidationError('缺少已确认的递补回执')
                 receipts = self.env[PREFIX+'event'].sudo().search([
                     ('task_id','=',self.id),('kind','=','candidate_import')],order='id')
+                if manifest.get('shortlist') and not receipts:
+                    raise ValidationError('尚无确认入库的商品，不能结束任务')
                 if [e.receipt['identity'] for e in receipts] != [
                         manifest['platform']+':'+r['item_id'] for r in result['candidates']]:
                     raise ValidationError('实际入库回执与结果不一致')

@@ -1153,7 +1153,7 @@ class Task(models.Model):
         if automatic:
             if (self.status_detail or {}).get('code') in (
                     'captcha_required', 'login_required', 'page_unreadable', 'browser_unavailable',
-                    'missing_search_evidence', 'homepage_evidence_expired', 'homepage_budget_exhausted'):
+                    'homepage_no_eligible', 'homepage_gallery_failed', 'missing_search_evidence', 'homepage_evidence_expired', 'homepage_budget_exhausted'):
                 return {'task_id': self.id, 'source_task_id': self.id, 'state': 'waiting'}
             if self.scoped_research and self._has_registered_evidence(
                 self.request_ids.filtered(lambda r: not r.retry_superseded and r.state in ('unknown', 'dispatched'))
@@ -1218,7 +1218,7 @@ class Task(models.Model):
             # blocked case on each poll. Eligible tasks still recheck under lock.
             if (task.status_detail or {}).get('code') in (
                     'captcha_required', 'login_required', 'page_unreadable',
-                    'missing_search_evidence', 'browser_unavailable', 'research_retry_limit', 'homepage_evidence_expired', 'homepage_budget_exhausted',
+                    'homepage_no_eligible', 'homepage_gallery_failed', 'missing_search_evidence', 'browser_unavailable', 'research_retry_limit', 'homepage_evidence_expired', 'homepage_budget_exhausted',
                     'ranked_browser_retry', 'ranked_browser_wait', 'ranked_budget_exhausted'):
                 continue
             if not task._collection_start_authorized():

@@ -230,3 +230,43 @@ class Flow(unittest.TestCase):
         self.assertFalse(hp.valid_manifest(manifest,7,case.claim['id'],case.claim['snapshot_id'],1))
         manifest['rounds'][0]['order'].clear()
         self.assertFalse(hp.valid_manifest(manifest,7,case.claim['id'],case.claim['snapshot_id'],1))
+
+    def test_last_empty_round_uses_prior_reserves(self):
+        import copy
+        case = self.make(hp.shortlist.VERSION, limit=3)
+        for i,changes in enumerate([dict(closure='zip',silhouette='straight',style='casual',belt='tie'),
+                                    dict(closure='zip',texture='satin',waist='low',style='casual',cutout='no'),
+                                    dict(collar='v neck',texture='satin',waist='low',style='casual',belt='tie')]):
+            self.send(case,self.send(case,case.step(),1500),1500)
+            with patch('optimization_worker.gallery_download.fetch_verified_source',return_value=self.jpeg):
+                batch=case.bridge.call(case.id,'visual_batch_next',{})['visual']
+                item,=batch['items']
+                item.pop('path')
+                item.update(features=dict(DRESS,length='long',**changes),differences=[])
+                case.bridge.call(case.id,'visual_batch_save',batch)
+            self.assertEqual(case.step()['round_submission'],'continue',i)
+        last=self.send(case,self.send(case,case.step(),None),None)
+        self.assertEqual(last['round_submission'],'gallery')
+        pending=case.store.inspect(case.id)['collector_pending']
+        result=pending['result']
+        m=result['ranking_manifest']
+        self.assertEqual(m['reserve_ids'],['12346','12345','12347'])
+        self.assertTrue(hp.valid_manifest(m,7,case.claim['id'],case.claim['snapshot_id'],3))
+        self.assertTrue(all(hp.bound_item(m,row) for row in result['candidates']))
+        proof=pending['data']['v3_observations']['homepage_proof']
+        self.assertTrue(hp.check_proof(m,proof))
+        forged=copy.deepcopy(m)
+        forged['rounds'][0]['picks'][0][4]='page'
+        self.assertFalse(hp.check_proof(forged,proof))
+        forged=copy.deepcopy(m)
+        forged['reserve_ids'].reverse()
+        from optimization_worker.domain import canonical_hash
+        forged['digest']=canonical_hash({k:v for k,v in forged.items() if k!='digest'})
+        self.assertFalse(hp.valid_manifest(forged,7,case.claim['id'],case.claim['snapshot_id'],3))
+
+    def test_zero_import_cannot_complete(self):
+        case=self.make(hp.shortlist.VERSION)
+        for i in range(4):
+            last=self.send(case,self.send(case,case.step(),None),None)
+        self.assertNotEqual(last.get('round_submission'),'complete')
+        self.assertEqual(case.store.inspect(case.id)['state'],'waiting')

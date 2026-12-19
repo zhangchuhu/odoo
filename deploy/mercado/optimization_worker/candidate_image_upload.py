@@ -551,6 +551,15 @@ def finish(store, request_id, claim, fence_request, *, require_manifest=False, c
             r.pop('collector_evidence',None)
             store._put(db,r)
             return len(all_candidates(result))
+        if hp.enabled(binding.get('ranked_policy')) and hp.shortlist.active(binding['ranked_policy']):
+            imports = pending.get('candidate_imports', {})
+            if any(i['state'] not in ('failed', 'confirmed') for i in imports.values()):
+                raise ValueError('Unresolved homepage imports require reconciliation')
+            if not gallery_candidates(pending):
+                reason = 'homepage_gallery_failed' if pending.get('gallery_skips') else 'homepage_no_eligible'
+                r.update(state='waiting', reason=reason, resume_state='candidate_images_pending')
+                store._put(db,r)
+                return 0
         if client is not None and getattr(client,'research_ledger_enabled',False) is True:
             from .research_upload import seal_manifest
             fence_request()
