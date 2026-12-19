@@ -95,7 +95,7 @@ def update_item(db,scope,row):
                (state(db,scope)['pool'],row['identity'],json.dumps(row),canonical_hash(row)))
 
 
-def recover(db,old,new,policy,*,fence):
+def recover(db,old,new,policy,*,fence,resume_budget=False):
     guard(fence)
     data=state(db,old)
     if new[2]<=old[2] or data['policy']!=policy:
@@ -103,6 +103,10 @@ def recover(db,old,new,policy,*,fence):
     items(db,old)
     for row in db.execute('SELECT body,digest FROM ranked_exposures WHERE pool=?',(data['pool'],)):
         checked(row)
+    if (resume_budget and hp.enabled(policy)
+            and data['elapsed'] >= policy['soft'] + data.get('extension',0)):
+        data['extension'] = data.get('extension',0) + policy['budget']
+        data['phase'] = 'visual_batch' if 'expected' in data else 'search'
     data.pop('tick',None)
     data.pop('reservation',None)
     data.pop('accepted',None)

@@ -239,7 +239,7 @@ def restore_card_v3_checkpoint(ledger,store,runs,client,request_id,claim,renew):
                 or any(prior.get(k)!=claim.get(k) for k in ('id','company_id','snapshot_id','input_hash','task_type'))):continue
         try:
             record=store.inspect(rid);binding=record.get('collector_plan') or {};signed=dict(binding);digest=signed.pop('digest',None);plan=binding.get('plan') or {}
-            manual_pause=(record.get('state')=='waiting' and record.get('reason') in ('captcha_required','login_required','page_unreadable','browser_unavailable')
+            manual_pause=(record.get('state')=='waiting' and record.get('reason') in ('captcha_required','login_required','page_unreadable','browser_unavailable','homepage_budget_exhausted')
                           and record.get('resume_state')=='prepared')
             recoverable=record.get('state')=='prepared' or manual_pause or (record.get('state')=='unknown' and record.get('resume_state')=='prepared')
             if (not binding and not fixed and recoverable and is_direct_collection(target)
@@ -338,7 +338,8 @@ def restore_card_v3_checkpoint(ledger,store,runs,client,request_id,claim,renew):
                         where=' WHERE request_id=? AND plan_digest=? AND lease_epoch=?'
                         db.execute("DELETE FROM shein_term_runs"+where+" AND (reason IS NULL OR reason='pending_recovery')",target_key)
                         db.execute('DELETE FROM shein_term_packets'+where,target_key)
-                    recover(db,source_key,target_key,policy,fence=lambda:(renew() or True))
+                    recover(db,source_key,target_key,policy,fence=lambda:(renew() or True),
+                            resume_budget=source.get('reason') == 'homepage_budget_exhausted')
                 renew()
         return True
     return False

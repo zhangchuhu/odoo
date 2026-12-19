@@ -37,6 +37,30 @@ class Flow(unittest.TestCase):
             screenshot_sha=hashlib.sha256(self.jpeg).hexdigest())
         return case.step('search_term_save',packet)
 
+    def test_pause_is_persisted_and_can_resume_without_recollecting(self):
+        import sqlite3
+        from optimization_worker import ranked_pool
+        case = self.make()
+        step = self.send(case,case.step(),1500)
+        self.assertEqual(self.send(case,step,1500)['stage'],'visual_batch')
+        record = case.store.inspect(case.id)
+        key = (case.id,record['collector_plan']['digest'],case.claim['lease_epoch'])
+        with sqlite3.connect(case.path) as db:
+            state = ranked_pool.state(db,key)
+            state['elapsed'] = 1501
+            ranked_pool.put(db,key,state)
+        self.assertEqual(case.step()['stage'],'paused')
+        before = case.store.inspect(case.id)
+        self.assertEqual((before['state'],before['reason']),('waiting','homepage_budget_exhausted'))
+        self.assertFalse(case.client.create_research_artifact.called)
+        with sqlite3.connect(case.path) as db:
+            self.assertNotIn('tick',ranked_pool.state(db,key))
+            target = ('next','new',key[2]+1)
+            ranked_pool.recover(db,key,target,state['policy'],fence=lambda:True, resume_budget=True)
+            resumed = ranked_pool.state(db,target)
+            self.assertEqual(resumed['extension'],1800)
+            self.assertEqual(resumed['expected'],state['expected'])
+
     def test_four_empty_groups(self):
         case=self.make()
         for i in range(4):

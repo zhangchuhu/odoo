@@ -794,6 +794,13 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
 
     def direct_search(c, data):
         step = search_step(c, data)
+        if not progress_only and step.get('stage') == 'paused':
+            from .domain import homepage_selection as hp
+            policy = store.inspect(request_id)['collector_plan'].get('ranked_policy')
+            if hp.enabled(policy):
+                code = ('homepage_budget_exhausted' if step.get('reason') == 'ranked_budget_exhausted'
+                        else 'page_unreadable')
+                page_blocked(c,dict(code=code))
         if progress_only or step.get('stage') != 'round_end':
             return step
         return maybe_submit_round(c, step)
