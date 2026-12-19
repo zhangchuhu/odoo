@@ -200,7 +200,18 @@ def direct_collection_prompt(action):
                        '调用 seal_suggestions 时将源图 visual_profile 放在 data.profile。'
                        '若返回 invalid_profile，依据 guidance 和 visual_profile.py 对照原图修正，原任务内重试 seal_suggestions，不要重复采集联想词或更改事实。'
                        'plan 的 data.queries 只传 selection.queries[].text 原序全部字符串（1 至 4 条，以实际返回为准，不补词、不截断），保留同一份 visual_profile、任务 strategy 和 design_profile，禁止编造平台证据。')
+        browser_check = ''
+        if platform == 'shein-us' and payload.get('search_group_schema') == 5 and rounds:
+            browser_check = (
+                '请使用原生 Google Chrome 普通窗口，先用 cua.getApp("Google Chrome")，核对窗口和扩展。'
+                '若前台为无痕或非任务窗口，只通过窗口菜单定位普通 SHEIN 窗口，勿读取或编辑无关页面。'
+                '用站内搜索框真实搜索，核对结果页后才设置 fragment。大型页面的电脑操作每次只做一步，'
+                '设置 timeout_ms 为 90000，状态只输出任务相关行。超时后先检查上一步是否已生效，'
+                '若工具重置，重新获取 Chrome 并核对任务标签及弹窗，一次可恢复的超时可重试一次只读检查。'
+                '已触发采集时只核对进度，不得重复点击。遇政策拒绝、用户中断或权限限制立即停止，不得绕过。'
+            )
         instructions = (
+            f'{browser_check}'
             f'采集平台 {platform}，按 {bridge} 的 card-only-v1 小节执行。首先读取 binding_status。已有 gallery_step 时直接从该步恢复。'
             '当前模式无需绑定窗口或连接旧采集器。首次搜索自行新开目标站点标签并在该标签实际搜索；已有多个同名结果页时一律新开，不需运营选择。后续只使用本轮已核对的标签。'
             '若 Chrome 确实无法操作，提交 {"operation":"page_blocked","data":{"code":"browser_unavailable"}}。'

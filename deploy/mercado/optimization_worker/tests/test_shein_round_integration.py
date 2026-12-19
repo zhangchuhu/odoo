@@ -28,6 +28,15 @@ class RoundIntegration(unittest.TestCase):
             config['platform'] = 'mercado-libre-mx'
             self.assertNotIn('round_submission', direct_collection_prompt(dict(context=dict(snapshot=dict(payload=payload)))))
 
+    def test_v5_rechecks_window_after_timeout(self):
+        payload = dict(collection_mode='card-only-v1', search_group_schema=5,
+                       collection_config=dict(platform='shein-us', homepage_rounds=True, full_homepage=True))
+        action = dict(context=dict(snapshot=dict(payload=payload)))
+        for value in ('普通窗口', 'timeout_ms', '超时后先', '政策拒绝', '不得重复点击'):
+            self.assertIn(value, direct_collection_prompt(action))
+        payload.pop('search_group_schema')
+        self.assertNotIn('超时后先检查上一步', direct_collection_prompt(action))
+
     def test_socket_preserves_terminal_receipt(self):
         case = round_case(self)
         with tempfile.TemporaryDirectory(dir='/tmp') as root, ThreadPoolExecutor(1) as worker:

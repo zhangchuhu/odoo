@@ -45,7 +45,7 @@ are unavailable while search still works, submit
 `{"operation":"suggestions_unavailable","data":{"reason":"suggestions_unavailable"}}`.
 Send the source visual profile as `data.profile` to `seal_suggestions`.
 For `plan`, use the same profile as `data.visual_profile`, include the task
-strategy and design profile, and send only the three strings from
+strategy and design profile, and send all the sealed strings (one to four for V5) from
 `selection.queries[].text` in order as `data.queries`. The bridge retains
 the source labels. On resume at `plan`, read the entries from `binding.queries`.
 If Chrome cannot be operated, send
