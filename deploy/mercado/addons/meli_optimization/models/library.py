@@ -192,7 +192,7 @@ class GalleryTaskAutomation(models.Model):
         from ..domain import homepage_selection as hp
         policy = self.snapshot_id.payload.get('homepage_selection')
         if hp.enabled(policy) and not hp.enabled(manifest) and any(
-                row.get('visual_category') == 'dress' and 'dress.v1' in policy['profiles'] for row in rows):
+                hp.profiles.resolve_profile(row.get('visual_category')) in policy['profiles'] for row in rows):
             raise ValidationError('缺少首页评分证据')
 
     def _validate_card_only_result(self, result):

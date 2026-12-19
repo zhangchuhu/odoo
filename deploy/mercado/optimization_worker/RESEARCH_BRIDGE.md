@@ -404,6 +404,13 @@ BLIND_LABELS=/本地路径/labels.json 读取，输出含初始三词加权同�
 
 #### 试运行与验收
 
+快照的 homepage_selection.profiles 仅启用列出的模板。对照 design_profile.primary.category 选择模板，按下面的键完整提交 ranked_source 和每一件 features。原图和候选必须分别观察，未知填 null，明确没有用允许的 none，不补猜。禁用模板按原流程。
+- womens_pants_set、womens_shorts_set 对应 pants_set.v1。category、piece_count（one/two/three）、top_type（top/shirt/blouse/vest）、bottom_type（pants/shorts/skirt）、top_length（cropped/regular/long/tunic）、top_shape、collar、sleeve_length、pants_shape、pants_length（short/knee/cropped/ankle/long）、waist、texture、pattern、style。
+- womens_skirt_set 对应 skirt_set.v1。把裤型和裤长两项换为 skirt_shape 和 skirt_length（mini/knee/midi/long）。长短需独立判断。
+- top、blouse、shirt、vest 对应 top.v1。category、silhouette、collar、sleeve_length、sleeve_shape、top_length、closure、texture、pattern、style。
+- pants、shorts、skirt 对应 bottom.v1。category、bottom_shape、bottom_length、waist、fit、closure、texture、pattern、style。下装使用对应的裤型裤长或裙型裙长取值。
+- 版型和其他共用键参考单件裙词表。裤型用 wide_leg/straight/skinny/tapered/flared/bootcut/cargo/palazzo/jogger/loose/fitted。裙型用 a_line/pencil/straight/pleated/flared/mermaid/wrap/bodycon。
+
 新快照 homepage_selection.version 为 homepage-visual-v1 时按封存模板提供 ranked_source。单件裙沿用 shein-ranked-v1 特征枚举。每词只按 Worker 指令先 Most Popular、后 Top Rated，各采第 1 页，确认切换及刷新。不得采 Recommend。两个首页均完成后再按 visual_batch_next/save 处理所有去重候选，缺项只补该项。收到 paused 或 reconcile 时停止写入。Worker 自动提交每词证据，按 gallery_step 补位。
 
 以下为历史试点配置。三个环境变量仅由 scoped research launchd 传递，生成 plist 时提供，更新服务前检查实际的 EnvironmentVariables。旧任务跟随已绑定策略。仅在测试库按快照名单设置 SHEIN_RANKED_SNAPSHOTS，例如 12,14。首轮 SHEIN_RANKED_BATCH=1、SHEIN_RANKED_SORTS=single。批量独立验收后再设 5，三排序需另行确认 0.5.0 扩展、真实菜单及刷新信号，再设 triple。

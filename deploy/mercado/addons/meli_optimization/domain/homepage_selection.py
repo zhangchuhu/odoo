@@ -2,7 +2,7 @@
 from fractions import Fraction
 import re
 
-from . import visual_ranking as vr
+from . import visual_ranking as vr, homepage_profiles as profiles
 
 VERSION = 'homepage-visual-v1'
 
@@ -16,9 +16,13 @@ def required_sorts(platform):
 
 
 def settings(platform, get):
-    if platform != 'shein-us' or get('shein') != 'dress':
+    if platform != 'shein-us' or get('shein') not in ('dress', 'apparel'):
         return None
-    return dict(version=VERSION, platform=platform, profiles=['dress.v1'],
+    allowed = ['dress.v1']
+    if get('shein') == 'apparel':
+        requested = {key.strip() for key in (get('profiles') or '').split(',')}
+        allowed.extend(key for key in profiles.WEIGHTS if key in requested)
+    return dict(version=VERSION, platform=platform, profiles=allowed,
                 sorts=list(required_sorts(platform)), batch=5 if get('batch') == '5' else 1)
 
 
@@ -28,7 +32,7 @@ def enabled(policy):
 
 def score(profile, source, candidate, level):
     if profile != 'dress.v1':
-        raise ValueError('Unknown homepage profile')
+        return dict(profiles.score(profile, source, candidate, level), version=VERSION, profile=profile)
     result = vr.score_dress(source, candidate, {}, level)
     result.pop('market')
     result.pop('total')

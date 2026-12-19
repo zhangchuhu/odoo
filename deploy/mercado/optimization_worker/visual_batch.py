@@ -6,7 +6,7 @@ from pathlib import Path
 
 from . import ranked_pool as pool
 from .card_sales_v3 import assess_visual
-from .domain import canonical_hash, visual_ranking as vr
+from .domain import canonical_hash, visual_ranking as vr, homepage_selection as hp
 
 
 def ordered(db,scope):
@@ -49,10 +49,25 @@ def design(policy):
         if primary['components'] is None:
             primary['components']={'status':'not_applicable'}
         return dict(source,primary=primary)
-    return dict(primary=primary_for(policy['source']),secondary=[],styles=[],occasions=[])
+    return dict(primary=primary_for(policy['source'], policy),secondary=[],styles=[],occasions=[])
 
 
-def primary_for(features):
+def primary_for(features, policy):
+    profile = policy.get('profile', 'dress.v1')
+    if hp.enabled(policy) and profile != 'dress.v1':
+        data = {k:v['value'] for k,v in hp.profiles.normalize_observation(profile, features).items()}
+        category = data['category']
+        pieces = category
+        if 'bottom_type' in data:
+            top = data['top_type']
+            if top and data['top_length']:
+                top = data['top_length'] + ' ' + top
+            pieces = [top, data['bottom_type']] if top and data['bottom_type'] else None
+        return dict(category=category, components=pieces,
+                    length=data.get('bottom_length') or data.get('pants_length') or data.get('skirt_length') or data.get('top_length'),
+                    sleeve_length=data.get('sleeve_length'), shoulders=None, fit=data.get('fit'),
+                    structure='two_piece' if data.get('piece_count') == 'two' else data.get('closure'),
+                    silhouette=data.get('silhouette') or data.get('top_shape') or data.get('bottom_shape'))
     normal=vr.normalize_features(features,role='candidate')
     primary={k:normal[k]['value'] for k in ('category','length','sleeve_length','silhouette','fit')}
     return dict(primary,structure=normal['closure']['value'],shoulders=None,
@@ -61,12 +76,23 @@ def primary_for(features):
 
 def observations(policy,features):
     source=design(policy)
-    candidate=primary_for(features)
+    candidate=primary_for(features, policy)
     from .visual_v2_rules import _value
     components=_value(source['primary']['components'])
     if candidate['components'] and components in (['dress'],'single_dress'):
         candidate['components']=components
-    style=vr.normalize_features(features,role='candidate')['style']['value']
+    profile = policy.get('profile', 'dress.v1')
+    if hp.enabled(policy) and profile != 'dress.v1':
+        style = hp.profiles.normalize_observation(profile,features)['style']['value']
+        if profile == 'pants_set.v1':
+            from .skirt_set_visual import component_evidence
+            parts = component_evidence(candidate['components'])[0]
+            if parts and parts == component_evidence(components)[0]:
+                candidate['components'] = components
+        elif profile in ('top.v1','bottom.v1') and components == [candidate['category']]:
+            candidate['components'] = components
+    else:
+        style=vr.normalize_features(features,role='candidate')['style']['value']
     return (source['primary'],candidate,source['secondary'],[],
             list(dict.fromkeys((source['styles'] or [])+(source['occasions'] or []))),[style] if style else [])
 
@@ -93,7 +119,7 @@ def accept_batch(db,scope,packet,*,fence):
         diff=item.get('differences')
         valid=(item.keys()==expected.keys()|{'features','differences'} and all(item[k]==v for k,v in expected.items())
                and isinstance(diff,list) and len(diff)<=14 and all(isinstance(s,str) and len(s)<=120 for s in diff)
-               and isinstance(features,dict) and set(features)==set(vr.OPTIONS)
+               and isinstance(features,dict) and set(features)==hp.profiles.fields(state['policy'].get('profile','dress.v1'))
                and all(v is None or isinstance(v,str) and len(v)<=60 for v in features.values()))
         if not valid and not row.get('retry'):
             row.update(retry=True)
@@ -105,7 +131,8 @@ def accept_batch(db,scope,packet,*,fence):
             if homepage_selection.enabled(state['policy']):
                 raise ValueError('Invalid repeated visual receipt, resume current batch')
             features,diff={},[]
-        level=assess_visual(*observations(state['policy'],features),homepage_rounds=True)['level']
+        level=assess_visual(*observations(state['policy'],features),homepage_rounds=True,
+                            rules_version=state['policy'].get('rules_version'))['level']
         decision=dict(expected,features=features,differences=diff,level=level)
         db.execute('SAVEPOINT ranked_item')
         try:
@@ -143,10 +170,10 @@ def project(db,review,store,policy,fence):
         if meta['detail']['product_id']!=pid or meta['source']!=row['exposure']['card']['thumbnail_url']:
             raise ValueError('Wrong batch photo')
         level=record_visual_observation(db,review.key,ordinal,pid,*observations(policy,decision['features']),
-                                        fence=fence,homepage_rounds=True)['level']
+                                        fence=fence,homepage_rounds=True,rules_version=policy.get('rules_version'))['level']
         if level!=decision['level']:
             raise ValueError('Inconsistent batch decision')
-        receipt=dict(submission_id=decision['submission_id'],identity='shein-us:'+pid,ordinal=ordinal,
+        receipt=dict(submission_id=decision['submission_id'],identity=policy.get('platform','shein-us')+':'+pid,ordinal=ordinal,
                      classification=level,status='qualified' if level not in ('review','reject') else 'rejected',
                      images=[dict(receipt=photo[0],source=meta['source'],sha256=photo[1])],
                      saved_at=datetime.now(timezone.utc).isoformat())

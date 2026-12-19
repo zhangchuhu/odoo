@@ -24,20 +24,27 @@ def freeze_homepage_policy(record, claim, source):
             or not binding.get('search_group_digest')
             or binding['search_group_digest'] != selection.get('search_digest')):
         raise ValueError('Invalid frozen homepage search')
-    if plan['category'] != 'dress' or 'dress.v1' not in settings['profiles']:
+    profile = hp.profiles.resolve_profile(plan['category'], plan['design_profile']['primary'].get('components'))
+    if profile not in settings['profiles']:
         return None
     primary = plan['design_profile']['primary']
-    if not source or _value(primary.get('components')) not in (None, 'one_piece', 'single_dress', ['dress']):
+    if profile != 'dress.v1':
+        normalized = hp.profiles.normalize_observation(profile, source or {})
+        if normalized['category']['value'] != plan['category']:
+            raise ValueError('source_review_required: category')
+    elif not source or _value(primary.get('components')) not in (None, 'one_piece', 'single_dress', ['dress']):
         raise ValueError('source_review_required: 请补充单件裙原图特征')
-    normalized = vr.normalize_features(source, role='source')
-    evidence = hp.score('dress.v1', normalized, normalized, 'competitor')
+    else:
+        normalized = vr.normalize_features(source, role='source')
+    evidence = hp.score(profile, normalized, normalized, 'competitor')
     if evidence['eligibility'] != 'qualified':
         raise ValueError('source_review_required: ' + ', '.join(evidence['reasons']))
-    for field in ('category', 'length', 'sleeve_length'):
+    for field in (('category', 'length', 'sleeve_length') if profile == 'dress.v1' else ('sleeve_length',)):
         value = vr.normalize_features({field:primary.get(field)}, role='source')[field]['value']
-        if value and value != normalized[field]['value']:
+        if field in normalized and value and value != normalized[field]['value']:
             raise ValueError('source_review_required: ' + field)
-    return dict(settings, profile='dress.v1', company=claim['company_id'], snapshot=claim['snapshot_id'],
+    return dict(settings, profile=profile, company=claim['company_id'], snapshot=claim['snapshot_id'],
+                **({'rules_version': plan['visual_rules_version']} if plan.get('visual_rules_version') else {}),
                 task=claim['id'], k=config['result_limit'], min_sold=config['min_sold'],
                 source=normalized, design=plan['design_profile'], sha=plan['viewed_source_sha256'],
                 terms=canonical_hash(selection['search_tiers']), soft=1500, budget=1800)
