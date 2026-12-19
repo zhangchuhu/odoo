@@ -32,3 +32,75 @@ def retired(payload, current):
     return (current == VERSION and payload.get('search_group_schema') == 5
             and not payload.get('card_only_acceptance') and not active(old)
             and bool(set(old.get('profiles', ())).intersection(PROFILES)))
+
+
+def _quotas(groups, prior, n):
+    if len(groups) == 1:
+        return [n]
+    popular, rated = groups.values()
+    target = (len(prior) + n + 1) // 2 - sum(p[1] == 'popular' for p in prior)
+    hot = max(0, n - len(rated), min(n, len(popular), target))
+    return [hot, n - hot]
+
+
+def select_term(policy, exposures, prior_picks):
+    """Allocate the remaining places without using up scarce shared items."""
+    from .homepage_shortlist import text_score
+    validate(policy)
+    sorts = policy['sorts']
+    groups = {code: {} for code in sorts}
+    prior = {p[0] for p in prior_picks}
+    if len(prior) != len(prior_picks) or len(prior) >= LIMIT:
+        raise ValueError('Invalid pool prefix')
+    audit, picks, counts = [], [], {}
+    for exp in sorted(exposures, key=lambda e: (sorts.index(e['sort_code']), e['batch_index'], e['position'])):
+        code, card = exp['sort_code'], exp['card']
+        pid = card['product_id']
+        row = [pid, code, exp['batch_index'], exp['position'], 'quota_excluded']
+        audit.append(row)
+        if card.get('is_ad') is not False:
+            row[4] = 'ad'
+        elif not exp['usable']:
+            row[4] = exp['excluded']
+        elif pid in prior or pid in groups[code]:
+            row[4] = 'duplicate'
+        else:
+            groups[code][pid] = row, *text_score(policy['profile'], policy['source'], card['title'])
+
+    eligible = len(set().union(*groups.values()))
+    n = min(LIMIT - len(prior), eligible)
+    quotas = _quotas(groups, prior_picks, n)
+    pages = (len(prior) + n) // 5 - len(prior) // 5
+    # For two sorts, rounding the first half up implements largest remainder.
+    first = (2 * pages * quotas[0] + n) // (2 * n) if n else 0
+    overlap = len(groups.get('rated', {})) - quotas[-1]
+    selected = set()
+    for code, quota, page in zip(sorts, quotas, (first, pages - first)):
+        group = groups[code]
+        chosen = {}
+        for pid in selected & group.keys():
+            group[pid][0][4] = 'duplicate'
+        for source, ids, cap in (('text', sorted(group, key=lambda p: -group[p][1]), quota-page),
+                                 ('page', group, quota)):
+            for pid in ids:
+                if len(chosen) == cap:
+                    break
+                if pid in selected:
+                    continue
+                if code == 'popular' and pid in groups['rated']:
+                    if not overlap:
+                        continue
+                    overlap -= 1
+                selected.add(pid)
+                chosen[pid] = source
+        if len(chosen) != quota:
+            raise ValueError('Infeasible quota')
+        counts[code] = dict(text=quota-page, page=page)
+        for pid, (row, points, matches) in group.items():
+            if pid in chosen:
+                row[4] = 'candidate'
+                picks.append(row[:4] + [chosen[pid], points, matches])
+    return dict(selected=[tuple(p[1:4]) for p in picks], audit=audit, picks=picks,
+                remaining=LIMIT-len(prior)-n,
+                counts=dict(eligible=eligible, excluded=eligible-n, by_sort=counts,
+                            zero=sum(p[5] == 0 for p in picks)))
