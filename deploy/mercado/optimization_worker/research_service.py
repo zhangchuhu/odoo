@@ -195,6 +195,18 @@ def process_candidate_import_step(store, client, journal, request):
     except UnknownHostRequest:
         # A new claim can reach the worker journal before the host creates its session.
         return False
+    if (not record.get('retired') and record.get('auto_round_version') == 1
+            and record.get('state') == 'collector_upload_unknown'):
+        if settle_interrupted_upload(store, client, journal, request):
+            return True
+        # Never resubmit if the original receipt could not be confirmed.
+        with store._db() as db:
+            current = store._get(db, request)
+            if current == record:
+                current.update(state='unknown', resume_state=record['state'], reason='unknown',
+                               dispatch_diagnostic='round_receipt_unconfirmed')
+                store._put(db, current)
+        return True
     if record.get('retired') or record.get('state')!='candidate_images_pending':return False
     step=next_gallery_step(record)
     lookup_step = (step and step.get('stage') in ('manifest', 'image')

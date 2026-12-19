@@ -304,8 +304,14 @@ def restore_card_v3_checkpoint(ledger,store,runs,client,request_id,claim,renew):
                 restore_home_suggestions(store,rid,request_id,old_claim,claim,db,plan,authorize=lambda:True,fence=lambda:(renew() or True))
         if plan is None:
             return True
-        policy=store.inspect(rid)['collector_plan'].get('ranked_policy')
-        digest=bind_plan(store,request_id,claim,plan,recovery=True,restored_policy=policy);plan_hash=canonical_hash(plan)
+        source = store.inspect(rid)
+        policy = source['collector_plan'].get('ranked_policy')
+        auto = source.get('auto_round_version') == 1
+        if auto and (source.get('completed_homepage_gallery') or source.get('collector_pending')):
+            raise ValueError('Original round receipts require reconciliation')
+        digest = bind_plan(store, request_id, claim, plan, recovery=True, restored_policy=policy,
+                           **({'restore_auto': True} if auto else {}))
+        plan_hash = canonical_hash(plan)
         if not count:
             return True
         with closing(sqlite3.connect(ledger.path)) as db,db:
@@ -319,6 +325,10 @@ def restore_card_v3_checkpoint(ledger,store,runs,client,request_id,claim,renew):
                 source_review=VisualCandidate(ledger.path,source_key,plan,None,old_claim)
                 target_review=VisualCandidate(ledger.path,target_key,plan,None,claim)
                 restore_visual_receipts(db,source_key,target_key,source_review,target_review,lambda filename,sha:source_review.photo(store.files,filename,sha))
+                if auto and db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='shein_round_ready'").fetchone():
+                    db.execute('''INSERT INTO shein_round_ready
+                        SELECT ?,?,?,query_index,observed_at FROM shein_round_ready
+                        WHERE request_id=? AND plan_digest=? AND lease_epoch=?''', (*target_key, *source_key))
                 if policy:
                     from .ranked_pool import recover
                     from .ranked_rounds import restore_ranked_rounds

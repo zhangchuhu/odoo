@@ -143,6 +143,9 @@ def run(db,scope,initial,config,data,fence,store_photo,*,tiers):
             step['receipt']=receipt
             db.execute('INSERT INTO ranked_replies VALUES (?,?,?,?,?)',(*cache_key,json.dumps(step)))
         pool.guard(fence)
+        if config.get('auto_round'):
+            from .shein_round_submit import stamp_ready
+            stamp_ready(db, scope, config, step)
         return step
 
 

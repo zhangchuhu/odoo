@@ -52,6 +52,8 @@ def reserve_round(store, request_id: str, claim: dict, step: dict, observed_at: 
         reservation = record.get('auto_round')
         if reservation:
             if reservation['key'] == key:
+                if reservation['observed_at'] != observed_at:
+                    raise ValueError('Observation changed')
                 return reservation
             if not previous or previous['index'] != reservation['key'][-1]:
                 raise ValueError('Previous round unresolved')
@@ -77,3 +79,60 @@ def classify_round(record: dict, index: int) -> str:
         if state == 'candidate_images_pending' and pending.get('artifact_id'):
             return 'gallery'
     return 'blocked'
+
+
+def stamp_ready(db, scope, config, step):
+    """Persist the first observation in the same transaction as the final step."""
+    if not config.get('auto_round') or step['stage'] != 'round_end':
+        return
+    from datetime import datetime, timezone
+    db.execute("""CREATE TABLE IF NOT EXISTS shein_round_ready (
+        request_id TEXT, plan_digest TEXT, lease_epoch INTEGER, query_index INTEGER,
+        observed_at TEXT NOT NULL, PRIMARY KEY(request_id,plan_digest,lease_epoch,query_index))""")
+    db.execute('INSERT OR IGNORE INTO shein_round_ready VALUES (?,?,?,?,?)',
+               (*scope, step['query_index'], datetime.now(timezone.utc).isoformat()))
+
+
+def observation(path, record, claim, step):
+    from contextlib import closing
+    from datetime import datetime, timedelta, timezone
+    import sqlite3
+    key = round_key(record, claim, step['query_index'])
+    with closing(sqlite3.connect(path.resolve().as_uri()+'?mode=ro', uri=True)) as db:
+        db.execute('BEGIN')
+        row = db.execute('''SELECT observed_at FROM shein_round_ready
+            WHERE request_id=? AND plan_digest=? AND lease_epoch=? AND query_index=?''', key).fetchone()
+        policy = record['collector_plan'].get('ranked_policy')
+        if policy:
+            from .ranked_pool import state
+            saved = state(db, tuple(key[:3]))
+            if not saved.get('frozen') or saved['policy'] != policy or saved['term'] != key[3]:
+                raise ValueError('Ranking not frozen')
+        else:
+            current, = db.execute('''SELECT max(query_index) FROM shein_search_rounds
+                WHERE request_id=? AND plan_digest=? AND lease_epoch=?''', key[:3]).fetchone()
+            if current != key[3]:
+                raise ValueError('Stale round')
+            if step.get('receipt'):
+                receipt = step['receipt']
+                if receipt.get('terminal') is not True or not db.execute('''SELECT 1 FROM shein_term_runs
+                    WHERE request_id=? AND plan_digest=? AND lease_epoch=? AND query_index=? AND term_id=?''',
+                    (*key, receipt['term_id'])).fetchone():
+                    raise ValueError('Unexpected round receipt')
+    if not row:
+        raise ValueError('Missing round observation')
+    now = datetime.now(timezone.utc)
+    stamp = datetime.fromisoformat(row[0])
+    if stamp.utcoffset() != timedelta(0) or not now - timedelta(hours=24) <= stamp <= now:
+        raise ValueError('Invalid original observation')
+    return row[0]
+
+
+def check_intent(record, claim, homepage_round, reservation, observed_at):
+    if not record.get('auto_round_version') and reservation is None:
+        return
+    if (not reservation or not homepage_round or reservation != record.get('auto_round')
+            or reservation['key'] != round_key(record, claim, homepage_round['index'])
+            or reservation['observed_at'] != observed_at
+            or not eligible_round(record, claim, scoped=True)):
+        raise ValueError('Worker round reservation required')

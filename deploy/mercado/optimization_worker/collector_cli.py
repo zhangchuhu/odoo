@@ -138,7 +138,7 @@ def validate_new_query_anchor(plan):
             raise ValueError('女装裙装套装首个搜索词应为 conjunto mujer falda')
 
 
-def bind_plan(store, request_id, claim, plan, *, recovery=False, restored_policy=None):
+def bind_plan(store, request_id, claim, plan, *, recovery=False, restored_policy=None, restore_auto=False):
     ranked_source = None
     if isinstance(plan,dict) and 'ranked_source' in plan:
         plan = dict(plan)
@@ -228,15 +228,17 @@ def bind_plan(store, request_id, claim, plan, *, recovery=False, restored_policy
         binding['digest']=canonical_hash(binding)
         if record.get('collector_plan') and record['collector_plan']!=binding:raise ValueError('Collector plan is immutable')
         record['collector_plan'] = binding
-        if v5 and not recovery and not existing and os.environ.get('OPTIMIZATION_RESEARCH_LEDGER_V1') == '1':
+        if v5 and not existing:
             from .shein_round_submit import auto_round_scope
-            if auto_round_scope() == 'v5':
+            new_auto = (not recovery and os.environ.get('OPTIMIZATION_RESEARCH_LEDGER_V1') == '1'
+                        and auto_round_scope() == 'v5')
+            if new_auto or (recovery and restore_auto):
                 record['auto_round_version'] = 1
         store._put(db, record)
         return binding['digest']
 
 
-def import_evidence(store, request_id, claim, data, observed_at, client=None, fence_request=None, *, tab_receipts=None):
+def import_evidence(store, request_id, claim, data, observed_at, client=None, fence_request=None, *, tab_receipts=None, reservation=None):
     if client is None or fence_request is None:raise ValueError('Artifact upload client and lease fence required')
     fence_request()
     with store._db() as db:
@@ -357,6 +359,8 @@ def import_evidence(store, request_id, claim, data, observed_at, client=None, fe
             result=convert_evidence(data,binding['collector_id'],plan['platform'],plan['queries'],plan['category'],observed_at,result_limit=config['result_limit'],min_sold=config['min_sold'],min_reviews=config['min_reviews'],min_rating=config['min_rating'])
         raw=json.dumps(data,ensure_ascii=False,sort_keys=True,separators=(',',':'),allow_nan=False).encode()
         if len(raw)>5*1024*1024:raise ValueError('Evidence exceeds bound')
+        from .shein_round_submit import check_intent
+        check_intent(record, claim, homepage_round, reservation, observed_at)
         record.update(state='collector_upload_unknown',collector_pending={'data':copy.deepcopy(data),'result':result,'digest':hashlib.sha256(raw).hexdigest(),'ledger_v1':getattr(client,'research_ledger_enabled',False) is True})
         if homepage_round is not None:
             from .homepage_gallery import carry_forward

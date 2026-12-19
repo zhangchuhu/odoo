@@ -184,6 +184,9 @@ def run_term(db, scope, initial, config, data, fence, store_photo, *, tiers):
             db.execute('INSERT INTO shein_term_packets VALUES (?,?,?,?,?,?)',(*key,packet_hash,json.dumps(step)))
         if not fence():
             raise ValueError('Search lease changed')
+        if not nested and config.get('auto_round'):
+            from .shein_round_submit import stamp_ready
+            stamp_ready(db, scope, config, step)
         return step
 
 

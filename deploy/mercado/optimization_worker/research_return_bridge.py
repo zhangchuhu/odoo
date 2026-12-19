@@ -486,7 +486,7 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
                                task_config(record['context']['snapshot'],plan),c)
         return drain(review,store,client,renew,identity=identity)
 
-    def submit(c,data, *, from_direct_ledger=False):
+    def submit(c,data, *, from_direct_ledger=False, reservation=None):
         # Caller must supply its actual observation timestamp in the evidence.
         if not from_direct_ledger and (supervisor is None or not supervisor.fresh_confirmation()):
             raise ValueError('Current browser session requires fresh verification')
@@ -503,7 +503,7 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
             raise ValueError('Research evidence is already archived for this request')
         if any(row['state']=='unknown' for row in drain_primaries(c).values()):
             raise ValueError('Primary imports require reconciliation')
-        count=import_evidence(store,request_id,c,data['evidence'],observed.isoformat(),client,renew,tab_receipts=receipts)
+        count=import_evidence(store,request_id,c,data['evidence'],observed.isoformat(),client,renew,tab_receipts=receipts, **({"reservation": reservation} if reservation else {}))
         if count == 0 and getattr(client,'research_ledger_enabled',False) is True:
             require_live_guard()
             return finish_round(c)
@@ -520,11 +520,13 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
         budget(store.inspect(request_id),c)
         ensure_supervisor()
         return result
-    def submit_staged(c,data):
+    def submit_staged(c,data, *, reservation=None):
         import sqlite3
         from contextlib import closing
         from .direct_collection_mode import is_direct_collection
         record = store.inspect(request_id)
+        if record.get('auto_round_version') and not reservation:
+            raise ValueError('Worker owns round submission')
         if is_direct_collection(record):
             from .collector_cli import collector_id, task_config
             from .visual_candidate import VisualCandidate
@@ -543,7 +545,7 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
                 db.execute('BEGIN')
                 evidence = prepare_stage(db, key, review.scope, plan, config, collector_id(request_id),
                                          data['observed_at'], lambda name, sha: review.photo(store.files, name, sha), direct=True)
-            count=submit(c, dict(evidence=evidence, observed_at=data['observed_at']), from_direct_ledger=True)
+            count=submit(c, dict(evidence=evidence, observed_at=data['observed_at']), from_direct_ledger=True, reservation=reservation)
             # An empty final round can seal the request inside submit. A subsequent
             # binding_status would then be rejected by the retired lease fence.
             if (binding.get('ranked_policy') or binding.get('search_group_digest')) and count==0 and store.inspect(request_id).get('state')=='resolved':
@@ -806,8 +808,21 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
             return dict(step, round_submission='blocked')
         require_live_guard()
         renew(c)
-        reservation = reserve_round(store, request_id, c, step, datetime.now(timezone.utc).isoformat())
-        submit_staged(c, {'observed_at': reservation['observed_at']})
+        from .client import APIError
+        from .shein_round_submit import observation
+        try:
+            stamp = observation(ledger_path, record, c, step)
+        except ValueError:
+            return dict(step, round_submission='blocked')
+        reservation = reserve_round(store, request_id, c, step, stamp)
+        try:
+            submit_staged(c, {'observed_at': stamp}, reservation=reservation)
+        except (APIError, OSError, ValueError):
+            # The search receipt survives a lost upload response. Never retry a write here.
+            renew(c)
+            current = store.inspect(request_id)
+            if current['state'] == 'prepared' and not current.get('completed_homepage_gallery'):
+                return dict(step, round_submission='blocked')
         current = store.inspect(request_id)
         return dict(step, round_submission=classify_round(current, step['query_index']))
 
@@ -848,6 +863,8 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
                 config = dict(item['collection_config'],card_only=record['context']['snapshot']['payload'].get('collection_mode')=='card-only-v1')
                 if item.get('search_group_digest'):
                     config['search_term_version']=5
+                    if record.get('auto_round_version') == 1:
+                        config['auto_round'] = True
                 if item.get('ranked_policy'):
                     config['ranked_policy']=item['ranked_policy']
                     if item['ranked_policy']['sorts']!=['default']:
