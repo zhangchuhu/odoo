@@ -134,7 +134,7 @@ def build_result(db,key,photo_scope,plan,config,observed_at,verify_photo,*,prima
         from .card_sales_v3_recovery import validate_direct_reads
         from .domain import homepage_selection as hp
         from .ranked_pool import state
-        first = state(db,key)['term'] if hp.enabled(config['ranked_policy']) else 0
+        first = state(db,key)['term'] if hp.enabled(config['ranked_policy']) and not hp.global_pool.active(config['ranked_policy']) else 0
         for sort in config['ranked_policy']['sorts']:
             validate_direct_reads(db,child(key,sort),verify_photo,fresh_from=first)
     from .card_sales_v3_pipeline import visual_budget

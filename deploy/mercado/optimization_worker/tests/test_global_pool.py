@@ -37,6 +37,16 @@ class Pool(unittest.TestCase):
         self.assertEqual([p[0] for p in picks],list(map(str,range(50))))
         self.assertEqual(sum(p[4]=='text' for p in picks),40)
 
+    def test_reconcile_before_replace(self):
+        from optimization_worker.ranked_gallery import route
+        ids = list('abcde')
+        receipts = dict(a='confirmed',b='unknown')
+        self.assertEqual(route(ids,3,receipts),dict(stage='reconcile',identity='b'))
+        receipts.update(b='failed',c='confirmed')
+        self.assertEqual(route(ids,3,receipts),dict(stage='next',identity='d'))
+        receipts.update(d='confirmed')
+        self.assertEqual(route(ids,3,receipts)['success_ids'],list('acd'))
+
     def test_structure_weights_sum_100(self):
         for weights in gp.STRUCTURE.values():
             self.assertEqual(sum(weights.values()),100)

@@ -226,6 +226,10 @@ def decorate_result(db, key, state, result):
         candidates.append(item)
     manifest = {k:policy[k] for k in ('version','company','task','snapshot','k','terms','profile','platform',
                                       'source','sha','min_sold','sorts')}
+    if hp.global_pool.active(policy):
+        manifest.update(batch=policy['batch'], threshold=policy['threshold'],
+                        pool_digest=state['pool_digest'], stop_reason=state['reason'],
+                        score_digest=canonical_hash([state['pool_digest'],decisions]))
     if policy.get('proof_version') == 2:
         manifest['proof_version'] = 2
     if hp.shortlist.active(policy):

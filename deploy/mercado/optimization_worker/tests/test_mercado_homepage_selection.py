@@ -75,7 +75,10 @@ class MercadoHomepage(unittest.TestCase):
     def test_shortlist_bridge(self):
         self.run_bridge(v5=True, limited=True)
 
-    def run_bridge(self, v5, ranked=True, limited=False):
+    def test_global_pool_bridge(self):
+        self.run_bridge(v5=True, limited=True, shared=True)
+
+    def run_bridge(self, v5, ranked=True, limited=False, shared=False):
         from pathlib import Path
         import re, json, base64
         from unittest.mock import patch
@@ -97,6 +100,8 @@ class MercadoHomepage(unittest.TestCase):
                 payload = rec['context']['snapshot']['payload']
                 payload.update(site_id='MLM',search_mode='continuous-v1',
                                homepage_selection=hp.settings(MX,{'mx':'dress.v1','shortlist':hp.shortlist.VERSION if limited else None}.get))
+                if shared:
+                    payload['homepage_selection'] = dict(hp.settings(MX,dict(mx='dress.v1',shortlist='global-pool-v2').get),k=1)
                 if not ranked:
                     payload.pop('homepage_selection')
                 if v5:
@@ -161,7 +166,11 @@ class MercadoHomepage(unittest.TestCase):
                         thumbnail_url='https://http2.mlstatic.com/abc.jpg')
             reply = case.step('search_term_save',packet)
             if index < last:
-                self.assertEqual(reply['round_submission'],'continue')
+                if shared:
+                    self.assertEqual(reply['stage'],'search')
+                    case.client.create_research_artifact.assert_not_called()
+                else:
+                    self.assertEqual(reply['round_submission'],'continue')
         self.assertEqual(reply['stage'],'visual_batch')
         raw = base64.b64decode(packet['batches'][0]['screenshot'])
         with patch('optimization_worker.gallery_download.fetch_verified_source',return_value=raw):

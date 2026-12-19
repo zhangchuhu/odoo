@@ -255,7 +255,7 @@ def live_groups(db, scope, selection, config, pages, ranked, finished):
         winners, reserve = rank_pool(items(db,scope), saved['policy']['k'])
         passed = {r['identity'] for r in winners + reserve}
         if saved.get('frozen'):
-            selected = {r['identity'] for r in winners}
+            selected = set(saved['order'][:saved['policy']['k']]) if 'pool_digest' in saved else {r['identity'] for r in winners}
             if saved.get('reserve_ids'):
                 passed.update(saved['reserve_ids'])
                 selected = set(saved['order'][:saved['policy']['k']])

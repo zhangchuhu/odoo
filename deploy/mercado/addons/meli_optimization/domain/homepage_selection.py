@@ -128,6 +128,10 @@ def valid_manifest(manifest, company, task, snapshot, k):
         if limited and (m.get('proof_version') != 2 or type(m['term_count']) is not int
                         or not 1 <= len(m['rounds']) <= m['term_count'] <= 4):
             return False
+        shared = global_pool.active(m)
+        if shared and not valid_pool(m):
+            return False
+        all_rows = {}
         seen, order, reserves = set(), [], {}
         reasons = {'duplicate','candidate','unknown_sales','below_threshold','missing_or_invalid_evidence','conflict'}
         if limited:
@@ -147,7 +151,7 @@ def valid_manifest(manifest, company, task, snapshot, k):
                     return False
                 positions[code,batch] = position+1
             expected = [r[0] for r in record['audit'] if r[4]=='candidate']
-            if limited and (len(expected) > 20 or expected != [pick[0] for pick in record['picks']]):
+            if limited and (len(expected) > (global_pool.LIMIT if shared else 20) or expected != [pick[0] for pick in record['picks']]):
                 return False
             if record['expected'] != expected:
                 return False
@@ -165,6 +169,9 @@ def valid_manifest(manifest, company, task, snapshot, k):
                     return False
                 last_seen = d['first_seen']
                 rows.append(dict(identity=pid,score=value,first_seen=d['first_seen'],metrics={'sold_lower_bound':d['sold']}))
+            if shared:
+                all_rows.update((row['identity'],dict(row,index=index)) for row in rows)
+                continue
             if record['order'] != ordered_ids(rows):
                 return False
             by_id = {r['identity']:r for r in rows}
@@ -175,7 +182,15 @@ def valid_manifest(manifest, company, task, snapshot, k):
             for pid in record['order']:
                 row = by_id[pid]
                 order.append([index,len(order)+1,row['first_seen'],row['metrics']['sold_lower_bound'],row['score']['visual'],pid])
-        if limited:
+        if shared:
+            ranked = global_pool.rank(list(all_rows.values()))
+            if m['reserve_ids'] != ranked['reserve_ids']:
+                return False
+            for rank, pid in enumerate(ranked['order'], 1):
+                row = all_rows[pid]
+                order.append([row['index'],rank,row['first_seen'],row['metrics']['sold_lower_bound'],
+                              row['score']['visual'],pid])
+        elif limited:
             ids = final_reserve_ids(reserves.values()) if len(m['rounds']) == m['term_count'] else []
             if m['reserve_ids'] != ids:
                 return False
@@ -215,7 +230,23 @@ def reference(manifest):
                 decision_count=len(manifest['decisions']))
 
 
+def valid_pool(m):
+    from .contracts import canonical_hash
+    global_pool.validate(m)
+    size = 0
+    for idx, record in enumerate(m['rounds'], 1):
+        if size >= global_pool.LIMIT or record['index'] != idx-1:
+            return False
+        size += len(record['expected'])
+    stop = global_pool.pool_stop(size,len(m['rounds']),m['term_count'])
+    return bool(size and stop and stop == m['stop_reason']
+                and m['pool_digest'] == global_pool.digest(m,m['rounds'],stop)
+                and m['score_digest'] == canonical_hash([m['pool_digest'],m['decisions']]))
+
+
 def can_finish(manifest, confirmed):
+    if global_pool.active(manifest):
+        return type(confirmed) is int and 0 < confirmed <= manifest['k'] and valid_pool(manifest)
     return 0 < confirmed <= manifest['k'] and (
         confirmed == manifest['k'] or len(manifest['rounds']) == manifest['term_count'])
 
@@ -229,6 +260,10 @@ def check_proof(manifest, proof, *, terms=None, candidates=()):
         if limited and terms is not None and (len(terms) != manifest['term_count']
                 or [group[0]['query'] for group in proof] != terms[:len(proof)]):
             return False
+        shared = global_pool.active(manifest)
+        if shared and not valid_pool(manifest):
+            return False
+        prior_picks = []
         seen, picked = set(), {}
         for idx, (record, group) in enumerate(zip(manifest['rounds'],proof)):
             if (record['index'] != idx or [p['sort'] for p in group] != manifest['sorts']
@@ -282,7 +317,11 @@ def check_proof(manifest, proof, *, terms=None, candidates=()):
                         if 'unavailable' not in decision and decision['sold'] != sold:
                             return False
                         picked[pid] = (card['title'],card['sales_text'])
-                replay = shortlist.select(manifest, entries, prior)
+                if shared:
+                    replay = global_pool.select_term(manifest,entries,prior_picks)
+                    prior_picks.extend(replay['picks'])
+                else:
+                    replay = shortlist.select(manifest, entries, prior)
                 if (replay['audit'] != audit or record['cards_digest'] != canonical_hash(group)
                         or canonical_hash([record['picks'], record['shortlist_counts']]) !=
                            canonical_hash([replay['picks'], replay['counts']])):

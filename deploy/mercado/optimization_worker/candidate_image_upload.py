@@ -30,6 +30,9 @@ def _active(record, claim, identity):
         from .domain import homepage_selection as hp
         if hp.enabled(policy):
             vr = hp
+        if hp.global_pool.active(policy) and (not manifest or any(manifest.get(k) != policy[k]
+                for k in ('terms','term_count','shortlist','threshold','profile','source','sha','k','min_sold'))):
+            raise ValueError('Global pool does not match original binding')
         if (not vr.valid_manifest(manifest,claim['company_id'],claim['id'],claim['snapshot_id'],policy['k'])
                 or manifest['order']!=[vr.entry(i) for i in rows]):
             raise ValueError('Invalid ranked gallery manifest')

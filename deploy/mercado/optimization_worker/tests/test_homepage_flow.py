@@ -80,6 +80,53 @@ class Flow(unittest.TestCase):
             with self.subTest(sizes=sizes):
                 self.global_case(sizes)
 
+    def test_early_full_reserve(self):
+        case,key = self.global_case([60])
+        with patch('optimization_worker.gallery_download.fetch_verified_source',return_value=self.jpeg):
+            for i in range(50):
+                batch=case.bridge.call(case.id,'visual_batch_next',{})['visual']
+                item,=batch['items']
+                item.pop('path')
+                item.update(features=dict(DRESS,length='long',silhouette='straight',closure='zip',
+                                          texture='satin' if i<49 else 'lace'),differences=[])
+                case.bridge.call(case.id,'visual_batch_save',batch)
+                if i<49:
+                    self.assertEqual(case.step()['stage'],'visual_batch')
+                    case.client.create_research_artifact.assert_not_called()
+        self.assertEqual(case.step()['round_submission'],'gallery')
+        pending=case.store.inspect(case.id)['collector_pending']
+        self.assertTrue(pending['homepage_round']['final'])
+        m=pending['result']['ranking_manifest']
+        self.assertEqual((len(m['rounds']),len(m['reserve_ids'])),(1,50))
+        self.assertEqual(m['order'][0][5],m['rounds'][0]['expected'][-1])
+        self.assertTrue(hp.valid_manifest(m,7,case.claim['id'],case.claim['snapshot_id'],1))
+        self.assertTrue(hp.can_finish(m,1))
+        self.assertFalse(hp.can_finish(m,0))
+
+    def test_last_term_first_place(self):
+        case,key = self.global_case([1,1,1,1])
+        with patch('optimization_worker.gallery_download.fetch_verified_source',return_value=self.jpeg):
+            for i in range(4):
+                batch=case.bridge.call(case.id,'visual_batch_next',{})['visual']
+                item,=batch['items']
+                item.pop('path')
+                item.update(features=dict(DRESS,length='long',texture='lace' if i==3 else 'satin'),differences=[])
+                case.bridge.call(case.id,'visual_batch_save',batch)
+                if i<3:
+                    self.assertEqual(case.step()['stage'],'visual_batch')
+                    case.client.create_research_artifact.assert_not_called()
+        self.assertEqual(case.step()['round_submission'],'gallery')
+        pending=case.store.inspect(case.id)['collector_pending']
+        result=pending['result']
+        m=result['ranking_manifest']
+        self.assertEqual(m['order'][0][0],3)
+        self.assertTrue(hp.valid_manifest(m,7,case.claim['id'],case.claim['snapshot_id'],1))
+        proof=pending['data']['v3_observations']['homepage_proof']
+        self.assertTrue(hp.check_proof(m,proof,terms=[g[0]['query'] for g in proof],candidates=result['candidates']))
+        self.assertTrue(all(hp.valid_ranked_item(r) and hp.bound_item(m,r) for r in result['candidates']))
+        self.assertFalse(hp.check_proof(m,proof[:-1]))
+        self.assertFalse(hp.check_proof(dict(m,pool_digest='0'*64),proof))
+
     def test_exhausted_and_empty(self):
         case = self.make('global-pool-v2')
         step = case.step()

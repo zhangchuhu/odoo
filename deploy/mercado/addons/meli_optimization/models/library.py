@@ -171,6 +171,9 @@ class GalleryTaskAutomation(models.Model):
             if (frozen.get('shortlist') != manifest.get('shortlist')
                     or frozen.get('admission') != manifest.get('admission')):
                 raise ValidationError('初筛或递补规则与快照不符')
+            if hp.global_pool.active(frozen) and any(frozen.get(key) != manifest.get(key)
+                    for key in ('batch','threshold','k','platform','sorts')):
+                raise ValidationError('全局择优参数与快照不符')
             if frozen.get('shortlist'):
                 terms = ((self.research_operator_progress or {}).get('search_groups_v5') or {}).get('terms')
                 if not terms or manifest.get('term_count') != len(terms):
@@ -229,7 +232,7 @@ class GalleryTaskAutomation(models.Model):
         manifest = original.get('ranking_manifest')
         if not hp.enabled(manifest):
             if ('ranking_manifest' in result or 'homepage_category' not in original or
-                    hp.profiles.resolve_profile(original['homepage_category']) in policy['profiles']):
+                    hp.profiles.resolve_profile(original['homepage_category']) in (hp.global_pool.PROFILES if hp.global_pool.active(policy) else policy['profiles'])):
                 raise ValidationError('缺少本轮完整首页证据')
             return result
         if (manifest.get('proof_version') != 2 or result.get('ranking_manifest') != hp.reference(manifest)
@@ -289,7 +292,7 @@ class GalleryTaskAutomation(models.Model):
         from ..domain import homepage_selection as hp
         policy = self.snapshot_id.payload.get('homepage_selection')
         if hp.enabled(policy) and not hp.enabled(manifest) and any(
-                hp.profiles.resolve_profile(row.get('visual_category')) in policy['profiles'] for row in rows):
+                hp.profiles.resolve_profile(row.get('visual_category')) in (hp.global_pool.PROFILES if hp.global_pool.active(policy) else policy['profiles']) for row in rows):
             raise ValidationError('缺少首页评分证据')
 
     def _validate_card_only_result(self, result):

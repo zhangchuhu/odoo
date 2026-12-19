@@ -43,7 +43,7 @@ def checkpoint(db, key, terms, config, fence):
         from .domain import homepage_selection as hp
         if hp.enabled(data['policy']):
             index = data['term']
-            final = index + 1 == len(terms)
+            final = hp.global_pool.active(data['policy']) or index + 1 == len(terms)
             return dict(index=index, final=final, reason=data['reason'],
                         evidence_key='' if final else 'homepage-round-'+str(index))
         return dict(index=data['term'],final=True,reason=data['reason'],evidence_key='')
