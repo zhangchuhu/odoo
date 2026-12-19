@@ -187,6 +187,33 @@ class Flow(unittest.TestCase):
         with sqlite3.connect(case.path) as db:
             self.assertNotIn('reservation',ranked_pool.state(db,key))
 
+    def test_expired_first_page(self):
+        from optimization_worker import ranked_pool, ranked_rounds
+        case=self.make('global-pool-v2')
+        step=self.send(case,self.send(case,case.step(),1500),1500)
+        step=self.send(case,step,1500)
+        key=(case.id,case.store.inspect(case.id)['collector_plan']['digest'],1)
+        with case.db:
+            case.db.execute("UPDATE shein_direct_search_reads_v1 SET observed_at='2020-01-01T00:00:00+00:00' "
+                            "WHERE plan_digest=? AND query_index=0",(ranked_rounds.child(key,'rated')[1],))
+        new=self.recover(case)
+        target=(new['request_id'],new['collector_plan']['digest'],2)
+        self.assertEqual(ranked_pool.state(case.db,target)['term'],0)
+        self.assertEqual(ranked_rounds.next_sort_round(case.db,target,['q','q2'],fence=lambda:True)['sort_code'],'rated')
+        self.assertEqual(case.db.execute("SELECT count(*) FROM ranked_rounds WHERE pool=? AND sort='popular'",
+                          (ranked_pool.state(case.db,target)['pool'],)).fetchone()[0],2)
+
+    def test_second_term_browser_loss(self):
+        from optimization_worker import ranked_pool, ranked_rounds
+        case=self.make('global-pool-v2')
+        step=self.send(case,self.send(case,case.step(),1500),1500)
+        self.send(case,step,1500)
+        new=self.recover(case)
+        target=(new['request_id'],new['collector_plan']['digest'],2)
+        self.assertEqual(ranked_pool.state(case.db,target)['term'],1)
+        self.assertEqual(ranked_rounds.next_sort_round(case.db,target,['q','q2'],fence=lambda:True)['sort_code'],'rated')
+        self.assertEqual(len(ranked_pool.items(case.db,target)),1)
+
     def test_stale_current_term_requires_recapture(self):
         from datetime import datetime,timezone,timedelta
         case=self.make()

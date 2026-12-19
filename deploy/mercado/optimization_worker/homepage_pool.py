@@ -138,6 +138,8 @@ def next_page_step(db, scope, state, terms, config, fence):
     policy = state['policy']
     shared = hp.global_pool.active(policy)
     if shared:
+        if state.get('expired_frozen') or any(expired_pages(db, scope, state)):
+            return dict(stage='paused', reason='homepage_evidence_expired', query_index=index)
         if len(terms) != policy['term_count']:
             raise ValueError('Search terms changed')
         if 'pool_digest' not in state:
@@ -294,10 +296,53 @@ def archive_pages(db, key, saved):
     return proof
 
 
+def expired_pages(db, key, state):
+    from .ranked_rounds import child
+    for code in state['policy']['sorts']:
+        scope = key if code == 'default' else child(key,code)
+        for idx, in db.execute('SELECT DISTINCT query_index FROM shein_direct_search_reads_v1'+WHERE+
+                " AND (julianday(observed_at) IS NULL OR julianday(observed_at)<=julianday('now','-1 day'))", scope):
+            yield idx, code, scope
+
+
+def rewind_expired(db, key, state, fence):
+    stale = list(expired_pages(db,key,state))
+    if not stale:
+        return
+    pool.guard(fence)
+    if state.get('pool_digest'):
+        state['expired_frozen'] = True
+        pool.put(db,key,state)
+        return
+    first = min(i for i,_,_ in stale)
+    current = state['pool']
+    archived = canonical_hash([current,list(key),first,'expired'])
+    for idx, code, scope in stale:
+        for table in ('card_v3_batches','card_v3_batch_evidence','card_v3_pages','card_v3_page_evidence',
+                      'shein_direct_search_reads_v1','shein_term_runs'):
+            db.execute('DELETE FROM '+table+WHERE+' AND query_index=?',(*scope,idx))
+        if code != 'default':
+            for table in ('ranked_rounds','ranked_packets'):
+                db.execute('UPDATE '+table+' SET pool=? WHERE pool=? AND term=? AND sort=?',
+                           (archived,current,idx,code))
+    db.execute('UPDATE ranked_exposures SET pool=? WHERE pool=? AND term>=?',(archived,current,first))
+    db.execute("UPDATE ranked_items SET pool=? WHERE pool=? AND json_extract(body,'$.exposure.query_index')>=?",
+               (archived,current,first))
+    db.execute('DELETE FROM shein_search_rounds'+WHERE+' AND query_index>?',(*key,first))
+    state.update(term=first, rounds=state.get('rounds',[])[:first], phase='search')
+    state.setdefault('expired',[]).append(archived)
+    for field in ('active_sort','started'):
+        state.pop(field,None)
+    pool.put(db,key,state)
+    pool.guard(fence)
+
+
 def retire_expired(db,key,photo_scope,*,fence):
     """On an authorized new lease discard only the copied, unsubmitted stale suffix."""
     from .ranked_rounds import child
     state = pool.state(db,key)
+    if hp.global_pool.active(state['policy']):
+        return rewind_expired(db,key,state,fence)
     idx = state['term']
     scopes = [key if code=='default' else child(key,code) for code in state['policy']['sorts']]
     if not any(db.execute('SELECT 1 FROM shein_direct_search_reads_v1'+WHERE+

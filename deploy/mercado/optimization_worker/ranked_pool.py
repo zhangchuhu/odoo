@@ -250,7 +250,13 @@ def next_ranked(db,scope,terms,config,index,known,fence,*,page,pending):
         if pending:
             return dict(stage='awaiting_term', term_id=pending[0], confirmed=pending[1], query_index=index)
         if page == 'home_complete':
-            return next_page_step(db,scope,data,terms,config,fence)
+            step = next_page_step(db,scope,data,terms,config,fence)
+            # A stale earlier page can be followed by already verified Mercado pages.
+            while step['stage'] == 'search' and db.execute(
+                    'SELECT status FROM card_v3_pages WHERE request_id=? AND plan_digest=? AND lease_epoch=? '
+                    'AND query_index=? AND page=1', (*scope,step['query_index'])).fetchone() == ('home_complete',):
+                step = next_page_step(db,scope,data,terms,config,fence)
+            return step
         if page:
             return dict(stage='interrupted', query_index=index, reason='incomplete_page')
         if data['elapsed'] >= policy['soft'] + data.get('extension',0):

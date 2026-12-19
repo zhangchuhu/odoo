@@ -799,6 +799,7 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
             policy = store.inspect(request_id)['collector_plan'].get('ranked_policy')
             if hp.enabled(policy):
                 code = ('homepage_budget_exhausted' if step.get('reason') == 'ranked_budget_exhausted'
+                        else 'homepage_evidence_expired' if step.get('reason') == 'homepage_evidence_expired'
                         else 'homepage_no_eligible' if step.get('reason') == 'homepage_no_candidates'
                         else 'page_unreadable')
                 page_blocked(c,dict(code=code))

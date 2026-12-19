@@ -127,7 +127,7 @@ def observation(path, record, claim, step):
         reads = [datetime.fromisoformat(raw) for scope in scopes for raw, index in db.execute(
             '''SELECT observed_at,query_index FROM shein_direct_search_reads_v1
                WHERE request_id=? AND plan_digest=? AND lease_epoch=?''', scope)
-                 if not hp.enabled(policy) or index==key[3]]
+                 if not hp.enabled(policy) or index==key[3] or (hp.global_pool.active(policy) and index < key[3])]
         if hp.enabled(policy) and any(at.utcoffset()==timedelta(0) and at<=now-timedelta(hours=24) for at in reads):
             raise HomepageExpired('Expired homepage observations')
         if not reads or any(at.utcoffset() != timedelta(0) or not now-timedelta(hours=24) < at <= now for at in reads):
