@@ -1,4 +1,5 @@
 """Pure scoring and ordering shared by the research worker and Odoo."""
+from . import homepage_shortlist as shortlist
 from fractions import Fraction
 import re
 
@@ -16,6 +17,16 @@ def required_sorts(platform):
 
 
 def settings(platform, get):
+    policy = _settings(platform, get)
+    if policy and get('shortlist') == shortlist.VERSION:
+        policy['profiles'] = [x for x in policy['profiles'] if x in ('dress.v1','pants_set.v1','skirt_set.v1')]
+        if not policy['profiles']:
+            return None
+        policy.update(shortlist=shortlist.quota(platform), admission=shortlist.ADMISSION)
+    return policy
+
+
+def _settings(platform, get):
     if platform == 'mercado-libre-mx':
         requested = {key.strip() for key in (get('mx') or '').split(',')}
         allowed = [key for key in profiles.CATEGORIES if key in requested]

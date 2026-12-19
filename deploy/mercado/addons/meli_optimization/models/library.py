@@ -1527,6 +1527,9 @@ class CollectionWorkbench(models.Model):
                     params = self.env['ir.config_parameter'].sudo()
                     policy = homepage_selection.settings(config['platform'], lambda key:
                         params.get_param('meli_optimization.homepage_visual_' + key))
+                    if policy and (pilot or snapshot_payload.get('search_group_schema') != 5):
+                        policy.pop('shortlist', None)
+                        policy.pop('admission', None)
                     if policy:
                         snapshot_payload['homepage_selection'] = policy
                 snapshot_payload.update(collection_mode='card-only-v1', search_mode='continuous-v1',

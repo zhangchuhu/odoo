@@ -19,6 +19,11 @@ def freeze_homepage_policy(record, claim, source):
             or not config.get('full_homepage') or not config.get('homepage_rounds')
             or config['strategy'] != plan['strategy']):
         raise ValueError('Invalid frozen homepage configuration')
+    if hp.shortlist.active(settings):
+        if (snapshot.get('search_group_schema') != 5 or snapshot.get('card_only_acceptance')
+                or not 1 <= len(selection['search_tiers']) <= 4):
+            raise ValueError('Shortlisting requires ordinary V5 searches')
+        settings = dict(settings, term_count=len(selection['search_tiers']))
     if platform == 'mercado-libre-mx':
         from .mercado_homepage import validate_search
         validate_search(record, claim)
