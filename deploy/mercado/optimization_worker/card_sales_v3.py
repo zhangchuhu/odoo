@@ -1,45 +1,8 @@
 """Pure selection rules for the versioned card-sales research strategy."""
-import re
-from decimal import Decimal, InvalidOperation
-
-
-def parse_sales(text):
-    """Return the provable integer lower bound of a product-sales label."""
-    if not isinstance(text, str) or len(text)>100: return None
-    match=re.fullmatch(r'\s*\+?\s*(\d{1,3}(?:\.\d{3})+|\d+(?:[.,]\d{1,2})?)(?:\s*(mil))?\s+vendidos?\s*',text,re.IGNORECASE)
-    if not match:return None
-    try:
-        number=match.group(1)
-        if re.fullmatch(r'\d{1,3}(?:\.\d{3})+',number):number=number.replace('.','')
-        elif ',' in number or '.' in number:
-            if not match.group(2):return None
-            number=number.replace(',','.')
-        value=Decimal(number)
-        if match.group(2):value*=1000
-        if value>1000000000:return None
-        return int(value)
-    except (InvalidOperation,ValueError):return None
-
-
-def resolve_sales(labels, *, include_plus_hundred=False):
-    if not isinstance(labels,list):raise ValueError('Sales observations required')
-    intervals=[]
-    for text in labels:
-        value=parse_sales(text)
-        if value is None:continue
-        if include_plus_hundred and value==100 and is_plus_hundred(text):value=101
-        lower_bound_only=text.lstrip().startswith('+') or bool(re.search(r'\bmil\b',text,re.IGNORECASE))
-        intervals.append((value,None if lower_bound_only else value))
-    if not intervals:return {'status':'missing','lower_bound':None}
-    lower=max(item[0] for item in intervals)
-    upper=min((item[1] for item in intervals if item[1] is not None),default=None)
-    if upper is not None and lower>upper:return {'status':'conflict','lower_bound':None}
-    return {'status':'known','lower_bound':intervals[-1][0]}
-
-
-def is_plus_hundred(text):
-    return isinstance(text,str) and bool(re.fullmatch(r'\s*\+\s*100\s+vendidos?\s*',text,re.IGNORECASE))
-
+from .domain import homepage_sales
+parse_sales = homepage_sales.parse_mx
+resolve_sales = homepage_sales.resolve_sales
+is_plus_hundred = homepage_sales.is_plus_hundred
 
 def rank_per_query(observations, limit=30, *, include_plus_hundred=False):
     if not isinstance(observations,list) or type(limit) is not int or not 1<=limit<=30:

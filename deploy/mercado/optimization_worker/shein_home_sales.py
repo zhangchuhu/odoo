@@ -1,22 +1,7 @@
 """Strict parsing of explicitly displayed SHEIN US product-sales labels."""
 import re
-from decimal import Decimal, InvalidOperation
-
-_LABEL = re.compile(r'\s*(\+)?\s*(\d{1,3}(?:,\d{3})+|\d+(?:\.\d{1,2})?)\s*(k)?\s*(\+)?\s+sold\s*', re.I)
-
-
-def parse_sales(text):
-    if not isinstance(text, str) or len(text) > 100:
-        return None
-    match = _LABEL.fullmatch(text)
-    if not match or (match[1] and match[4]) or ('.' in match[2] and not match[3]):
-        return None
-    try:
-        value = Decimal(match[2].replace(',', '')) * (1000 if match[3] else 1)
-        return int(value) if value == value.to_integral_value() and value <= 1000000000 else None
-    except (InvalidOperation, ValueError):
-        return None
-
+from .domain import homepage_sales
+parse_sales = homepage_sales.parse_shein
 
 def classify_sales(text, threshold):
     if type(threshold) is not int or threshold < 0:

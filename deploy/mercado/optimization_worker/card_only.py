@@ -8,21 +8,9 @@ from .gallery_download import supported_url
 WHERE = ' WHERE request_id=? AND plan_digest=? AND lease_epoch=?'
 
 
-def mercado_sales_label(text):
-    # Mexican listings use both comma and period thousands grouping.
-    if isinstance(text,str):
-        return re.sub(r'(?<=\d),(?=\d{3}(?:,|\s))','.',text)
-    return text
-
-
-def sales_parser(platform):
-    if platform == 'shein-us':
-        from .shein_home_sales import parse_sales
-    else:
-        from .card_sales_v3 import parse_sales
-        return lambda text: parse_sales(mercado_sales_label(text))
-    return parse_sales
-
+from .domain import homepage_sales
+mercado_sales_label = homepage_sales.mercado_sales_label
+sales_parser = homepage_sales.sales_parser
 
 def card_price(text, platform):
     if not isinstance(text,str):

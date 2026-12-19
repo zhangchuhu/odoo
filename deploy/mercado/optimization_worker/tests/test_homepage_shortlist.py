@@ -46,6 +46,28 @@ class Shortlist(unittest.TestCase):
         result=hp.shortlist.select(policy(True),rows,{'1'})
         self.assertEqual([int(r[0]) for r in result['picks']],[3,4,5,6,*range(16,32)])
 
+    def test_quotas_one_to_four_terms(self):
+        for mx in (False, True):
+            p=policy(mx)
+            for terms in range(1,5):
+                ids=set()
+                for i in range(terms):
+                    exposures=[]
+                    for code in p['sorts']:
+                        exposures.extend(cards(code,range(100*i,100*i+60)))
+                    picked=hp.shortlist.select(p,exposures,ids)['picks']
+                    ids.update(row[0] for row in picked)
+                self.assertEqual(len(ids),20*terms)
+
+    def test_terminal_receipts(self):
+        for n in range(1,5):
+            m=dict(k=3,term_count=n,rounds=[{}])
+            self.assertFalse(hp.can_finish(m,0))
+            self.assertEqual(hp.can_finish(m,1),n==1)
+            self.assertTrue(hp.can_finish(m,3))
+            m['rounds']=[{}]*n
+            self.assertTrue(hp.can_finish(m,2))
+
     def test_no_borrow(self):
         for n in range(11):
             rows=cards('popular',range(n))+cards('rated',range(40))

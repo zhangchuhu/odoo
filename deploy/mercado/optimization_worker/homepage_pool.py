@@ -61,26 +61,8 @@ def seal_page(db, scope, state, config, fence):
         pages.append(dict(sort=code, shots=shots, empty=empty, end=sha))
     # Resolve evidence across both sorts, including cards below the configured threshold.
     parse = sales_parser(policy['platform'])
-    bounds = {}
-    for exp in entries:
-        card = exp['card']
-        label = card.get('sales_text')
-        sold = parse(label)
-        if sold is not None:
-            pid = card['product_id']
-            lo, hi = bounds.get(pid, (0, float('inf')))
-            if '+' not in label and 'k' not in label.lower():
-                hi = min(hi, sold)
-            bounds[pid] = max(lo, sold), hi
-    if policy['platform'] == 'mercado-libre-mx':
-        from .card_only import mercado_sales_label
-        from .card_sales_v3 import resolve_sales
-        labels = {}
-        for exp in entries:
-            card = exp['card']
-            labels.setdefault(card['product_id'], []).append(mercado_sales_label(card.get('sales_text')))
-        bounds = {pid:(1,0) if resolve_sales(values)['status'] == 'conflict' else (0,0)
-                  for pid,values in labels.items()}
+    bounds = hp.homepage_sales.bounds_for(policy['platform'], entries)
+
     previous = {r['identity'] for r in pool.items(db, scope)}
     limited = hp.shortlist.active(policy)
     expected, audit = [], []

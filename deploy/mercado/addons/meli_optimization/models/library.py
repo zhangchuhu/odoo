@@ -214,6 +214,12 @@ class GalleryTaskAutomation(models.Model):
             raise ValidationError('首页证据已改变')
         return json.loads(raw)['v3_observations']
 
+    def _verified_homepage_proof(self, manifest, original, candidates=()):
+        from ..domain import homepage_selection as hp
+        groups = (self.research_operator_progress or {}).get('search_groups_v5') or {}
+        terms = [term['text'] for term in groups.get('terms', [])]
+        return hp.check_proof(manifest, original.get('homepage_proof'), terms=terms, candidates=candidates)
+
     def _expanded_homepage_result(self, result):
         from ..domain import homepage_selection as hp
         policy = self.snapshot_id.payload.get('homepage_selection') or {}
@@ -227,7 +233,7 @@ class GalleryTaskAutomation(models.Model):
                 raise ValidationError('缺少本轮完整首页证据')
             return result
         if (manifest.get('proof_version') != 2 or result.get('ranking_manifest') != hp.reference(manifest)
-                or not hp.check_proof(manifest,original.get('homepage_proof'))):
+                or not self._verified_homepage_proof(manifest, original, result['candidates'])):
             raise ValidationError('评分结果与封存的首页不一致')
         return dict(result,ranking_manifest=manifest)
 
@@ -255,7 +261,7 @@ class GalleryTaskAutomation(models.Model):
         original = self._homepage_observations(evidence)
         m = original['ranking_manifest']
         self._check_ranked_manifest(m,[])
-        if not hp.check_proof(m,original.get('homepage_proof')):
+        if not self._verified_homepage_proof(m, original):
             raise ValidationError('缺少已封存的首页')
         events = self.env[PREFIX+'event'].sudo()
         key = 'homepage-failure:'+canonical_hash([identity,failure['attempt_id']])
@@ -302,8 +308,9 @@ class GalleryTaskAutomation(models.Model):
                     raise ValidationError('缺少已确认的递补回执')
                 receipts = self.env[PREFIX+'event'].sudo().search([
                     ('task_id','=',self.id),('kind','=','candidate_import')],order='id')
-                if manifest.get('shortlist') and not receipts:
-                    raise ValidationError('尚无确认入库的商品，不能结束任务')
+                from ..domain import homepage_selection as hp
+                if manifest.get('shortlist') and not hp.can_finish(manifest, len(receipts)):
+                    raise ValidationError('尚无确认入库的商品，或未满额且仍有未完成的搜索词')
                 if [e.receipt['identity'] for e in receipts] != [
                         manifest['platform']+':'+r['item_id'] for r in result['candidates']]:
                     raise ValidationError('实际入库回执与结果不一致')
@@ -649,7 +656,7 @@ class GalleryTaskAutomation(models.Model):
                 manifest = original['ranking_manifest']
                 if ((self.snapshot_id.payload.get('homepage_selection') or {}).get('proof_version') == 2
                         and (manifest.get('proof_version') != 2 or
-                             not hp.check_proof(manifest,original.get('homepage_proof')))):
+                             not self._verified_homepage_proof(manifest, original, [candidate]))):
                     raise ValidationError('首页采集证据不完整')
                 valid_slot = partial(hp.valid_slot,registered=self._homepage_failures())
             if not valid_slot(original['ranking_manifest'],confirmed,result.get('ranked_skips',[]),identity):
@@ -1537,11 +1544,10 @@ class CollectionWorkbench(models.Model):
                 if homepage_rounds:
                     from ..domain import homepage_selection
                     params = self.env['ir.config_parameter'].sudo()
+                    ordinary_v5 = not pilot and snapshot_payload.get('search_group_schema') == 5
                     policy = homepage_selection.settings(config['platform'], lambda key:
+                        None if key == 'shortlist' and not ordinary_v5 else
                         params.get_param('meli_optimization.homepage_visual_' + key))
-                    if policy and (pilot or snapshot_payload.get('search_group_schema') != 5):
-                        policy.pop('shortlist', None)
-                        policy.pop('admission', None)
                     if policy:
                         snapshot_payload['homepage_selection'] = policy
                 snapshot_payload.update(collection_mode='card-only-v1', search_mode='continuous-v1',

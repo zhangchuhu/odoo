@@ -19,5 +19,6 @@ __all__ = ['PLURAL_WORDS', 'validate_candidate',
 from . import visual_ranking
 __all__.append('visual_ranking')
 
-from . import homepage_selection
+from . import homepage_sales, homepage_selection
+__all__.append("homepage_sales")
 __all__.append("homepage_selection")

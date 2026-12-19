@@ -256,6 +256,9 @@ def live_groups(db, scope, selection, config, pages, ranked, finished):
         passed = {r['identity'] for r in winners + reserve}
         if saved.get('frozen'):
             selected = {r['identity'] for r in winners}
+            if saved.get('reserve_ids'):
+                passed.update(saved['reserve_ids'])
+                selected = set(saved['order'][:saved['policy']['k']])
     else:
         for i, raw in db.execute('SELECT query_index,body FROM card_v3_batches'+WHERE+
                                  ' ORDER BY query_index,page,batch_index',scope):

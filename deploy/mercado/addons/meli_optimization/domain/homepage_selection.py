@@ -1,5 +1,5 @@
 """Pure scoring and ordering shared by the research worker and Odoo."""
-from . import homepage_shortlist as shortlist
+from . import homepage_sales, homepage_shortlist as shortlist
 from fractions import Fraction
 import re
 
@@ -200,13 +200,21 @@ def reference(manifest):
                 decision_count=len(manifest['decisions']))
 
 
-def check_proof(manifest, proof):
+def can_finish(manifest, confirmed):
+    return 0 < confirmed <= manifest['k'] and (
+        confirmed == manifest['k'] or len(manifest['rounds']) == manifest['term_count'])
+
+
+def check_proof(manifest, proof, *, terms=None, candidates=()):
     from .contracts import canonical_hash
     try:
         if not proof or len(proof) != len(manifest['rounds']):
             return False
         limited = shortlist.active(manifest)
-        seen = set()
+        if limited and terms is not None and (len(terms) != manifest['term_count']
+                or [group[0]['query'] for group in proof] != terms[:len(proof)]):
+            return False
+        seen, picked = set(), {}
         for idx, (record, group) in enumerate(zip(manifest['rounds'],proof)):
             if (record['index'] != idx or [p['sort'] for p in group] != manifest['sorts']
                     or len(record['pages']) != len(group)):
@@ -242,6 +250,23 @@ def check_proof(manifest, proof):
                         expected.append(pid)
                         seen.add(pid)
             if limited:
+                parse = homepage_sales.sales_parser(manifest['platform'])
+                bounds = homepage_sales.bounds_for(manifest['platform'], entries)
+                for exp, row in zip(entries, audit, strict=True):
+                    pid = row[0]
+                    lo, hi = bounds.get(pid, (0,0))
+                    card = exp['card']
+                    sold = parse(card['sales_text'])
+                    reason = ('conflict' if lo > hi else 'unknown_sales' if sold is None
+                              else 'below_threshold' if sold < manifest['min_sold']
+                              else None if exp['usable'] else 'missing_or_invalid_evidence')
+                    if exp['excluded'] != reason:
+                        return False
+                    if row[4] == 'candidate':
+                        decision = manifest['decisions'][pid]
+                        if 'unavailable' not in decision and decision['sold'] != sold:
+                            return False
+                        picked[pid] = (card['title'],card['sales_text'])
                 replay = shortlist.select(manifest, entries, prior)
                 if (replay['audit'] != audit or record['cards_digest'] != canonical_hash(group)
                         or canonical_hash([record['picks'], record['shortlist_counts']]) !=
@@ -249,6 +274,8 @@ def check_proof(manifest, proof):
                     return False
             if record['audit'] != audit or record['expected'] != expected:
                 return False
+        if limited and any(picked[c['item_id']] != (c['title'],c['sold_display']) for c in candidates):
+            return False
         return seen == set(manifest['decisions'])
     except (IndexError, KeyError, ValueError, TypeError, AttributeError):
         return False

@@ -260,7 +260,23 @@ class Flow(unittest.TestCase):
         self.assertTrue(hp.valid_manifest(m,7,case.claim['id'],case.claim['snapshot_id'],3))
         self.assertTrue(all(hp.bound_item(m,row) for row in result['candidates']))
         proof=pending['data']['v3_observations']['homepage_proof']
-        self.assertTrue(hp.check_proof(m,proof))
+        terms=[g[0]['query'] for g in proof]
+        self.assertTrue(hp.check_proof(m,proof,terms=terms,candidates=result['candidates']))
+        self.assertFalse(hp.check_proof(m,proof,terms=terms[::-1]))
+        self.assertFalse(hp.check_proof(m,proof,candidates=[dict(result['candidates'][0],title='changed')]))
+        from optimization_worker.domain import canonical_hash
+        modified=copy.deepcopy(proof)
+        modified[0][0]['batches'][0][1][0][5]='1 sold'
+        bad=copy.deepcopy(m)
+        bad['rounds'][0]['cards_digest']=canonical_hash(modified[0])
+        self.assertFalse(hp.check_proof(bad,modified))
+        from optimization_worker.search_term_metrics import live_groups
+        rec=case.store.inspect(case.id)
+        key=(case.id,rec['collector_plan']['digest'],case.claim['lease_epoch'])
+        selection=dict(queries=terms,search_digest='test',groups=[
+            dict(query_index=i,group=str(i),text=q,score=None,reason=None) for i,q in enumerate(terms)])
+        progress=live_groups(case.db,key,selection,dict(platform='shein-us'),[1]*4,True,True)
+        self.assertEqual(progress['owners'],{'shein-us:'+str(12345+i):i for i in range(3)})
         forged=copy.deepcopy(m)
         forged['rounds'][0]['picks'][0][4]='page'
         self.assertFalse(hp.check_proof(forged,proof))
