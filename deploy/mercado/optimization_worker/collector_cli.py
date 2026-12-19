@@ -227,7 +227,12 @@ def bind_plan(store, request_id, claim, plan, *, recovery=False, restored_policy
             binding['ranked_policy']=policy
         binding['digest']=canonical_hash(binding)
         if record.get('collector_plan') and record['collector_plan']!=binding:raise ValueError('Collector plan is immutable')
-        record['collector_plan']=binding;store._put(db,record)
+        record['collector_plan'] = binding
+        if v5 and not recovery and not existing and os.environ.get('OPTIMIZATION_RESEARCH_LEDGER_V1') == '1':
+            from .shein_round_submit import auto_round_scope
+            if auto_round_scope() == 'v5':
+                record['auto_round_version'] = 1
+        store._put(db, record)
         return binding['digest']
 
 

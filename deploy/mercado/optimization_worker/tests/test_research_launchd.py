@@ -133,3 +133,22 @@ class V5LaunchTest(unittest.TestCase):
                 self.assertEqual(service_environment(values,'/r','/p','/h',scoped=True).get(key),expected)
                 self.assertNotIn(key,service_environment(values,'/r','/p','/h'))
                 self.assertEqual(plistlib.loads(plist_bytes('/r','/p',scoped=True))['EnvironmentVariables'][key],expected)
+
+
+class AutoRoundLaunchTest(unittest.TestCase):
+    def test_scope(self):
+        import os
+        import plistlib
+        from unittest.mock import patch
+        from optimization_worker.research_launchd import SOURCE_KEYS
+        values = dict.fromkeys(SOURCE_KEYS, 'test')
+        values['ODOO_OPTIMIZATION_URL'] = 'http://127.0.0.1:8069'
+        key = 'SHEIN_AUTO_ROUND_SUBMIT'
+        for raw in ('v5', 'off', '', 'all'):
+            with patch.dict(os.environ, {key:raw}, clear=True):
+                expected = 'v5' if raw == 'v5' else 'off'
+                env = service_environment(values, '/repo', '/state', '/home', scoped=True)
+                self.assertEqual(env.get(key), expected)
+                self.assertNotIn(key, service_environment(values, '/repo', '/state', '/home'))
+                doc = plistlib.loads(plist_bytes('/repo', '/state', scoped=True))
+                self.assertEqual(doc['EnvironmentVariables'][key], expected)

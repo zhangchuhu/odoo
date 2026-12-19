@@ -6,6 +6,8 @@ import stat
 import sys
 from pathlib import Path
 
+from .shein_round_submit import auto_round_scope
+
 SOURCE_KEYS = {'ODOO_API_KEY','ODOO_OPTIMIZATION_URL','OPTIMIZATION_JOURNAL','OPTIMIZATION_HOST_SESSION'}
 LABEL = 'local.odoo.optimization-research-host'
 
@@ -59,6 +61,7 @@ def service_environment(values, root, private, home, *, scoped=False):
         'OPTIMIZATION_USE_LIVE_ADAPTERS':'1','OPTIMIZATION_PROBE_CASE_ID':'229'}
     if scoped:
         result['SHEIN_FOUR_GROUP_SNAPSHOTS']=four_group_scope()
+        result['SHEIN_AUTO_ROUND_SUBMIT']=auto_round_scope()
         result['OPTIMIZATION_RESEARCH_LEDGER_V1']='1'
         for key,default in [('SNAPSHOTS','off'),('BATCH','1'),('SORTS','single')]:
             name='SHEIN_RANKED_'+key
@@ -73,6 +76,7 @@ def plist_bytes(root, private, *, scoped=False):
     variables={'PATH':'/opt/homebrew/bin:/usr/bin:/bin','PYTHONPATH':str(root/'deploy/mercado')}
     if scoped:
         variables['SHEIN_FOUR_GROUP_SNAPSHOTS']=four_group_scope()
+        variables['SHEIN_AUTO_ROUND_SUBMIT']=auto_round_scope()
         variables['OPTIMIZATION_RESEARCH_SCOPED']='1'
         for name in ('SHEIN_RANKED_SNAPSHOTS','SHEIN_RANKED_BATCH','SHEIN_RANKED_SORTS'):
             if name in os.environ:
@@ -157,6 +161,7 @@ def main():
     python=str(root/'.venv/bin/python')
     if scoped:
         print('SHEIN_FOUR_GROUP_SNAPSHOTS='+environment['SHEIN_FOUR_GROUP_SNAPSHOTS']+' revision=1',file=sys.stderr,flush=True)
+        print('SHEIN_AUTO_ROUND_SUBMIT='+environment['SHEIN_AUTO_ROUND_SUBMIT'], file=sys.stderr, flush=True)
     os.execve(python,[python,'-m','optimization_worker.research_service','loop'],environment)
 
 if __name__=='__main__':
