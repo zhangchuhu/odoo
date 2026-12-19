@@ -275,9 +275,17 @@ class Task(models.Model):
         candidates = self.search(domain, order='id')
         return {'claimable': any(task._collection_start_authorized() for task in candidates)}
 
+    def _is_retired_homepage_task(self):
+        from ..domain import global_pool
+        return (self.task_type in ('product.facts', 'research.keywords', 'research.bestseller')
+                and self.snapshot_id and global_pool.retired(self.snapshot_id.payload,
+                    self.env['ir.config_parameter'].sudo().get_param('meli_optimization.homepage_visual_shortlist')))
+
     def _collection_start_authorized(self):
         self.ensure_one()
         case = self.case_id
+        if self._is_retired_homepage_task():
+            return False
         if not case.collection or self.task_type not in ('product.facts', 'research.keywords', 'research.bestseller'):
             return True
         return (case.collection_started_snapshot_id == self.snapshot_id

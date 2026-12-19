@@ -120,6 +120,10 @@ class CollectionStart(models.Model):
         if (type(expected_snapshot_id) is not int or type(expected_revision) is not int
                 or not snapshot or snapshot.id != expected_snapshot_id or case.revision != expected_revision):
             raise ValidationError('采集快照已改变，请刷新后再开始')
+        from ..domain import global_pool
+        if global_pool.retired(snapshot.payload, self.env['ir.config_parameter'].sudo().get_param(
+                'meli_optimization.homepage_visual_shortlist')):
+            raise ValidationError('历史采集仅供查看，请用原图新建任务')
         missing = case._collection_start_missing(snapshot)
         if missing:
             return case._collection_start_response(snapshot, code='collection_data_missing', missing=missing,

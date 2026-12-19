@@ -28,3 +28,17 @@ class Policy(unittest.TestCase):
         self.rec['collector_plan']['search_group_digest']='wrong'
         with self.assertRaises(ValueError):
             freeze_homepage_policy(self.rec,self.claim,DRESS)
+
+    def test_pool_snapshot(self):
+        self.snap['homepage_selection']=hp.settings('shein-us',dict(shein='dress',batch='5',shortlist='global-pool-v2').get)
+        self.snap['homepage_selection']['k']=1
+        p=freeze_homepage_policy(self.rec,self.claim,DRESS)
+        self.assertEqual((p['batch'],p['shortlist']['limit'],p['admission']),(1,50,'global-fill-v2'))
+        for k in (0,True,51):
+            self.snap['collection_config']['result_limit']=k
+            with self.assertRaises(ValueError):
+                freeze_homepage_policy(self.rec,self.claim,DRESS)
+        self.snap['collection_config']['result_limit']=1
+        self.snap['homepage_selection']['shortlist']['limit']=51
+        with self.assertRaises(ValueError):
+            freeze_homepage_policy(self.rec,self.claim,DRESS)

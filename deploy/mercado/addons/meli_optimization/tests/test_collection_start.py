@@ -345,6 +345,21 @@ class CollectionStartCase(TransactionCase):
         self.tasks = self.env['meli.optimization.task']
         self.assertTrue(hasattr(self.ui, 'workbench_collection_start'), 'one-click collection API missing')
 
+    def test_legacy_read_only(self):
+        params = self.env['ir.config_parameter'].sudo()
+        params.set_param('meli_optimization.homepage_rounds','1')
+        params.set_param('meli_optimization.homepage_visual_mx','dress.v1')
+        params.set_param('meli_optimization.homepage_visual_shortlist','title-rank-v1')
+        detail = self.collection()
+        task = self.task(detail,'product.facts')
+        params.set_param('meli_optimization.homepage_visual_shortlist','global-pool-v2')
+        self.assertFalse(task._collection_start_authorized())
+        with self.assertRaises(ValidationError):
+            self.start(detail)
+        fresh = self.task(self.collection(),'product.facts')
+        self.assertTrue(fresh._collection_start_authorized())
+        self.assertEqual(fresh.snapshot_id.payload['homepage_selection']['shortlist']['limit'],50)
+
     def collection(self, configured=True):
         values = {'garment': 'dress'}
         if configured:

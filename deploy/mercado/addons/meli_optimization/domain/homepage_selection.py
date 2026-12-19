@@ -1,5 +1,5 @@
 """Pure scoring and ordering shared by the research worker and Odoo."""
-from . import homepage_sales, homepage_shortlist as shortlist
+from . import global_pool, homepage_sales, homepage_shortlist as shortlist
 from fractions import Fraction
 import re
 
@@ -18,6 +18,12 @@ def required_sorts(platform):
 
 def settings(platform, get):
     policy = _settings(platform, get)
+    if get('shortlist') == global_pool.VERSION and platform in ('shein-us', 'mercado-libre-mx'):
+        allowed = (policy or {}).get('profiles', [])
+        return dict(version=VERSION, proof_version=2, platform=platform, batch=1, threshold=75,
+                    profiles=[p for p in allowed if p in global_pool.PROFILES],
+                    sorts=list(required_sorts(platform)), shortlist=global_pool.policy(platform),
+                    admission=global_pool.ADMISSION)
     if policy and get('shortlist') == shortlist.VERSION:
         policy['profiles'] = [x for x in policy['profiles'] if x in ('dress.v1','pants_set.v1','skirt_set.v1')]
         if not policy['profiles']:

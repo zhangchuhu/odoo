@@ -1548,6 +1548,10 @@ class CollectionWorkbench(models.Model):
                     policy = homepage_selection.settings(config['platform'], lambda key:
                         None if key == 'shortlist' and not ordinary_v5 else
                         params.get_param('meli_optimization.homepage_visual_' + key))
+                    if policy and homepage_selection.global_pool.active(policy):
+                        if config['result_limit'] > 50:
+                            raise ValidationError('目标入库数量须为 1 至 50 件')
+                        policy['k'] = config['result_limit']
                     if policy:
                         snapshot_payload['homepage_selection'] = policy
                 snapshot_payload.update(collection_mode='card-only-v1', search_mode='continuous-v1',

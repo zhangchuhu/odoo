@@ -20,6 +20,10 @@ def quota(platform):
 
 
 def active(policy):
+    from . import global_pool
+    if global_pool.active(policy):
+        global_pool.validate(policy)
+        return True
     if 'shortlist' not in policy and 'admission' not in policy:
         return False
     if (policy.get('admission') != ADMISSION or

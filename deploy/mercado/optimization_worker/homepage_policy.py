@@ -19,6 +19,9 @@ def freeze_homepage_policy(record, claim, source):
             or not config.get('full_homepage') or not config.get('homepage_rounds')
             or config['strategy'] != plan['strategy']):
         raise ValueError('Invalid frozen homepage configuration')
+    if hp.global_pool.active(settings) and (settings.get('k') != config['result_limit']
+            or type(config['result_limit']) is not int):
+        raise ValueError('Invalid frozen result limit')
     if hp.shortlist.active(settings):
         if (snapshot.get('search_group_schema') != 5 or snapshot.get('card_only_acceptance')
                 or not 1 <= len(selection['search_tiers']) <= 4):
@@ -34,6 +37,8 @@ def freeze_homepage_policy(record, claim, source):
         raise ValueError('Invalid frozen homepage search')
     profile = hp.profiles.resolve_profile(plan['category'], plan['design_profile']['primary'].get('components'))
     if profile not in settings['profiles']:
+        if hp.global_pool.active(settings) and profile in hp.global_pool.PROFILES:
+            raise ValueError('source_review_required: 当前品类暂未开放全局择优')
         return None
     primary = plan['design_profile']['primary']
     if profile != 'dress.v1':
