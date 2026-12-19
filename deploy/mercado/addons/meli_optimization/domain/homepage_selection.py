@@ -6,6 +6,25 @@ from . import visual_ranking as vr
 VERSION = 'homepage-visual-v1'
 
 
+def required_sorts(platform):
+    if platform == 'shein-us':
+        return ('popular', 'rated')
+    if platform == 'mercado-libre-mx':
+        return ('default',)
+    raise ValueError('Unsupported homepage platform')
+
+
+def settings(platform, get):
+    if platform != 'shein-us' or get('shein') != 'dress':
+        return None
+    return dict(version=VERSION, platform=platform, profiles=['dress.v1'],
+                sorts=list(required_sorts(platform)), batch=5 if get('batch') == '5' else 1)
+
+
+def enabled(policy):
+    return isinstance(policy, dict) and policy.get('version') == VERSION
+
+
 def score(profile, source, candidate, level):
     if profile != 'dress.v1':
         raise ValueError('Unknown homepage profile')

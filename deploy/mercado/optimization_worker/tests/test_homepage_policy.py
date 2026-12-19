@@ -1,0 +1,30 @@
+import unittest
+from test_visual_ranking import DRESS
+from optimization_worker.domain import homepage_selection as hp
+from optimization_worker.homepage_policy import freeze_homepage_policy
+
+class Policy(unittest.TestCase):
+    def setUp(self):
+        config=dict(platform='shein-us',strategy='shein-home-v1',full_homepage=True,
+                    homepage_rounds=True,min_sold=50,result_limit=1)
+        self.snap=dict(collection_config=config,collection_mode='card-only-v1',search_mode='continuous-v1',
+                       card_only_acceptance=False,search_group_schema=5)
+        self.claim=dict(id=5,company_id=4,snapshot_id=3)
+        self.plan=dict(category='dress',design_profile={'primary':dict(category='dress',components='one_piece',
+                        sleeve_length='short',length='midi')},platform='shein-us',strategy='shein-home-v1',viewed_source_sha256='a'*64)
+        self.rec=dict(context={'snapshot':{'payload':self.snap}},collector_plan={'plan':self.plan,'search_group_digest':'x'},
+                      suggestion_selection=dict(search_term_version=5,search_digest='x',search_tiers=[{'text':'dress'}]))
+
+    def test_ordinary_not_pilot(self):
+        self.assertIsNone(freeze_homepage_policy(self.rec,self.claim,DRESS))
+        self.snap['homepage_selection']=hp.settings('shein-us',{'shein':'dress'}.get)
+        policy=freeze_homepage_policy(self.rec,self.claim,DRESS)
+        self.assertEqual(policy['profile'],'dress.v1')
+        self.assertEqual(policy['sorts'],['popular','rated'])
+        self.assertEqual(policy['batch'],1)
+        for bad in [None,{},dict(DRESS,length='mini'),dict(DRESS,garment_kind=None)]:
+            with self.assertRaises(ValueError):
+                freeze_homepage_policy(self.rec,self.claim,bad)
+        self.rec['collector_plan']['search_group_digest']='wrong'
+        with self.assertRaises(ValueError):
+            freeze_homepage_policy(self.rec,self.claim,DRESS)

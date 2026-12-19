@@ -1388,6 +1388,13 @@ class CollectionWorkbench(models.Model):
                 if audience:
                     snapshot_payload['search_audience'] = audience
             if card_only:
+                if homepage_rounds:
+                    from ..domain import homepage_selection
+                    params = self.env['ir.config_parameter'].sudo()
+                    policy = homepage_selection.settings(config['platform'], lambda key:
+                        params.get_param('meli_optimization.homepage_visual_' + key))
+                    if policy:
+                        snapshot_payload['homepage_selection'] = policy
                 snapshot_payload.update(collection_mode='card-only-v1', search_mode='continuous-v1',
                                         detail_mode='card-only-v1', card_only_acceptance=pilot)
             elif full_collection:

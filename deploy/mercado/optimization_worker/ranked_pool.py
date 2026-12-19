@@ -5,6 +5,9 @@ from .domain import canonical_hash, visual_ranking as vr
 
 
 def freeze_policy(record, claim, settings):
+    if 'homepage_selection' in record.get('context', {}).get('snapshot', {}).get('payload', {}):
+        from .homepage_policy import freeze_homepage_policy
+        return freeze_homepage_policy(record, claim, record.get('ranked_source'))
     gate = settings.get('SHEIN_RANKED_SNAPSHOTS','off')
     batch = settings.get('SHEIN_RANKED_BATCH','1')
     sorts = settings.get('SHEIN_RANKED_SORTS','single')
