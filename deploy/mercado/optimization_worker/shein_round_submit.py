@@ -103,6 +103,18 @@ def observation(path, record, claim, step):
         row = db.execute('''SELECT observed_at FROM shein_round_ready
             WHERE request_id=? AND plan_digest=? AND lease_epoch=? AND query_index=?''', key).fetchone()
         policy = record['collector_plan'].get('ranked_policy')
+        scopes = [tuple(key[:3])]
+        if policy and policy['sorts'] != ['default']:
+            from .ranked_rounds import child
+            scopes = [child(tuple(key[:3]), code) for code in policy['sorts']]
+        # The last verdict can predate a restart even if round_end is
+        # returned for the first time now. Check the actual page timestamps.
+        now = datetime.now(timezone.utc)
+        reads = [datetime.fromisoformat(raw) for scope in scopes for raw, in db.execute(
+            '''SELECT observed_at FROM shein_direct_search_reads_v1
+               WHERE request_id=? AND plan_digest=? AND lease_epoch=?''', scope)]
+        if not reads or any(at.utcoffset() != timedelta(0) or not now-timedelta(hours=24) < at <= now for at in reads):
+            raise ValueError('Stale search observation')
         if policy:
             from .ranked_pool import state
             saved = state(db, tuple(key[:3]))

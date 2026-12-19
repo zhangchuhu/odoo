@@ -186,7 +186,7 @@ def isolate_prepared_research(store, request, diagnostic=None):
         return True
 
 
-def process_candidate_import_step(store, client, journal, request):
+def process_candidate_import_step(store, client, journal, request, *, dispatcher=None):
     from .host_session import UnknownHostRequest, worker_records, fence
     from .candidate_image_upload import import_candidate, finish
     from .research_return_bridge import next_gallery_step
@@ -198,13 +198,15 @@ def process_candidate_import_step(store, client, journal, request):
     if (not record.get('retired') and record.get('auto_round_version') == 1
             and record.get('state') == 'collector_upload_unknown'):
         if settle_interrupted_upload(store, client, journal, request):
+            if dispatcher is not None:
+                dispatcher.acknowledge_reconciliation(request)
             return True
         # Never resubmit if the original receipt could not be confirmed.
         with store._db() as db:
             current = store._get(db, request)
             if current == record:
                 current.update(state='unknown', resume_state=record['state'], reason='unknown',
-                               dispatch_diagnostic='round_receipt_unconfirmed')
+                               dispatch_diagnostic={'code': 'round_receipt_unconfirmed'})
                 store._put(db, current)
         return True
     if record.get('retired') or record.get('state')!='candidate_images_pending':return False
@@ -588,7 +590,7 @@ def main():
             if not active:
                 return False
             request = active[0]['request_id']
-            advanced = process_candidate_import_step(store, client, journal, request)
+            advanced = process_candidate_import_step(store, client, journal, request, dispatcher=dispatcher)
             if advanced and store.inspect(request).get('state') == 'candidate_images_pending':
                 try:
                     bridge = build_bridge(request, client, store, journal,

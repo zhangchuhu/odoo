@@ -351,6 +351,21 @@ def restore_search_checkpoint(ledger, store, runs, client, request_id, claim, re
     target = store.inspect(request_id)
     if target.get('retired') or target.get('state') != 'prepared' or claim['lease_epoch'] < 2:
         return False
+    # Even if an automatic retry gets a new lease, a pending original
+    # upload must never fall through to a fresh search and second POST.
+    from .host_session import UnknownHostRequest
+    for run in runs:
+        prior = run.get('claim', {})
+        if (not run.get('request_id') or not 0 < prior.get('lease_epoch', 0) < claim['lease_epoch']
+                or any(prior.get(k) != claim.get(k) for k in ('id','company_id','snapshot_id','input_hash','task_type'))):
+            continue
+        try:
+            source = store.inspect(run['request_id'])
+        except UnknownHostRequest:
+            continue
+        if (source.get('auto_round_version') == 1 and source.get('collector_pending')
+                and 'collector_upload_unknown' in (source.get('state'), source.get('resume_state'))):
+            raise ValueError('Original round receipts require reconciliation')
     if restore_card_v3_checkpoint(ledger,store,runs,client,request_id,claim,renew):return True
     from .direct_collection_mode import is_direct_collection
     if is_direct_collection(target):

@@ -51,8 +51,17 @@ class RoundRecovery(unittest.TestCase):
                 self.assertEqual(result['round_submission'], 'reconcile')
                 self.assertTrue(result['receipt']['terminal'])
                 case.client.artifact.side_effect = None
+                import sqlite3
+                from contextlib import closing
+                from optimization_worker.interactive_dispatcher import Dispatcher
+                dispatcher = Dispatcher(case.path.parent / 'dispatch.sqlite', case.store)
+                with closing(sqlite3.connect(dispatcher.journal)) as db, db:
+                    db.execute("INSERT INTO invocations VALUES (?, 'active', 'unknown')", (case.id,))
                 with patch.dict(os.environ, SHEIN_AUTO_ROUND_SUBMIT='off'):
-                    self.assertTrue(process_candidate_import_step(case.store, case.client, 'unused', case.id))
+                    self.assertTrue(process_candidate_import_step(case.store, case.client, 'unused', case.id,
+                                                                 dispatcher=dispatcher))
+                    with closing(sqlite3.connect(dispatcher.journal)) as db:
+                        self.assertEqual(db.execute('SELECT status FROM invocations').fetchone(), ('reconciled',))
                     self.assertTrue(process_candidate_import_step(case.store, case.client, 'unused', case.id))
                 self.assertEqual(case.step()['query_index'], 1)
                 self.assertEqual(case.client.create_research_artifact.call_count, 1)
@@ -115,4 +124,54 @@ class RoundRecovery(unittest.TestCase):
         case.step('search_term_save', packet)
         process_candidate_import_step(case.store, case.client, 'unused', case.id)
         self.assertEqual(case.store.inspect(case.id)['state'], 'unknown')
+        from optimization_worker.host_session import SessionUnknown
+        from optimization_worker.prepared_search_recovery import restore_search_checkpoint
+        from optimization_worker.tab_receipt_store import TabReceiptStore
+        diagnostic = case.store.inspect(case.id)['dispatch_diagnostic']
+        self.assertIn('round_receipt_unconfirmed', SessionUnknown(diagnostic).user_message())
+        incoming = 'c' + case.id[1:]
+        claim = dict(case.claim, lease_epoch=2, lease_token='new')
+        case.store.enqueue(incoming, 'research.bestseller', claim['payload'], case.context)
+        runs = [dict(claim=case.claim, done=True, request_id=case.id)]
+        with self.assertRaisesRegex(ValueError, 'reconciliation'):
+            restore_search_checkpoint(TabReceiptStore(str(case.path)), case.store, runs,
+                                      case.client, incoming, claim, lambda:True)
         self.assertEqual(case.client.create_research_artifact.call_count, 1)
+
+    def test_emergency_off_prevents_search_and_visual(self):
+        case = round_case(self)
+        packet = case.page(case.step())
+        with patch.dict(os.environ, SHEIN_AUTO_ROUND_SUBMIT='off'):
+            for op, data in [('search_term_save',packet), ('search_next',{}), ('visual_candidate_status',{})]:
+                with self.assertRaisesRegex(ValueError, 'paused'):
+                    case.bridge.call(case.id, op, data)
+        self.assertFalse(case.client.create_research_artifact.called)
+        self.assertEqual(case.step()['query_index'], 0)
+
+    def test_lost_upload_and_heartbeat_preserves_receipt(self):
+        from optimization_worker.client import APIError
+        case = round_case(self)
+        step = case.step()
+        def outage(*args, **kwargs):
+            if case.client.create_research_artifact.called:
+                raise APIError(0)
+        case.client.create_research_artifact.side_effect = APIError(0)
+        from optimization_worker import host_session
+        host_session.fence.side_effect = outage
+        reply = case.step('search_term_save', case.page(step))
+        self.assertEqual(reply['round_submission'], 'reconcile')
+        self.assertTrue(reply['receipt']['terminal'])
+        self.assertEqual(case.client.create_research_artifact.call_count, 1)
+
+    def test_old_reads_do_not_get_fresh_observation(self):
+        case = round_case(self)
+        packet = case.page(case.step())
+        with patch('optimization_worker.shein_round_submit.reserve_round', side_effect=InterruptedError):
+            with self.assertRaises(InterruptedError):
+                case.step('search_term_save', packet)
+        with case.db:
+            case.db.execute('UPDATE shein_direct_search_reads_v1 SET observed_at=?',
+                            ((datetime.now(timezone.utc)-timedelta(hours=25)).isoformat(),))
+            case.db.execute('DELETE FROM shein_round_ready')
+        self.assertEqual(case.step()['round_submission'], 'blocked')
+        self.assertFalse(case.client.create_research_artifact.called)

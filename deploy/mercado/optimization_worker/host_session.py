@@ -183,6 +183,7 @@ class SessionUnknown(Exception):
             'no_progress_turn_failure': 'Codex 会话中断，未保存新进度',
             'no_persisted_progress': '交互式进程已结束，未保存新进度',
             'invocation_interrupted': '上一次采集进程中断，缺少终止回执',
+            'round_receipt_unconfirmed': '首页证据上传回执尚未确认，需核对原请求',
         }
         code = self.diagnostic.get('code')
         if code not in messages:

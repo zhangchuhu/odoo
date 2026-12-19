@@ -832,8 +832,17 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
         try:
             submit_staged(c, {'observed_at': stamp}, reservation=reservation)
         except (APIError, OSError, ValueError):
-            # The search receipt survives a lost upload response. Never retry a write here.
-            renew(c)
+            # The committed batch receipt is independent of the upload.
+            # A second outage cannot authorize progress or another write.
+            try:
+                renew(c)
+            except (APIError, OSError) as exc:
+                if isinstance(exc, APIError) and not exc.transient:
+                    raise
+                current = store.inspect(request_id)
+                if current.get('auto_round') == reservation and current['state'] == 'collector_upload_unknown':
+                    return outcome('reconcile')
+                return outcome('blocked')
             current = store.inspect(request_id)
             if current['state'] == 'prepared' and not current.get('completed_homepage_gallery'):
                 return outcome('blocked')
@@ -1348,6 +1357,19 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
         'reconcile_evidence':reconcile_original_evidence,
         'reconcile_image':reconcile_original_image,
     }
+    def guarded_search(handler):
+        def run(c, data):
+            from .shein_round_submit import auto_round_scope
+            if auto_round_scope() != 'v5' and store.inspect(request_id).get('auto_round_version'):
+                raise ValueError('Automatic round paused')
+            return handler(c, data)
+        return run
+
+    for op in ('search_next', 'search_save', 'search_term_save', 'search_term_pending',
+               'visual_candidate_status', 'submit_visual_verdict', 'visual_batch_next',
+               'visual_batch_save', 'direct_visual_photo', 'direct_visual_unavailable'):
+        handlers[op] = guarded_search(handlers[op])
+
     def require_live_guard():
         record = store.inspect(request_id)
         if is_direct_collection(record):
