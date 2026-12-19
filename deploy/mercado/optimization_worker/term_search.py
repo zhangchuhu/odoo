@@ -131,7 +131,8 @@ def run_term(db, scope, initial, config, data, fence, store_photo, *, tiers):
                 failures = [failure for failure in failures if failure[0] in lease_tokens]
                 failed = failures
             if len(failures) >= 2:
-                if config.get('platform') == 'mercado-libre-mx' and config.get('homepage_rounds'):
+                if (config.get('platform') == 'mercado-libre-mx' and config.get('homepage_rounds')
+                        and not config.get('ranked_policy')):
                     db.execute('INSERT INTO card_v3_pages VALUES (?,?,?,?,?,?)',
                                (*scope,index,1,'mercado_partial'))
                     step = next_stage(db,scope,tiers,config,known,fence,require_manifest=True)

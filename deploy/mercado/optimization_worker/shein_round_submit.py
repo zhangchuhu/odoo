@@ -17,22 +17,31 @@ def eligible_round(record: dict, claim: dict, *, scoped: bool) -> bool:
     binding = record['collector_plan']
     signed = dict(binding)
     digest = signed.pop('digest', None)
+    policy = binding.get('ranked_policy') or {}
+    mx = policy.get('platform') == 'mercado-libre-mx'
     if (record.get('retired') or record.get('task_type') != 'research.bestseller'
-            or record['payload'] != claim['payload'] or not eligible(snapshot['payload'])
+            or record['payload'] != claim['payload'] or (not mx and not eligible(snapshot['payload']))
             or not uses_continuous_search(record) or digest != canonical_hash(signed)
             or binding['request_id'] != record['request_id']
             or binding['case_id'] != snapshot['case_id']
             or any(binding[k] != claim[k] for k in ('input_hash', 'company_id', 'snapshot_id'))
-            or binding['plan']['strategy'] != 'shein-home-v1'
-            or record['suggestion_selection']['search_term_version'] != 5):
+            or (not mx and (binding['plan']['strategy'] != 'shein-home-v1'
+                            or record['suggestion_selection']['search_term_version'] != 5))):
         raise ValueError('Invalid automatic round scope')
+    if mx:
+        from .mercado_homepage import verify_round
+        verify_round(record,claim,dict(query_index=0))
+        return scoped is True
     verify_binding(record, claim)
     return scoped is True and auto_round_scope() == 'v5'
 
 
 def round_key(record, claim, index):
     binding = record['collector_plan']
-    if type(index) is not int or not 0 <= index < len(binding['plan']['queries']):
+    if binding.get('ranked_policy',{}).get('platform') == 'mercado-libre-mx':
+        from .mercado_homepage import verify_round
+        verify_round(record,claim,dict(query_index=index))
+    elif type(index) is not int or not 0 <= index < len(binding['plan']['queries']):
         raise ValueError('Invalid round index')
     return [record['request_id'], binding['digest'], claim['lease_epoch'], index]
 
@@ -120,6 +129,11 @@ def observation(path, record, claim, step):
             saved = state(db, tuple(key[:3]))
             if not saved.get('frozen') or saved['policy'] != policy or saved['term'] != key[3]:
                 raise ValueError('Ranking not frozen')
+            if policy.get('platform') == 'mercado-libre-mx':
+                page = db.execute('''SELECT status FROM card_v3_pages
+                    WHERE request_id=? AND plan_digest=? AND lease_epoch=? AND query_index=? AND page=1''', key).fetchone()
+                if page != ('home_complete',) or not saved.get('rounds') or saved['rounds'][-1]['index'] != key[3]:
+                    raise ValueError('Incomplete Mercado page')
         else:
             current, = db.execute('''SELECT max(query_index) FROM shein_search_rounds
                 WHERE request_id=? AND plan_digest=? AND lease_epoch=?''', key[:3]).fetchone()

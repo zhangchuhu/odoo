@@ -16,6 +16,11 @@ def required_sorts(platform):
 
 
 def settings(platform, get):
+    if platform == 'mercado-libre-mx':
+        requested = {key.strip() for key in (get('mx') or '').split(',')}
+        allowed = [key for key in profiles.CATEGORIES if key in requested]
+        return dict(version=VERSION, platform=platform, profiles=allowed,
+                    sorts=list(required_sorts(platform)), batch=5 if get('batch') == '5' else 1) if allowed else None
     if platform != 'shein-us' or get('shein') not in ('dress', 'apparel'):
         return None
     allowed = ['dress.v1']

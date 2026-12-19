@@ -1,0 +1,123 @@
+import unittest
+import test_term_search
+from optimization_worker.domain import homepage_selection as hp
+from optimization_worker.card_only import sales_parser
+from optimization_worker.ranked_pool import items
+from test_visual_ranking import DRESS
+
+MX = 'mercado-libre-mx'
+
+
+class MercadoHomepage(unittest.TestCase):
+    def setUp(self):
+        case = self.case = test_term_search.TermSearchTests()
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        case.terms = ['vestido', 'vestido largo', 'vestido mujer']
+        policy = dict(version=hp.VERSION, platform=MX, profile='dress.v1', sorts=['default'],
+                      source=DRESS, k=1, min_sold=500, batch=1, soft=1500, budget=1800)
+        case.config.update(platform=MX, full_homepage=True, homepage_rounds=True, card_only=True,
+                           result_limit=1, min_reviews=0, min_rating=0, ranked_policy=policy)
+
+    def test_settings_and_sales(self):
+        self.assertIsNone(hp.settings(MX, {'shein':'dress'}.get))
+        self.assertEqual(hp.settings(MX, {'mx':'dress.v1'}.get)['sorts'], ['default'])
+        for label, bound in [('1,200 vendidos',1200),('1.200 vendidos',1200),(None,None),('muchos',None)]:
+            self.assertEqual(sales_parser(MX)(label),bound)
+
+    def test_mercado_partial_never_scores(self):
+        c = self.case
+        step = c.run_term()
+        for reason in ('read_failure', 'timeout'):
+            step = c.run_term(c.packet(step, [], reason))
+        for _ in range(2):
+            self.assertEqual(step['stage'], 'interrupted')
+            step = c.run_term()
+        self.assertEqual(c.db.execute('SELECT count(*) FROM card_v3_queue').fetchone()[0],0)
+
+    def test_catalog_is_not_an_item(self):
+        from optimization_worker.mercado_homepage import valid_item
+        base = dict(product_id='MLM123456789',url='https://articulo.mercadolibre.com.mx/MLM-123456789-vestido?tracking_id=x')
+        self.assertTrue(valid_item(base))
+        self.assertFalse(valid_item(dict(base,product_id='MLM12')))
+        self.assertFalse(valid_item(dict(base,url='https://www.mercadolibre.com.mx/vestido/p/MLM123456789')))
+        self.assertFalse(valid_item(dict(base,product_id='MLMU123456789',url='https://www.mercadolibre.com.mx/up/MLMU123456789')))
+
+    def test_complete_page(self):
+        c = self.case
+        step = c.run_term()
+        packet = c.packet(step, [[1,2,3]], 'end')
+        obs = packet['batches'][0]['observation']
+        obs.update(page_url='https://listado.mercadolibre.com.mx/vestido',end=True,
+                   checkpoint=dict(pagination_visible=True,last_card_visible=True))
+        for i, card in enumerate(obs['observations']):
+            pid = str(123456789+min(i,1))
+            card.update(product_id='MLM'+pid, sales_text='1,200 vendidos',
+                        url='https://articulo.mercadolibre.com.mx/MLM-'+pid+'-vestido',
+                        thumbnail_url='https://http2.mlstatic.com/abc.jpg')
+        self.assertEqual(c.run_term(packet)['stage'],'visual_batch')
+        rows = items(c.db,('task','digest',1))
+        self.assertEqual([r['metrics']['sold_lower_bound'] for r in rows],[1200,1200])
+
+    def test_bridge(self):
+        from pathlib import Path
+        import re, json, base64
+        from unittest.mock import patch
+        from optimization_worker import collector_cli
+        from optimization_worker.home_suggestion_bootstrap import bind_bootstrap
+        from test_home_suggestion_bootstrap import ShirtDressPilotTests
+        from test_shein_round_submit import round_case
+        def setup(test):
+            case = ShirtDressPilotTests()
+            case.setUp()
+            test.addCleanup(case.doCleanups)
+            doc = (Path(__file__).resolve().parents[1]/'RESEARCH_BRIDGE.md').read_text()
+            case.profile = json.loads(re.findall(r'```json\n(.*?)\n```',doc,re.S)[-1])['visual_profile']
+            case.claim['payload']['site_id'] = 'MLM'
+            with case.store._db() as db:
+                rec = case.store._get(db,case.id)
+                rec.pop('suggestion_bootstrap')
+                rec['payload'] = case.claim['payload']
+                payload = rec['context']['snapshot']['payload']
+                payload.update(site_id='MLM',search_mode='continuous-v1',
+                               homepage_selection=hp.settings(MX,{'mx':'dress.v1'}.get))
+                payload['collection_config'].update(platform=MX,strategy='card-home-v4',sales_known_target=100)
+                case.store._put(db,rec)
+            case.draft = bind_bootstrap(case.store,case.id,case.claim,'1',case.sha,'dress',
+                                        case.profile['query_seeds'][0],fence=lambda:True)
+            return case
+        original = collector_cli.bind_plan
+        def bind(store, rid, claim, plan):
+            return original(store,rid,claim,dict(plan,platform=MX,strategy='card-home-v4',
+                            ranked_source=dict(DRESS,length='long')))
+        with patch.object(collector_cli,'bind_plan',side_effect=bind), patch('test_shein_round_submit.v5case',setup):
+            case = round_case(self,limit=1,gate='off')
+        case.bridge.save_directory = case.root
+        for index in range(2):
+            step = case.step()
+            self.assertEqual(step['query_index'],index)
+            packet = case.page(step)
+            obs = packet['batches'][0]['observation']
+            import unicodedata
+            slug = unicodedata.normalize('NFD',step['query']).encode('ascii','ignore').decode().replace(' ','-')
+            obs.update(page_url='https://listado.mercadolibre.com.mx/'+slug)
+            pid = str(123456789 + index)
+            obs['observations'][0].update(product_id='MLM'+pid, sales_text='1,200 vendidos' if index else '10 vendidos',
+                        url='https://articulo.mercadolibre.com.mx/MLM-'+pid+'-vestido',
+                        thumbnail_url='https://http2.mlstatic.com/abc.jpg')
+            reply = case.step('search_term_save',packet)
+            if index == 0:
+                self.assertEqual(reply['round_submission'],'continue')
+        self.assertEqual(reply['stage'],'visual_batch')
+        raw = base64.b64decode(packet['batches'][0]['screenshot'])
+        with patch('optimization_worker.gallery_download.fetch_verified_source',return_value=raw):
+            batch = case.bridge.call(case.id,'visual_batch_next',{})['visual']
+            item, = batch['items']
+            item.pop('path')
+            item.update(features=dict(DRESS,length='long'),differences=[])
+            case.bridge.call(case.id,'visual_batch_save',batch)
+        self.assertEqual(case.step()['round_submission'],'gallery')
+        result = case.store.inspect(case.id)['collector_pending']['result']
+        winner, = result['candidates']
+        self.assertEqual((winner['platform'],winner['ranking']['visual'],winner['sold_lower_bound']),(MX,1000000,1200))
+        self.assertTrue(hp.bound_item(result['ranking_manifest'],winner))

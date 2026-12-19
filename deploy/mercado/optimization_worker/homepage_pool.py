@@ -39,6 +39,9 @@ def seal_page(db, scope, state, config, fence):
             shots.append(sha)
             for n, card in enumerate(json.loads(raw)):
                 usable = card['product_id'] in proven and bool(evidence(card, config))
+                if usable and policy['platform'] == 'mercado-libre-mx':
+                    from .mercado_homepage import valid_item
+                    usable = valid_item(card)
                 entries.append(dict(query_index=index, sort_code=code, batch_index=pos, position=n,
                                     sha=sha, card=card, usable=usable))
         if not shots:
@@ -57,6 +60,15 @@ def seal_page(db, scope, state, config, fence):
             if '+' not in label and 'k' not in label.lower():
                 hi = min(hi, sold)
             bounds[pid] = max(lo, sold), hi
+    if policy['platform'] == 'mercado-libre-mx':
+        from .card_only import mercado_sales_label
+        from .card_sales_v3 import resolve_sales
+        labels = {}
+        for exp in entries:
+            card = exp['card']
+            labels.setdefault(card['product_id'], []).append(mercado_sales_label(card.get('sales_text')))
+        bounds = {pid:(1,0) if resolve_sales(values)['status'] == 'conflict' else (0,0)
+                  for pid,values in labels.items()}
     previous = {r['identity'] for r in pool.items(db, scope)}
     expected, audit = [], []
     for exp in entries:

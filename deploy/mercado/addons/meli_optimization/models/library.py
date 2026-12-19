@@ -607,7 +607,9 @@ class GalleryTaskAutomation(models.Model):
             from ..domain import homepage_selection as hp
             if hp.enabled(progress['ranking_progress']) and hp.enabled(self.snapshot_id.payload.get('homepage_selection')):
                 valid_progress = hp.valid_progress
-            if (not rounds or config.get('strategy')!='shein-home-v1'
+            mx = (valid_progress is hp.valid_progress and config.get('platform') == 'mercado-libre-mx'
+                  and config.get('strategy') == 'card-home-v4')
+            if (not rounds or (not mx and config.get('strategy')!='shein-home-v1')
                     or not valid_progress(progress['ranking_progress'],config['result_limit'])
                     or progress.get('end_reason')!=progress['ranking_progress']['stop_reason']):
                 raise ValidationError('无效的择优进度')

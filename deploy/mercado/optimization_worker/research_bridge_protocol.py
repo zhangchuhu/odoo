@@ -61,7 +61,7 @@ def _valid_plan_input(data, *, bound=False):
     from .collector_import import _CATEGORIES, disallowed_term
     from .visual_profile import matches_plan_queries, validate_profile
     if isinstance(data,dict) and 'ranked_source' in data:
-        if not isinstance(data['ranked_source'],dict) or data.get('strategy')!='shein-home-v1':
+        if not isinstance(data['ranked_source'],dict) or data.get('strategy') not in ('shein-home-v1','card-home-v4'):
             return False
         data={k:v for k,v in data.items() if k!='ranked_source'}
     if bound and isinstance(data,dict) and 'visual_rules_version' in data:

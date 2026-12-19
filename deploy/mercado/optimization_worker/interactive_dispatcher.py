@@ -168,6 +168,7 @@ def direct_collection_prompt(action):
         platform = payload['collection_config']['platform']
         rounds = payload['collection_config'].get('homepage_rounds') is True
         verdict_count = '' if rounds else '并计入15次判断'
+        auto = platform == 'shein-us' or bool(payload.get('homepage_selection'))
         auto_handoff = (
             'round_end 时先按协议确认批次 receipt，再检查 step.round_submission。'
             '有该字段时 Worker 已接管，禁止调用 submit_staged。gallery 读取 binding_status 的 binding.gallery_step，'
@@ -176,19 +177,19 @@ def direct_collection_prompt(action):
             '若返回 complete=true 立即结束，否则按图库回执继续。'
         )
         handoff = ('每批先处理已确认的卡片。只在 search_next 明确要求时读取下一批，每词只读首页。'
-                   + (auto_handoff if platform == 'shein-us' else
+                   + (auto_handoff if auto else
                       'round_end 表示当前轮名额已满或首页用尽，立即 submit_staged，传真实 UTC observed_at。')
                    + '先完成本轮图库。若 finish 后请求回到 prepared，再调用 search_next 取得下一词。'
                    'interrupted 表示读取已中断，保留进度并报告，不得换词或声明首页用尽。'
                    if rounds else 'finished 后 submit_staged。')
         if payload['collection_config'].get('full_homepage'):
             visual_gate = ('Mercado 在同一断点连续两次无进展时会保留部分首页，按 Worker 返回的 visual 或 round_end 继续。'
-                           if platform == 'mercado-libre-mx' else '只有确认页尾或无结果后才能开始视觉。')
+                           if platform == 'mercado-libre-mx' and not auto else '只有确认页尾或无结果后才能开始视觉。')
             handoff = ('每个词使用 homepage-continuous-v1，点击「采集当前首页」一次，让扩展在同一标签连续滚动并导出全部分片。'
                        '同词续采优先使用上次核对的结果标签，应用完整 fragment，由扩展核对断点并恢复。若扩展刚重载或报告 message_unavailable，刷新同一结果标签一次，再核对完整 fragment。'
                        f'首页采集期间不做视觉、不翻页；所有分片按序原样提交，保留扩展给出的 diagnostic。{visual_gate}'
                        '按 search_next 对已保存的首图进行判断。'
-                       + (auto_handoff if platform == 'shein-us' else
+                       + (auto_handoff if auto else
                           'round_end 后 submit_staged，返回 complete=true 表示任务已结束，立即停止，不再查询 binding_status 或图库。'
                           '否则按图库回执继续，只有回到 prepared 后才能继续搜索。')
                        + '图库完成且回到 prepared 后才能继续搜索。'
@@ -222,7 +223,7 @@ def direct_collection_prompt(action):
             '命中 homepage_selection.profiles 的品类按 RESEARCH_BRIDGE.md 对应模板补齐 ranked_source，单件裙沿用 shein-ranked-v1。返回 visual_batch 时仅用 visual_batch_next 和 visual_batch_save 逐图绑定并一次提交整批，依 next_stage 继续。'
             '普通 visual 阶段仅调用 visual_candidate_status 取得当前卡片图片，查看文件并调用 submit_visual_verdict。'
             f'若图片清晰但品类或款式不符，提交视觉不匹配{verdict_count}；不可因为款式不符而报缺图。仅缺图、模糊、串图或任务明确指定的颜色不能核实，调用 direct_visual_unavailable({{identity,attempt_id}}) 跳过；确认清晰后才判断款式。'
-            '不得为筛选打开详情、补查销量评论或查看图库。上衣衣长不参与判断；有上装时比较袖长，有裙装时比较裙长。参考图明确而候选图看不清时记为未知。'
+            '不得为筛选打开详情、补查销量评论或查看图库。命中上衣模板时记录衣长。有上装时比较袖长，有裙装时比较裙长。参考图明确而候选图看不清时记为未知。'
             f'{handoff}'
         )
         if action.get('action') == 'collect_candidate_images':

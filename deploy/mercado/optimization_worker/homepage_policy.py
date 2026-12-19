@@ -19,7 +19,10 @@ def freeze_homepage_policy(record, claim, source):
             or not config.get('full_homepage') or not config.get('homepage_rounds')
             or config['strategy'] != plan['strategy']):
         raise ValueError('Invalid frozen homepage configuration')
-    if (platform != 'shein-us' or plan['strategy'] != 'shein-home-v1'
+    if platform == 'mercado-libre-mx':
+        from .mercado_homepage import validate_search
+        validate_search(record, claim)
+    elif (platform != 'shein-us' or plan['strategy'] != 'shein-home-v1'
             or selection.get('search_term_version') != 5 or snapshot.get('search_group_schema') != 5
             or not binding.get('search_group_digest')
             or binding['search_group_digest'] != selection.get('search_digest')):

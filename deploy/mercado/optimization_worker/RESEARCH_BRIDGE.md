@@ -411,7 +411,7 @@ BLIND_LABELS=/本地路径/labels.json 读取，输出含初始三词加权同�
 - pants、shorts、skirt 对应 bottom.v1。category、bottom_shape、bottom_length、waist、fit、closure、texture、pattern、style。下装使用对应的裤型裤长或裙型裙长取值。
 - 版型和其他共用键参考单件裙词表。裤型用 wide_leg/straight/skinny/tapered/flared/bootcut/cargo/palazzo/jogger/loose/fitted。裙型用 a_line/pencil/straight/pleated/flared/mermaid/wrap/bodycon。
 
-新快照 homepage_selection.version 为 homepage-visual-v1 时按封存模板提供 ranked_source。单件裙沿用 shein-ranked-v1 特征枚举。每词只按 Worker 指令先 Most Popular、后 Top Rated，各采第 1 页，确认切换及刷新。不得采 Recommend。两个首页均完成后再按 visual_batch_next/save 处理所有去重候选，缺项只补该项。收到 paused 或 reconcile 时停止写入。Worker 自动提交每词证据，按 gallery_step 补位。
+新快照 homepage_selection.version 为 homepage-visual-v1 时按封存模板提供 ranked_source。单件裙沿用 shein-ranked-v1 特征枚举。美客多墨西哥站沿用已封存西语搜索词，每词只采默认排序完整首页，不切换 SHEIN 排序。中断保留锚点，部分页面不能评分。SHEIN 每词只按 Worker 指令先 Most Popular、后 Top Rated，各采第 1 页，确认切换及刷新。不得采 Recommend。两个首页均完成后再按 visual_batch_next/save 处理所有去重候选，缺项只补该项。收到 paused 或 reconcile 时停止写入。Worker 自动提交每词证据，按 gallery_step 补位。
 
 以下为历史试点配置。三个环境变量仅由 scoped research launchd 传递，生成 plist 时提供，更新服务前检查实际的 EnvironmentVariables。旧任务跟随已绑定策略。仅在测试库按快照名单设置 SHEIN_RANKED_SNAPSHOTS，例如 12,14。首轮 SHEIN_RANKED_BATCH=1、SHEIN_RANKED_SORTS=single。批量独立验收后再设 5，三排序需另行确认 0.5.0 扩展、真实菜单及刷新信号，再设 triple。
 

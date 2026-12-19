@@ -161,6 +161,8 @@ def bind_plan(store, request_id, claim, plan, *, recovery=False, restored_policy
         card_only = snap.get('payload',{}).get('collection_mode')=='card-only-v1'
         if rules_version and plan.get('strategy')=='card-home-v4' and not card_only:
             raise ValueError('Unexpected visual rules version')
+        if ranked_source is not None and plan.get('strategy') == 'card-home-v4' and not snap['payload'].get('homepage_selection'):
+            raise ValueError('Mercado selection is not enabled for this snapshot')
         selection = record.get('suggestion_selection') or {}
         v5 = selection.get('search_term_version') == 5
         if v5:
@@ -228,10 +230,11 @@ def bind_plan(store, request_id, claim, plan, *, recovery=False, restored_policy
         binding['digest']=canonical_hash(binding)
         if record.get('collector_plan') and record['collector_plan']!=binding:raise ValueError('Collector plan is immutable')
         record['collector_plan'] = binding
-        if v5 and not existing:
+        mx = bool(policy and policy.get('platform') == 'mercado-libre-mx')
+        if (v5 or mx) and not existing:
             from .shein_round_submit import auto_round_scope
             new_auto = (not recovery and os.environ.get('OPTIMIZATION_RESEARCH_LEDGER_V1') == '1'
-                        and auto_round_scope() == 'v5')
+                        and (mx or auto_round_scope() == 'v5'))
             if new_auto or (recovery and restore_auto):
                 record['auto_round_version'] = 1
         store._put(db, record)

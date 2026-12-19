@@ -127,6 +127,9 @@ def record_exposure(db,scope,exposure,*,fence):
     pid=exposure['card']['product_id']
     if exposure['usable']:
         row=dict(identity=pid,first_seen=ordinal,exposure=exposure,metrics=vr.metric_bounds(exposure['card']))
+        if state(db,scope)['policy'].get('platform') == 'mercado-libre-mx':
+            from .card_only import sales_parser
+            row['metrics']['sold_lower_bound'] = sales_parser('mercado-libre-mx')(exposure['card'].get('sales_text'))
         db.execute('INSERT OR IGNORE INTO ranked_items VALUES (?,?,?,?)',(key,pid,json.dumps(row),canonical_hash(row)))
     guard(fence)
     return pid
@@ -240,6 +243,19 @@ def next_ranked(db,scope,terms,config,index,known,fence,*,page,pending):
     policy=config['ranked_policy']
     initialize(db,scope,policy,fence=fence)
     data=tick(db,scope,time.time(),fence=fence)
+    if hp.enabled(policy):
+        from .homepage_pool import next_page_step
+        if index != data['term'] or policy['sorts'] != ['default'] or policy['platform'] != 'mercado-libre-mx':
+            raise ValueError('Wrong single-page selection')
+        if pending:
+            return dict(stage='awaiting_term', term_id=pending[0], confirmed=pending[1], query_index=index)
+        if page == 'home_complete':
+            return next_page_step(db,scope,data,terms,config,fence)
+        if page:
+            return dict(stage='interrupted', query_index=index, reason='incomplete_page')
+        if data['elapsed'] >= policy['soft'] + data.get('extension',0):
+            return dict(stage='paused',query_index=index,reason='ranked_budget_exhausted')
+        return dict(stage='search', query_index=index)
     if data.get('frozen'):
         return dict(stage='round_end',query_index=index,end_reason=data['reason'],final=True)
     if pending:

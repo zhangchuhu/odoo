@@ -814,47 +814,10 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
             pass
 
     def maybe_submit_round(c, step):
-        from .shein_round_submit import classify_round, eligible_round, reserve_round
-        record = store.inspect(request_id)
-        if not record.get('auto_round_version'):
-            return step
-        index = step['query_index']
-        round_event(index, 'round_ready')
-        round_event(index, 'submit_start')
-        def outcome(value):
-            round_event(index, 'round_outcome_' + value)
-            return dict(step, round_submission=value)
-        scoped = getattr(client, 'research_ledger_enabled', False) is True
-        if not eligible_round(record, c, scoped=scoped):
-            return outcome('blocked')
-        require_live_guard()
-        renew(c)
-        from .client import APIError
-        from .shein_round_submit import observation
-        try:
-            stamp = observation(ledger_path, record, c, step)
-        except ValueError:
-            return outcome('blocked')
-        reservation = reserve_round(store, request_id, c, step, stamp)
-        try:
-            submit_staged(c, {'observed_at': stamp}, reservation=reservation)
-        except (APIError, OSError, ValueError):
-            # The committed batch receipt is independent of the upload.
-            # A second outage cannot authorize progress or another write.
-            try:
-                renew(c)
-            except (APIError, OSError) as exc:
-                if isinstance(exc, APIError) and not exc.transient:
-                    raise
-                current = store.inspect(request_id)
-                if current.get('auto_round') == reservation and current['state'] == 'collector_upload_unknown':
-                    return outcome('reconcile')
-                return outcome('blocked')
-            current = store.inspect(request_id)
-            if current['state'] == 'prepared' and not current.get('completed_homepage_gallery'):
-                return outcome('blocked')
-        current = store.inspect(request_id)
-        return outcome(classify_round(current, index))
+        from .homepage_submit import submit_ready
+        return submit_ready(store, store.inspect(request_id), c, step, client=client, ledger_path=ledger_path,
+                            require_live_guard=require_live_guard, renew=renew, submit_staged=submit_staged,
+                            round_event=round_event)
 
     def search_step(c, data):
         import sqlite3
@@ -893,10 +856,13 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
                 config = dict(item['collection_config'],card_only=record['context']['snapshot']['payload'].get('collection_mode')=='card-only-v1')
                 if item.get('search_group_digest'):
                     config['search_term_version']=5
-                    if record.get('auto_round_version') == 1:
-                        config['auto_round'] = True
+                if record.get('auto_round_version') == 1:
+                    config['auto_round'] = True
                 if item.get('ranked_policy'):
                     config['ranked_policy']=item['ranked_policy']
+                    if item['ranked_policy'].get('platform') == 'mercado-libre-mx':
+                        from .mercado_homepage import verify_round
+                        verify_round(record,c,dict(query_index=0))
                     if item['ranked_policy']['sorts']!=['default']:
                         from .ranked_rounds import run as run_term
                 completed = record.get('completed_homepage_gallery')
@@ -1372,7 +1338,9 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
     def guarded_search(handler):
         def run(c, data):
             from .shein_round_submit import auto_round_scope
-            if auto_round_scope() != 'v5' and store.inspect(request_id).get('auto_round_version'):
+            record = store.inspect(request_id)
+            if (auto_round_scope() != 'v5' and record.get('auto_round_version')
+                    and record.get('collector_plan',{}).get('ranked_policy',{}).get('platform') != 'mercado-libre-mx'):
                 raise ValueError('Automatic round paused')
             return handler(c, data)
         return run
