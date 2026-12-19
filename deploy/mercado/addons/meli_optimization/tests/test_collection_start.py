@@ -744,3 +744,19 @@ class CollectionStartCase(TransactionCase):
         self.assertEqual(response['state'], 'waiting')
         self.assertEqual(request.state, 'unknown')
         self.assertEqual(len(self.tasks.search([('case_id', '=', detail['id'])])), 1)
+
+
+@tagged('post_install', '-at_install')
+class SheinGroupCreation(TransactionCase):
+    def test_snapshot_marker_and_audience(self):
+        values = dict(garment='dress', source_sku='SKU', image_data=IMAGE, image_mime='image/png',
+                      platform='shein-us', min_sold=100, min_reviews=0, min_rating=0, result_limit=5,
+                      card_only_acceptance=True, search_audience='women')
+        cases = self.env['meli.optimization.case']
+        detail = cases.workbench_collection_create(values)
+        payload = self.env['meli.optimization.snapshot'].browse(detail['snapshot']['id']).payload
+        self.assertEqual(payload.get('search_group_schema'), 5)
+        self.assertEqual(payload.get('search_audience'), 'women')
+        for invalid in [dict(search_group_schema=5), dict(search_audience='other'), dict(platform='mercado-libre-mx')]:
+            with self.assertRaises(ValidationError):
+                cases.workbench_collection_create(dict(values, **invalid))

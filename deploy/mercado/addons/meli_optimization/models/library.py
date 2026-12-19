@@ -1294,6 +1294,10 @@ class CollectionWorkbench(models.Model):
         self.env.cr.execute('SELECT pg_advisory_xact_lock(hashtext(%s), %s)', ('collection-company', self.env.company.id))
         if not isinstance(values, dict):
             raise ValidationError('采集信息无效')
+        audience = values.get('search_audience')
+        if ('search_group_schema' in values or 'search_audience' in values and (
+                values.get('platform') != 'shein-us' or audience not in ('women','men','girls','boys','baby'))):
+            raise ValidationError('采集人群或搜索版本无效')
         config_keys = ('platform', 'min_sold', 'min_reviews', 'min_rating', 'result_limit')
         config = None
         full_collection = False
@@ -1359,6 +1363,10 @@ class CollectionWorkbench(models.Model):
             snapshot_payload['source_provenance'] = source_provenance
         if config is not None:
             snapshot_payload['collection_config'] = config
+            if config['platform'] == 'shein-us' and homepage_rounds and card_only and config.get('strategy') == 'shein-home-v1':
+                snapshot_payload['search_group_schema'] = 5
+                if audience:
+                    snapshot_payload['search_audience'] = audience
             if card_only:
                 snapshot_payload.update(collection_mode='card-only-v1', search_mode='continuous-v1',
                                         detail_mode='card-only-v1', card_only_acceptance=pilot)
