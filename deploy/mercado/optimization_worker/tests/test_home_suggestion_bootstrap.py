@@ -229,13 +229,13 @@ class ShirtDressPilotTests(unittest.TestCase):
         seal_suggestion_plan(self.store, self.id, self.claim, self.db, self.profile, fence=lambda: True)
         return self.store.inspect(self.id)['suggestion_selection']
 
-    def bind(self, selection):
+    def bind(self, selection, *, result_limit=10):
         from optimization_worker.collector_cli import bind_plan
-        primary = dict(category='dress', components=None, length='maxi', shoulders=None,
+        primary = dict(category='dress', components='one_piece', length='maxi', shoulders='regular',
                        structure='shirt collar button front', silhouette='A-line',
                        fit='fitted waist', sleeve_length='short sleeve')
         self.plan = dict(platform='shein-us', queries=[q['text'] for q in selection['queries']],
-                         category='dress', result_limit=10, source_artifact_id='1',
+                         category='dress', result_limit=result_limit, source_artifact_id='1',
                          viewed_source_sha256=self.sha, visual_profile=self.profile, strategy='shein-home-v1',
                          design_profile=dict(primary=primary, secondary=[], styles=[], occasions=[]))
         return bind_plan(self.store, self.id, self.claim, self.plan)

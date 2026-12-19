@@ -238,7 +238,7 @@ def bind_plan(store, request_id, claim, plan, *, recovery=False, restored_policy
         return binding['digest']
 
 
-def import_evidence(store, request_id, claim, data, observed_at, client=None, fence_request=None, *, tab_receipts=None, reservation=None):
+def import_evidence(store, request_id, claim, data, observed_at, client=None, fence_request=None, *, tab_receipts=None, reservation=None, on_round_event=None):
     if client is None or fence_request is None:raise ValueError('Artifact upload client and lease fence required')
     fence_request()
     with store._db() as db:
@@ -379,6 +379,8 @@ def import_evidence(store, request_id, claim, data, observed_at, client=None, fe
                     failures.setdefault(identity,attempts)
         store._put(db,record)
     from .research_upload import upload
+    if on_round_event:
+        on_round_event(homepage_round['index'], 'upload_start')
     receipt=upload(client,claim,request_id,'evidence',homepage_round['evidence_key'] if homepage_round else '',binding['case_id'],raw,'application/json')
     if receipt.get('digest')!=hashlib.sha256(raw).hexdigest():raise ValueError('Artifact receipt digest mismatch')
     with store._db() as db:
@@ -386,7 +388,10 @@ def import_evidence(store, request_id, claim, data, observed_at, client=None, fe
         if record['state']!='collector_upload_unknown' or record['collector_pending']['digest']!=receipt['digest']:raise ValueError('Upload intent changed')
         record['collector_pending']['artifact_id']=str(receipt['artifact_id']);store._put(db,record)
     fence_request()
-    return reconcile_evidence(store,request_id,claim,str(receipt['artifact_id']),client)
+    result = reconcile_evidence(store,request_id,claim,str(receipt['artifact_id']),client)
+    if on_round_event:
+        on_round_event(homepage_round['index'], 'receipt_confirmed')
+    return result
 
 
 def reconcile_evidence(store,request_id,claim,artifact_id,client):

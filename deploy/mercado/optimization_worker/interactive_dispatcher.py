@@ -168,9 +168,17 @@ def direct_collection_prompt(action):
         platform = payload['collection_config']['platform']
         rounds = payload['collection_config'].get('homepage_rounds') is True
         verdict_count = '' if rounds else '并计入15次判断'
+        auto_handoff = (
+            'round_end 时先按协议确认批次 receipt，再检查 step.round_submission。'
+            '有该字段时 Worker 已接管，禁止调用 submit_staged。gallery 读取 binding_status 的 binding.gallery_step，'
+            'continue 调用一次 search_next，complete 立即结束且不再查状态。reconcile、blocked 或未知值停止写入并报告。'
+            '通信超时先查状态，不直接重发。仅旧计划无该字段时调用 submit_staged，传真实 UTC observed_at，'
+            '若返回 complete=true 立即结束，否则按图库回执继续。'
+        )
         handoff = ('每批先处理已确认的卡片。只在 search_next 明确要求时读取下一批，每词只读首页。'
-                   'round_end 表示当前轮名额已满或首页用尽，立即 submit_staged，传真实 UTC observed_at。'
-                   '先完成本轮图库。若 finish 后请求回到 prepared，再调用 search_next 取得下一词。'
+                   + (auto_handoff if platform == 'shein-us' else
+                      'round_end 表示当前轮名额已满或首页用尽，立即 submit_staged，传真实 UTC observed_at。')
+                   + '先完成本轮图库。若 finish 后请求回到 prepared，再调用 search_next 取得下一词。'
                    'interrupted 表示读取已中断，保留进度并报告，不得换词或声明首页用尽。'
                    if rounds else 'finished 后 submit_staged。')
         if payload['collection_config'].get('full_homepage'):
@@ -179,8 +187,11 @@ def direct_collection_prompt(action):
             handoff = ('每个词使用 homepage-continuous-v1，点击「采集当前首页」一次，让扩展在同一标签连续滚动并导出全部分片。'
                        '同词续采优先使用上次核对的结果标签，应用完整 fragment，由扩展核对断点并恢复。若扩展刚重载或报告 message_unavailable，刷新同一结果标签一次，再核对完整 fragment。'
                        f'首页采集期间不做视觉、不翻页；所有分片按序原样提交，保留扩展给出的 diagnostic。{visual_gate}'
-                       '按 search_next 对已保存的首图进行判断。round_end 后 submit_staged，返回 complete=true 表示任务已结束，立即停止，不再查询 binding_status 或图库。'
-                       '否则按图库回执继续，只有回到 prepared 后才能继续搜索。'
+                       '按 search_next 对已保存的首图进行判断。'
+                       + (auto_handoff if platform == 'shein-us' else
+                          'round_end 后 submit_staged，返回 complete=true 表示任务已结束，立即停止，不再查询 binding_status 或图库。'
+                          '否则按图库回执继续，只有回到 prepared 后才能继续搜索。')
+                       + '图库完成且回到 prepared 后才能继续搜索。'
                        '读取失败保留进度，不能视为首页用尽。')
         preparation = ('已有计划，按 search_next 恢复已保存进度。' if action.get('collector_plan') else
                        '按 binding_status 回执的 binding.next_operation 继续，已完成步骤无需重做。先看源图，用 prepare_suggestions 登记品类和核心词。'
@@ -911,6 +922,10 @@ class Dispatcher:
                         if accepted and operation=='page_blocked':events['captcha_active']=False
                         try:self._telemetry(request,checkpoint,'bridge',operation+(':'+'ok' if accepted else ':'+'rejected'),bridge_started)
                         except sqlite3.Error:pass
+                    def trace_round(index, name):
+                        self._telemetry(request, checkpoint, 'round', f'{index}:{name}', bridge_started)
+                    if hasattr(bridge, 'on_round_event'):
+                        bridge.on_round_event = trace_round
                     with Server(Path(directory)/'socket', bridge,on_event=trace_bridge) as server:
                         bridge.save_directory = directory
                         env['OPTIMIZATION_RETURN_SOCKET'] = str(server.path)

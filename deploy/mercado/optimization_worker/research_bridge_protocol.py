@@ -93,6 +93,15 @@ def _valid_plan_input(data, *, bound=False):
     return True
 
 
+def valid_step(step):
+    if not isinstance(step, dict):
+        return False
+    if 'round_submission' not in step:
+        return True
+    return (step.get('stage') == 'round_end'
+            and step['round_submission'] in ('continue', 'gallery', 'complete', 'blocked', 'reconcile'))
+
+
 def staged_complete(operation, response):
     return (operation=='submit_staged' and isinstance(response,dict)
             and set(response)=={'accepted','complete'} and response['accepted'] is True and response['complete'] is True)
@@ -131,7 +140,7 @@ def handle_message(bridge, raw):
             return json.dumps(result,separators=(',',':')).encode()
         if operation=='prior_lease_status' and isinstance(result,dict) and set(result)=={'accepted','inactive'} and result['accepted'] is True and type(result['inactive']) is bool:
             return json.dumps(result,separators=(',',':')).encode()
-        if operation in ('search_next','search_save','search_term_save','search_term_pending','detail_next','detail_save') and result.get('accepted') is True and isinstance(result.get('step'),dict):
+        if operation in ('search_next','search_save','search_term_save','search_term_pending','detail_next','detail_save') and result.get('accepted') is True and valid_step(result.get('step')):
             return json.dumps(result,ensure_ascii=False,allow_nan=False).encode()
         if operation=='binding_status' and isinstance(result,dict) and result.get('accepted') is True and isinstance(result.get('binding'),dict):
             return json.dumps(result,ensure_ascii=False,separators=(',',':'),allow_nan=False).encode()

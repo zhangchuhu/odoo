@@ -49,7 +49,7 @@ class Rollout(unittest.TestCase):
         self.addCleanup(case.doCleanups)
         selection=v5case(self).seal()
         terms=[q['text'] for q in selection['queries']]
-        case.cfg['search_term_version']=5
+        case.cfg.update(search_term_version=5, auto_round=True)
         case.step=lambda data=None: rr.run(case.db,SCOPE,terms,case.cfg,data,LIVE,lambda raw:'photo.jpg',tiers=terms)
         step=case.step()
         for i in range(4):
@@ -57,8 +57,10 @@ class Rollout(unittest.TestCase):
                 self.assertEqual((step['query_index'],step['sort_code']),(i,sort))
                 if (i,sort)==(1,'rated'):
                     self.assertEqual(step['term_id'],case.step()['term_id'])
+                self.assertIsNone(case.db.execute("SELECT 1 FROM sqlite_master WHERE name='shein_round_ready'").fetchone())
                 step=case.send(step)
         self.assertEqual(step['stage'],'round_end')
+        self.assertEqual(case.db.execute('SELECT count(*) FROM shein_round_ready').fetchone()[0],1)
         progress=live_groups(case.db,SCOPE,selection,case.cfg,[0]*4,True,True)
         self.assertEqual([r['sorts'] for r in progress['rows']],[3]*4)
 

@@ -46,7 +46,7 @@ class RoundScope(unittest.TestCase):
                 eligible_round(record, case.claim, scoped=True)
 
 
-def round_case(test):
+def round_case(test, limit=10, gate="v5"):
     import base64
     import hashlib
     from unittest.mock import Mock
@@ -54,7 +54,12 @@ def round_case(test):
     from optimization_worker.research_return_bridge import build_bridge
     enable(test)
     case = v5case(test)
-    case.bind(case.seal())
+    with case.store._db() as db:
+        record = case.store._get(db, case.id)
+        record['context']['snapshot']['payload']['collection_config']['result_limit'] = limit
+        case.store._put(db, record)
+    with patch.dict(os.environ, SHEIN_AUTO_ROUND_SUBMIT=gate):
+        case.bind(case.seal(), result_limit=limit)
     packet = TermSearchTests()
     packet.setUp()
     test.addCleanup(packet.doCleanups)
@@ -69,8 +74,10 @@ def round_case(test):
 
     def upload(claim, request, key, *, data, mime_type):
         # The search ledger must no longer be write-locked.
-        with case.db:
-            case.db.execute('BEGIN IMMEDIATE')
+        import sqlite3
+        from contextlib import closing
+        with closing(sqlite3.connect(case.path, timeout=0)) as ledger:
+            ledger.execute('BEGIN IMMEDIATE')
         digest = hashlib.sha256(data).hexdigest()
         client.artifact.return_value = dict(company_id=7, case_id=4, mime_type=mime_type,
                                             digest=digest, data=base64.b64encode(data))

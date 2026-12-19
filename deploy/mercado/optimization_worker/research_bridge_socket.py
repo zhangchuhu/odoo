@@ -7,7 +7,7 @@ import socket
 import stat
 import struct
 import sys
-from .research_bridge_protocol import handle_message, staged_complete, _PLAN_GUIDANCE, _PROFILE_HINTS, _VISUAL_REJECTIONS
+from .research_bridge_protocol import handle_message, staged_complete, valid_step, _PLAN_GUIDANCE, _PROFILE_HINTS, _VISUAL_REJECTIONS
 
 _MAX = 23 * 1024 * 1024
 CALL_TIMEOUT = 600
@@ -120,7 +120,8 @@ def send(path,message):
     home_key = {'search_next':'step','search_save':'step','search_term_save':'step','search_term_pending':'step','detail_next':'step', 'detail_save':'step', 'seal_suggestions':'selection', 'home_expansion_options':'expansion',
                 'reserve_captcha_attempt':'captcha', 'arm_home_verification':'watch', 'candidate_failure':'failure'}.get(message.get('operation'))
     home = (home_key is not None and isinstance(response,dict) and set(response)=={'accepted',home_key}
-            and response['accepted'] is True and isinstance(response[home_key],dict))
+            and response['accepted'] is True and isinstance(response[home_key],dict)
+            and (home_key != 'step' or valid_step(response[home_key])))
     if response not in allowed and not binding and not prior and not visual and not visual_rejected and not home: raise ValueError('Invalid response')
     return response
 

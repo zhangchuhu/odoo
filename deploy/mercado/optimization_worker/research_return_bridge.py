@@ -503,7 +503,7 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
             raise ValueError('Research evidence is already archived for this request')
         if any(row['state']=='unknown' for row in drain_primaries(c).values()):
             raise ValueError('Primary imports require reconciliation')
-        count=import_evidence(store,request_id,c,data['evidence'],observed.isoformat(),client,renew,tab_receipts=receipts, **({"reservation": reservation} if reservation else {}))
+        count=import_evidence(store,request_id,c,data['evidence'],observed.isoformat(),client,renew,tab_receipts=receipts, **({"reservation": reservation, "on_round_event": round_event} if reservation else {}))
         if count == 0 and getattr(client,'research_ledger_enabled',False) is True:
             require_live_guard()
             return finish_round(c)
@@ -798,14 +798,28 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
             return step
         return maybe_submit_round(c, step)
 
+    def round_event(index, name):
+        try:
+            if bridge.on_round_event:
+                bridge.on_round_event(index, name)
+        except Exception:
+            # A diagnostic sink cannot influence submission or replay.
+            pass
+
     def maybe_submit_round(c, step):
         from .shein_round_submit import classify_round, eligible_round, reserve_round
         record = store.inspect(request_id)
         if not record.get('auto_round_version'):
             return step
+        index = step['query_index']
+        round_event(index, 'round_ready')
+        round_event(index, 'submit_start')
+        def outcome(value):
+            round_event(index, 'round_outcome_' + value)
+            return dict(step, round_submission=value)
         scoped = getattr(client, 'research_ledger_enabled', False) is True
         if not eligible_round(record, c, scoped=scoped):
-            return dict(step, round_submission='blocked')
+            return outcome('blocked')
         require_live_guard()
         renew(c)
         from .client import APIError
@@ -813,7 +827,7 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
         try:
             stamp = observation(ledger_path, record, c, step)
         except ValueError:
-            return dict(step, round_submission='blocked')
+            return outcome('blocked')
         reservation = reserve_round(store, request_id, c, step, stamp)
         try:
             submit_staged(c, {'observed_at': stamp}, reservation=reservation)
@@ -822,9 +836,9 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
             renew(c)
             current = store.inspect(request_id)
             if current['state'] == 'prepared' and not current.get('completed_homepage_gallery'):
-                return dict(step, round_submission='blocked')
+                return outcome('blocked')
         current = store.inspect(request_id)
-        return dict(step, round_submission=classify_round(current, step['query_index']))
+        return outcome(classify_round(current, index))
 
     def search_step(c, data):
         import sqlite3
@@ -1356,6 +1370,7 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
         if not isinstance(uploads,dict) or any(not isinstance(v,dict) or v.get('state')=='unknown' for v in uploads.values()):
             raise ValueError('Image upload requires reconciliation')
     bridge=ReturnBridge(request_id,claim,renew,handlers,write_guard=require_live_guard)
+    bridge.on_round_event = None
     bridge.poll_progress=poll_progress
     if progress_only:
         return bridge
