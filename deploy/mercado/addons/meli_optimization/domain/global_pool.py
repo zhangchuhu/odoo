@@ -104,3 +104,23 @@ def select_term(policy, exposures, prior_picks):
                 remaining=LIMIT-len(prior)-n,
                 counts=dict(eligible=eligible, excluded=eligible-n, by_sort=counts,
                             zero=sum(p[5] == 0 for p in picks)))
+
+
+def pool_stop(size, completed, total):
+    if not 0 <= size <= LIMIT or not 1 <= completed <= total <= 4:
+        raise ValueError('Invalid pool boundary')
+    return 'pool_full' if size == LIMIT else 'terms_exhausted' if completed == total else None
+
+
+def digest(policy, rounds, reason):
+    scope = {k:policy[k] for k in ('company','task','snapshot','platform','sorts','shortlist','admission',
+                                   'threshold','batch','terms','term_count','k','profile','source','sha','min_sold')}
+    evidence = [{k:r[k] for k in ('index','pages','audit','expected','picks','shortlist_counts')} for r in rounds]
+    return canonical_hash([scope, evidence, reason])
+
+
+def rank(rows):
+    from .homepage_selection import ordered_ids, final_reserve_ids
+    regular = ordered_ids(rows)
+    reserve = final_reserve_ids(rows)
+    return dict(regular_ids=regular, reserve_ids=reserve, order=regular + reserve)

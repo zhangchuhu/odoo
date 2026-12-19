@@ -18,6 +18,8 @@ class Flow(unittest.TestCase):
                 payload=rec['context']['snapshot']['payload']
                 payload['search_mode']='continuous-v1'
                 payload['homepage_selection']=hp.settings('shein-us',{'shein':'dress','shortlist':shortlist}.get)
+                if shortlist == 'global-pool-v2':
+                    payload['homepage_selection']['k'] = limit
                 case.store._put(db,rec)
             return case
         original = collector_cli.bind_plan
@@ -42,6 +44,49 @@ class Flow(unittest.TestCase):
             round_id=step['term_id'],query=step['query'],page=1,refresh='initial',
             screenshot_sha=hashlib.sha256(self.jpeg).hexdigest())
         return case.step('search_term_save',packet)
+
+    def global_case(self, sizes):
+        from optimization_worker import ranked_pool
+        case = self.make('global-pool-v2')
+        original = case.page
+        def many(step, sold):
+            packet = original(step, sold)
+            obs = packet['batches'][0]['observation']
+            i = step['query_index']
+            start = 12345 + 100*i
+            obs['observations'] = [dict(obs['observations'][0], product_id=str(start+j), rank=j+1,
+                title='Dress', url=f'https://us.shein.com/Dress-p-{start+j}.html') for j in range(sizes[i])]
+            return packet
+        case.page = many
+        key = (case.id,case.store.inspect(case.id)['collector_plan']['digest'],case.claim['lease_epoch'])
+        step = case.step()
+        for i in range(len(sizes)):
+            self.assertEqual((step['query_index'],step['sort_code']), (i,'popular'))
+            step = self.send(case,step,1500)
+            self.assertEqual(step['sort_code'],'rated')
+            self.assertEqual(case.db.execute('SELECT count(*) FROM card_v3_queue').fetchone()[0],0)
+            step = self.send(case,step,1500)
+        self.assertEqual(step['stage'],'visual_batch')
+        case.client.create_research_artifact.assert_not_called()
+        state = ranked_pool.state(case.db,key)
+        n = min(sum(sizes),50)
+        self.assertEqual(len(state['expected']),n)
+        self.assertEqual(len(state['rounds']),len(sizes))
+        self.assertEqual(state['reason'],'pool_full' if n==50 else 'terms_exhausted')
+        return case,key
+
+    def test_fill_across_terms(self):
+        for sizes in ([55],[36,25],[20,18,12],[8,10,9,6]):
+            with self.subTest(sizes=sizes):
+                self.global_case(sizes)
+
+    def test_exhausted_and_empty(self):
+        case = self.make('global-pool-v2')
+        step = case.step()
+        for _ in range(4):
+            step = self.send(case,self.send(case,step,None),None)
+        self.assertEqual(step['reason'],'homepage_no_candidates')
+        case.client.create_research_artifact.assert_not_called()
 
     def test_20_of_161(self):
         from optimization_worker import ranked_pool

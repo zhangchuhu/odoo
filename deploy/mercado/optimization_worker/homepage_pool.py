@@ -91,7 +91,13 @@ def seal_page(db, scope, state, config, fence):
         audit.append([pid, exp['sort_code'], exp['batch_index'], exp['position'], reason])
         pool.record_exposure(db, scope, exp, fence=fence)
     if limited:
-        result = hp.shortlist.select(policy, entries, previous)
+        if hp.global_pool.active(policy):
+            prior = [pick for r in state.get('rounds', []) for pick in r['picks']]
+            if previous != {p[0] for p in prior}:
+                raise ValueError('Invalid previous term checkpoint')
+            result = hp.global_pool.select_term(policy, entries, prior)
+        else:
+            result = hp.shortlist.select(policy, entries, previous)
         audit = result['audit']
         expected = [r[0] for r in result['picks']]
         for exp, row in zip(entries, audit, strict=True):
@@ -105,12 +111,50 @@ def seal_page(db, scope, state, config, fence):
     state.update(expected=expected, pages=pages, audit=audit)
 
 
+def commit_term(db, scope, state, config, *, fence):
+    """Called inside the page transaction. A committed term has no gallery side effects."""
+    index, policy = state['term'], state['policy']
+    history = state.setdefault('rounds', [])
+    if len(history) != index:
+        raise ValueError('Unexpected pool prefix')
+    seal_page(db, scope, state, config, fence)
+    history.append(dict(index=index, **{k:state.pop(k) for k in
+                        ('pages','audit','expected','picks','shortlist_counts')}))
+    expected = [pid for r in history for pid in r['expected']]
+    reason = hp.global_pool.pool_stop(len(expected), len(history), policy['term_count'])
+    if reason:
+        state.update(expected=expected, reason=reason, pages=history[-1]['pages'],
+                     pool_digest=hp.global_pool.digest(policy, history, reason))
+    else:
+        state.update(term=index+1, phase='search')
+        db.execute('INSERT OR IGNORE INTO shein_search_rounds VALUES (?,?,?,?,0)', (*scope,index+1))
+    pool.put(db, scope, state)
+    pool.guard(fence)
+    return state
+
+
 def next_page_step(db, scope, state, terms, config, fence):
     index = state['term']
     policy = state['policy']
-    if 'expected' not in state:
-        seal_page(db, scope, state, config, fence)
-    rows = [r for r in pool.items(db, scope) if r['exposure']['query_index'] == index]
+    shared = hp.global_pool.active(policy)
+    if shared:
+        if len(terms) != policy['term_count']:
+            raise ValueError('Search terms changed')
+        if 'pool_digest' not in state:
+            commit_term(db, scope, state, config, fence=fence)
+            if state['term'] != index:
+                if state['elapsed'] >= policy['soft'] + state.get('extension', 0):
+                    return dict(stage='paused', reason='ranked_budget_exhausted', query_index=index+1)
+                return dict(stage='search', query_index=index+1)
+        if not state['expected']:
+            return dict(stage='paused', reason='homepage_no_candidates', query_index=index)
+        if state['pool_digest'] != hp.global_pool.digest(policy, state['rounds'], state['reason']):
+            raise ValueError('Invalid sealed pool')
+        rows = pool.items(db, scope)
+    else:
+        if 'expected' not in state:
+            seal_page(db, scope, state, config, fence)
+        rows = [r for r in pool.items(db, scope) if r['exposure']['query_index'] == index]
     stage = decide(state, rows)
     step = dict(stage=stage, query_index=index)
     if stage == 'visual_batch':
@@ -122,6 +166,9 @@ def next_page_step(db, scope, state, terms, config, fence):
     elif stage == 'paused':
         step['reason'] = 'ranked_budget_exhausted'
     else:
+        if shared and not state.get('frozen'):
+            state.update(hp.global_pool.rank(rows), frozen=True)
+            state['manifest'] = canonical_hash([policy, state['rounds'], state['order']])
         if not state.get('frozen'):
             ordered = hp.ordered_ids(rows)
             history = state.setdefault('rounds', [])
@@ -137,7 +184,7 @@ def next_page_step(db, scope, state, terms, config, fence):
                 state['order'].extend(state['reserve_ids'])
             state.update(frozen=True, reason='terms_exhausted' if index+1 == len(terms) else 'homepage_exhausted')
             state['manifest'] = canonical_hash([policy, history, state['order']])
-        step.update(end_reason=state['reason'], final=index+1 == len(terms))
+        step.update(end_reason=state['reason'], final=shared or index+1 == len(terms))
     state['phase'] = 'gallery' if stage == 'round_end' else stage
     pool.put(db, scope, state)
     pool.guard(fence)

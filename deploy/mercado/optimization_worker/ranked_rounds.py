@@ -91,6 +91,8 @@ def run(db,scope,initial,config,data,fence,store_photo,*,tiers):
                         raise ValueError('Unexpected sort packet')
                     from .homepage_pool import next_page_step
                     step = next_page_step(db, scope, saved, tiers, config, fence)
+                    if step['stage'] == 'search':
+                        continue
                     break
                 if not saved.get('active_sort') and saved['elapsed'] >= policy['soft'] + saved.get('extension', 0):
                     step = dict(stage='paused', reason='ranked_budget_exhausted')
