@@ -902,7 +902,12 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
                         if current == index:
                             if not fence():
                                 raise ValueError('Current homepage lease required')
-                            advance_homepage_round(db,scope,tiers,config,index,len(known_ids(db,scope,config)),fence)
+                            from .domain import homepage_selection as hp
+                            if hp.enabled(config.get('ranked_policy')):
+                                from .homepage_gallery import close_page
+                                close_page(db,scope,index,completed,fence=fence)
+                            else:
+                                advance_homepage_round(db,scope,tiers,config,index,len(known_ids(db,scope,config)),fence)
                             if not fence():
                                 raise ValueError('Current homepage lease required')
                 return run_term(db,scope,item['plan']['queries'],config,data or None,

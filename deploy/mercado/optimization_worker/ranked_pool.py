@@ -297,6 +297,18 @@ def ranking_progress(db, scope):
     evaluated = sum('score' in row for row in rows)
     scores = [row['score']['visual'] for row in winners]
     active = data.get('active_sort') or [data['term'], policy['sorts'][-1]]
+    if hp.enabled(policy):
+        current = [r for r in rows if r['exposure']['query_index']==data['term']]
+        missing = sum(bool(r.get('unavailable')) for r in current)
+        phase = 'visual' if data['phase']=='visual_batch' else data['phase']
+        return dict(version=hp.VERSION, term=data['term']+1, sort=active[1], phase=phase,
+                    sort_count=len(data.get('pages',[])) or policy['sorts'].index(active[1]) * int('active_sort' in data),
+                    sort_total=len(policy['sorts']), expected=len(current),
+                    processed=sum('score' in r for r in current)+missing, unavailable=missing,
+                    review=sum(r.get('score',{}).get('eligibility')=='review' for r in current),
+                    round_passed=len(hp.ordered_ids([r for r in current if 'score' in r])),
+                    unique_count=len(rows), evaluated_count=evaluated, qualified_count=len(winners)+len(reserve),
+                    k=k, stop_reason=None)
     return dict(term=active[0]+1, sort=active[1], unique_count=len(rows),
                 evaluated_count=evaluated, qualified_count=len(winners)+len(reserve),
                 unreviewed_count=len(rows)-evaluated, k=k,

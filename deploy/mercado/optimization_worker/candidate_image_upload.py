@@ -27,6 +27,9 @@ def _active(record, claim, identity):
         from .domain import visual_ranking as vr
         policy=binding['ranked_policy']
         manifest=result.get('ranking_manifest')
+        from .domain import homepage_selection as hp
+        if hp.enabled(policy):
+            vr = hp
         if (not vr.valid_manifest(manifest,claim['company_id'],claim['id'],claim['snapshot_id'],policy['k'])
                 or manifest['order']!=[vr.entry(i) for i in rows]):
             raise ValueError('Invalid ranked gallery manifest')
@@ -534,6 +537,12 @@ def finish(store, request_id, claim, fence_request, *, require_manifest=False, c
         if r['collector_pending'].get('ledger_v1') is True and (client is None or getattr(client,'research_ledger_enabled',False) is not True):
             raise ValueError('Scoped research client required to seal original intents')
         pending = r['collector_pending']
+        from .domain import homepage_selection as hp
+        if hp.enabled(binding.get('ranked_policy')):
+            if not pending.get('candidate_import_v1'):
+                raise ValueError('Scoped gallery receipts required')
+            if len(gallery_candidates(pending)) == binding['ranked_policy']['k']:
+                pending['homepage_round']['final'] = True
         if pending.get('homepage_round') and not pending['homepage_round']['final']:
             fence_request()
             r['completed_homepage_gallery'] = r.pop('collector_pending')

@@ -17,7 +17,7 @@ def upload(client, claim, request_id, kind, key, case_id, raw, mime):
 def seal_manifest(client, claim, request_id, evidence, uploads):
     if not isinstance(evidence,dict) or evidence.get('ledger_v1') is not True or not evidence.get('artifact_id') or not evidence.get('digest') or not isinstance(uploads,dict):
         raise ValueError('Evidence intent requires confirmed scoped receipt')
-    intents=[intent_id('evidence',key) for key in [*evidence.get('previous_round_receipts',{}),'']]
+    intents=[intent_id('evidence',key) for key in [*evidence.get('previous_round_receipts',{}),evidence.get('homepage_round',{}).get('evidence_key','')]]
     for key,value in sorted(uploads.items()):
         if not isinstance(key,str) or not isinstance(value,dict) or value.get('ledger_v1') is not True or value.get('state')!='confirmed' or not value.get('artifact_id') or not value.get('digest'):
             raise ValueError('Image intent requires confirmed scoped receipt')

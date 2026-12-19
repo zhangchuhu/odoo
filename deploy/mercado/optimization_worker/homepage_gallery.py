@@ -3,6 +3,34 @@ from copy import deepcopy
 
 from .research_result_candidates import all_candidates
 
+def next_slot(order, remaining, receipts):
+    from .ranked_gallery import route
+    return route(order, remaining, receipts)
+
+
+def close_page(db, scope, index, pending, *, fence):
+    from .ranked_pool import state, put, guard
+    guard(fence)
+    saved = state(db, scope)
+    if not saved.get('frozen') or saved['term'] != index:
+        raise ValueError('Wrong frozen term')
+    platform = saved['policy']['platform'] + ':'
+    receipts = {pid: entry['state'] for pid,entry in pending.get('candidate_imports',{}).items()}
+    for skip in pending.get('gallery_skips',[]):
+        if receipts.get(skip['identity'], 'failed') != 'failed':
+            raise ValueError('Unresolved gallery receipt')
+        receipts[skip['identity']] = 'failed'
+    decision = next_slot([platform+pid for pid in saved['order']], saved['policy']['k'], receipts)
+    if decision['stage'] != 'finished' or len(decision['success_ids']) >= saved['policy']['k']:
+        raise ValueError('Cannot advance a full or unresolved gallery')
+    for key in ('expected','pages','audit','reason','manifest','frozen','active_sort'):
+        saved.pop(key, None)
+    saved.update(term=index+1, phase='search', confirmed=decision['success_ids'])
+    db.execute('INSERT INTO shein_search_rounds VALUES (?,?,?,?,0)', (*scope,index+1))
+    put(db, scope, saved)
+    guard(fence)
+
+
 def checkpoint(db, key, terms, config, fence):
     from .card_only import advance_homepage_round, known_ids
     from .tiered_search import next_stage
@@ -12,6 +40,12 @@ def checkpoint(db, key, terms, config, fence):
         data=state(db,key)
         if not data.get('frozen') or data['policy']!=config['ranked_policy']:
             raise ValueError('Ranked selection not frozen')
+        from .domain import homepage_selection as hp
+        if hp.enabled(data['policy']):
+            index = data['term']
+            final = index + 1 == len(terms)
+            return dict(index=index, final=final, reason=data['reason'],
+                        evidence_key='' if final else 'homepage-round-'+str(index))
         return dict(index=data['term'],final=True,reason=data['reason'],evidence_key='')
     known = len(known_ids(db,key,config))
     step = next_stage(db,key,terms,dict(config,card_only=True),known,fence,require_manifest=True)

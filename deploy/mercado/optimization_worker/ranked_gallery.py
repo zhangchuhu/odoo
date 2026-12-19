@@ -44,6 +44,10 @@ def decorate(db,key,config,result):
     policy=config['ranked_policy']
     if state['policy']!=policy:
         raise ValueError('Ranked plan changed')
+    from .domain import homepage_selection as hp
+    if hp.enabled(policy):
+        from .homepage_pool import decorate_result
+        return decorate_result(db,key,state,result)
     frozen=freeze_winners(db,key,state['reason'],fence=lambda:True)
     passed={c['item_id']:c for c in result['candidates']}
     candidates=[]
@@ -69,6 +73,14 @@ def decorate(db,key,config,result):
 
 def heartbeat(db,scope,marker,now,*,fence,waiting=False):
     data=pool.tick(db,scope,now,fence=fence,waiting=waiting)
+    from .domain import homepage_selection as hp
+    if hp.enabled(data['policy']):
+        if marker and marker != data.get('resume_marker'):
+            if data['elapsed'] >= data['policy']['soft'] + data.get('extension',0):
+                data['extension'] = data.get('extension',0) + data['policy']['budget']
+            data['resume_marker'] = marker
+            pool.put(db,scope,data)
+        return data['elapsed'] >= data['policy']['budget'] + data.get('extension',0)
     if marker and marker!=data.get('resume_marker') and data.get('frozen'):
         data.update(resume_marker=marker,deadline=data['elapsed']+300)
         pool.put(db,scope,data)

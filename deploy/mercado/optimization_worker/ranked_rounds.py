@@ -86,9 +86,6 @@ def run(db,scope,initial,config,data,fence,store_photo,*,tiers):
             current=next_sort_round(db,scope,tiers,fence=fence)
             index=current['query_index']
             if hp.enabled(policy):
-                if saved.get('blocked_sort'):
-                    step = dict(stage='paused', reason='sorts_unavailable')
-                    break
                 if current.get('stage') == 'complete':
                     if data and not receipt:
                         raise ValueError('Unexpected sort packet')

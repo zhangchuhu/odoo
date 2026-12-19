@@ -112,3 +112,41 @@ def next_page_step(db, scope, state, terms, config, fence):
     pool.put(db, scope, state)
     pool.guard(fence)
     return step
+
+
+def decorate_result(db, key, state, result):
+    policy = state['policy']
+    if not state.get('frozen') or state['manifest'] != canonical_hash([policy,state['rounds'],state['order']]):
+        raise ValueError('Unsealed homepage selection')
+    rows = {row['identity']:row for row in pool.items(db,key)}
+    passed = {r['item_id']:r for r in result['candidates']}
+    candidates = []
+    decisions = {}
+    for pid, row in rows.items():
+        decision = row.get('decision')
+        if decision:
+            decisions[pid] = dict(features=decision['features'], level=decision['level'],
+                                  photo=row['photo_sha256'], first_seen=row['first_seen'],
+                                  sold=row['metrics']['sold_lower_bound'])
+        elif row.get('unavailable'):
+            decisions[pid] = dict(unavailable=row['unavailable'])
+        else:
+            raise ValueError('Unfinished candidate')
+    for rank,pid in enumerate(state['order'],1):
+        row = rows[pid]
+        exposure = row['exposure']
+        item = passed[pid]
+        item.update(ranking=row['score'], original_rank=rank, first_seen=row['first_seen'],
+                    sort_code=exposure['sort_code'], query_index=exposure['query_index'],
+                    photo_sha256=row['photo_sha256'], screenshot_sha=exposure['sha'],
+                    review_lower_bound=row['metrics']['review_lower_bound'])
+        candidates.append(item)
+    manifest = {k:policy[k] for k in ('version','company','task','snapshot','k','terms','profile','platform',
+                                      'source','sha','min_sold','sorts')}
+    manifest.update(rounds=state['rounds'], decisions=decisions, order=[hp.entry(i) for i in candidates])
+    result.update(ranking_manifest=dict(manifest,digest=canonical_hash(manifest)),candidates=candidates,
+                  status='complete' if len(candidates)>=policy['k'] else 'partial' if candidates else 'empty')
+    if result['status']=='complete':
+        result.pop('reason',None)
+    else:
+        result['reason']=state['reason']

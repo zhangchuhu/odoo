@@ -27,7 +27,7 @@ def gallery_candidates(pending):
         for identity,intent in pending.get('candidate_imports',{}).items():
             if identity in excluded and intent.get('state')!='failed':
                 raise ValueError('Unresolved gallery cannot be replaced')
-        return [r for r in rows if 'shein-us:'+r['item_id'] not in excluded][:manifest['k']]
+        return [r for r in rows if r['platform']+':'+r['item_id'] not in excluded][:manifest['k']]
     excluded.update(identity for identity, intent in pending.get('candidate_imports', {}).items()
                     if intent.get('state') == 'deferred')
     return [row for row in rows if row['platform']+':'+row['item_id'] not in excluded]
