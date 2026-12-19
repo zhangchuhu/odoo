@@ -180,7 +180,7 @@ export function imageReviewWaiting(task) {
 }
 export function workbenchLocation(value) {
     value = value && typeof value === 'object' && !Array.isArray(value) ? value : {};
-    const section = ['cases','batches','collections','library'].includes(value.section) ? value.section : 'cases';
+    const section = ['cases','batches','collections','library','shipping'].includes(value.section) ? value.section : 'cases';
     const caseId = ['cases','collections'].includes(section) && Number.isSafeInteger(value.caseId) && value.caseId > 0 ? value.caseId : null;
     const tabs = ['snapshot','facts','tasks','titles','research','gallery','images','proposals','activity','effects','audit'];
     const tab = caseId && tabs.includes(value.tab) ? value.tab : 'snapshot';

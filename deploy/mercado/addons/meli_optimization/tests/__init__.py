@@ -14,3 +14,7 @@ from . import test_collection_start_gate
 
 from . import test_callback_probe
 from . import test_scoped_preflight
+
+from . import test_shipping_plan
+from . import test_shipping_workbench
+from . import test_shipping_e2e

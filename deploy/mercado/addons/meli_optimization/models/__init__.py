@@ -15,3 +15,5 @@ from . import variant_workbench
 from . import callback_probe
 
 from . import bestseller_import
+
+from . import shipping_plan

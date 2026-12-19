@@ -143,3 +143,37 @@
     img {width:54px;height:64px;object-fit:contain;background:#f6f8fb;border-radius:4px;}}
   .mw-collection-image-empty {display:flex;width:54px;height:64px;align-items:center;justify-content:center;background:#f6f8fb;color:#99a6b7;font-size:10px;}
 }
+
+.meli-workbench .mw-card-heading .mw-shipping-plan-title { color:#364960; display:flex; align-items:center; gap:10px; .mw-shipping-state { flex-shrink:0; } }
+.meli-workbench .mw-card-heading .mw-shipping-meta { display:block; margin-top:7px; color:#8290a3; font-size:12px; overflow-wrap:anywhere; }
+.meli-workbench .mw-shipping-scan { display:flex; gap:10px; align-items:center; padding:20px 24px; border-bottom:1px solid #edf0f5; }
+.meli-workbench .mw-shipping-scan-input { flex:1; max-width:520px; min-height:42px; border:1px solid #dce3ed; border-radius:4px; padding:0 12px; font-size:14px; background:#fff; color:#364960; }
+.meli-workbench .mw-shipping-scan .mw-button { flex-shrink:0; }
+.meli-workbench .mw-shipping-highlight td { animation: mw-shipping-flash 1.2s ease-out; }
+@keyframes mw-shipping-flash { 0% { background:#ffd6d6; } 100% { background:transparent; } }
+.meli-workbench .mw-shipping-page .mw-library-table img { width:56px; height:70px; object-fit:cover; border-radius:6px; border:1px solid #edf0f5; background:#f6f8fa; }
+.meli-workbench .mw-shipping-qty { width:64px; height:30px; border:1px solid #dce3ed; border-radius:4px; padding:0 6px; text-align:center; font-size:13px; color:#364960; }
+.meli-workbench .mw-shipping-copy { cursor:pointer; user-select:text; transition:color .12s; &:hover { color:var(--mw-blue); } }
+.meli-workbench .mw-shipping-list-table { min-width:0; }
+.meli-workbench .mw-shipping-stats { display:flex; gap:28px; padding:12px 24px; border-bottom:1px solid #edf0f5; color:#53617a; font-size:13px; strong { color:#364960; } }
+.meli-workbench .mw-shipping-confirm { padding:24px; p { margin:0 0 20px; color:#364960; font-size:14px; line-height:1.6; } .mw-actions { display:flex; gap:10px; justify-content:flex-end; } }
+.meli-workbench .mw-button.danger { background:#e05252; border-color:#e05252; color:white; &:hover { background:#c94444; } }
+.meli-workbench .mw-shipping-product { display:flex; gap:12px; align-items:flex-start; }
+.meli-workbench .mw-shipping-product img { flex-shrink:0; }
+.meli-workbench .mw-shipping-product-info { display:flex; flex-direction:column; gap:5px; align-items:flex-start; }
+.meli-workbench .mw-shipping-product-code { font-size:12px; color:#53617a; background:#f0f4fa; padding:2px 8px; border-radius:4px; white-space:nowrap; }
+.meli-workbench .mw-shipping-product-title { max-width:320px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:13px; color:#364960; font-weight:600; }
+.meli-workbench .mw-shipping-product-spec { font-size:12px; color:#6b4f2a; background:#faf5ec; border:1px solid #ece0c8; padding:2px 8px; border-radius:4px; overflow-wrap:anywhere; }
+.meli-workbench .mw-ellipsis { display:inline-block; max-width:180px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; vertical-align:middle; }
+.meli-workbench .mw-shipping-page .mw-library-filters label { flex:0 0 auto; min-width:180px; }
+.meli-workbench .mw-shipping-page .mw-library-filters label:first-child { flex:0 0 280px; min-width:280px; }
+.meli-workbench .mw-shipping-page .mw-library-filters label:nth-child(2) { flex:0 0 240px; min-width:240px; }
+.meli-workbench .mw-shipping-state { display:inline-block; padding:3px 10px; border-radius:10px; font-size:12px; white-space:nowrap; }
+.meli-workbench .mw-shipping-state.is-draft { background:#eef3fb; color:#3f6ad8; }
+.meli-workbench .mw-shipping-state.is-pushed { background:#e7f7ee; color:#1d9e63; }
+.meli-workbench .mw-link.danger { color:#c0392b; margin-left:12px; }
+.meli-workbench .mw-form textarea { width:100%; padding:10px; border:1px solid #dce2eb; border-radius:4px; color:#364960; background:white; resize:vertical; font-family:inherit; }
+.meli-workbench .mw-required-star { color:#e05252; margin-left:2px; }
+.meli-workbench .mw-form input:disabled { background:#f0f2f5; color:#9aa5b1; cursor:not-allowed; }
+.meli-workbench .mw-form .mw-shipping-note-field { grid-column:1/-1; }
+.meli-workbench .mw-form .mw-shipping-modal-actions { grid-column:1/-1; display:flex; gap:10px; justify-content:flex-end; }

@@ -3,6 +3,8 @@ from odoo import api, fields, models
 from odoo.exceptions import AccessError, ValidationError
 from .optimization import PREFIX, bounded
 from ..domain import canonical_hash, validate_result
+from odoo.addons.meli_bff import service as bff_service
+from odoo.addons.meli_bff.protocol import Operation
 
 TASK_INPUTS = {
     'product.facts': [], 'research.keywords': ['facts_artifact_id', 'site_id'],
@@ -144,6 +146,53 @@ class OperationsWorkbench(models.Model):
             'company': self.env.company.display_name,
             'can_edit': self.env.su or self.env.user.has_group('meli_optimization.group_editor'),
             'task_inputs': TASK_INPUTS}
+
+    @api.model
+    def workbench_shipping_items(self, shop_id, query='', status='', offset=0, limit=50):
+        """Query Mercado Libre platform items through the audited BFF service."""
+        self._authorize('worker')
+        store = self.env['meli.independent.store'].browse(int(shop_id)).exists()
+        if not store:
+            raise AccessError('店铺不存在或无权访问')
+        store.ensure_one()
+        store.check_access('read')
+        pairs = []
+        query = str(query or '').strip()[:200]
+        if query:
+            pairs.append(('q', query))
+        status = str(status or '').strip()[:50]
+        if status:
+            pairs.append(('status', status))
+        limit = max(1, min(50, int(limit)))
+        offset = max(0, int(offset))
+        pairs.append(('limit', str(limit)))
+        if offset:
+            pairs.append(('offset', str(offset)))
+        result = bff_service.execute(self.env, Operation('items', 'GET', store.id), pairs, b'')
+        try:
+            if not 200 <= result.status < 300:
+                return {'success': False, 'error': 'Upstream status %s' % result.status}
+            data = result.json()
+        finally:
+            result.close()
+        results = data.get('results') if isinstance(data, dict) else None
+        paging = data.get('paging') if isinstance(data, dict) else {}
+        rows = []
+        if isinstance(results, list):
+            for item in results:
+                if not isinstance(item, dict):
+                    continue
+                rows.append({
+                    'item_id': str(item.get('id') or ''),
+                    'title': str(item.get('title') or ''),
+                    'seller_sku': str(item.get('seller_custom_field') or ''),
+                    'price': item.get('price'),
+                    'currency_id': item.get('currency_id'),
+                    'available_quantity': item.get('available_quantity'),
+                    'status': item.get('status'),
+                })
+        total = paging.get('total') if isinstance(paging, dict) else len(rows)
+        return {'success': True, 'rows': rows, 'total': total, 'offset': offset, 'limit': limit}
 
     @api.model
     def workbench_detail(self, case_id):
