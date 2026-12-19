@@ -23,6 +23,11 @@ def report(task):
                     if row.get('state') == 'imported'}
         rows = term_report(db, scope, selection, config, imported)
         summary = dict(task=task.id, state=task.state, version=selection.get('search_term_version'), queries=rows)
+        if selection.get('search_term_version') == 5:
+            from optimization_worker.shein_four_groups import verify_binding
+            verify_binding(record,claim)
+            summary['groups'] = [{field:g[field] for field in ('group','query_index','text','score','reason')}
+                                 for g in selection['groups']]
         if os.getenv('BLIND_EXPORT') == '1' or os.getenv('BLIND_LABELS'):
             source, photos = photo_refs(db, scope, record, claim, directory)
             if os.getenv('BLIND_EXPORT') == '1':

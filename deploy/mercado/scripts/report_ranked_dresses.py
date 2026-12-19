@@ -15,9 +15,11 @@ def round_stats(db, scope, imported):
     ids = defaultdict(set)
     counts = defaultdict(int)
     first = defaultdict(list)
+    first_seen = {}
     for body, digest in db.execute('SELECT body,digest FROM ranked_exposures WHERE pool=? ORDER BY rowid',(key,)):
         card = pool.checked((body,digest))
         coord = card['query_index'], card['sort_code']
+        first_seen.setdefault(card['card']['product_id'], coord)
         ids[coord].add(card['card']['product_id'])
         counts[coord] += 1
     for row in pool.items(db, scope):
@@ -36,7 +38,8 @@ def round_stats(db, scope, imported):
         if status == 'unavailable':
             continue
         rows = first[coord]
-        record.update(exposures=counts[coord], unique=len(ids[coord]), new=len(rows),
+        record.update(first_exposure=sum(value==coord for value in first_seen.values()),
+                      exposures=counts[coord], unique=len(ids[coord]), new=len(rows),
                       evaluated=sum('score' in i for i in rows),
                       qualified=sum(i.get('score',{}).get('eligibility')=='qualified' for i in rows),
                       imported=None if imported is None else sum(i['identity'] in imported for i in rows),

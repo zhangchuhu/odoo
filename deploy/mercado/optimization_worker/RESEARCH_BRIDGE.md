@@ -174,7 +174,14 @@ SHEIN tasks retain their original protocol. Read the source image, prepare an
 English category anchor with `prepare_suggestions`, observe actual suggestions
 on `us.shein.com`, and record the matching visible input and screenshot with
 `record_suggestions`. Report a real unavailability instead of inventing a list.
-Use `seal_suggestions` and bind its three queries with strategy `shein-home-v1`
+The visual profile always has three query_seeds. For fresh SHEIN US card-only
+homepage rounds, the scoped worker can seal V5 with SHEIN_FOUR_GROUP_SNAPSHOTS=all
+and the server snapshot marker search_group_schema=5. The sealed list then has
+one to four nonempty entries in exact, similar, expand, fallback order. Never
+pad, reorder, append or replace them. Missing evidence may pause the task.
+Resume with its original digest and queries even after the switch is off.
+Other snapshots keep the original three initial queries.
+Use `seal_suggestions` and bind its returned queries with strategy `shein-home-v1`
 and the same design-profile schema below. Use the task's existing minimum sales,
 minimum reviews and result limit.
 
