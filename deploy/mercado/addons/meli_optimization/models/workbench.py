@@ -28,6 +28,13 @@ def ranked_public_result(result, company, task, snapshot):
         return False
     public = {key:result[key] for key in ('status','reason','homepage_gallery_counts','strategy') if key in result}
     public['ranked'] = True
+    from ..domain import homepage_selection as hp
+    if hp.enabled(manifest):
+        winners = {row['item_id'] for row in result['candidates']}
+        public['ranking_summary'] = [
+            dict(item_id=pid, rank=rank, score=score/10000, term=index+1, selected=pid in winners)
+            for rank,(index,_,_,_,score,pid,_) in enumerate(manifest['order'],1)
+        ]
     public['candidates'] = [{key:value for key,value in item.items()
                              if key not in ('photo_sha256','screenshot_sha','first_seen')}
                             for item in result['candidates']]

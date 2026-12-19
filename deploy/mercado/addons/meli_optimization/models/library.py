@@ -161,26 +161,47 @@ class GalleryTaskAutomation(models.Model):
     def _check_ranked_manifest(self,manifest,rows):
         from ..domain import visual_ranking as vr
         config=self.snapshot_id.payload['collection_config']
-        if (config.get('strategy')!='shein-home-v1' or not config.get('full_homepage') or not config.get('homepage_rounds')
+        from ..domain import homepage_selection as hp
+        frozen = self.snapshot_id.payload.get('homepage_selection') or {}
+        if hp.enabled(manifest):
+            vr = hp
+            sources = self.env[PREFIX+'artifact'].sudo().browse(self.snapshot_id.payload['source_image_artifact_ids'])
+            if manifest.get('sha') not in sources.mapped('digest'):
+                raise ValidationError('评分原图与快照不符')
+            if (not hp.enabled(frozen) or manifest.get('profile') not in frozen['profiles']
+                    or manifest.get('sorts') != frozen['sorts'] or manifest.get('platform') != config['platform']
+                    or manifest.get('min_sold') != config['min_sold']):
+                raise ValidationError('排名策略与快照不符')
+        if ((config.get('strategy')!='shein-home-v1' and vr is not hp) or not config.get('full_homepage') or not config.get('homepage_rounds')
                 or not vr.valid_manifest(manifest,self.company_id.id,self.id,self.snapshot_id.id,config['result_limit'])
                 or len(rows)>manifest['k']):
             raise ValidationError('评分名单与任务范围不符')
         ranks=[]
         for row in rows:
             rank=row.get('original_rank')
-            if (not row.get('ranking') or not vr.valid_ranked_item(row) or rank>len(manifest['order'])
+            if (not row.get('ranking') or not vr.valid_ranked_item(row) or type(rank) is not int
+                    or not 1 <= rank <= len(manifest['order'])
+                    or (vr is hp and not hp.bound_item(manifest,row))
                     or vr.entry(row)!=manifest['order'][rank-1]):
                 raise ValidationError('入选商品或评分证据已更改')
             ranks.append(rank)
         if sorted(set(ranks))!=ranks:
             raise ValidationError('入选次序不符')
 
+    def _require_homepage_manifest(self, manifest, rows):
+        from ..domain import homepage_selection as hp
+        policy = self.snapshot_id.payload.get('homepage_selection')
+        if hp.enabled(policy) and not hp.enabled(manifest) and any(
+                row.get('visual_category') == 'dress' and 'dress.v1' in policy['profiles'] for row in rows):
+            raise ValidationError('缺少首页评分证据')
+
     def _validate_card_only_result(self, result):
+        self._require_homepage_manifest(result.get('ranking_manifest'), result['candidates'])
         if 'ranking_manifest' in result or any('ranking' in i for i in result['candidates']):
             self._check_ranked_manifest(result.get('ranking_manifest'),result['candidates'])
             skipped={i['identity'] for i in result.get('gallery_skips',[])}
             manifest=result['ranking_manifest']
-            expected=[r[5] for r in manifest['order'] if 'shein-us:'+r[5] not in skipped][:manifest['k']]
+            expected=[r[5] for r in manifest['order'] if manifest.get('platform','shein-us')+':'+r[5] not in skipped][:manifest['k']]
             if expected!=[i['item_id'] for i in result['candidates']]:
                 raise ValidationError('递补商品与已确认跳过的记录不符')
         if result.get('supplemental_candidates'):
@@ -436,6 +457,7 @@ class GalleryTaskAutomation(models.Model):
             metrics=[x for x in original['details'] if str(x.get('identity'))==candidate['item_id']]
             visuals=[x for x in original['visual'] if str(x.get('identity'))==candidate['item_id']]
             card_only = self.snapshot_id.payload.get('collection_mode') == 'card-only-v1'
+            self._require_homepage_manifest(original.get('ranking_manifest'), [candidate])
             if 'ranking_manifest' in original or 'ranking' in candidate:
                 from ..domain.visual_ranking import metric_bounds
                 self._check_ranked_manifest(original.get('ranking_manifest'),[candidate])
@@ -515,6 +537,9 @@ class GalleryTaskAutomation(models.Model):
             from ..domain.visual_ranking import valid_slot
             receipts = events.search([('task_id','=',self.id),('kind','=','candidate_import')],order='id')
             confirmed = [event.receipt['identity'] for event in receipts]
+            from ..domain import homepage_selection as hp
+            if hp.enabled(original['ranking_manifest']):
+                valid_slot = hp.valid_slot
             if not valid_slot(original['ranking_manifest'],confirmed,result.get('ranked_skips',[]),identity):
                 raise ValidationError('入库名额已满或递补顺序与已确认回执不符')
         output=case._library_research_import_result(case,self,result,{},allow_same_gallery=True,scope=scope)
@@ -579,6 +604,9 @@ class GalleryTaskAutomation(models.Model):
         ranked = isinstance(progress,dict) and 'ranking_progress' in progress
         if ranked:
             from ..domain.visual_ranking import valid_progress
+            from ..domain import homepage_selection as hp
+            if hp.enabled(progress['ranking_progress']) and hp.enabled(self.snapshot_id.payload.get('homepage_selection')):
+                valid_progress = hp.valid_progress
             if (not rounds or config.get('strategy')!='shein-home-v1'
                     or not valid_progress(progress['ranking_progress'],config['result_limit'])
                     or progress.get('end_reason')!=progress['ranking_progress']['stop_reason']):

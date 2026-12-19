@@ -1,5 +1,6 @@
 """Pure scoring and ordering shared by the research worker and Odoo."""
 from fractions import Fraction
+import re
 
 from . import visual_ranking as vr
 
@@ -44,3 +45,108 @@ def rank_key(row):
 def ordered_ids(rows):
     eligible = (row for row in rows if row['score']['eligibility'] == 'qualified')
     return [row['identity'] for row in sorted(eligible, key=rank_key)]
+
+
+def entry(item):
+    from .contracts import canonical_hash
+    proof = {k:item[k] for k in ('ranking','sort_code','query_index','query','photo_sha256','screenshot_sha',
+                                  'sold_display','sold_lower_bound','selection_reason','original_rank','first_seen')}
+    return [item['query_index'],item['original_rank'],item['first_seen'],item['sold_lower_bound'],
+            item['ranking']['visual'],item['item_id'],canonical_hash(proof)]
+
+
+def valid_ranked_item(item):
+    try:
+        value = item['ranking']
+        source = {k:v['source'] for k,v in value['parts'].items()}
+        candidate = {k:v['candidate'] for k,v in value['parts'].items()}
+        return (value['eligibility']=='qualified' and item['sort_code'] in required_sorts(item['platform'])
+                and value == score(value['profile'],source,candidate,item['selection_reason']))
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
+def valid_manifest(manifest, company, task, snapshot, k):
+    from .contracts import canonical_hash
+    try:
+        m = manifest
+        if (not enabled(m) or (m['company'],m['task'],m['snapshot'],m['k']) != (company,task,snapshot,k)
+                or m['digest'] != canonical_hash({a:b for a,b in m.items() if a!='digest'})
+                or m['sorts'] != list(required_sorts(m['platform'])) or not 1 <= len(m['rounds']) <= (4 if m['platform']=='shein-us' else 9)):
+            return False
+        seen, order = set(), []
+        last_seen = 0
+        for index, record in enumerate(m['rounds']):
+            if (index != record['index'] or [p['sort'] for p in record['pages']] != m['sorts']
+                    or not all(p['shots'] for p in record['pages'])):
+                return False
+            shots = {p['sort']:p['shots'] for p in record['pages']}
+            if any(not re.fullmatch('[a-f0-9]{64}', sha) for batch in shots.values() for sha in batch):
+                return False
+            positions = {}
+            for pid, code, batch, position, reason in record['audit']:
+                if (not 0 <= batch < len(shots[code]) or position != positions.get((code,batch),0)
+                        or reason not in ('duplicate','candidate','unknown_sales','below_threshold',
+                                          'missing_or_invalid_evidence','conflict')):
+                    return False
+                positions[code,batch] = position+1
+            expected = [r[0] for r in record['audit'] if r[4]=='candidate']
+            if record['expected'] != expected:
+                return False
+            rows = []
+            for pid in expected:
+                if pid in seen:
+                    return False
+                seen.add(pid)
+                d = m['decisions'][pid]
+                if d == {'unavailable':'thumbnail_failed_twice'}:
+                    continue
+                value = score(m['profile'],m['source'],d['features'],d['level'])
+                if (d['sold'] < m['min_sold'] or not re.fullmatch('[a-f0-9]{64}', d['photo'])
+                        or d['first_seen'] <= last_seen):
+                    return False
+                last_seen = d['first_seen']
+                rows.append(dict(identity=pid,score=value,first_seen=d['first_seen'],metrics={'sold_lower_bound':d['sold']}))
+            if record['order'] != ordered_ids(rows):
+                return False
+            by_id = {r['identity']:r for r in rows}
+            for pid in record['order']:
+                row = by_id[pid]
+                order.append([index,len(order)+1,row['first_seen'],row['metrics']['sold_lower_bound'],row['score']['visual'],pid])
+        return set(m['decisions']) == seen and [entry[:6] for entry in m['order']] == order
+    except (ValueError, TypeError, KeyError, IndexError, AttributeError):
+        return False
+
+
+def bound_item(manifest, item):
+    decision = manifest['decisions'].get(item['item_id'])
+    try:
+        record = manifest['rounds'][item['query_index']]
+        code = item['sort_code']
+        shots = next(p['shots'] for p in record['pages'] if p['sort']==code)
+        if not any(pid==item['item_id'] and sort==code and reason=='candidate'
+                   and shots[batch]==item['screenshot_sha']
+                   for pid,sort,batch,_,reason in record['audit']):
+            return False
+    except (KeyError, StopIteration, IndexError, TypeError):
+        return False
+    return (decision and decision.get('first_seen') == item['first_seen']
+            and decision.get('sold') == item['sold_lower_bound'] and decision.get('photo') == item['photo_sha256']
+            and item['platform']==manifest['platform'] and decision['level']==item['selection_reason']
+            and item['ranking']==score(manifest['profile'],manifest['source'],decision['features'],decision['level']))
+
+
+def valid_slot(manifest, confirmed, skips, identity):
+    return vr.valid_slot(manifest, confirmed, skips, identity, platform=manifest['platform'])
+
+
+def valid_progress(data, k):
+    counts = {'term','sort_count','sort_total','expected','processed','unavailable','review','round_passed',
+              'unique_count','evaluated_count','qualified_count','k'}
+    return (enabled(data) and set(data)==counts|{'version','phase','sort','stop_reason'}
+            and all(type(data[field]) is int and data[field]>=0 for field in counts)
+            and data['phase'] in ('search','visual','gallery','paused') and data['k']==k
+            and data['sort'] in ('popular','rated','default') and data['stop_reason'] is None
+            and 1<=data['term']<=9 and data['sort_count']<=data['sort_total']<=2
+            and data['processed']<=data['expected']<=data['unique_count']
+            and data['qualified_count']<=data['evaluated_count']<=data['unique_count'])

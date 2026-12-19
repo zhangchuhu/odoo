@@ -192,9 +192,9 @@ def valid_progress(data, k):
             and data['stop_reason'] in (None,'ranked_high','ranked_stable','ranked_budget','terms_exhausted','visual_limit_reached'))
 
 
-def valid_slot(manifest, confirmed, skips, identity):
+def valid_slot(manifest, confirmed, skips, identity, *, platform='shein-us'):
     """Caller has locked the task and checked any idempotent request receipt."""
-    ordered = ['shein-us:'+entry[5] for entry in manifest['order']]
+    ordered = [platform+':'+entry[5] for entry in manifest['order']]
     if not isinstance(skips,list) or len(skips)>len(ordered) or len(confirmed)>=manifest['k']:
         return False
     excluded = set()

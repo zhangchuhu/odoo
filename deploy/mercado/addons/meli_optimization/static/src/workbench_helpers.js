@@ -261,6 +261,12 @@ export function rankedTaskVisible(task, snapshotId) {
 }
 
 export function rankingProgressText(p) {
+    if (p.version === 'homepage-visual-v1') {
+        const phase = {search:'采集首页', visual:'尚未录取', gallery:'排名已确定', paused:'暂停待恢复'};
+        return '第 '+p.term+' 词 · '+sortNames[p.sort]+' · 首页 '+p.sort_count+'/'+p.sort_total+
+            ' · 去重后已处理 '+p.processed+'/'+p.expected+' · 本轮合格 '+p.round_passed+
+            ' · 复核 '+p.review+' · 图片不可用 '+p.unavailable+' · '+phase[p.phase];
+    }
     const stage = p.phase === 'gallery' ? '名单已冻结' : '暂定入选';
     return '第 '+p.term+'/9 词 · '+sortNames[p.sort]+' · 去重达标 '+p.unique_count+' 件 · 已评 '+p.evaluated_count+
         '/100 · 未评 '+p.unreviewed_count+' · 合格 '+p.qualified_count+' · '+stage+' '+Math.min(p.qualified_count,p.k)+'/'+p.k+
@@ -277,7 +283,7 @@ export function rankingDetails(row) {
     }
     const replaced = row.import_order && row.import_order < row.original_rank;
     return {
-        summary:'排名 '+row.original_rank+' · 视觉 '+points(score.visual)+' · 综合 '+points(score.total)+
+        summary:'排名 '+row.original_rank+' · 视觉 '+points(score.visual)+(score.total == null ? '' : ' · 综合 '+points(score.total))+
             (row.import_order ? ' · '+(replaced?'递补':'入选')+'第 '+row.import_order+' 件' : ''),
         details:['首次命中第 '+(row.query_index+1)+' 词 · '+sortNames[row.sort_code],
             '销量下限 '+(row.sold_lower_bound ?? '未提供')+' · 评论下限 '+(row.review_lower_bound ?? '未提供'),

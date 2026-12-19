@@ -247,6 +247,9 @@ def validate_research_candidates(result):
                      'invalid_result', 'Invalid ' + field)
         if 'ranking' in item:
             from .visual_ranking import valid_ranked_item
+            from . import homepage_selection as hp
+            if hp.enabled(item['ranking']):
+                valid_ranked_item = hp.valid_ranked_item
             _require(valid_ranked_item(item),
                      'invalid_result','Invalid dress score')
         lower, upper = item['sold_lower_bound'], item['sold_upper_bound']
