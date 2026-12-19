@@ -6,7 +6,7 @@
 
 **架构**　沿用 Odoo 19、Python Worker、SQLite 采集账本、PostgreSQL、OWL 和现有 Chrome 扩展。Worker 保存每页证据和每个词的候选清单，Odoo 用相同的纯函数独立复算。仅保留一套新任务执行流程。历史任务只读。
 
-**设计依据**　本次讨论及[首页择优设计](../specs/2026-12-19-homepage-visual-selection.md)、[上版配额计划](2026-12-19-homepage-visual-quota.md)、[首单验收记录](../../../deploy/mercado/docs/homepage-visual-selection-release.md)。本方案替换每词 20 件和每词单独入库的规则。状态为待审阅。验收仍暂停，本文不触发代码修改、服务切换或真实任务。
+**设计依据**　本次讨论及[首页择优设计](../specs/2026-12-19-homepage-visual-selection.md)、[上版配额计划](2026-12-19-homepage-visual-quota.md)、[首单验收记录](../../../deploy/mercado/docs/homepage-visual-selection-release.md)。本方案替换每词 20 件和每词单独入库的规则。任务 1～8 已在开发分支实施，测试结果与边界见[发布记录](../../../deploy/mercado/docs/homepage-visual-selection-release.md)。任务 9 尚未切换，任务 10 的真实验收继续暂停。下列清单保留原设计和测试命名建议，实际用例按模块合并。普通 V5 版本由代码固定，实时参数只控制品类许可，不能降回旧协议。
 
 ## 全局约束
 
