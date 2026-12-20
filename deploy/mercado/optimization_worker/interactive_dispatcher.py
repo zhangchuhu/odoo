@@ -173,6 +173,7 @@ def direct_collection_prompt(action):
         rounds = payload['collection_config'].get('homepage_rounds') is True
         verdict_count = '' if rounds else '并计入15次判断'
         auto = platform == 'shein-us' or bool(payload.get('homepage_selection'))
+        quick = (payload.get('homepage_selection') or {}).get('selection_mode') == 'text_sales'
         auto_handoff = (
             'round_end 时先按协议确认批次 receipt，再检查 step.round_submission。'
             '有该字段时 Worker 已接管，禁止调用 submit_staged。gallery 读取 binding_status 的 binding.gallery_step，'
@@ -189,14 +190,16 @@ def direct_collection_prompt(action):
         if payload['collection_config'].get('full_homepage'):
             visual_gate = ('Mercado 在同一断点连续两次无进展时会保留部分首页，按 Worker 返回的 visual 或 round_end 继续。'
                            if platform == 'mercado-libre-mx' and not auto else '只有确认页尾或无结果后才能开始视觉。')
+            if quick:
+                visual_gate = '只有确认页尾或无结果后才能结束当前首页。'
             handoff = ('每个词使用 homepage-continuous-v1，点击「采集当前首页」一次，让扩展在同一标签连续滚动并导出全部分片。'
                        '同词续采优先使用上次核对的结果标签，应用完整 fragment，由扩展核对断点并恢复。若扩展刚重载或报告 message_unavailable，刷新同一结果标签一次，再核对完整 fragment。'
                        f'首页采集期间不做视觉、不翻页；所有分片按序原样提交，保留扩展给出的 diagnostic。{visual_gate}'
-                       '按 search_next 对已保存的首图进行判断。'
+                       + ('' if quick else '按 search_next 对已保存的首图进行判断。')
                        + (auto_handoff if auto else
                           'round_end 后 submit_staged，返回 complete=true 表示任务已结束，立即停止，不再查询 binding_status 或图库。'
                           '否则按图库回执继续，只有回到 prepared 后才能继续搜索。')
-                       + ('按 search_next 补足候选，整池评分结束才可进入图库。'
+                       + ('按 search_next 补足候选，本地排名确定后才可进入图库。' if quick else '按 search_next 补足候选，整池评分结束才可进入图库。'
                           if (payload.get('homepage_selection') or {}).get('shortlist',{}).get('version')=='global-pool-v2'
                           else '图库完成且回到 prepared 后才能继续搜索。')
                        + '读取失败保留进度，不能视为首页用尽。')
@@ -213,6 +216,18 @@ def direct_collection_prompt(action):
                 '若前台为无痕或非任务窗口，只通过窗口菜单定位普通 SHEIN 窗口，勿读取或编辑无关页面。'
                 '用站内搜索框真实搜索，核对结果页后才设置 fragment。大型页面的电脑操作每次只做一步，状态只输出任务相关行。'
             )
+        selection_instructions = (
+            'global-pool-v2 仅在候选满 50 件或搜索词用尽后逐件评分。'
+            '返回 visual_batch 时仅用 visual_batch_next 和 visual_batch_save 逐图绑定并一次提交整批，依 next_stage 继续。'
+            '普通 visual 阶段仅调用 visual_candidate_status 取得当前卡片图片，查看文件并调用 submit_visual_verdict。'
+            f'若图片清晰但品类或款式不符，提交视觉不匹配{verdict_count}；不可因为款式不符而报缺图。仅缺图、模糊、串图或任务明确指定的颜色不能核实，调用 direct_visual_unavailable({{identity,attempt_id}}) 跳过；确认清晰后才判断款式。'
+            '不得为筛选打开详情、补查销量评论或查看图库。命中上衣模板时记录衣长。有上装时比较袖长，有裙装时比较裙长。参考图明确而候选图看不清时记为未知。'
+        )
+        if quick:
+            selection_instructions = (
+                '快速采集仍须分析原图并提交 ranked_source。候选由宿主按标题、销量和页面排名自动筛选。'
+                '不做候选图片视觉判断，不打开详情补查指标，按返回的搜索或图库步骤继续。'
+            )
         instructions = (
             f'采集平台 {platform}，按 {bridge} 的 card-only-v1 小节执行。已有 gallery_step 时直接从该步恢复。'
             f'{browser_check}'
@@ -221,11 +236,9 @@ def direct_collection_prompt(action):
             '验证码或登录阻塞分别用 page_blocked 的 captcha_required 或 login_required，确认 accepted=true 后停止，不得通过关键词回退绕过。'
             f'{preparation}按 search_next 返回的搜索词、fragment 和批次协议操作。'
             '若 step 指定 sort_code，先核实采集器至少 0.5.0，在可见 Sort By 菜单选择 sort_label，确认词和首页后再设置完整 fragment。缺少排序能力请停止并提示重载扩展。'
-            '若快照含 homepage_selection，SHEIN 每词依次只采 Most Popular、Top Rated 首页，不能采 Recommend。两页完成后按返回阶段继续。global-pool-v2 仅在候选满 50 件或搜索词用尽后逐件评分，禁止自行提前入库。paused 时保留进度停止。'
-            '命中 homepage_selection.profiles 的品类按 RESEARCH_BRIDGE.md 对应模板补齐 ranked_source，单件裙沿用 shein-ranked-v1。返回 visual_batch 时仅用 visual_batch_next 和 visual_batch_save 逐图绑定并一次提交整批，依 next_stage 继续。'
-            '普通 visual 阶段仅调用 visual_candidate_status 取得当前卡片图片，查看文件并调用 submit_visual_verdict。'
-            f'若图片清晰但品类或款式不符，提交视觉不匹配{verdict_count}；不可因为款式不符而报缺图。仅缺图、模糊、串图或任务明确指定的颜色不能核实，调用 direct_visual_unavailable({{identity,attempt_id}}) 跳过；确认清晰后才判断款式。'
-            '不得为筛选打开详情、补查销量评论或查看图库。命中上衣模板时记录衣长。有上装时比较袖长，有裙装时比较裙长。参考图明确而候选图看不清时记为未知。'
+            '若快照含 homepage_selection，SHEIN 每词依次只采 Most Popular、Top Rated 首页，不能采 Recommend。两页完成后按返回阶段继续。禁止自行提前入库。paused 时保留进度停止。'
+            '命中 homepage_selection.profiles 的品类按 RESEARCH_BRIDGE.md 对应模板补齐 ranked_source，单件裙沿用 shein-ranked-v1。'
+            f'{selection_instructions}'
             f'{handoff}'
         )
         if action.get('action') == 'collect_candidate_images':

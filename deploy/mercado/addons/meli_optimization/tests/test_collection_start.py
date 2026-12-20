@@ -429,6 +429,27 @@ class CollectionStartCase(TransactionCase):
         with patch.object(hp, 'snapshot_settings', return_value=policy), patch.object(hp.global_pool, 'retired', return_value=False):
             return self.collection()
 
+    def test_collection_selection_mode_is_frozen(self):
+        params = self.env['ir.config_parameter'].sudo()
+        params.set_param('meli_optimization.homepage_rounds','1')
+        params.set_param('meli_optimization.homepage_visual_mx','dress.v1')
+        values = dict(source_sku='SKU', image_data=IMAGE, image_mime='image/png',
+                      platform='mercado-libre-mx', min_sold=500, min_reviews=0, min_rating=0, result_limit=3)
+        for mode in ('visual','text_sales'):
+            detail = self.ui.workbench_collection_create(dict(values,selection_mode=mode))
+            self.start(detail)
+            policy = self.task(detail,'product.facts').snapshot_id.payload['homepage_selection']
+            self.assertEqual(policy['selection_mode'], mode)
+            self.assertEqual(policy['shortlist']['limit'], 6 if mode=='text_sales' else 50)
+        params.set_param('meli_optimization.homepage_visual_mx','disabled')
+        with self.assertRaises(ValidationError):
+            self.ui.workbench_collection_create(dict(values,selection_mode='text_sales'))
+        for invalid in ('other',None,False):
+            with self.assertRaises(ValidationError):
+                self.ui.workbench_collection_create(dict(values,selection_mode=invalid))
+        with self.assertRaises(ValidationError):
+            self.ui.workbench_collection_create(dict(values,selection_mode='text_sales',card_only_acceptance=True))
+
     def test_legacy_unmarked_dress_and_disabled_target(self):
         params = self.env['ir.config_parameter'].sudo()
         params.set_param('meli_optimization.homepage_rounds','1')

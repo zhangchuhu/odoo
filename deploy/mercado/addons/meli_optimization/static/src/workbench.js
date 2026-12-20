@@ -862,7 +862,7 @@ export class OptimizationWorkbench extends Component {
         });
     }
     collectionForm() {
-        this.state.form={name:'',source_sku:'',source_url:'',source_mode:'existing',garment:'',search_audience:'',card_only_acceptance:false,platform:'mercado-libre-mx',min_sold:500,min_reviews:50,min_rating:4.1,result_limit:15};
+        this.state.form={name:'',source_sku:'',source_url:'',source_mode:'existing',garment:'',search_audience:'',visual_selection:true,card_only_acceptance:false,platform:'mercado-libre-mx',min_sold:500,min_reviews:50,min_rating:4.1,result_limit:15};
         this.state.collectionResults=null;this.state.collectionSelected=null;this.state.collectionRequestKey=globalThis.crypto.randomUUID().replaceAll('-','');
         this.state.collectionRequestPayload=null;this.state.modal='collection';
     }
@@ -1842,7 +1842,7 @@ export class OptimizationWorkbench extends Component {
     value(value) { return displayValue(value); }
     json(value) { return JSON.stringify(value,null,2); }
     researchReason(value) { return ({target_reached:'达到目标结果数量',candidates_exhausted:'已核验完可用候选',budget_exhausted:'达到候选核验数量上限',time_budget_exhausted:'达到采集时间上限',search_plan_exhausted:'搜索词及候选已处理完',visual_candidate_limit_reached:'达到本次款式核验上限'})[value] || value; }
-    similarityLabel(value) { return ({highly_similar:'高度相似',competitor:'类似竞品',broad_competitor:'宽范围竞品'})[value] || value; }
+    similarityLabel(value) { return ({highly_similar:'高度相似',competitor:'类似竞品',broad_competitor:'宽范围竞品',text_sales:'快速采集'})[value] || value; }
     designComparison(row) {
         const labels={category:'商品类别',components:'套装组成',piece_count:'套装件数',top_length:'上衣衣长',skirt_length:'裙长',length:'主要长度',shoulders:'肩部形态',structure:'穿着结构',silhouette:'整体廓形',fit:'整体版型',sleeve_length:'袖长'};
         const states={match:'符合',mismatch:'不符合',unknown:'待核对',not_applicable:'未比较'};

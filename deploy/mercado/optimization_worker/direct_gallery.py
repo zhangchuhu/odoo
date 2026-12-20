@@ -49,6 +49,14 @@ def gallery_event(identity, observed, photo=None):
 
 
 def reviewed_target(record, identity):
+    from .domain import global_pool, homepage_selection as hp
+    manifest = record.get('collector_pending',{}).get('result',{}).get('ranking_manifest')
+    if global_pool.text_sales(manifest):
+        candidate = next((row for row in record['collector_pending']['result']['candidates']
+                          if row['platform']+':'+row['item_id']==identity), None)
+        if not candidate or not hp.bound_item(manifest,candidate):
+            raise ValueError('Missing selected card')
+        return None, candidate['image_url']
     verdicts = record.get('collector_evidence',{}).get('v3_observations',{}).get('photos',[])
     selected = [row for row in verdicts if row.get('identity')==identity and row.get('status')=='qualified']
     if (len(selected)!=1 or not selected[0].get('images') or
@@ -64,6 +72,12 @@ def verify_reviewed_gallery(record, event):
         platform = payload['collection_config']['platform']
         if event['gallery_evidence']['platform'] != platform:
             raise ValueError('Gallery platform differs from the task')
+        from .domain import homepage_selection as hp
+        original = record['collector_evidence']['v3_observations']
+        if hp.global_pool.text_sales(original.get('ranking_manifest')):
+            reviewed_target(record, identity)
+            hp.verify_card_gallery(original, identity, event['gallery_evidence']['variant'], event['manifest']['images'])
+            return
         matches = [row for row in record['collector_evidence']['v3_observations']['photos']
                    if row.get('identity') == identity and row.get('status') == 'qualified']
         if len(matches) != 1 or not matches[0].get('images'):

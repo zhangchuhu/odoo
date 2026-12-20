@@ -2,6 +2,10 @@
 export function collectionSubmission(source) {
     const form = {...source};
     for (const key of ['min_sold','min_reviews','min_rating','result_limit']) form[key] = Number(form[key]);
+    if ('visual_selection' in form) {
+        form.selection_mode = form.visual_selection ? 'visual' : 'text_sales';
+        delete form.visual_selection;
+    }
     if (form.platform === 'shein-us') form.strategy = 'shein-home-v1';
     else delete form.strategy;
     if (!form.garment?.trim()) delete form.garment;
@@ -262,6 +266,11 @@ export function rankedTaskVisible(task, snapshotId) {
 
 export function rankingProgressText(p) {
     if (p.version === 'homepage-visual-v1') {
+        if (p.selection_mode === 'text_sales') {
+            const stage = p.phase === 'search' ? '第 '+p.term+' 词 · '+sortNames[p.sort] :
+                p.phase === 'paused' ? '暂停待恢复' : '已按标题、销量和页面排名择优';
+            return '快速采集 · '+stage+' · 候选 '+p.expected+'/'+p.pool_limit+' · 目标 '+p.k+' 件';
+        }
         if (p.pool_limit === 50) {
             const prefix = '第 '+p.term+' 词 · ';
             if (p.phase === 'search') {
@@ -305,6 +314,12 @@ export function rankingProgressText(p) {
 export function rankingDetails(row) {
     const score = row.ranking;
     if (!score) return {summary:'未评分'};
+    if (score.selection_mode === 'text_sales') {
+        return {
+            summary:'排名 '+row.original_rank+' · 综合分 '+points(score.total),
+            details:'标题匹配 '+score.title_points+' · 销量下限 '+score.sold+' · 页面排名 '+score.page_position,
+        };
+    }
     const groups = {match:[],difference:[],unknown:[]};
     for (const [key,part] of Object.entries(score.parts)) {
         if (partNames[key]) groups[part.status]?.push(partNames[key]);

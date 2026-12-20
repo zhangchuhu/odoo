@@ -22,16 +22,36 @@ def policy(platform):
                 text_share=80, weights_version=WEIGHTS)
 
 
+def text_sales(data):
+    return isinstance(data, dict) and data.get('selection_mode') == 'text_sales'
+
+
+def text_policy(platform, k):
+    return dict(version=VERSION, limit=min(2*k, LIMIT), sorts=policy(platform)['sorts'],
+                weights_version='text-sales-v1', weights=[60, 30, 10])
+
+
+def configure_text_sales(data):
+    data.update(selection_mode='text_sales', shortlist=text_policy(data['platform'], data['k']),
+                admission='text-sales-v1', threshold=None)
+
+
 def active(data):
     return (isinstance(data, dict) and isinstance(data.get('shortlist'), dict)
             and data['shortlist'].get('version') == VERSION)
 
 
 def validate(data):
-    if (data.get('admission') != ADMISSION or canonical_hash(data['shortlist']) != canonical_hash(policy(data['platform']))
+    quick = text_sales(data)
+    if type(data.get('k')) is not int or not 1 <= data['k'] <= LIMIT:
+        raise ValueError('Invalid target')
+    expected = text_policy(data['platform'], data['k']) if quick else policy(data['platform'])
+    if (data.get('selection_mode', 'visual') not in ('visual','text_sales')
+            or data.get('admission') != ('text-sales-v1' if quick else ADMISSION)
+            or canonical_hash(data['shortlist']) != canonical_hash(expected)
             or data.get('sorts') != data['shortlist']['sorts'] or type(data.get('batch')) is not int
-            or data['batch'] != 1 or type(data.get('k')) is not int or not 1 <= data['k'] <= LIMIT
-            or data.get('threshold') != 75 or not set(data.get('profiles', ())).issubset(PROFILES)
+            or data['batch'] != 1
+            or data.get('threshold') != (None if quick else 75) or not set(data.get('profiles', ())).issubset(PROFILES)
             or data.get('profile', PROFILES[0]) not in PROFILES):
         raise ValueError('Invalid frozen global pool')
 
@@ -66,10 +86,79 @@ def _quotas(groups, prior, n):
     return [hot, n - hot]
 
 
+def local_score(points, sold, position):
+    # Millionths. Fixed scales keep scores comparable across terms and sorts.
+    if (any(type(v) is not int for v in (points, sold, position))
+            or not 0 <= points <= 100 or sold < 0 or position < 1):
+        raise ValueError('Invalid card metrics')
+    return points * 6000 + 300000 * sold // (sold + 1000) + 1000000 // (position + 9)
+
+
+def local_ranking(profile, points, sold, position):
+    from .homepage_selection import VERSION as envelope
+    return dict(version=envelope, selection_mode='text_sales', profile=profile, title_points=points,
+                page_position=position, sold=sold, total=local_score(points, sold, position),
+                eligibility='qualified')
+
+
+def _local_term(policy, exposures, prior_picks):
+    from .homepage_sales import sales_parser
+    from .homepage_shortlist import category_conflict, text_score
+    parse = sales_parser(policy['platform'])
+    sorts = policy['sorts']
+    by_sort = {code:dict(text=0, page=0) for code in sorts}
+    offset = dict.fromkeys(sorts, 0)
+    prior = {p[0] for p in prior_picks}
+    remaining = policy['shortlist']['limit'] - len(prior)
+    if len(prior) != len(prior_picks) or remaining <= 0:
+        raise ValueError('Invalid pool prefix')
+    audit, best = [], {}
+    for exp in sorted(exposures, key=lambda e:(sorts.index(e['sort_code']),e['batch_index'],e['position'])):
+        code, card = exp['sort_code'], exp['card']
+        pid = card['product_id']
+        offset[code] += 1
+        row = [pid,code,exp['batch_index'],exp['position'],'quota_excluded']
+        audit.append(row)
+        if card.get('is_ad') is not False:
+            row[4] = 'ad'
+        elif not exp['usable']:
+            row[4] = exp['excluded']
+        elif pid in prior:
+            row[4] = 'duplicate'
+        elif category_conflict(policy['profile'], card['title']):
+            row[4] = 'category_conflict'
+        else:
+            points, matches = text_score(policy['profile'], policy['source'], card['title'])
+            sold = parse(card['sales_text'])
+            if sold is None or sold < policy['min_sold']:
+                raise ValueError('Unqualified sales')
+            pos = offset[code]
+            score = local_score(points, sold, pos)
+            key = (-score, -points, -sold, len(audit), pid)
+            if pid in best:
+                if best[pid][0] <= key:
+                    row[4] = 'duplicate'
+                    continue
+                best[pid][1][4] = 'duplicate'
+            best[pid] = key, row, [points, matches, pos, score]
+    chosen = sorted(best.values())[:remaining]
+    picks = []
+    # Commit in page order so the recorded audit can be replayed independently.
+    for _, row, fields in sorted(chosen, key=lambda entry:entry[0][3]):
+        row[4] = 'candidate'
+        by_sort[row[1]]['text'] += 1
+        picks.append(row[:4]+['text']+fields)
+    return dict(selected=[tuple(p[1:4]) for p in picks], audit=audit, picks=picks,
+                remaining=remaining-len(picks), counts=dict(eligible=len(best), excluded=len(best)-len(picks),
+                by_sort=by_sort, zero=sum(p[5]==0 for p in picks)))
+
+
 def select_term(policy, exposures, prior_picks):
     """Allocate the remaining places without using up scarce shared items."""
     from .homepage_shortlist import text_score
     validate(policy)
+    if text_sales(policy):
+        return _local_term(policy, exposures, prior_picks)
     sorts = policy['sorts']
     groups = {code: {} for code in sorts}
     prior = {p[0] for p in prior_picks}
@@ -129,10 +218,10 @@ def select_term(policy, exposures, prior_picks):
                             zero=sum(p[5] == 0 for p in picks)))
 
 
-def pool_stop(size, completed, total):
-    if not 0 <= size <= LIMIT or not 1 <= completed <= total <= 4:
+def pool_stop(size, completed, total, *, limit=LIMIT):
+    if not 0 <= size <= limit <= LIMIT or not 1 <= completed <= total <= 4:
         raise ValueError('Invalid pool boundary')
-    return 'pool_full' if size == LIMIT else 'terms_exhausted' if completed == total else None
+    return 'pool_full' if size == limit else 'terms_exhausted' if completed == total else None
 
 
 def digest(policy, rounds, reason):

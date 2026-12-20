@@ -41,7 +41,7 @@ def freeze_homepage_policy(record, claim, source):
         raise ValueError('Invalid frozen homepage search')
     profile = hp.profiles.resolve_profile(plan['category'], plan['design_profile']['primary'].get('components'))
     if profile not in settings['profiles']:
-        if hp.global_pool.active(settings) and profile in hp.global_pool.PROFILES:
+        if hp.global_pool.text_sales(settings) or hp.global_pool.active(settings) and profile in hp.global_pool.PROFILES:
             raise HomepageUnavailable('当前品类暂未开放全局择优')
         return None
     primary = plan['design_profile']['primary']

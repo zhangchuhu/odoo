@@ -113,7 +113,7 @@ def recover(db,old,new,policy,*,fence,resume_budget=False):
     if (resume_budget and hp.enabled(policy)
             and data['elapsed'] >= policy['soft'] + data.get('extension',0)):
         data['extension'] = data.get('extension',0) + policy['budget']
-        data['phase'] = 'visual_batch' if 'expected' in data else 'search'
+        data['phase'] = ('gallery' if data.get('frozen') else 'search') if hp.global_pool.text_sales(policy) else ('visual_batch' if 'expected' in data else 'search')
     data.pop('tick',None)
     data.pop('reservation',None)
     data.pop('accepted',None)
@@ -161,7 +161,7 @@ def save_decision(db,scope,decision,*,fence):
 
 
 def key_for(row):
-    if row['score'].get('weights_version') == hp.global_pool.WEIGHTS:
+    if hp.global_pool.text_sales(row['score']) or row['score'].get('weights_version') == hp.global_pool.WEIGHTS:
         return hp.rank_key(row)
     if hp.enabled(row['score']):
         return (row['exposure']['query_index'], *hp.rank_key(row))
@@ -330,7 +330,7 @@ def ranking_progress(db, scope):
     k = policy['k']
     winners, reserve = rank_pool(rows, k)
     evaluated = sum('score' in row for row in rows)
-    scores = [row['score']['visual'] for row in winners]
+    scores = [row['score']['visual'] for row in winners if 'visual' in row['score']]
     active = data.get('active_sort') or [data['term'], policy['sorts'][-1]]
     if hp.enabled(policy):
         shared = hp.global_pool.active(policy)
@@ -344,7 +344,9 @@ def ranking_progress(db, scope):
             eligible = len({a[0] for r in history for a in r['audit'] if a[4] in ('candidate','quota_excluded')})
             by_sort = {code: {channel:sum(p[1]==code and p[4]==channel for p in picks)
                               for channel in ('text','page')} for code in policy['sorts']}
-            extra.update(pool_limit=hp.global_pool.LIMIT, exposures=sum(len(r['audit']) for r in history),
+            if hp.global_pool.text_sales(policy):
+                extra['selection_mode'] = 'text_sales'
+            extra.update(pool_limit=policy['shortlist']['limit'], exposures=sum(len(r['audit']) for r in history),
                          rejected=sum(r.get('score',{}).get('eligibility')=='reject' for r in rows),
                          pool_stop=data.get('reason'), completed_terms=len(history),
                          shortlist_counts=dict(eligible=eligible,excluded=eligible-len(rows),by_sort=by_sort,

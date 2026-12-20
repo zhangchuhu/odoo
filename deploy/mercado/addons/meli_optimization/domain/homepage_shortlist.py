@@ -58,7 +58,7 @@ PATTERNS = {axis: re.compile(r'\b(?:' + '|'.join('(?P<%s>%s)' % pair for pair in
             for axis, options in VOCAB.items()}
 
 
-def text_score(profile, source, title):
+def _words(title):
     raw = unicodedata.normalize('NFKD', title.casefold())
     text = re.sub('[^a-z0-9]+', ' ', ''.join(c for c in raw if not unicodedata.combining(c)))
     def match(axis):
@@ -66,6 +66,23 @@ def text_score(profile, source, title):
                   if not re.search(r'\b(?:no|not|without|sin) $', text[:m.start()])}
         return next(iter(values)) if len(values) == 1 else None
 
+    return match
+
+
+def category_conflict(profile, title):
+    match = _words(title)
+    group, bottom = match('group'), match('bottom_type')
+    if profile == 'dress.v1':
+        return group == 'set' or (group != 'dress' and bool(bottom or match('top_type')))
+    if group == 'dress' or re.search(
+            r'\b(?:(?:blouse|shirt|top|vest|pants|trousers|shorts|skirt) only|'
+            r's[oó]lo (?:blusa|camisa|top|chaleco|pantal[oó]n|shorts|falda))\b', title.casefold()):
+        return True
+    return bottom == 'skirt' if profile == 'pants_set.v1' else bottom in ('pants', 'shorts')
+
+
+def text_score(profile, source, title):
+    match = _words(title)
     src = homepage_profiles.normalize_observation(profile, source)
     def same(axis, key=None):
         value = src[axis]['value']

@@ -141,15 +141,22 @@ def build_result(db,key,photo_scope,plan,config,observed_at,verify_photo,*,prima
     limit = visual_budget(db, key, plan, config)
     details=[json.loads(row[0]) for row in db.execute('SELECT body FROM card_v3_details WHERE request_id=? AND plan_digest=? AND lease_epoch=? ORDER BY ordinal',key)]
     save_all=plan.get('strategy')=='shein-home-v1' or any(row.get('card_only') for row in details)
-    selected=selection(db,key,config['result_limit'],save_all=save_all,
+    from .domain import global_pool
+    quick = global_pool.text_sales(config.get('ranked_policy'))
+    if quick:
+        if primary_ordinal is not None or not config.get('homepage_rounds'):
+            raise ValueError('Quick selection requires a complete homepage')
+        selected = dict(threshold_met=[], supplemental=[], review=[])
+    else:
+        selected=selection(db,key,config['result_limit'],save_all=save_all,
                        primary_ordinal=primary_ordinal,visual_limit=limit,homepage_rounds=config.get('homepage_rounds',False),rules_version=plan.get('visual_rules_version'))
     eligible=[row for row in details if row['status']!='exclude']
     source=db.execute('SELECT body FROM card_v3_visual_source WHERE request_id=? AND plan_digest=? AND lease_epoch=?',key).fetchone()
     design=plan['design_profile']
-    if config.get('ranked_policy'):
+    if config.get('ranked_policy') and not quick:
         from .visual_batch import design as ranked_design
         design=ranked_design(config['ranked_policy'])
-    if eligible:
+    if eligible and not quick:
         expected={'source':design['primary'],'secondary':design['secondary'],
                   'style':list(dict.fromkeys((design['styles'] or [])+(design['occasions'] or [])))}
         if not source or json.loads(source[0])!=expected:raise ValueError('Source design evidence changed')
@@ -172,6 +179,12 @@ def build_result(db,key,photo_scope,plan,config,observed_at,verify_photo,*,prima
         elif plan['platform']=='shein-us':validate_shein_result_evidence(queue[pid],detail,observed,config)
         elif observed.get('sold_display')!=detail['sales_text']:raise ValueError('Detail evidence mismatch')
         if _identity(observed['detail_url'],plan['platform'])[0]!=pid:raise ValueError('Detail identity mismatch')
+        if quick:
+            if not detail.get('card_only') or detail['status'] != 'threshold_met':
+                raise ValueError('Invalid local selection')
+            selected['threshold_met'].append(dict(identity=pid,level='text_sales'))
+            qualified[pid]=(observed,queue[pid],detail)
+            continue
         verdict=db.execute('SELECT receipt FROM visual_verdicts WHERE scope=? AND ordinal=?',(photo_scope,ordinal)).fetchone()
         visual=db.execute('SELECT body FROM card_v3_visual WHERE request_id=? AND plan_digest=? AND lease_epoch=? AND ordinal=?',(*key,ordinal)).fetchone()
         if not verdict or not visual:raise ValueError('Visual photo receipt missing')
@@ -199,10 +212,12 @@ def build_result(db,key,photo_scope,plan,config,observed_at,verify_photo,*,prima
           'raw_url':observed['detail_url'],'query':card['query'],'position':card['rank'],'is_ad':card.get('is_ad'),
           'sold_display':detail['sales_text'],'sold_lower_bound':sold,'sold_upper_bound':None,'review_count':None,
           'reviews_display':observed.get('reviews_display'),'rating':rating,'image_url':card.get('thumbnail_url'),
-          'visual_category':plan['category'],'visual_features':'；'.join(row['visual_comparison']['matches']),
+          'visual_category':plan['category'],'visual_features':None if quick else '；'.join(row['visual_comparison']['matches']),
           'observed_at':observed_at,'observation_time_scope':'batch','selection_reason':row['level'],
-          'evidence_ids':['collector'],'design_comparison':row['visual_comparison'],'search_sources':card.get('search_sources',[]),
+          'evidence_ids':['collector'],'search_sources':card.get('search_sources',[]),
           'sales_tier':detail['status']}
+        if not quick:
+            result['design_comparison']=row['visual_comparison']
         if plan['platform']=='shein-us' or detail.get('card_only'):
             from .collector_import import _number
             reviews=_number(observed.get('reviews_display'))

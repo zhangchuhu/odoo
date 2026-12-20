@@ -161,13 +161,19 @@ class RankedGallery(models.Model):
             proof = gallery['gallery_evidence']
             validate_gallery_evidence(proof,platform,identity,gallery['images'])
             original = self._homepage_observations(cp['source'])
-            photos = [r for r in original['photos'] if r['identity']==identity and r['status']=='qualified']
-            if (len(photos)!=1 or gallery.get('variant')!=proof['variant']
-                    or gallery.get('evidence_sha256')!=canonical_hash(proof)
-                    or photos[0].get('selected_variant') not in (None,'',proof['variant'])
-                    or gallery_image_identity(photos[0]['images'][0]['source'],platform)
-                    not in [gallery_image_identity(url,platform) for url in gallery['images']]):
-                raise ValidationError('Gallery variant changed')
+            if gallery.get('variant')!=proof['variant'] or gallery.get('evidence_sha256')!=canonical_hash(proof):
+                raise ValidationError('Gallery proof changed')
+            if hp.global_pool.text_sales(original['ranking_manifest']):
+                try:
+                    hp.verify_card_gallery(original, identity, proof['variant'], gallery['images'])
+                except (ValueError, TypeError, KeyError, AttributeError) as exc:
+                    raise ValidationError('Gallery card changed') from exc
+            else:
+                photos = [r for r in original['photos'] if r['identity']==identity and r['status']=='qualified']
+                if (len(photos)!=1 or photos[0].get('selected_variant') not in (None,'',proof['variant'])
+                        or gallery_image_identity(photos[0]['images'][0]['source'],platform)
+                        not in [gallery_image_identity(url,platform) for url in gallery['images']]):
+                    raise ValidationError('Gallery variant changed')
             missing = False
             for i in range(len(gallery['images'])):
                 intent = 'image:'+hashlib.sha256(f'{identity}:{i}'.encode()).hexdigest()

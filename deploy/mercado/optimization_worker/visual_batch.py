@@ -219,6 +219,8 @@ def dispatch(review,store,directory,packet,*,fence):
     record=store.inspect(review.key[0])
     validate_source(record,review.claim,review.plan)
     policy=record['collector_plan']['ranked_policy']
+    if hp.global_pool.text_sales(policy):
+        raise ValueError('Candidate vision disabled for text selection')
     def sealed_expired(db):
         from .homepage_pool import expired_pages
         if not hp.global_pool.active(policy):

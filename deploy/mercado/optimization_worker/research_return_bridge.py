@@ -708,6 +708,8 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
                         reviewed, passed = stats['evaluated_count'], stats['qualified_count']
                         progress.update(reviewed=reviewed, qualified=min(passed,stats['k']),
                                         end_reason=stats['stop_reason'])
+                        if stats.get('selection_mode') == 'text_sales':
+                            reviewed, passed = 0, 0
                         progress['card_filter'] = dict(seen=stats['unique_count'], numeric_passed=stats['unique_count'],
                                                        visual_reviewed=reviewed, visual_passed=passed)
                         progress['card_v3'].update(threshold_met=stats['unique_count'],visual_required=reviewed,

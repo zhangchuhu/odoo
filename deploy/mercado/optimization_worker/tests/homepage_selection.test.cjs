@@ -30,3 +30,24 @@ test('global progress distinguishes the pool from decisions',async()=>{
     Object.assign(p,{phase:'visual',processed:33,expected:33,evaluated_count:32,unavailable:1});
     assert.match(rankingProgressText(p),/已处理 33\/33.*已评分 32.*图片不可用 1/);
 });
+
+test('new collection freezes optional selection without leaking checkbox state',async()=>{
+    const {collectionSubmission}=await helpers;
+    for (const platform of ['shein-us','mercado-libre-mx']) {
+        for (const visual_selection of [true,false]) {
+            const form=collectionSubmission({platform,visual_selection});
+            assert.equal(form.selection_mode,visual_selection ? 'visual' : 'text_sales');
+            assert.ok(!('visual_selection' in form));
+        }
+    }
+});
+
+test('fast mode separates composite score from visual similarity',async()=>{
+    const {rankingProgressText,rankingDetails}=await helpers;
+    const p={version:'homepage-visual-v1',selection_mode:'text_sales',term:1,phase:'gallery',
+        expected:6,pool_limit:6,k:3};
+    assert.match(rankingProgressText(p),/快速采集.*6\/6/);
+    const info=rankingDetails({original_rank:2,ranking:{...p,total:750000,title_points:90,sold:1500,page_position:3}});
+    assert.match(info.summary,/综合分 75.00/);
+    assert.match(info.details,/90.*1500.*3/);
+});

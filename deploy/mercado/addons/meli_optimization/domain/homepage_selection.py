@@ -77,6 +77,8 @@ def score(profile, source, candidate, level, *, weights_version='legacy'):
 
 def rank_key(row):
     value = row['score']
+    if global_pool.text_sales(value):
+        return (-value['total'], -value['title_points'], -value['sold'], row['first_seen'], row['identity'])
     return (-Fraction(value['matched_weight'], value['source_weight']),
             -value['comparable_weight'], -(row['metrics']['sold_lower_bound'] or 0),
             row['first_seen'], row['identity'])
@@ -98,19 +100,85 @@ def final_reserve_ids(rows):
     return [row['identity'] for row in sorted(pool, key=rank_key)]
 
 
+def card_digest(card):
+    from .contracts import canonical_hash
+    return canonical_hash([card[k] for k in ('product_id','title','url','thumbnail_url','query','rank','sales_text')])
+
+
+def verify_card_gallery(original, identity, variant, images):
+    """Bind a locally ranked search card to its selected variant and original gallery."""
+    import json
+    from urllib.parse import parse_qsl, urlsplit
+    from .gallery_evidence_v2 import gallery_image_identity, normalize_shein_variant
+    platform, pid = identity.split(':', 1)
+    manifest = original['ranking_manifest']
+    if (not global_pool.text_sales(manifest) or manifest['platform'] != platform
+            or original['photos'] or original['visual']):
+        raise ValueError('Unexpected selection evidence')
+    card, = [c for b in original['batches'] for c in b['cards'] if c['product_id'] == pid]
+    if card['is_ad'] is not False or card_digest(card) != manifest['decisions'][pid]['card']:
+        raise ValueError('Search card changed')
+    selection = json.loads(variant)
+    if not isinstance(selection, list) or not selection or not isinstance(selection[0], str):
+        raise ValueError('Invalid selected variant')
+    if platform == 'shein-us':
+        normalize_shein_variant(variant, pid)
+    else:
+        url = urlsplit(selection[0])
+        match = re.search(r'(?<![a-z0-9])MLM[-_ ]*([0-9]+)(?![0-9])', url.path, re.I)
+        if (platform != 'mercado-libre-mx' or url.scheme != 'https'
+                or url.hostname not in ('articulo.mercadolibre.com.mx', 'www.mercadolibre.com.mx')
+                or url.username or url.password or url.port not in (None,443)
+                or {'p','up'}.intersection(url.path.casefold().split('/'))
+                or not match or 'MLM'+match[1] != pid or len(selection) != 3
+                or not isinstance(selection[1], list) or not isinstance(selection[2], list)
+                or any(not isinstance(pair, list) or len(pair) != 2
+                       or not all(isinstance(v, str) and v.strip() for v in pair) for pair in selection[1])
+                or any(not isinstance(v, str) for v in selection[2])):
+            raise ValueError('Invalid Mercado gallery selection')
+    selectors = {'sku','skucode','sku_code','skuid','sku_id','searchvariation','attributes',
+                 'variation','variationid','variation_id','color','colorid','color_id','size','sizeid','size_id'}
+    requested = {(k.casefold(), v) for k, v in parse_qsl(urlsplit(card['url']).query) if k.casefold() in selectors}
+    if not requested.issubset({(k.casefold(), v) for k, v in selection[1]}):
+        raise ValueError('Gallery selection differs from the card link')
+    key = gallery_image_identity(card['thumbnail_url'], platform)
+    if not any(gallery_image_identity(url, platform) == key for url in images):
+        raise ValueError('Gallery lacks the selected card image')
+
+
+def item_digest(item):
+    from .contracts import canonical_hash
+    return canonical_hash([item[k] for k in ('item_id','title','raw_url','image_url','query','position','sold_display')])
+
+
+def ranking_value(score):
+    return score['total'] if global_pool.text_sales(score) else score['visual']
+
+
 def entry(item):
     from .contracts import canonical_hash
-    proof = {k:item[k] for k in ('ranking','sort_code','query_index','query','photo_sha256','screenshot_sha',
+    proof = {k:item[k] for k in ('ranking','sort_code','query_index','query','screenshot_sha',
                                   'sold_display','sold_lower_bound','selection_reason','original_rank','first_seen')}
+    if global_pool.text_sales(item['ranking']):
+        proof['card'] = item_digest(item)
+    else:
+        proof['photo_sha256'] = item['photo_sha256']
     if 'admission' in item:
         proof['admission'] = item['admission']
     return [item['query_index'],item['original_rank'],item['first_seen'],item['sold_lower_bound'],
-            item['ranking']['visual'],item['item_id'],canonical_hash(proof)]
+            ranking_value(item['ranking']),item['item_id'],canonical_hash(proof)]
 
 
 def valid_ranked_item(item):
     try:
         value = item['ranking']
+        if global_pool.text_sales(value):
+            return (value['profile'] in global_pool.PROFILES and item['selection_reason']=='text_sales'
+                    and item['sort_code'] in required_sorts(item['platform']) and item.get('is_ad') is False
+                    and item.get('visual_features') is None
+                    and not any(k in item for k in ('admission','photo_sha256','design_comparison'))
+                    and value == global_pool.local_ranking(value['profile'],value['title_points'],
+                                                         item['sold_lower_bound'],value['page_position']))
         source = {k:v['source'] for k,v in value['parts'].items()}
         candidate = {k:v['candidate'] for k,v in value['parts'].items()}
         allowed = (reservable(value) if item.get('admission') == 'reserve'
@@ -143,6 +211,11 @@ def valid_manifest(manifest, company, task, snapshot, k):
         reasons = {'duplicate','candidate','unknown_sales','below_threshold','missing_or_invalid_evidence','conflict'}
         if limited:
             reasons.update(('ad','quota_excluded'))
+        quick = global_pool.text_sales(m)
+        if quick:
+            if not shared or score_for(m,m['source'],m['source'],'competitor')['eligibility'] != 'qualified':
+                return False
+            reasons.add('category_conflict')
         last_seen = 0
         for index, record in enumerate(m['rounds']):
             if (index != record['index'] or [p['sort'] for p in record['pages']] != m['sorts']
@@ -163,15 +236,26 @@ def valid_manifest(manifest, company, task, snapshot, k):
             if record['expected'] != expected:
                 return False
             rows = []
-            for pid in expected:
+            for slot, pid in enumerate(expected):
                 if pid in seen:
                     return False
                 seen.add(pid)
                 d = m['decisions'][pid]
-                if d == {'unavailable':'thumbnail_failed_twice'}:
-                    continue
-                value = score_for(m,m['source'],d['features'],d['level'])
-                if (d['sold'] < m['min_sold'] or not re.fullmatch('[a-f0-9]{64}', d['photo'])
+                if quick:
+                    pick = record['picks'][slot]
+                    points, matches = shortlist.text_score(m['profile'],m['source'],d['title'])
+                    pos = 1 + sum(a[1]==pick[1] and a[2:4]<pick[2:4] for a in record['audit'])
+                    value = global_pool.local_ranking(m['profile'],points,d['sold'],pos)
+                    if (set(d) != {'title','card','sold','page_position','first_seen'}
+                            or not re.fullmatch('[a-f0-9]{64}',d['card']) or pos != d['page_position']
+                            or pick[4:] != ['text',points,matches,pos,value['total']]
+                            or shortlist.category_conflict(m['profile'],d['title'])):
+                        return False
+                else:
+                    if d == {'unavailable':'thumbnail_failed_twice'}:
+                        continue
+                    value = score_for(m,m['source'],d['features'],d['level'])
+                if (d['sold'] < m['min_sold'] or (not quick and not re.fullmatch('[a-f0-9]{64}', d['photo']))
                         or type(d['first_seen']) is not int
                         or (d['first_seen'] != sightings[pid] if shared else d['first_seen'] <= last_seen)):
                     return False
@@ -189,7 +273,7 @@ def valid_manifest(manifest, company, task, snapshot, k):
                         reserves[row['identity']] = dict(row, index=index)
             for pid in record['order']:
                 row = by_id[pid]
-                order.append([index,len(order)+1,row['first_seen'],row['metrics']['sold_lower_bound'],row['score']['visual'],pid])
+                order.append([index,len(order)+1,row['first_seen'],row['metrics']['sold_lower_bound'],ranking_value(row['score']),pid])
         if shared:
             ranked = global_pool.rank(list(all_rows.values()))
             if m['reserve_ids'] != ranked['reserve_ids']:
@@ -197,7 +281,7 @@ def valid_manifest(manifest, company, task, snapshot, k):
             for rank, pid in enumerate(ranked['order'], 1):
                 row = all_rows[pid]
                 order.append([row['index'],rank,row['first_seen'],row['metrics']['sold_lower_bound'],
-                              row['score']['visual'],pid])
+                              ranking_value(row['score']),pid])
         elif limited:
             ids = final_reserve_ids(reserves.values()) if len(m['rounds']) == m['term_count'] else []
             if m['reserve_ids'] != ids:
@@ -205,7 +289,7 @@ def valid_manifest(manifest, company, task, snapshot, k):
             for pid in ids:
                 row = reserves[pid]
                 order.append([row['index'],len(order)+1,row['first_seen'],row['metrics']['sold_lower_bound'],
-                              row['score']['visual'],pid])
+                              ranking_value(row['score']),pid])
         elif 'reserve_ids' in m:
             return False
         return set(m['decisions']) == seen and [entry[:6] for entry in m['order']] == order
@@ -227,6 +311,13 @@ def bound_item(manifest, item):
         return False
     if (item.get('admission') == 'reserve') != (item['item_id'] in manifest.get('reserve_ids', [])):
         return False
+    if global_pool.text_sales(manifest):
+        return bool(decision and valid_ranked_item(item) and global_pool.text_sales(item['ranking'])
+                    and item['ranking']['profile']==manifest['profile'] and item['platform']==manifest['platform']
+                    and decision['card']==item_digest(item) and decision['title']==item['title']
+                    and decision['sold']==item['sold_lower_bound'] and decision['first_seen']==item['first_seen']
+                    and item['ranking']['page_position']==decision['page_position']
+                    and item['ranking']['title_points']==shortlist.text_score(manifest['profile'],manifest['source'],item['title'])[0])
     return (decision and decision.get('first_seen') == item['first_seen']
             and decision.get('sold') == item['sold_lower_bound'] and decision.get('photo') == item['photo_sha256']
             and item['platform']==manifest['platform'] and decision['level']==item['selection_reason']
@@ -243,10 +334,10 @@ def valid_pool(m):
     global_pool.validate(m)
     size = 0
     for idx, record in enumerate(m['rounds'], 1):
-        if size >= global_pool.LIMIT or record['index'] != idx-1:
+        if size >= m['shortlist']['limit'] or record['index'] != idx-1:
             return False
         size += len(record['expected'])
-    stop = global_pool.pool_stop(size,len(m['rounds']),m['term_count'])
+    stop = global_pool.pool_stop(size,len(m['rounds']),m['term_count'],limit=m['shortlist']['limit'])
     return bool(size and stop and stop == m['stop_reason']
                 and m['pool_digest'] == global_pool.digest(m,m['rounds'],stop)
                 and m['score_digest'] == canonical_hash([m['pool_digest'],m['decisions']]))
@@ -324,6 +415,8 @@ def check_proof(manifest, proof, *, terms=None, candidates=()):
                         decision = manifest['decisions'][pid]
                         if 'unavailable' not in decision and decision['sold'] != sold:
                             return False
+                        if global_pool.text_sales(manifest) and decision['title'] != card['title']:
+                            return False
                         picked[pid] = (card['title'],card['sales_text'])
                 if shared:
                     replay = global_pool.select_term(manifest,entries,prior_picks)
@@ -362,7 +455,11 @@ def decision_page(result, page):
     for term,pid in items[page*20:page*20+20]:
         d = manifest['decisions'][pid]
         row = dict(term=term+1, item_id=pid, selected=pid in selected, rank=ranks.get(pid))
-        if d.get('unavailable'):
+        if global_pool.text_sales(manifest):
+            points = shortlist.text_score(manifest['profile'],manifest['source'],d['title'])[0]
+            row.update(score=global_pool.local_score(points,d['sold'],d['page_position'])/10000,
+                       selection_mode='text_sales', reason='快速采集', differences=[], missing=[])
+        elif d.get('unavailable'):
             row.update(reason='图片不可用',score=None)
         else:
             v = score_for(manifest,manifest['source'],d['features'],d['level'])
@@ -382,7 +479,7 @@ def decision_page(result, page):
             if pid in manifest['reserve_ids']:
                 row['reason'] = '择优递补入库' if pid in selected else '递补候选未入库'
             elif pid in selected:
-                row['reason'] = '常规录取'
+                row['reason'] = '快速采集入库' if global_pool.text_sales(manifest) else '常规录取'
         rows.append(row)
     return dict(rows=rows,page=page,more=len(items)>(page+1)*20)
 
@@ -396,14 +493,15 @@ def valid_counts(data, policy):
     by_sort = info['by_sort']
     if global_pool.active(policy):
         n = data.get('expected')
+        pages = 0 if global_pool.text_sales(policy) else n//5 if type(n) is int else 0
         return (type(n) is int and 0 <= n <= global_pool.LIMIT and info['zero'] <= n
                 and info['eligible']-info['excluded'] == n and isinstance(by_sort,dict)
                 and set(by_sort) == set(policy['sorts']) and data.get('sort') in by_sort
                 and data.get('sort_total') == len(by_sort)
                 and all(isinstance(c,dict) and set(c)=={'text','page'}
                         and all(type(v) is int and v>=0 for v in c.values()) for c in by_sort.values())
-                and sum(c['page'] for c in by_sort.values()) == n//5
-                and sum(c['text'] for c in by_sort.values()) == n-n//5)
+                and sum(c['page'] for c in by_sort.values()) == pages
+                and sum(c['text'] for c in by_sort.values()) == n-pages)
     caps = policy['shortlist']['by_sort']
     if not isinstance(by_sort,dict) or set(by_sort)!=set(caps):
         return False
@@ -434,9 +532,14 @@ def valid_progress(data, k, policy=None):
         if any(type(data.get(key)) is not int or data[key]<0 for key in fields):
             return False
         n, done, phase = data['expected'], data['completed_terms'], data.get('phase')
-        if ('pool_stop' not in data or data['pool_limit'] != global_pool.LIMIT or data['term'] > 4
+        if global_pool.text_sales(policy):
+            if data.get('selection_mode') != 'text_sales' or phase=='visual':
+                return False
+            data = {key:v for key,v in data.items() if key!='selection_mode'}
+        limit = policy['shortlist']['limit']
+        if ('pool_stop' not in data or n>limit or data['pool_limit'] != limit or data['term'] > 4
                 or data['pool_stop'] not in (None,'pool_full','terms_exhausted')
-                or (data['pool_stop']=='pool_full') != (n==global_pool.LIMIT)
+                or (data['pool_stop']=='pool_full') != (n==limit)
                 or (phase in ('visual','gallery') and not data['pool_stop'])
                 or done != data['term'] - int(not data['pool_stop'])
                 or data['exposures'] < info.get('eligible',0)

@@ -125,7 +125,7 @@ def commit_term(db, scope, state, config, *, fence):
     for row in pool.items(db,scope):
         if row['exposure']['query_index'] == index:
             pool.update_item(db,scope,dict(row,first_seen=seen[row['identity']]))
-    reason = hp.global_pool.pool_stop(len(expected), len(history), policy['term_count'])
+    reason = hp.global_pool.pool_stop(len(expected), len(history), policy['term_count'], limit=policy['shortlist']['limit'])
     if reason:
         state.update(expected=expected, reason=reason, pages=history[-1]['pages'],
                      pool_digest=hp.global_pool.digest(policy, history, reason))
@@ -162,6 +162,18 @@ def next_page_step(db, scope, state, terms, config, fence):
         if 'expected' not in state:
             seal_page(db, scope, state, config, fence)
         rows = [r for r in pool.items(db, scope) if r['exposure']['query_index'] == index]
+    if hp.global_pool.text_sales(policy) and not state.get('frozen'):
+        if state['elapsed'] >= policy['soft'] + state.get('extension', 0):
+            return dict(stage='paused',reason='ranked_budget_exhausted',query_index=index)
+        picks = {p[0]:p for r in state['rounds'] for p in r['picks']}
+        for row in rows:
+            pick = picks[row['identity']]
+            sold = row['metrics']['sold_lower_bound']
+            row['score'] = hp.global_pool.local_ranking(policy['profile'],pick[5],sold,pick[7])
+            if row['score']['total'] != pick[8] or 'ordinal' in row:
+                raise ValueError('Changed card ranking or existing queued decision')
+        pool.enqueue(db, scope, rows, config)
+        pool.guard(fence)
     stage = decide(state, rows)
     step = dict(stage=stage, query_index=index)
     if stage == 'visual_batch':
@@ -201,6 +213,10 @@ def next_page_step(db, scope, state, terms, config, fence):
 
 
 def verdict(row):
+    if hp.global_pool.text_sales(row.get('score')):
+        card = row['exposure']['card']
+        return dict(first_seen=row['first_seen'], sold=row['score']['sold'], title=card['title'],
+                    page_position=row['score']['page_position'], card=hp.card_digest(card))
     decision = row.get('decision')
     if decision:
         return dict(features=decision['features'], level=decision['level'],
@@ -226,14 +242,18 @@ def decorate_result(db, key, state, result):
         item = passed[pid]
         item.update(ranking=row['score'], original_rank=rank, first_seen=row['first_seen'],
                     sort_code=exposure['sort_code'], query_index=exposure['query_index'],
-                    photo_sha256=row['photo_sha256'], screenshot_sha=exposure['sha'],
+                    screenshot_sha=exposure['sha'],
                     review_lower_bound=row['metrics']['review_lower_bound'])
+        if not hp.global_pool.text_sales(policy):
+            item['photo_sha256'] = row['photo_sha256']
         if pid in state.get('reserve_ids', []):
             item['admission'] = 'reserve'
         candidates.append(item)
     manifest = {k:policy[k] for k in ('version','company','task','snapshot','k','terms','profile','platform',
                                       'source','sha','min_sold','sorts')}
     if hp.global_pool.active(policy):
+        if 'selection_mode' in policy:
+            manifest['selection_mode'] = policy['selection_mode']
         manifest.update(batch=policy['batch'], threshold=policy['threshold'],
                         pool_digest=state['pool_digest'], stop_reason=state['reason'],
                         score_digest=canonical_hash([state['pool_digest'],decisions]))

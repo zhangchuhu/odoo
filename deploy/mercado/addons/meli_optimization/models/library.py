@@ -163,6 +163,8 @@ class GalleryTaskAutomation(models.Model):
         config=self.snapshot_id.payload['collection_config']
         from ..domain import homepage_selection as hp
         frozen = self.snapshot_id.payload.get('homepage_selection') or {}
+        if frozen.get('selection_mode','visual') != (manifest or {}).get('selection_mode','visual'):
+            raise ValidationError('候选筛选模式与快照不符')
         if hp.enabled(manifest):
             vr = hp
             sources = self.env[PREFIX+'artifact'].sudo().browse(self.snapshot_id.payload['source_image_artifact_ids'])
@@ -233,7 +235,7 @@ class GalleryTaskAutomation(models.Model):
         original = self._homepage_observations(result['evidence'][0]['source'])
         manifest = original.get('ranking_manifest')
         if not hp.enabled(manifest):
-            if ('ranking_manifest' in result or 'homepage_category' not in original or
+            if (hp.global_pool.text_sales(policy) or 'ranking_manifest' in result or 'homepage_category' not in original or
                     hp.profiles.resolve_profile(original['homepage_category']) in (hp.global_pool.PROFILES if hp.global_pool.active(policy) else policy['profiles'])):
                 raise ValidationError('缺少本轮完整首页证据')
             return result
@@ -294,6 +296,8 @@ class GalleryTaskAutomation(models.Model):
     def _require_homepage_manifest(self, manifest, rows):
         from ..domain import homepage_selection as hp
         policy = self.snapshot_id.payload.get('homepage_selection')
+        if hp.global_pool.text_sales(policy) and not (hp.enabled(manifest) and hp.global_pool.text_sales(manifest)):
+            raise ValidationError('缺少快速采集排名证据')
         if hp.enabled(policy) and not hp.enabled(manifest) and any(
                 hp.profiles.resolve_profile(row.get('visual_category')) in (hp.global_pool.PROFILES if hp.global_pool.active(policy) else policy['profiles']) for row in rows):
             raise ValidationError('缺少首页评分证据')
@@ -577,14 +581,19 @@ class GalleryTaskAutomation(models.Model):
             metrics=[x for x in original['details'] if str(x.get('identity'))==candidate['item_id']]
             visuals=[x for x in original['visual'] if str(x.get('identity'))==candidate['item_id']]
             card_only = self.snapshot_id.payload.get('collection_mode') == 'card-only-v1'
+            from ..domain import homepage_selection as hp
             self._require_homepage_manifest(original.get('ranking_manifest'), [candidate])
+            quick = hp.global_pool.text_sales(self.snapshot_id.payload.get('homepage_selection'))
+            if quick:
+                hp.verify_card_gallery(original, identity, payload['gallery_evidence']['variant'],
+                                       [image['source'] for image in candidate['images']])
             if 'ranking_manifest' in original or 'ranking' in candidate:
                 from ..domain.visual_ranking import metric_bounds
                 self._check_ranked_manifest(original.get('ranking_manifest'),[candidate])
                 if (not card_only or len(metrics)!=1 or metric_bounds(metrics[0])['rating']!=candidate.get('rating')
-                        or len(visuals)!=1 or visuals[0]['result']!=candidate['design_comparison']
-                        or not any(p['identity']==identity and p['images'][0]['sha256']==candidate['photo_sha256']
-                                   for p in original['photos'])
+                        or (not quick and (len(visuals)!=1 or visuals[0]['result']!=candidate['design_comparison']
+                            or not any(p['identity']==identity and p['images'][0]['sha256']==candidate['photo_sha256']
+                                       for p in original['photos'])))
                         or not any(e['query_index']==candidate['query_index'] and e['screenshot_sha']==candidate['screenshot_sha']
                                    and e.get('sort_code','default')==candidate['sort_code'] for e in original['batch_evidence'])):
                     raise ValueError('Ranked evidence mismatch')
@@ -600,15 +609,16 @@ class GalleryTaskAutomation(models.Model):
                 if (not isinstance(rating,str) or not re.fullmatch(r'[0-5](?:[.,][0-9]{1,2})?',rating.strip())
                         or candidate.get('rating')!=float(rating.strip().replace(',','.'))):
                     raise ValueError()
-            if (observed['platform']!=candidate['platform'] or len(details)!=1 or len(metrics)!=1 or len(visuals)!=1
+            if (observed['platform']!=candidate['platform'] or len(details)!=1 or len(metrics)!=1 or (not quick and len(visuals)!=1)
                     or details[0].get('detail_url')!=(candidate['raw_url'] if scoped or card_only else candidate['url']) or details[0].get('title')!=candidate.get('title')
                     or metrics[0].get('sales_lower_bound')!=candidate['sold_lower_bound'] or metrics[0].get('sales_text')!=candidate['sold_display']
                     or metrics[0].get('reviews_display')!=candidate.get('reviews_display')
                     or metrics[0].get('status')!=candidate.get('sales_tier')
                     or (candidate['platform']=='shein-us' and (metrics[0].get('review_decision')!=candidate.get('sales_tier')
                         or (candidate.get('review_count') is not None and candidate['review_count']!=_visible_review_lower_bound(metrics[0].get('reviews_display')))))
-                    or visuals[0].get('result',{}).get('level')!=candidate['selection_reason']
-                    or candidate['selection_reason'] not in ('highly_similar','competitor','broad_competitor')): raise ValueError()
+                    or (not quick and (visuals[0].get('result',{}).get('level')!=candidate['selection_reason']
+                        or candidate['selection_reason'] not in ('highly_similar','competitor','broad_competitor')))):
+                raise ValueError()
         except (TypeError,ValueError,KeyError,AttributeError): raise ValidationError('商品不属于已核验的采集证据') from None
         images=candidate.get('images') or [];proof=payload['images']
         if not isinstance(proof,list) or not images or len(proof)!=len(images): raise ValidationError('图片回执不完整')
@@ -1491,6 +1501,10 @@ class CollectionWorkbench(models.Model):
             raise ValidationError('验收任务标记无效')
         homepage_rounds = pilot or self.env['ir.config_parameter'].sudo().get_param('meli_optimization.homepage_rounds', '0') == '1'
         card_only = homepage_rounds or self.env['ir.config_parameter'].sudo().get_param('meli_optimization.card_only_collection') == '1'
+        mode = values.get('selection_mode', 'visual')
+        if mode not in ('visual', 'text_sales') or (mode == 'text_sales' and (
+                not homepage_rounds or pilot or not values.get('platform'))):
+            raise ValidationError('快速采集仅用于普通 V5 首页任务，请检查筛选模式')
         if any(key in values for key in config_keys):
             config = {key: values.get(key) for key in config_keys}
             platform = config['platform']
@@ -1564,6 +1578,14 @@ class CollectionWorkbench(models.Model):
                         if config['result_limit'] > 50:
                             raise ValidationError('目标入库数量须为 1 至 50 件')
                         policy['k'] = config['result_limit']
+                        if ordinary_v5:
+                            policy['selection_mode'] = mode
+                            if mode == 'text_sales':
+                                if not policy['profiles']:
+                                    raise ValidationError('当前平台还没有开放快速采集的品类')
+                                homepage_selection.global_pool.configure_text_sales(policy)
+                    elif mode == 'text_sales':
+                        raise ValidationError('当前任务未启用快速采集')
                     if policy:
                         snapshot_payload['homepage_selection'] = policy
                 snapshot_payload.update(collection_mode='card-only-v1', search_mode='continuous-v1',

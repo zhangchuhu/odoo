@@ -78,7 +78,10 @@ class MercadoHomepage(unittest.TestCase):
     def test_global_pool_bridge(self):
         self.run_bridge(v5=True, limited=True, shared=True)
 
-    def run_bridge(self, v5, ranked=True, limited=False, shared=False):
+    def test_quick_bridge(self):
+        self.run_bridge(v5=True, limited=True, shared=True, quick=True)
+
+    def run_bridge(self, v5, ranked=True, limited=False, shared=False, quick=False):
         from pathlib import Path
         import re, json, base64
         from unittest.mock import patch
@@ -102,6 +105,8 @@ class MercadoHomepage(unittest.TestCase):
                                homepage_selection=hp.settings(MX,{'mx':'dress.v1','shortlist':hp.shortlist.VERSION if limited else None}.get))
                 if shared:
                     payload['homepage_selection'] = dict(hp.settings(MX,dict(mx='dress.v1',shortlist='global-pool-v2').get),k=1)
+                if quick:
+                    hp.global_pool.configure_text_sales(payload['homepage_selection'])
                 if not ranked:
                     payload.pop('homepage_selection')
                 if v5:
@@ -171,6 +176,39 @@ class MercadoHomepage(unittest.TestCase):
                     case.client.create_research_artifact.assert_not_called()
                 else:
                     self.assertEqual(reply['round_submission'],'continue')
+        if quick:
+            self.assertEqual(reply.get('round_submission'),'gallery',reply)
+            pending=case.store.inspect(case.id)['collector_pending']
+            result=pending['result']
+            winner,=result['candidates']
+            m=result['ranking_manifest']
+            self.assertTrue(hp.valid_manifest(m,7,case.claim['id'],case.claim['snapshot_id'],1))
+            self.assertTrue(hp.bound_item(m,winner))
+            observations=pending['data']['v3_observations']
+            identity=winner['platform']+':'+winner['item_id']
+            import json
+            variant=json.dumps([winner['raw_url'],[],['Color: Black']])
+            hp.verify_card_gallery(observations,identity,variant,[winner['image_url']])
+            for bad in ('[null,[]]',json.dumps([winner['raw_url'].replace(winner['item_id'][-3:],'999'),[],['Black']]),
+                        json.dumps([winner['raw_url'],[],[None]])):
+                with self.assertRaises(ValueError):
+                    hp.verify_card_gallery(observations,identity,bad,[winner['image_url']])
+            with self.assertRaises(ValueError):
+                hp.verify_card_gallery(observations,identity,variant,[winner['image_url']+'.wrong'])
+            self.assertFalse(hp.valid_manifest(dict(m,selection_mode='visual'),7,case.claim['id'],case.claim['snapshot_id'],1))
+            self.assertFalse(hp.bound_item(m,dict(winner,position=99)))
+            from optimization_worker.direct_gallery import gallery_event
+            from optimization_worker.candidate_image_upload import bind_gallery_v2
+            from optimization_worker.domain import ranked_history, validate_result
+            validate_result('research.bestseller',result)
+            self.assertEqual(ranked_history.replay(m,[])['next'],identity)
+            event=gallery_event(identity,dict(identity=identity,detail_url=winner['raw_url'],variant=variant,
+                photos=[dict(order=0,thumbnail=winner['image_url'],source=winner['image_url'])]))
+            self.assertTrue(bind_gallery_v2(case.store,case.id,case.claim,event,lambda:None)['ok'])
+            self.assertEqual(winner['selection_reason'],'text_sales')
+            self.assertEqual(m['stop_reason'],'terms_exhausted')
+            self.assertFalse(pending['data']['v3_observations']['photos'])
+            return
         self.assertEqual(reply['stage'],'visual_batch')
         raw = base64.b64decode(packet['batches'][0]['screenshot'])
         with patch('optimization_worker.gallery_download.fetch_verified_source',return_value=raw):

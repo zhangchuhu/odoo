@@ -9,7 +9,7 @@ from optimization_worker.domain import homepage_selection as hp
 
 
 class Flow(unittest.TestCase):
-    def make(self, shortlist=None, limit=1):
+    def make(self, shortlist=None, limit=1, quick=False):
         from test_shein_four_groups import v5case
         def setup(test):
             case=v5case(test)
@@ -20,6 +20,8 @@ class Flow(unittest.TestCase):
                 payload['homepage_selection']=hp.settings('shein-us',{'shein':'dress','shortlist':shortlist}.get)
                 if shortlist == 'global-pool-v2':
                     payload['homepage_selection']['k'] = limit
+                    if quick:
+                        hp.global_pool.configure_text_sales(payload['homepage_selection'])
                 case.store._put(db,rec)
             return case
         original = collector_cli.bind_plan
@@ -376,6 +378,101 @@ class Flow(unittest.TestCase):
         self.assertTrue(restore_search_checkpoint(TabReceiptStore(str(case.path)),case.store,runs,
                                                  case.client,target,claim,lambda:True))
         return case.store.inspect(target)
+
+    def test_quick_refills_only_after_complete_sort_pair(self):
+        case=self.make('global-pool-v2',limit=3,quick=True)
+        step=case.step()
+        for i in range(4):
+            self.assertEqual((step['query_index'],step['sort_code']),(i,'popular'))
+            step=self.send(case,step,1500+i*500)
+            self.assertEqual(step['sort_code'],'rated')
+            step=self.send(case,step,1500+i*500)
+        self.assertEqual(step.get('round_submission'),'gallery')
+        pending=case.store.inspect(case.id)['collector_pending']
+        result=pending['result']
+        m=result['ranking_manifest']
+        self.assertEqual([r[5] for r in m['order']],['12348','12347','12346','12345'])
+        self.assertTrue(hp.valid_manifest(m,7,case.claim['id'],case.claim['snapshot_id'],3))
+        self.assertTrue(hp.check_proof(m,pending['data']['v3_observations']['homepage_proof'],candidates=result['candidates']))
+        from optimization_worker.domain import ranked_history
+        fail=dict(identity='shein-us:12348')
+        replay=ranked_history.replay(m,[('homepage_failure',dict(fail,attempt_id=i)) for i in ('a','b')])
+        self.assertEqual(replay['next'],'shein-us:12347')
+        self.assertFalse(hp.can_finish(m,0))
+
+    def test_quick_gallery(self):
+        from optimization_worker import ranked_pool
+        case=self.make('global-pool-v2',quick=True)
+        original=case.page
+        def many(step,sold):
+            packet = original(step,sold)
+            obs=packet['batches'][0]['observation']
+            obs['observations']=[dict(obs['observations'][0], product_id=str(12345+j), rank=j+1,
+                title='Dress' if j else 'Sale', url=f'https://us.shein.com/Dress-p-{12345+j}.html')
+                for j in range(3)]
+            return packet
+        case.page=many
+        first=self.send(case,case.step(),1500)
+        self.assertEqual(first['sort_code'],'rated')
+        case.client.create_research_artifact.assert_not_called()
+        step=self.send(case,first,1500)
+        self.assertEqual(step.get('round_submission'),'gallery',step)
+        rec=case.store.inspect(case.id)
+        pending=rec['collector_pending']
+        proof=pending['data']['v3_observations']
+        self.assertFalse(proof['photos'] or proof['visual'])
+        result=pending['result']
+        m=result['ranking_manifest']
+        self.assertEqual(len(m['rounds']),1)
+        self.assertEqual([r[5] for r in m['order']],['12346','12347'])
+        self.assertTrue(hp.valid_manifest(m,7,case.claim['id'],case.claim['snapshot_id'],1))
+        self.assertTrue(hp.check_proof(m,proof['homepage_proof'],candidates=result['candidates']))
+        winner=result['candidates'][0]
+        self.assertTrue(hp.bound_item(m,winner))
+        case.bridge.poll_progress()
+        reports=[call.args[2] for call in case.client.research_progress.call_args_list
+                 if call.args[2].get('ranking_progress',{}).get('phase')=='gallery']
+        self.assertTrue(reports)
+        self.assertEqual(reports[-1]['card_filter']['visual_reviewed'],0)
+        self.assertEqual(reports[-1]['card_v3']['visual_threshold_passed'],0)
+        self.assertEqual(reports[-1]['qualified'],1)
+        from optimization_worker.domain import canonical_hash
+        forged=dict(m,source={})
+        forged['pool_digest']=hp.global_pool.digest(forged,m['rounds'],m['stop_reason'])
+        forged['score_digest']=canonical_hash([forged['pool_digest'],m['decisions']])
+        forged['digest']=canonical_hash({k:v for k,v in forged.items() if k!='digest'})
+        self.assertFalse(hp.valid_manifest(forged,7,case.claim['id'],case.claim['snapshot_id'],1))
+        observations=pending['data']['v3_observations']
+        identity=winner['platform']+':'+winner['item_id']
+        import json
+        variant=json.dumps([winner['raw_url'],[],['Color: Black']])
+        hp.verify_card_gallery(observations,identity,variant,[winner['image_url']])
+        for bad in ('[null,[]]',json.dumps([winner['raw_url'].replace(winner['item_id'][-3:],'999'),[],['Black']]),
+                    json.dumps([winner['raw_url'],[],[None]])):
+            with self.assertRaises(ValueError):
+                hp.verify_card_gallery(observations,identity,bad,[winner['image_url']])
+        with self.assertRaises(ValueError):
+            hp.verify_card_gallery(observations,identity,variant,[winner['image_url']+'.wrong'])
+        self.assertFalse(hp.valid_manifest(dict(m,selection_mode='visual'),7,case.claim['id'],case.claim['snapshot_id'],1))
+        self.assertFalse(hp.bound_item(m,dict(winner,position=99)))
+        step=case.bridge.call(case.id,'binding_status',{})['binding']['gallery_step']
+        self.assertEqual(step['primary_source'],winner['image_url'])
+        from optimization_worker.direct_gallery import gallery_event
+        from optimization_worker.candidate_image_upload import bind_gallery_v2
+        from optimization_worker.domain import ranked_history, validate_result
+        validate_result('research.bestseller',result)
+        self.assertEqual(ranked_history.replay(m,[])['next'],identity)
+        event=gallery_event(identity,dict(identity=identity,detail_url=winner['raw_url'],variant=variant,
+            photos=[dict(order=0,thumbnail=winner['image_url'],source=winner['image_url'])]))
+        self.assertTrue(bind_gallery_v2(case.store,case.id,case.claim,event,lambda:None)['ok'])
+        self.assertNotIn('visual',winner['ranking'])
+        self.assertEqual(hp.decision_page(result,0)['rows'][0]['score'],winner['ranking']['total']/10000)
+        self.assertFalse(hp.bound_item(m,dict(winner,title='forged')))
+        self.assertFalse(hp.bound_item(m,dict(winner,image_url='forged')))
+        key=(case.id,rec['collector_plan']['digest'],case.claim['lease_epoch'])
+        progress=ranked_pool.ranking_progress(case.db,key)
+        self.assertEqual(progress['pool_limit'],2)
+        self.assertTrue(hp.valid_progress(progress,1,m))
 
     def test_full_flow(self):
         case=self.make()
