@@ -32,4 +32,9 @@ def instructions() -> str:
         '按 search_term_pending 和 search_term_save 协议对账，仅补缺失批次。'
         '只有对应 term_id 的终止回执与最终批次数一致才确认扩展缓存。'
         '两页完成后按回执继续，禁止提前入库。paused 时停止。'
+        '上述首页故障仅在确认无未决写入时报告，示例 '
+        '{"operation":"page_blocked","data":{"code":"page_unreadable","diagnostic":{"stage":"search",'
+        '"symptom":"sort_unconfirmed","page_type":"search","tab_match":"yes"}}}。'
+        '替换为已核实的 symptom、实际 page_type (search 或 extension) 与 tab_match (yes/no/unknown)。'
+        '只有 accepted=true 才算已登记暂停。登录、验证码、失联和用户干预沿用专用流程。'
     )

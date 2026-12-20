@@ -4,6 +4,7 @@ The embedding process owns the Odoo credential. This class does not isolate a
 same-user Codex process from that credential; use a separate OS security boundary.
 """
 import hashlib
+from .domain import homepage_diagnostics
 from .research_result_candidates import all_candidates
 import json
 import os
@@ -25,7 +26,7 @@ _FIELDS = {'visual_batch_next':set(),'visual_batch_save':{'items','batch_id'},'s
            'reconcile_image': {'identity','artifact_id','order'}, 'reconcile_evidence': {'artifact_id'}}
 _PAGE_DIAGNOSTIC = {
     'stage': {'search','pagination','detail','visual','gallery','binding','unknown'},
-    'symptom': {'results_not_visible','search_input_missing','page_loading','page_error','access_blocked','captcha','login','tab_mismatch','extension_error','navigation_failed','computer_browser_enumeration_unavailable','unknown'},
+    'symptom': {'results_not_visible','search_input_missing','page_loading','page_error','access_blocked','captcha','login','tab_mismatch','extension_error','navigation_failed','computer_browser_enumeration_unavailable','unknown', *homepage_diagnostics.PAGE_REASONS},
     'page_type': {'search','detail','extension','other','unknown'},
     'tab_match': {'yes','no','unknown'},
 }
@@ -247,6 +248,10 @@ class ReturnBridge:
                     or any(not isinstance(diag[k],str) or diag[k] not in choices for k,choices in _PAGE_DIAGNOSTIC.items())
                     or any(k in diag and (not isinstance(diag[k],str) or diag[k] not in choices) for k,choices in _EXTENSION_DIAGNOSTIC.items())):
                 raise ValueError('Invalid page diagnostic')
+            if diag['symptom'] in homepage_diagnostics.PAGE_REASONS and (
+                    data['code'] != 'page_unreadable' or diag['stage'] != 'search'
+                    or diag['page_type'] not in ('search', 'extension')):
+                raise ValueError('Invalid search diagnostic')
         if 'artifact_id' in data and not (operation in ('reconcile_image', 'reconcile_evidence') and data['artifact_id'] is None) and (not isinstance(data['artifact_id'],str) or not data['artifact_id'].isdigit()):
             raise ValueError('Invalid artifact identifier')
         if operation=='prior_lease_status' and (not isinstance(data['request_id'],str) or not _UUID.fullmatch(data['request_id']) or data['request_id']==self.request_id):

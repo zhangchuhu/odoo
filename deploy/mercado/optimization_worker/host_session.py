@@ -143,6 +143,11 @@ class SessionSkipped(Exception):
         super().__init__(message)
 
 
+def search_failure_message(code: str) -> str | None:
+    from .domain import homepage_diagnostics as reasons
+    return reasons.PAGE_REASONS.get(code) or reasons.DISPATCH_REASONS.get(code)
+
+
 class SessionBlocked(Exception):
     """A known interruption which the operator can resolve in the original task."""
 
@@ -196,7 +201,7 @@ class SessionUnknown(Exception):
         }
         code = self.diagnostic.get('code')
         if code not in messages:
-            return None
+            return search_failure_message(code)
         exit_code = self.diagnostic.get('exit_code')
         suffix = f'，退出码 {exit_code}' if type(exit_code) is int else ''
         return f'{messages[code]}（{code}{suffix}）'
@@ -1592,6 +1597,10 @@ class SessionProvider:
                 raise SessionUnknown()
         if record['state'] == 'waiting' and record.get('reason') in SessionBlocked.MESSAGES:
             reason = record['reason']
+            if reason == 'page_unreadable':
+                reported = (record.get('page_block_diagnostic') or {}).get('reported') or {}
+                if reported.get('stage') == 'search' and reported.get('page_type') in ('search', 'extension'):
+                    raise SessionBlocked(reason, message=search_failure_message(reported.get('symptom')))
             if reason in ('ranked_import_conflict','ranked_receipt_unknown'):
                 pending = record['collector_pending']
                 count = sum(v.get('state')=='confirmed' for v in pending.get('candidate_imports',{}).values())

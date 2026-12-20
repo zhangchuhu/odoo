@@ -1095,3 +1095,58 @@ class PreparedSearchTests(unittest.TestCase):
             calls, prompts = self.run_prepared(response, **opts)
             self.assertFalse(calls)
             self.assertEqual(len(prompts),1)
+
+class SearchFailureTests(unittest.TestCase):
+    def test_search_failure_message(self):
+        import json
+        item = dict(type='command_execution', exit_code=1, status='failed',
+                    command="python -m optimization_worker.research_bridge_socket <<'EOF'",
+                    aggregated_output="zsh:1: can't create temp file for here document: operation not permitted\n")
+        for data, expected in [
+            (item, 'bridge_tempfile_denied'),
+            (dict(item, command="cat <<'EOF'"), 'search_progress_unconfirmed'),
+            (dict(item, aggregated_output='SECRET '+item['aggregated_output']), 'search_progress_unconfirmed'),
+            (dict(item, aggregated_output='x'*66000+item['aggregated_output']), 'search_progress_unconfirmed'),
+            (dict(item, type='agent_message'), 'search_progress_unconfirmed'),
+        ]:
+            store = Store()
+            store.action['context'] = dict(snapshot=dict(payload=dict(
+                collection_mode='card-only-v1', homepage_selection={'selection_mode':'text_sales'},
+                collection_config=dict(strategy='shein-home-v1', platform='shein-us'))))
+            def runner(*args, **kwargs):
+                kwargs['stdout'].write((json.dumps(dict(type='item.completed', item=data))+'\n').encode())
+                return subprocess.CompletedProcess(args[0], 0)
+            with self.subTest(expected=expected), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp)/'journal'
+                dispatcher = Dispatcher(path, store, runner=runner, host_probe=lambda:True)
+                self.assertEqual(dispatcher.tick(), 'unknown')
+                self.assertEqual(dispatcher.failure_diagnostic('r1')['code'], expected)
+                self.assertNotIn(b'SECRET', path.read_bytes())
+
+    def test_later_receipt_clears_stale_error(self):
+        from optimization_worker.interactive_dispatcher import SearchDiagnostics
+        diag = SearchDiagnostics()
+        diag.command(dict(type='command_execution', command="python -m optimization_worker.research_bridge_socket <<EOF",
+                          exit_code=1, aggregated_output="zsh:1: can't create temp file for here document: operation not permitted"))
+        self.assertEqual(diag.reason, 'bridge_tempfile_denied')
+        diag.receipt('binding_status')
+        self.assertIsNone(diag.reason)
+        diag.receipt('visual_batch_next')
+        self.assertFalse(diag.searching)
+
+    def test_optional_diagnostics_unavailable(self):
+        import sqlite3
+        from contextlib import closing
+        store = Store()
+        store.action['context'] = dict(snapshot=dict(payload=dict(
+            collection_mode='card-only-v1', homepage_selection={'selection_mode':'text_sales'},
+            collection_config=dict(strategy='shein-home-v1', platform='shein-us'))))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/'journal'
+            dispatcher = Dispatcher(path, store, runner=lambda *a,**k: subprocess.CompletedProcess([],0),
+                                    host_probe=lambda:True)
+            with closing(sqlite3.connect(path)) as db:
+                db.execute('DROP TABLE invocation_diagnostics')
+                db.execute('DROP TABLE invocation_telemetry')
+            self.assertEqual(dispatcher.tick(), 'unknown')
+            self.assertEqual(dispatcher.failure_diagnostic('r1')['code'], 'search_progress_unconfirmed')

@@ -619,3 +619,18 @@ class KeywordProgressTests(unittest.TestCase):
         del tiers[3]['source']
         with self.assertRaises(ValueError):
             v4_progress_terms(selection, ['0', '1', '2', '3'])
+
+class SearchDiagnosticTests(unittest.TestCase):
+    def test_search_diagnostic_is_scoped(self):
+        accepted = []
+        bridge = ReturnBridge(ID,lambda:{'task_type':'research.bestseller'},lambda:None,
+                              {'page_blocked':lambda c,d:accepted.append(d)})
+        diag = dict(stage='search', symptom='sort_unconfirmed', page_type='search', tab_match='yes')
+        data = dict(code='page_unreadable',diagnostic=diag)
+        self.assertEqual(bridge.call(ID,'page_blocked',data),{'accepted':True})
+        for other in [dict(data,code='login_required'),dict(data,diagnostic=dict(diag,stage='gallery')),
+                      dict(data,diagnostic=dict(diag,page_type='detail')),
+                      dict(data,diagnostic=dict(diag,symptom='bridge_tempfile_denied'))]:
+            with self.assertRaises(ValueError):
+                bridge.call(ID,'page_blocked',other)
+        self.assertEqual(accepted, [data])

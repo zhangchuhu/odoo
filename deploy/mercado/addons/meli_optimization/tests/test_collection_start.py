@@ -288,7 +288,13 @@ class CollectionStartCase(TransactionCase):
         self.assertTrue(current.prior_research_lease_inactive(current_claim['lease_token'],current_claim['lease_epoch'],'old-request'))
         with self.assertRaises(ValidationError):
             current.prior_research_lease_inactive('bad-token',current_claim['lease_epoch'],'old-request')
+    def test_retry_limit_preserves_safe_reason(self):
+        self._check_expired_retry('查询或提交进度时创建临时文件被拒绝', True)
+
     def test_expired_unknown_retry_is_scoped_and_idempotent(self):
+        self._check_expired_retry('process interrupted', False)
+
+    def _check_expired_retry(self, message, show_reason):
         from datetime import timedelta
         from odoo import fields
         detail=self.collection(); self.succeed(self.task(detail,'product.facts')); self.start(detail)
@@ -367,13 +373,14 @@ class CollectionStartCase(TransactionCase):
             self.assertEqual(task.retry_unknown_research()['state'], 'queued')
             third = task.claim(['research.bestseller'])
             task.checkpoint(third['lease_token'], third['lease_epoch'], 'third', {'request_id':'third-original', 'state':'unknown'})
-            task.wait(third['lease_token'], third['lease_epoch'], 'third-wait', {'code':'external_result_unknown', 'message':'process interrupted'})
+            task.wait(third['lease_token'], third['lease_epoch'], 'third-wait', {'code':'external_result_unknown', 'message':message})
             self.assertEqual(task.retry_unknown_research()['state'], 'waiting')
             self.assertEqual(task.status_detail['code'], 'research_retry_limit')
-            self.assertEqual(task.status_detail['previous_message'], 'process interrupted')
+            self.assertEqual(task.status_detail['previous_message'], message)
+            self.assertEqual(message in task.status_detail['message'], show_reason)
             rows = task.case_id.sudo().workbench_detail(task.case_id.id)['tasks']
             attempt = next(row for row in rows if row['id'] == task.id)['attempts'][-1]
-            self.assertEqual(attempt['failure']['message'], 'process interrupted')
+            self.assertEqual(attempt['failure']['message'], message)
             self.assertEqual(task.sudo().resume()['task_id'], task.id)
             self.assertEqual(task.claim(['research.bestseller'])['id'], task.id)
     def test_archive_research_hides_and_prevents_claim_without_removing_audit(self):

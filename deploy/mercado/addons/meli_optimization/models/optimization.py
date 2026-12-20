@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 
 from odoo import api, fields, models
 from odoo.http import request
-from ..domain import media_store
+from ..domain import media_store, homepage_diagnostics
 from odoo.exceptions import AccessError, ValidationError
 from ..domain.title_suggestions import STRATEGY, validate_keywords, validate_candidate
 from ..domain import (canonical_hash, is_size_chart, validate_input, validate_result,
@@ -1183,7 +1183,7 @@ class Task(models.Model):
                 if detail.get('code') != 'research_retry_limit':
                     self._set({'status_detail': {
                         'code': 'research_retry_limit',
-                        'message': '连续两次自动重试仍未完成，处理原因后可恢复原任务。',
+                        'message': homepage_diagnostics.retry_message(detail.get('message')),
                         'previous_code': detail.get('code'), 'previous_message': detail.get('message'),
                     }})
                 return {'task_id': self.id, 'source_task_id': self.id, 'state': 'waiting'}

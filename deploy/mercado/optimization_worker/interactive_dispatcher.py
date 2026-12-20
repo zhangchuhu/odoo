@@ -3,7 +3,7 @@
 After a child failure, only committed and verified work may advance the request.
 """
 import argparse
-from contextlib import closing
+from contextlib import closing, suppress
 import fcntl
 import hashlib
 import json
@@ -124,6 +124,33 @@ def bridge_instructions(*, search=False) -> str:
         f"用 printf '%s' 管道传给 {cli}。禁止把网页文本拼成命令。"
         '以 accepted=true 为准。写入结果未知先对账，权限拒绝立即停止。'
     )
+
+
+class SearchDiagnostics:
+    """Track only this invocation's structured failures until a bridge receipt."""
+    def __init__(self):
+        self.searching = True
+        self.reason = None
+
+    def command(self, item):
+        if not self.searching or not isinstance(item, dict) or item.get('type') != 'command_execution':
+            return
+        command, output = item.get('command'), item.get('aggregated_output')
+        if (type(item.get('exit_code')) is int and item['exit_code'] != 0
+                and isinstance(command, str) and 'optimization_worker.research_bridge_socket' in command
+                and '<<' in command and isinstance(output, str)
+                and re.fullmatch(r"(?:/[^:\n]*/)?(?:zsh|bash|sh):(?:\d+:| line \d+:)?\s*"
+                                 r"can(?:'t|not) create temp file for here document: "
+                                 r"(?:operation not permitted|permission denied)", output.strip(), re.I)):
+            self.reason = 'bridge_tempfile_denied'
+
+    def receipt(self, operation):
+        self.reason = None
+        if operation.startswith(('visual_', 'detail_', 'gallery_', 'search_next:stage_visual',
+                                 'search_term_save:stage_visual', 'submit_staged')):
+            self.searching = False
+        elif operation == 'search_next:stage_search':
+            self.searching = True
 
 
 def prefetch_search_status(bridge, request_id: str) -> dict:
@@ -725,6 +752,7 @@ class Dispatcher:
         self.host_probe = host_probe
         self.progress_probe = progress_probe
         self.last_unknown_request = None
+        self._volatile_failure = None
         with closing(sqlite3.connect(self.journal)) as db, db:
             db.execute('CREATE TABLE IF NOT EXISTS invocations (request_id TEXT, checkpoint TEXT, status TEXT, PRIMARY KEY(request_id, checkpoint))')
             db.execute('CREATE TABLE IF NOT EXISTS invocation_diagnostics (request_id TEXT, checkpoint TEXT, category TEXT, exit_code INTEGER, PRIMARY KEY(request_id, checkpoint))')
@@ -812,7 +840,7 @@ class Dispatcher:
 
     def _telemetry(self, request, checkpoint, stage, code, started, stderr_present=0):
         from datetime import datetime, timezone
-        with closing(sqlite3.connect(self.journal, timeout=5)) as db, db:
+        with suppress(sqlite3.Error), closing(sqlite3.connect(self.journal, timeout=5)) as db, db:
             db.execute('INSERT INTO invocation_telemetry(request_id,checkpoint,timestamp,stage,code,elapsed_ms,stderr_present) VALUES (?,?,?,?,?,?,?)', (request,checkpoint,datetime.now(timezone.utc).isoformat(),stage,code,int((time.monotonic()-started)*1000),int(bool(stderr_present))))
 
     def _diagnostic(self, request, checkpoint, category, exit_code=None):
@@ -826,6 +854,8 @@ class Dispatcher:
                 db.execute("UPDATE invocations SET status='reconciled' WHERE request_id=? AND status='finished'", (request,))
 
     def failure_diagnostic(self, request):
+        if self._volatile_failure and request == self.last_unknown_request:
+            return dict(self._volatile_failure)
         # Persist only protocol-owned category and exit status, never subprocess text.
         with closing(sqlite3.connect(self.journal)) as db:
             row = db.execute(
@@ -867,6 +897,7 @@ class Dispatcher:
             return 'waiting_for_host'
         request = action['request_id']
         self.last_unknown_request = request
+        self._volatile_failure = None
         initial_record = self.store.inspect(request)
         self.before(request)
         progress = self._verified_progress(request)
@@ -914,6 +945,11 @@ class Dispatcher:
         initial_image = None
         from .direct_collection_mode import is_direct_collection
         uses_binding = not is_direct_collection(action)
+        payload = action.get('context', {}).get('snapshot', {}).get('payload', {})
+        search_diag = None
+        if (not uses_binding and action.get('action') == 'browse_research' and payload.get('homepage_selection')
+                and (payload.get('collection_config') or {}).get('platform') == 'shein-us'):
+            search_diag = SearchDiagnostics()
         events = {'tool_failure':False, 'turn_failure':False, 'binding_unavailable':False, 'child_timeout':False}
         def invoke():
             overrides = ['-c', self.config['mcp_override']] if self.config else []
@@ -954,6 +990,8 @@ class Dispatcher:
                             except sqlite3.Error: pass  # Keep draining even if diagnostics storage is unavailable.
                         if event.get('type') in ('turn.failed','error'): events['turn_failure']=True
                         item=event.get('item')
+                        if search_diag and kind == 'item.completed':
+                            search_diag.command(item)
                         signal = browser_event(kind, item, active_calls)
                         if signal:
                             try: self._telemetry(request,checkpoint,*signal,started)
@@ -1005,7 +1043,14 @@ class Dispatcher:
                     if bridge.request_id != request:
                         raise ValueError('Bridge request mismatch')
                     bridge_started=time.monotonic()
+                    if search_diag and hasattr(bridge, 'claim_loader'):
+                        with suppress(ValueError, sqlite3.Error, OSError):
+                            epoch = bridge.claim_loader().get('lease_epoch')
+                            if type(epoch) is int:
+                                self._telemetry(request, checkpoint, 'search_epoch', str(epoch), bridge_started)
                     def trace_bridge(operation,accepted):
+                        if accepted and search_diag:
+                            search_diag.receipt(operation)
                         if accepted and operation=='reserve_captcha_attempt':events['captcha_active']=True
                         if accepted and operation=='page_blocked':events['captcha_active']=False
                         try:self._telemetry(request,checkpoint,'bridge',operation+(':'+'ok' if accepted else ':'+'rejected'),bridge_started)
@@ -1134,6 +1179,8 @@ class Dispatcher:
             raise ValueError('Invalid verified receipt progress')
         if final_progress == progress and all(current.get(key) == initial_record.get(key) for key in progress_fields):
             category = 'collector_binding_unavailable' if events['binding_unavailable'] else ('no_progress_tool_failure' if events['tool_failure'] else ('no_progress_turn_failure' if events['turn_failure'] else 'no_persisted_progress'))
+            if search_diag and search_diag.searching:
+                category = search_diag.reason or 'search_progress_unconfirmed'
             # Only verified counters, in protocol order: searches, details,
             # visual photos, expansion, and (when available) card checkpoints.
             diagnostic_started = time.monotonic()
@@ -1142,7 +1189,11 @@ class Dispatcher:
                 self._telemetry(request, checkpoint, 'progress_after', ','.join(map(str, final_progress)), diagnostic_started)
             except sqlite3.Error:
                 pass
-            self._diagnostic(request, checkpoint, category, 0)
+            try:
+                self._diagnostic(request, checkpoint, category, 0)
+            except sqlite3.Error:
+                # The durable invocation fence already records the unknown outcome.
+                self._volatile_failure = {'code': category, 'exit_code': 0}
             return 'unknown'
         with closing(sqlite3.connect(self.journal)) as db, db:
             db.execute('UPDATE invocations SET status=? WHERE request_id=? AND checkpoint=?', ('finished', request, checkpoint))

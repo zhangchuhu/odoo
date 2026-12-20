@@ -881,3 +881,18 @@ class ResearchResumeActionTests(unittest.TestCase):
             action=store.next(kinds={'research.bestseller'})
             self.assertEqual(action['gallery_manifests']['platform:1']['images'],manifest['images'])
             self.assertNotIn('screenshot_path',action['gallery_manifests']['platform:1'])
+
+class SearchMessageTests(unittest.TestCase):
+    def test_search_failure_message(self):
+        from unittest.mock import Mock
+        from optimization_worker import host_session as hs
+        store = Mock()
+        for symptom, text in [('sort_unconfirmed','当前选中排序未达到任务要求'),
+                              ('SECRET', hs.SessionBlocked.MESSAGES['page_unreadable'])]:
+            store.inspect.return_value = dict(state='waiting', reason='page_unreadable',
+                page_block_diagnostic=dict(reported=dict(stage='search',page_type='search',symptom=symptom)))
+            with self.assertRaises(hs.SessionBlocked) as err:
+                hs.SessionProvider(store).run('research.bestseller', {}, {}, 'r')
+            self.assertEqual(err.exception.message, text)
+        self.assertEqual(hs.SessionUnknown(dict(code='bridge_tempfile_denied')).user_message(), '查询或提交进度时创建临时文件被拒绝')
+        self.assertEqual(hs.SessionUnknown(dict(code='search_progress_unconfirmed')).user_message(), '本轮未取得进度回执，原因未确认')
