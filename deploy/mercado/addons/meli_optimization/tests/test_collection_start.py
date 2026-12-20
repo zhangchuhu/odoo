@@ -95,6 +95,43 @@ class CollectionStartCase(TransactionCase):
             self.assertEqual(len(task._ranked_events(['ranked_reconciliation'])),1)
             self.assertTrue(task.request_ids.retry_superseded)
 
+    def test_ranked_transfer_continue_requires_receipt_and_operator(self):
+        from ..domain import canonical_hash
+        detail = self.collection()
+        for kind in ('product.facts','research.keywords'):
+            self.succeed(self.task(detail,kind))
+            self.start(detail)
+        task = self.task(detail,'research.bestseller')
+        task.prepare_scoped_research()
+        worker = self.env['res.users'].create({'name':'Scoped', 'login':'handoff-scope',
+            'company_id':task.company_id.id,'company_ids':[(6,0,task.company_id.ids)],
+            'group_ids':[(6,0,[self.env.ref('meli_optimization.group_research_worker').id])]})
+        task = task.with_user(worker)
+        claim = task.claim(['research.bestseller'])
+        epoch,token=claim['lease_epoch'],claim['lease_token']
+        task.checkpoint(token,epoch,'registered',dict(request_id='old',state='unknown'))
+        task.wait(token,epoch,'park',dict(code='ranked_transfer_blocked',message='blocked'))
+        def attach():
+            return task.continue_registered_research(token,epoch,'old','a'*32,
+                claim['snapshot_id'],claim['input_hash'])
+        with self.assertRaises(ValidationError):
+            attach()
+        with self.assertRaises(ValidationError):
+            task.sudo().resume()
+        payload=dict(target_plan='x')
+        key=canonical_hash(['old',epoch,payload])
+        task.env['meli.optimization.event'].sudo()._append(dict(task_id=task.id,company_id=task.company_id.id,
+            kind='ranked_gallery_handoff',submission_key='ranked-handoff:'+key,digest=key,
+            worker_uid=worker.id,payload=payload,receipt=dict(request_id='old',key=key,grant=300)))
+        with self.assertRaises(ValidationError):
+            attach()
+        task.sudo().resume()
+        self.assertEqual(task._ranked_transfer_resume_key(),key)
+        proof=attach()
+        self.assertEqual(proof['claim']['lease_epoch'],epoch)
+        self.assertEqual(attach(),proof)
+        self.assertEqual(len(task._ranked_events(['ranked_gallery_handoff'])),1)
+
     def test_wait_releases_lease_and_requires_recheck(self):
         self._check_waiting_gallery('ranked_import_conflict')
 

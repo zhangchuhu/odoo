@@ -456,7 +456,8 @@ class Task(models.Model):
             raise ValidationError('Verified gallery clearance required')
         if type(browser_verified) is not bool or (browser_verified and (not gallery or captcha_verified)):
             raise ValidationError('Verified browser and gallery receipts required')
-        waiting = self.state == 'waiting' and gallery
+        transfer = not gallery and bool(self._ranked_transfer_resume_key())
+        waiting = self.state == 'waiting' and (gallery or transfer)
         if ((not waiting and (self.state != 'running' or self.worker_uid != self.env.user or not self.lease_expires_at))
                 or self.task_type != 'research.bestseller' or not self.scoped_research
                 or self.research_archived or self.case_id.collection_archived or not self._collection_start_authorized()
@@ -485,7 +486,7 @@ class Task(models.Model):
         if waiting:
             wait = events.search(domain + [('kind', '=', 'wait')], order='id desc', limit=1)
             code = (self.status_detail or {}).get('code')
-            approved=bool(wait and (code in ('ranked_import_conflict','ranked_receipt_unknown','ranked_budget_exhausted') or (code=='ranked_browser_wait' and browser_verified))
+            approved=bool(wait and (transfer or code in ('ranked_import_conflict','ranked_receipt_unknown','ranked_budget_exhausted') or (code=='ranked_browser_wait' and browser_verified))
                 and events.sudo().search_count([('task_id','=',self.id),('kind','=','ranked_resume'),
                                                  ('submission_key','=',f'ranked-resume:{wait.id}')]))
             if (self.lease_token or self.worker_uid or self.lease_expires_at or unresolved.state != 'unknown'
@@ -1342,7 +1343,9 @@ class Task(models.Model):
             if prior and prior.payload.get('epoch') == self.lease_epoch:
                 return dict(prior.receipt)
         if (operation=='resume' and self.state=='waiting' and self.task_type=='research.bestseller'
-                and self.scoped_research and (self.status_detail or {}).get('code') in ('ranked_import_conflict','ranked_receipt_unknown','ranked_budget_exhausted','ranked_browser_wait','ranked_browser_retry')):
+                and self.scoped_research and (self.status_detail or {}).get('code') in ('ranked_transfer_blocked','ranked_import_conflict','ranked_receipt_unknown','ranked_budget_exhausted','ranked_browser_wait','ranked_browser_retry')):
+            if self.status_detail['code']=='ranked_transfer_blocked' and not self._ranked_transfer_resume_key(require_approval=False):
+                raise ValidationError('未找到对应的已核验交接回执，请先核对原任务')
             events=self.env[PREFIX+'event'].sudo()
             wait=events.search([('task_id','=',self.id),('kind','=','wait')],order='id desc',limit=1)
             if not wait or wait.payload!=self.status_detail:

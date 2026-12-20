@@ -573,6 +573,9 @@ def main():
         from .archived_recovery import resume_waiting_gallery
         from .home_verified_recovery import resume_verified_waiting
         def resume_gallery(locked_journal):
+            from .frozen_gallery import resume_transfer
+            if resume_transfer(locked_journal,store,client,dispatcher,args.task_id):
+                return True
             try:
                 resume_verified_waiting(locked_journal, store, client, Path(journal).parent/'collector-bindings.sqlite', args.task_id)
             except (APIError, ValueError, OSError, sqlite3.Error):

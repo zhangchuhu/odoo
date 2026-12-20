@@ -209,6 +209,29 @@ class RankedGallery(models.Model):
         self._set({'research_heartbeat_at':fields.Datetime.now()})
         return receipt
 
+    def _ranked_transfer_resume_key(self, *, require_approval=True):
+        # Only replay a server-committed handoff. No new epoch, grant or import.
+        if self.state!='waiting' or (self.status_detail or {}).get('code')!='ranked_transfer_blocked':
+            return None
+        current=self.request_ids.filtered(lambda r:not r.retry_superseded and r.state in ('unknown','dispatched'))
+        if len(current)!=1 or current.state!='unknown':
+            return None
+        waits=self._ranked_events(['wait'])
+        if not waits or waits[-1].payload!=self.status_detail:
+            return None
+        wait=waits[-1]
+        if require_approval and not self._ranked_events(['ranked_resume']).filtered(
+                lambda e:e.submission_key==f'ranked-resume:{wait.id}'):
+            return None
+        receipts=self._ranked_events(['ranked_gallery_handoff']).filtered(
+            lambda e:e.worker_uid==wait.worker_uid and e.receipt.get('request_id')==current.request_id)
+        if len(receipts)!=1:
+            return None
+        key=canonical_hash([current.request_id,self.lease_epoch,receipts.payload])
+        if receipts.digest==key and receipts.receipt.get('key')==key:
+            return key
+        return None
+
     def _authorize_ranked_reconciliation(self,data,digest):
         """Local operator only. Commit supersession and one recovery grant together."""
         self.ensure_one()

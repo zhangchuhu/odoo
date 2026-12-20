@@ -104,3 +104,61 @@ class SealTest(unittest.TestCase):
                 self.assertEqual(len(seen),1)
                 self.assertEqual(next_gallery_step(store.inspect(new))['identity'],platform+':1')
                 self.assertTrue(store.inspect(old)['retired'])
+
+    def test_pool_handoff_keeps_original_discovery_order(self):
+        import json, sqlite3
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from contextlib import closing
+        from optimization_worker import ranked_pool as pool
+        with TemporaryDirectory() as tmp:
+            path=Path(tmp)/'pool.sqlite'
+            old=('old','a',2)
+            new=('new','b',6)
+            policy=dict(budget=1800)
+            with closing(sqlite3.connect(path)) as db, db:
+                pool.initialize(db,old,policy,fence=lambda:True)
+                data=pool.state(db,old)
+                data.update(phase='gallery',elapsed=8395)
+                pool.put(db,old,data)
+                for pid in ('9','3','5'):
+                    item=dict(identity=pid)
+                    db.execute('INSERT INTO ranked_items VALUES(?,?,?,?)',
+                               (data['pool'],pid,json.dumps(item),fg.canonical_hash(item)))
+            for _ in range(2):
+                fg._install_pool(path,old,new,dict(ranked_policy=policy),[old],300)
+            with closing(sqlite3.connect(path)) as db:
+                self.assertEqual(pool.items(db,new),pool.items(db,old))
+                self.assertEqual(pool.state(db,new)['extension'],6895)
+
+    def test_authorized_transfer_resume_requires_matching_key_and_reuses_epoch(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from unittest.mock import Mock
+        from contextlib import closing
+        from optimization_worker.journal import Journal
+        from optimization_worker.host_session import SessionStore
+        with TemporaryDirectory() as tmp, closing(Journal(Path(tmp)/'worker.sqlite')) as journal:
+            store=SessionStore(Path(tmp)/'host.sqlite','local')
+            claim=dict(task_type='research.bestseller',id=2,company_id=1,snapshot_id=3,input_hash='x',
+                       payload={},lease_epoch=6,lease_token='old')
+            context={'artifacts':{}}
+            row=dict(claim=claim,phase='calling',request_id='r',done=True,outcome='waiting',context=context)
+            journal.save(row)
+            host=dict(state='waiting',request_id='r',retired=True,reason='ranked_transfer_blocked',
+                      resume_state='prepared',task_type=claim['task_type'],context=context,payload={},
+                      retirement_reason='original_worker_lease_inactive',
+                      binding=fg.canonical_hash(dict(kind=claim['task_type'],payload={},context=context)),
+                      ranked_transfer=dict(phase='authorized',key='K'))
+            with store._db() as db:
+                store._put(db,host)
+            client=Mock(research_ledger_enabled=True)
+            client.request.return_value=dict(ranked_transfer_key='other')
+            client.continue_registered_research.return_value=dict(request_id='r',claim=dict(claim,lease_token='new'))
+            self.assertFalse(fg.resume_transfer(journal,store,client,Mock(),None))
+            client.continue_registered_research.assert_not_called()
+            client.request.return_value=dict(ranked_transfer_key='K')
+            self.assertTrue(fg.resume_transfer(journal,store,client,Mock(),None))
+            self.assertEqual(journal.active()[0]['claim'],dict(claim,lease_token='new'))
+            self.assertEqual(store.inspect('r')['state'],'prepared')
+            self.assertNotIn('ranked_resume',store.inspect('r'))

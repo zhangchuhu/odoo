@@ -119,6 +119,9 @@ class ScopedPreflightAPI(http.Controller):
                              and task._collection_start_authorized() and not task._unresolved_requests()
                              and task._scoped_retry_authorized())
             status = dict(identity, task_id=task.id, fresh_task=bool(fresh))
+            transfer=task._ranked_transfer_resume_key()
+            if transfer:
+                status['ranked_transfer_key']=transfer
             if retry_allowed:
                 status['retry_allowed'] = True
             return reply(status)

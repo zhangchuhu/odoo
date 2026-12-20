@@ -177,7 +177,7 @@ def _install_pool(path, old, new, plan, states, seconds):
         if pool.state(db,new)!=data:
             raise ValueError('Target budget changed')
         for table, columns in [('ranked_items','pid'),('ranked_exposures','term,sort,batch,pos')]:
-            db.execute(f'INSERT OR IGNORE INTO {table} SELECT ?,{columns},body,digest FROM {table} WHERE pool=?',
+            db.execute(f'INSERT OR IGNORE INTO {table} SELECT ?,{columns},body,digest FROM {table} WHERE pool=? ORDER BY rowid',
                        (key,original['pool']))
         if pool.items(db,new)!=pool.items(db,old):
             raise ValueError('Ranked items changed')
@@ -317,3 +317,65 @@ def local_only(record):
     return (record.get('state')=='candidate_images_pending'
             and bool(record.get('collector_pending',{}).get('result',{}).get('ranking_manifest'))
             and (next_gallery_step(record) or {}).get('stage') in ('import','reconcile_import','finish'))
+
+
+def resume_transfer(journal,store,client,dispatcher,task_id):
+    """Replay only committed, operator-approved handoffs under the idle worker lock."""
+    import json
+    from .runtime import request_registered_claim
+    from .client import APIError
+    if client.research_ledger_enabled is not True or journal.active():
+        return False
+    with store._db() as db:
+        candidates={r[0] for r in db.execute("""SELECT id FROM requests
+            WHERE json_extract(record,'$.ranked_transfer.phase')='authorized'
+              AND json_extract(record,'$.state') IN ('waiting','prepared')""")}
+    if not candidates:
+        return False
+    for (raw,) in journal.db.execute("""SELECT record FROM runs
+            WHERE json_extract(record,'$.outcome')='waiting' ORDER BY rowid DESC"""):
+        row=json.loads(raw)
+        rid=row.get('request_id')
+        claim=row['claim']
+        if (rid not in candidates or not row.get('done') or row.get('phase')!='calling'
+                or row.get('pending') or row.get('recovery_pending')
+                or claim.get('task_type')!='research.bestseller'
+                or task_id is not None and task_id!=claim['id']):
+            continue
+        host=store.inspect(rid)
+        transfer=host.get('ranked_transfer') or {}
+        if (host.get('request_id')!=rid or host.get('task_type')!=claim['task_type']
+                or transfer.get('phase')!='authorized' or not transfer.get('key')
+                or host.get('payload')!=claim['payload'] or host.get('context')!=store.host_context(row['context'])
+                or host.get('binding')!=canonical_hash(dict(kind=claim['task_type'],payload=claim['payload'],context=row['context']))
+                or any(host.get(k) for k in ('collector_pending','collector_plan','collector_artifact_id','collector_evidence','result'))):
+            continue
+        if host.get('state')=='waiting':
+            if (host.get('resume_state')!='prepared' or host.get('reason')!='ranked_transfer_blocked'
+                    or host.get('retirement_reason')!='original_worker_lease_inactive' or not host.get('retired')):
+                continue
+        elif host.get('state')!='prepared' or not row.get('scoped_continue_intent'):
+            continue
+        try:
+            if not row.get('scoped_continue_intent'):
+                status=client.request('POST','/internal/meli-optimization/scoped-preflight',{'task_id':claim['id']})
+                if status.get('ranked_transfer_key')!=transfer['key']:
+                    continue
+            recovered=request_registered_claim(client,row,journal)
+            client.heartbeat(recovered)
+        except (APIError,OSError):
+            continue
+        with store._db() as db:
+            if store._get(db,rid)!=host:
+                raise ValueError('Gallery handoff changed during recovery')
+            for key in ('reason','resume_state','retired','retirement_reason'):
+                host.pop(key,None)
+            host.update(state='prepared')
+            store._put(db,host)
+        dispatcher.acknowledge_reconciliation(rid)
+        row.update(claim=recovered,phase='host_pending')
+        for key in ('done','outcome','scoped_continue_intent'):
+            row.pop(key,None)
+        journal.save(row)
+        return True
+    return False

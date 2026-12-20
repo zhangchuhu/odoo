@@ -261,7 +261,9 @@ class WorkbenchBrowserCase(HttpCase):
                 if(!expired.closest('.mw-image-plan')?.textContent.includes('计划 #'))throw Error('任务未归入计划');
                 expired.querySelector('button').click();(await wait(()=>button('确认重新生成'))).click();
                 await wait(()=>!document.querySelector('.mw-modal'));
-                const complete=await wait(()=>[...document.querySelectorAll('.mw-image-plan')].find(e=>e.textContent.includes('已完成') && e.textContent.includes('成功 1 张')));
+                const complete=await wait(()=>!document.querySelector('.mw-loading') &&
+                    [...document.querySelectorAll('.mw-image-plan')].find(e=>e.textContent.includes('已完成') &&
+                        e.textContent.includes('成功 1 张') && e.querySelector('.mw-selection button.primary:enabled')));
                 complete.querySelector('.mw-selection button.primary').click();
                 (await wait(()=>button('确认以上确切方案'))).click();(await wait(()=>button('核验平台发布范围'))).click();
                 (await wait(()=>button('确认替换并发布'))).click();await wait(()=>document.body.textContent.includes('已发布并核验'));
@@ -465,7 +467,14 @@ class WorkbenchBrowserCase(HttpCase):
                     await finish('product.facts',{schema_version:'1',evidence,facts:[{name:'title',value:'Fresh product',evidence_ids:['fixture']}],uncertainties:[]});
                     button('刷新').click();await wait(()=>button('归档结果供后续任务使用'));button('归档结果供后续任务使用').click();
                     await wait(()=>!document.querySelector('.mw-loading'));
-                    const createKind=async(kind)=>{button('创建任务').click();await wait(()=>document.querySelector('.mw-form select'));set(document.querySelector('.mw-form select'),kind,'change');await new Promise(r=>setTimeout(r,100));};
+                    const createKind=async(kind)=>{
+                        button('创建任务').click();
+                        await wait(()=>document.querySelector('.mw-form select'));
+                        set(document.querySelector('.mw-form select'),kind,'change');
+                        const index=kind==='title.generate'?2:1;
+                        await wait(()=>!document.querySelector('.mw-loading') &&
+                            document.querySelectorAll('.mw-form select')[index]?.options.length>=2);
+                    };
                     await createKind('research.keywords');
                     let selects=document.querySelectorAll('.mw-form select');
                     if(selects[1].options.length<2)throw Error('Facts archival missing from selector');
