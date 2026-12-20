@@ -58,6 +58,43 @@ class CollectionRetryConcurrencyCase(TransactionCase):
 
 @tagged('post_install', '-at_install')
 class CollectionStartCase(TransactionCase):
+    def test_ranked_operator_authorization_is_idempotent(self):
+        from unittest.mock import patch
+        from ..domain import canonical_hash
+        detail = self.collection()
+        for kind in ('product.facts','research.keywords'):
+            self.succeed(self.task(detail,kind))
+            self.start(detail)
+        task = self.task(detail,'research.bestseller')
+        task.prepare_scoped_research()
+        worker = self.env['res.users'].create({'name':'Scoped', 'login':'handoff-scope',
+            'company_id':task.company_id.id,'company_ids':[(6,0,task.company_id.ids)],
+            'group_ids':[(6,0,[self.env.ref('meli_optimization.group_research_worker').id])]})
+        task = task.with_user(worker)
+        claim = task.claim(['research.bestseller'])
+        epoch,token=claim['lease_epoch'],claim['lease_token']
+        task.checkpoint(token,epoch,'registered',dict(request_id='old',state='unknown'))
+        task.wait(token,epoch,'park',dict(code='ranked_import_conflict',message='conflict'))
+        task=task.sudo()
+        data=dict(task=task.id,snapshot=task.snapshot_id.id,company=task.company_id.id,
+                  state='waiting',epoch=epoch,request='old',input_hash=canonical_hash(task.payload),
+                  intent=dict(reason='gallery_conflict',state='unknown'),grant=300,
+                  proposal={},prior=dict(source='changed',ranking=canonical_hash({})),next='x',
+                  events=[[e.id,e.kind,e.digest] for e in self.env['meli.optimization.event'].sudo().search(
+                      [('task_id','=',task.id)],order='id')])
+        with self.assertRaises(ValidationError):
+            stale=dict(data,events=[])
+            task._authorize_ranked_reconciliation(stale,canonical_hash(stale))
+        with patch.object(type(task),'_ranked_checkpoint',return_value=dict(
+                state='frozen',next='x',source='original',confirmed=[],failures={})), patch.object(
+                type(task),'_homepage_observations',return_value=dict(ranking_manifest={})), patch(
+                'odoo.addons.meli_optimization.domain.homepage_selection.valid_slot',return_value=False):
+            first=task._authorize_ranked_reconciliation(data,canonical_hash(data))
+            self.assertEqual(first['state'],'queued')
+            self.assertEqual(first,task._authorize_ranked_reconciliation(data,canonical_hash(data)))
+            self.assertEqual(len(task._ranked_events(['ranked_reconciliation'])),1)
+            self.assertTrue(task.request_ids.retry_superseded)
+
     def test_wait_releases_lease_and_requires_recheck(self):
         self._check_waiting_gallery('ranked_import_conflict')
 

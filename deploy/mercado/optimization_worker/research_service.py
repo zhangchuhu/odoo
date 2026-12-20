@@ -611,6 +611,10 @@ def main():
             active = [r for r in records if not r.get('done')]
             if len(active) > 1:
                 raise ValueError('Multiple active research requests require reconciliation')
+            if active and active[0]['request_id'] in store.request_ids():
+                from .frozen_gallery import local_only
+                if local_only(store.inspect(active[0]['request_id'])):
+                    return False
             return bool(active and not active[0].get('recovery_pending') and store.next(kinds={'research.bestseller'},request_id=active[0]['request_id']).get('action') in ALLOWED_ACTIONS)
         def local_progress():
             if not Path(journal).exists(): return False

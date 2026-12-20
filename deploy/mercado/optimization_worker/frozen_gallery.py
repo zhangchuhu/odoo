@@ -91,6 +91,10 @@ def compose(original, records, cp):
     from .research_upload import intent_id
     if not ready(original) or describe(original)['source']!=cp['source']:
         raise ValueError('Missing final evidence')
+    for record in records:
+        # An image POST may have left a durable intent without a candidate
+        # row. Validate the full ledger before selecting any subset.
+        _confirmed_images(record['collector_pending'])
     pending = deepcopy(original['collector_pending'])
     for field in ('candidate_imports','candidate_uploads','gallery_lookup_misses','gallery_recoveries',
                   'gallery_manifests','gallery_failures'):
@@ -304,3 +308,12 @@ def guard_existing(store,client,claim,request):
         current['ranked_confirmed_count']=len(cp.get('confirmed',[]))
         park(current,CONFLICT,identity)
         store._put(db,current)
+
+
+def local_only(record):
+    from .research_return_bridge import next_gallery_step
+    if record.get('ranked_transfer',{}).get('phase') in ('prepared','authorized'):
+        return True
+    return (record.get('state')=='candidate_images_pending'
+            and bool(record.get('collector_pending',{}).get('result',{}).get('ranking_manifest'))
+            and (next_gallery_step(record) or {}).get('stage') in ('import','reconcile_import','finish'))

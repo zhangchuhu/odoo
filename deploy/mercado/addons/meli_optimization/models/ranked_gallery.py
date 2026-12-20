@@ -102,6 +102,12 @@ class RankedGallery(models.Model):
                     kind='ranked_gallery_seal',submission_key=f'ranked-gallery:{self.company_id.id}:{self.id}:{self.snapshot_id.id}',
                     worker_uid=reg.worker_uid.id,payload=receipt,digest=canonical_hash(receipt),receipt=receipt))
                 self._set({'research_heartbeat_at':fields.Datetime.now()})
+        grants = self._ranked_events(['ranked_reconciliation'])
+        if grants:
+            last = grants[-1].payload
+            status.update(reconciled_request=last['request'],reconciled_digest=last['intent']['digest'])
+            if self.lease_epoch==last['epoch']+1:
+                status['grant']=last['grant']
         return dict(receipt,**status)
 
     def _require_ranked_source(self, source):
@@ -132,6 +138,9 @@ class RankedGallery(models.Model):
         for rid, old_epoch in data['sources'].items():
             if not self.authorize_search_checkpoint(token,epoch,request_id,rid,old_epoch).get('allowed'):
                 raise AccessError('Unverified source request')
+        approvals = self._ranked_events(['ranked_reconciliation'])
+        if approvals and approvals[-1].payload['epoch']+1==epoch and approvals[-1].payload['proofs']!=data['proofs']:
+            raise ValidationError('Approved image set changed')
         artifacts = self._ranked_events(['research_artifact'])
         if any(e.payload['request_id']==request_id for e in artifacts):
             raise ValidationError('Target request already has artifacts')
@@ -198,4 +207,57 @@ class RankedGallery(models.Model):
             submission_key='ranked-handoff:'+key,kind='ranked_gallery_handoff',
             payload=data,digest=key,receipt=receipt))
         self._set({'research_heartbeat_at':fields.Datetime.now()})
+        return receipt
+
+    def _authorize_ranked_reconciliation(self,data,digest):
+        """Local operator only. Commit supersession and one recovery grant together."""
+        self.ensure_one()
+        if not self.env.su or digest!=canonical_hash(data):
+            raise AccessError('Local operator and fresh preview required')
+        self.case_id._lock()
+        self.case_id._collection_case_fence()
+        self._lock()
+        prior = self._ranked_events(['ranked_reconciliation']).filtered(lambda e:e.digest==digest)
+        if prior:
+            return prior.receipt
+        case = self.case_id.sudo()
+        if (self.id!=data['task'] or self.company_id.id!=data['company'] or self.snapshot_id.id!=data['snapshot']
+                or case._wb_snapshot(case)!=self.snapshot_id or self.research_archived or case.collection_archived
+                or self.state!='waiting' or data['state']!='waiting' or self.lease_epoch!=data['epoch']
+                or self.worker_uid or self.lease_token or self.lease_expires_at or not self.scoped_research
+                or self.task_type!='research.bestseller' or self.shein_collection_policy=='primary-v1'
+                or (self.status_detail or {}).get('code')!='ranked_import_conflict'
+                or data['intent'].get('reason')!='gallery_conflict' or data['intent']['state']!='unknown'
+                or data['grant'] not in (0,300) or canonical_hash(self.payload)!=data['input_hash']):
+            raise ValidationError('Stale reconciliation preview')
+        current = self.request_ids.filtered(lambda r:not r.retry_superseded and r.state in ('unknown','dispatched'))
+        events = self.env[PREFIX+'event'].sudo().search([('task_id','=',self.id)],order='id')
+        if (len(current)!=1 or current.request_id!=data['request'] or current.state!='unknown'
+                or [[e.id,e.kind,e.digest] for e in events]!=data['events']):
+            raise ValidationError('Original request or receipts changed')
+        cp = self._ranked_checkpoint(proposal=data['proposal'])
+        if cp['state']!='frozen' or cp['next']!=data['next'] or cp['source']==data['prior']['source']:
+            raise ValidationError('Different next gallery')
+        old = self._homepage_observations(data['prior']['source'])
+        if (canonical_hash(old['ranking_manifest'])!=data['prior']['ranking'] or hp.valid_slot(
+                old['ranking_manifest'],cp['confirmed'],[],cp['next'],registered=cp['failures'])):
+            raise ValidationError('Unexplained conflict')
+        imported = self._ranked_events(['candidate_import'])
+        entries = self.env[PREFIX+'library'].sudo().search([('task_id','=',self.id)],order='id')
+        if [e.receipt['library_id'] for e in imported]!=entries.ids:
+            raise ValidationError('Another import found')
+        for entry,event in zip(entries,imported):
+            if (entry.gallery_state!='complete' or entry.snapshot_id!=self.snapshot_id
+                    or entry.case_id!=self.case_id or entry.company_id!=self.company_id
+                    or not self._verified_candidate_recovery(entry,event,cp['source_request'],event.receipt['identity'],None)):
+                raise ValidationError('Incomplete original gallery')
+        # The conflict wait is discharged by this locked operation only. The
+        # original wait event and all old request receipts remain immutable.
+        self._set({'status_detail':dict(code='ranked_reconciled',message='原始排名和入库回执已核验')})
+        receipt = self._retry_unknown_research(automatic=False)
+        if receipt['state']!='queued':
+            raise ValidationError('Unable to supersede original request')
+        events._append(dict(task_id=self.id,company_id=self.company_id.id,
+            submission_key=f'ranked-reconciliation:{self.lease_epoch}',worker_uid=self.env.uid,
+            kind='ranked_reconciliation',payload=data,digest=digest,receipt=receipt))
         return receipt

@@ -84,6 +84,8 @@ def round_case(test, limit=10, gate="v5"):
         return dict(artifact_id=client.create_research_artifact.call_count, digest=digest)
 
     client = Mock(research_ledger_enabled=True)
+    client.ranked_checkpoint.side_effect = lambda c,r,proposal=None: (
+        dict(state='frozen',**proposal) if proposal else dict(state='absent'))
     client.create_research_artifact.side_effect = upload
     client.seal_research_manifest.side_effect = lambda c,r,ids: dict(request_id=r, intent_count=len(ids), coverage='unknown')
     for name, value in [('worker_records',[dict(request_id=case.id, claim=case.claim)]), ('fence', None)]:

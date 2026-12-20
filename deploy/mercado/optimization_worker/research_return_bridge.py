@@ -700,7 +700,7 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
                 with reader as db:
                     if snapshot is None:
                         db.execute('BEGIN')
-                    scope = (request_id,item['digest'],c['lease_epoch'])
+                    scope = tuple(current_record.get('ranked_transfer',{}).get('source_scope') or (request_id,item['digest'],c['lease_epoch']))
                     if item.get('ranked_policy'):
                         from .ranked_pool import ranking_progress
                         stats = ranking_progress(db,scope)
@@ -785,7 +785,7 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
                 or record.get('retired') or record.get('state') not in ('prepared','candidate_images_pending')):
             return
         c=claim()
-        scope=(request_id,binding['digest'],c['lease_epoch'])
+        scope=tuple(record.get('ranked_transfer',{}).get('source_scope') or (request_id,binding['digest'],c['lease_epoch']))
         budget(record,c)
         with closing(sqlite3.connect(ledger_path.resolve().as_uri()+'?mode=ro',uri=True,timeout=0.25)) as db:
             db.execute('BEGIN')
@@ -1207,10 +1207,19 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
             record_failure(db,review.key,event,queue,details,eligible,done,config,review.scope)
             renew(c)
 
+    def require_gallery_budget(c,record):
+        if record.get('state')!='candidate_images_pending':
+            raise ValueError('Active gallery required')
+        if budget(record,c):
+            budget(record,c,waiting=True)
+            page_blocked(c,dict(code='ranked_budget_exhausted'))
+            raise ValueError('Ranked gallery budget exhausted')
+
     def direct_gallery_manifest(c,d):
         from .direct_gallery import gallery_event, verify_reviewed_gallery
         from .candidate_image_upload import bind_gallery_v2
         record,_=direct_gallery_context(c)
+        require_gallery_budget(c,record)
         event=gallery_event(d['identity'],d['observation'])
         verify_reviewed_gallery(record,event)
         return bind_gallery_v2(store,request_id,c,event,lambda:renew(c))
@@ -1219,6 +1228,7 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
         from .gallery_download import fetch_gallery_original
         from .visual_candidate import VisualCandidate
         record,binding=direct_gallery_context(c)
+        require_gallery_budget(c,record)
         step=next_gallery_step(record) or {}
         if (step.get('stage')!='image' or step['identity']!=d['identity'] or
                 type(d['order']) is not int or step['order']!=d['order']):
@@ -1233,6 +1243,7 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
         with tempfile.TemporaryDirectory(prefix='direct-gallery-') as directory:
             path=Path(directory)/'original'
             path.write_bytes(raw)
+            require_gallery_budget(c,store.inspect(request_id))
             return send(store,request_id,c,d['identity'],path,None,client,lambda:renew(c),
                         source=step['source'],order=d['order'])
 
@@ -1246,6 +1257,7 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
                 raise ValueError('Current verified gallery candidate required')
 
     def manifest(c,d):
+        require_gallery_budget(c,store.inspect(request_id))
         require_gallery_identity(d)
         return bind_gallery(store,request_id,c,d['identity'],d['manifest'],d['screenshot'],renew)
 
@@ -1261,6 +1273,7 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
         else:
             require_gallery_identity(d)
         result = record['collector_pending']['result']
+        require_gallery_budget(c,record)
         if (result.get('ranking_manifest') or {}).get('proof_version') == 2:
             receipt = client.request('POST','/internal/meli-optimization/tasks/%s/homepage-failure' % c['id'],
                 dict(lease_token=c['lease_token'],lease_epoch=c['lease_epoch'],request_id=request_id,
@@ -1271,6 +1284,7 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
         return {'decision':record_candidate_failure(store,request_id,d['identity'],d['stage'],d['code'],attempt_id)}
 
     def image(c,d):
+        require_gallery_budget(c,store.inspect(request_id))
         require_gallery_identity(d)
         return send(store,request_id,c,d['identity'],d['file'],d['screenshot'],client,lambda:renew(c),source=d['source'],order=d['order'])
 

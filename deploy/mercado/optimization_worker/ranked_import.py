@@ -74,7 +74,8 @@ def deliver(store, request, claim, identity, client, fence, payload, digest, bud
     if not intent.get('attempts'):
         fence()
         if not (budget_ok() if budget_ok else not exhausted(store,record,claim,fence)):
-            return update(intent,pause=BUDGET) and None
+            update(intent,pause=BUDGET)
+            return None
         intent = update(intent,attempts=1,sent_at=time.time(),reason='receipt_unknown')
         if intent is None:
             return None
