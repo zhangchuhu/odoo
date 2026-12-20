@@ -266,7 +266,7 @@ def direct_collection_prompt(action):
             '已确认不重传，未知先按 reconcile_image 对账。'
             f'{packet}'
             '若商品自身图库确实无法读取或排序，调用 candidate_failure，传当前 identity、stage=gallery、'
-            'code=gallery_not_available。收到 retry 或 skip 后结束本次调用，宿主将调度下一步。'
+            'code=gallery_not_available。收到 failure.decision=retry 或 failure.decision=skipped 后结束本次调用，宿主将调度下一步。'
             '遇到 import 或 reconcile_import 交给宿主逐件入库，finish 时调用 finish 并确认回执，complete 时结束。'
             '任务级验证或登录中断时保留进度并报告。仅使用受控桥 '
             + shlex.quote(sys.executable) + ' -m optimization_worker.research_bridge_socket --socket "$OPTIMIZATION_RETURN_SOCKET"。'

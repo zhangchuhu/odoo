@@ -106,7 +106,8 @@ class DirectDispatchTests(unittest.TestCase):
                         self.assertEqual(instructions.count('cua.getApp("Google Chrome")'), 1)
                         self.assertEqual(instructions.count('timeout_ms=90000'), 1)
                         for text in ('getBrowser', 'createBrowserTab', '不能据此上报浏览器失联',
-                                     'gallery_url', '未决操作', 'reconcile_image'):
+                                     'gallery_url', '未决操作', 'reconcile_image',
+                                     'failure.decision=retry', 'failure.decision=skipped'):
                             self.assertIn(text, instructions)
                         self.assertEqual('旧版面板显示长 JSON' in instructions, platform == 'shein-us')
                         self.assertEqual('Mercado 直接使用本步' in instructions, platform == 'mercado-libre-mx')
@@ -147,6 +148,12 @@ class DirectDispatchTests(unittest.TestCase):
                     self.assertEqual(gallery_wait_reason(record, code), 'ranked_browser_wait')
 
                 check_pause(first, 'manifest')
+                # A skipped item can be replaced without a stage or order change.
+                replacement = dict(record, collector_pending=dict(
+                    pending, gallery_skips=[{'identity': first, 'reason': 'retry_exhausted'}]))
+                self.assertEqual(next_gallery_step(replacement)['identity'], second)
+                self.assertEqual(gallery_wait_reason(replacement, code), 'ranked_browser_retry')
+                self.assertEqual(gallery_wait_reason(replacement, code), 'ranked_browser_wait')
                 pending['gallery_manifests'] = {first: {'images': ['a', 'b']}}
                 check_pause(first, 'image', 0)
                 pending['candidate_uploads'] = {first + ':0': {'state': 'confirmed'}}
