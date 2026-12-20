@@ -92,6 +92,33 @@ class DirectDispatchTests(unittest.TestCase):
         self.assertNotIn('prepare_suggestions', prompt)
         self.assertNotIn('search_next', prompt)
 
+    def test_shared_chrome_entry_for_search_and_gallery(self):
+        for platform, strategy in [('shein-us', 'shein-home-v1'), ('mercado-libre-mx', 'card-home-v4')]:
+            for rounds in (False, True):
+                payload = {'collection_mode': 'card-only-v1', 'collection_config': {
+                    'platform': platform, 'strategy': strategy, 'homepage_rounds': rounds}}
+                if rounds:
+                    payload['search_group_schema'] = 5
+                for operation in ('browse_research', 'collect_candidate_images'):
+                    with self.subTest(platform=platform, rounds=rounds, operation=operation):
+                        action = {'action': operation, 'context': {'snapshot': {'payload': payload}}}
+                        instructions = research_prompt(action).split('任务数据：', 1)[0]
+                        self.assertEqual(instructions.count('cua.getApp("Google Chrome")'), 1)
+                        self.assertEqual(instructions.count('timeout_ms=90000'), 1)
+                        for text in ('getBrowser', 'createBrowserTab', '不能据此上报浏览器失联',
+                                     'gallery_url', '未决操作', 'reconcile_image'):
+                            self.assertIn(text, instructions)
+                        self.assertEqual('旧版面板显示长 JSON' in instructions, platform == 'shein-us')
+                        self.assertEqual('Mercado 直接使用本步' in instructions, platform == 'mercado-libre-mx')
+                        if operation == 'collect_candidate_images':
+                            self.assertIn('binding.gallery_step', instructions)
+                            self.assertNotIn('search_next', instructions)
+                            self.assertNotIn('prepare_suggestions', instructions)
+                        else:
+                            self.assertIn('search_next', instructions)
+                            if rounds and platform == 'shein-us':
+                                self.assertIn('用站内搜索框真实搜索', instructions)
+
     def test_browser_pause_is_bound_to_frozen_gallery_step(self):
         from optimization_worker.research_return_bridge import gallery_wait_reason
         candidate = dict(platform='shein-us',item_id='123',url='https://us.shein.com/Dress-p-123.html')
@@ -138,7 +165,7 @@ class DirectDispatchTests(unittest.TestCase):
                          'https://articulo.mercadolibre.com.mx/MLM-42-test-_JM?searchVariation=123#codex-gallery=MLM42')
         self.assertIn('gallery_url', research_prompt(action))
         self.assertIn('gallery_thumbnail_only', research_prompt(action))
-        self.assertNotIn('cua.getApp("Google Chrome")', research_prompt(action))
+        self.assertIn('cua.getApp("Google Chrome")', research_prompt(action))
         self.assertIn('链接首行', research_prompt(action))
         self.assertIn('导出图库清单', research_prompt(action))
         self.assertIn('$HOME/Downloads/',research_prompt(action))

@@ -5,9 +5,25 @@
 Use the task's Chrome tab and the platform popup for the batch protocol.
 This mode requires no legacy window registration or “连接当前任务” action.
 Start with `binding_status`. Resume an existing `binding.gallery_step` first.
-For a gallery manifest open that step’s `detail_url` with the gallery marker.
-If the previous tab is gone or window enumeration fails, try a new Chrome tab
-for this same product and recheck its identity and variant. A browser outage
+Only when a browser is needed, start with a standalone
+`let app = await cua.getApp("Google Chrome");` as in the window readiness probe.
+Set `timeout_ms=90000` for task CUA calls. Verify and reuse the ordinary
+Chrome window and task tab within this session. Reacquire after a CLI restart.
+If `getBrowser`, `createBrowserTab` or tab enumeration fails, continue through
+the verified native window. After a native timeout or tool reset, reacquire
+and check the page, downloads and receipts once, read-only. Report an outage
+only if native access remains unavailable. Stop on permission or policy
+denial or user interruption. Window readiness alone does not verify the site,
+login, extension or callback.
+
+For a manifest use the exact `gallery_url`. Only if absent, replace the
+fragment of `detail_url` with `#codex-gallery=<item_id>`, preserving the query.
+On recovery, open one replacement tab for this same product only if the
+original task tab is gone and no action is pending. Recheck identity and
+variant before reading. Never repeat uncertain clicks, exports or writes.
+Continue from the acknowledged identity and zero-based image order, using
+`reconcile_image` for unknown uploads. Leave `import` and `reconcile_import`
+to the host. Receipt-only steps do not need a new page. A browser outage
 pauses the gallery. After Chrome and callback readiness checks pass, the worker
 can reattach to the original receipts once per unchanged gallery step.
 Login and verification waits do not qualify for this browser recovery.
@@ -47,8 +63,7 @@ Check `pending_step`, `manifest_saved` and `confirmed` before interpreting failu
 
 For SHEIN and Mercado manifest steps with `export_prefix`, use the provided `gallery_url`
 as-is. Click **读取当前图库**. For SHEIN 0.5.1+, check the visible panel
-in a screenshot if the snapshot omits it. Allow 90 seconds for slow
-Chrome calls. If originals are missing, view the indicated thumbnails
+in a screenshot if the snapshot omits it. If originals are missing, view the indicated thumbnails
 on this variant and read again after each full image loads. Older SHEIN
 panels show a single JSON paragraph. Only submit its complete, copied
 observation for this identity with every original present.

@@ -15,6 +15,24 @@ def screenshot_event():
     return {'type': 'item.completed', 'item': {'type':'mcp_tool_call','server':'cua_repl','tool':'js','status':'completed','error':None,'arguments':{'code':'await app.getScreenshot();'},'result':{'content':[{'type':'image','mimeType':'image/jpeg','data':'/9j/2Q=='}]}}}
 
 class ChromeProbeTests(unittest.TestCase):
+    def test_probe_and_dispatch_share_native_call(self):
+        from optimization_worker.interactive_dispatcher import research_prompt
+        call = 'let app = await cua.getApp("Google Chrome");'
+        for screenshot in (False, True):
+            with self.subTest(screenshot=screenshot), tempfile.TemporaryDirectory() as root:
+                def runner(command, **kwargs):
+                    self.assertEqual(kwargs['input'].count(call), 1)
+                    events = [event(call)]
+                    if screenshot:
+                        events.append(screenshot_event())
+                    return subprocess.CompletedProcess(command, 0, '\n'.join(map(json.dumps, events)))
+                self.assertTrue(probe_chrome(root, root, root, '', runner=runner, require_screenshot=screenshot))
+        for platform, strategy in [('shein-us', 'shein-home-v1'), ('mercado-libre-mx', 'card-home-v4')]:
+            payload = {'collection_mode': 'card-only-v1', 'collection_config': {
+                'platform': platform, 'strategy': strategy}}
+            action = {'action': 'collect_candidate_images', 'context': {'snapshot': {'payload': payload}}}
+            self.assertEqual(research_prompt(action).count(call), 1)
+
     def test_failed_window_probe_reports_native_error_without_tool_content(self):
         failure = event(status='failed')
         failure['item']['result']['content'] = [

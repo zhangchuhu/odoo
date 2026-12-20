@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 import subprocess
 
+from .chrome_connection import CHROME_APP_CALL
 from .collection_model import collection_model_args
 from .interactive_dispatcher import codex_settings
 from .research_capability_probe import chrome_event_verified
@@ -100,12 +101,13 @@ def probe_chrome(codex_home, workspace, computer_use_cwd, proxy, *, runner=subpr
         env.update(settings['env'])
         command = ['codex', 'exec', *collection_model_args(), '-c', settings['mcp_override'], '--disable', 'shell_tool',
                    '--disable', 'unified_exec', '--skip-git-repo-check', '--ephemeral', '--json', '-']
-        prompt = ('Read only: call exactly `let app = await cua.getApp("Google Chrome");`, then in a separate '
+        prompt = (f'Read only: call exactly `{CHROME_APP_CALL}`, then in a separate '
                   f'cua_repl.js call run exactly `{_COMPACT_CAPTURE}` to capture and verify a native screenshot. '
                   'Do not click, navigate, type, change data, use other tools or print page content. '
                   'Afterwards follow the tool completion instructions and report only success or failure.')
         if not require_screenshot:
-            prompt='Read only: call exactly `let app = await cua.getApp("Google Chrome");` once. Do not click, navigate, type, capture screenshots, use other tools or print page content. Then report success or failure.'
+            prompt = (f'Read only: call exactly `{CHROME_APP_CALL}` once. Do not click, navigate, type, '
+                      'capture screenshots, use other tools or print page content. Then report success or failure.')
         result = runner(command, input=prompt, text=True, stdout=subprocess.PIPE,
                         stderr=subprocess.DEVNULL, env=env, cwd=settings['cwd'], timeout=timeout, check=False)
         if result.returncode != 0 or not isinstance(result.stdout, str) or len(result.stdout) > 8 * 1024 * 1024:
