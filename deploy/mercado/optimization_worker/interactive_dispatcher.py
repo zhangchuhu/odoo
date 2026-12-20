@@ -236,6 +236,15 @@ def direct_collection_prompt(action):
                 f'平台 {platform}。仅恢复已确认的图库断点，按 {bridge} 的 card-only-v1 图库协议执行。'
                 '先调用 binding_status，读取回执 binding.gallery_step。不重新搜索，不绑定专用窗口，不使用旧版绑定采集器。'
             )
+            if platform == 'shein-us':
+                # Match the gallery readiness probe, including after a new CLI invocation.
+                instructions += (
+                    '仅在需要操作浏览器时，先单独调用 let app = await cua.getApp("Google Chrome"); '
+                    '设置 timeout_ms=90000。使用已核实的 Chrome 普通原生窗口操作任务标签，核对地址和商品。'
+                    'getBrowser 或 createBrowserTab 不可用只反映标签接口状态，不能据此上报浏览器失联。'
+                    '若原生窗口操作超时，先重新获取 Chrome 核对上一步是否生效，禁止重复提交。'
+                    '遇权限限制、政策拒绝或用户中断立即停止。'
+                )
         packet = (
             'Mercado 直接使用本步 gallery_url，勿重复追加标记。用原生 Google Chrome 操作，先核对地址栏、商品和规格。'
             '点击「读取当前图库」后等待自动遍历放大图并排除视频。若出现 gallery_thumbnail_only，'

@@ -117,8 +117,10 @@ class DirectDispatchTests(unittest.TestCase):
         step = next_gallery_step(action)
         self.assertEqual(step['gallery_url'],url+'?sku=black#codex-gallery=123')
         self.assertEqual(step['export_prefix'],'shein-gallery-123-')
-        for term in ('导出图库清单','旧版','90000','export_prefix'):
+        for term in ('导出图库清单','旧版','90000','export_prefix','cua.getApp("Google Chrome")',
+                     'getBrowser','createBrowserTab','原生窗口','权限限制'):
             self.assertIn(term, research_prompt(action))
+        self.assertNotIn('用站内搜索框真实搜索',research_prompt(action))
 
     def test_mercado_gallery_packet_is_scoped_to_current_candidate(self):
         from optimization_worker.research_return_bridge import next_gallery_step
@@ -136,6 +138,7 @@ class DirectDispatchTests(unittest.TestCase):
                          'https://articulo.mercadolibre.com.mx/MLM-42-test-_JM?searchVariation=123#codex-gallery=MLM42')
         self.assertIn('gallery_url', research_prompt(action))
         self.assertIn('gallery_thumbnail_only', research_prompt(action))
+        self.assertNotIn('cua.getApp("Google Chrome")', research_prompt(action))
         self.assertIn('链接首行', research_prompt(action))
         self.assertIn('导出图库清单', research_prompt(action))
         self.assertIn('$HOME/Downloads/',research_prompt(action))
