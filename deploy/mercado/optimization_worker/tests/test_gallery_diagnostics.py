@@ -119,3 +119,24 @@ class GalleryDiagnostics(unittest.TestCase):
         self.assertIn(('browser_start','domSnapshot:unspecified'),signals)
         self.assertIn(('agent_stop_signal','gallery_thumbnail_only'),signals)
         self.assertFalse(failures)
+
+    def test_completed_report_uses_compact_ranking_and_confirmed_receipts(self):
+        from contextlib import nullcontext
+        from unittest.mock import patch
+        from scripts import report_gallery_diagnostics as diagnostics
+        ranking = dict(task=871, snapshot=499, decision_count=50, k=10)
+        record = dict(state='resolved', result=dict(ranking_manifest=ranking,
+                      homepage_gallery_counts={'imported':10}),
+                      candidate_image_receipts={'a':{'state':'confirmed'},'b':{'state':'unknown'}})
+        archive = (None, ('request', 'plan', 1), record, dict(snapshot_id=499, lease_epoch=1))
+        with tempfile.TemporaryDirectory() as tmp:
+            with closing(sqlite3.connect(Path(tmp)/'research-scoped-dispatch.sqlite')):
+                pass
+            with patch.object(diagnostics,'archived_search',return_value=nullcontext(archive)), \
+                 patch.object(diagnostics.ranked_pool,'state',return_value={'elapsed':3100,'policy':{'budget':1800},'extension':1800}), \
+                 patch.object(diagnostics,'timeline',return_value=[]):
+                result = diagnostics.report(tmp,871,1)
+                self.assertEqual((result['pending_step'],result['processed'],result['confirmed'],
+                                  result['confirmed_images'],result['budget_seconds']),('complete',50,10,1,3600))
+                with self.assertRaises(ValueError):
+                    diagnostics.report(tmp,872,1)

@@ -33,7 +33,10 @@ def timeline(db, request):
 def report(directory, task, epoch=None):
     with archived_search(directory, task, epoch) as (ledger, scope, record, claim):
         pending = record.get('collector_pending') or {}
-        ranking = pending.get('result', {}).get('ranking_manifest') or {}
+        resolved = record.get('state') == 'resolved'
+        # Completion replaces collector_pending with a compact ranking and final receipts.
+        result = (record if resolved else pending).get('result') or {}
+        ranking = result.get('ranking_manifest') or {}
         if ranking.get('task') != task or ranking.get('snapshot') != claim['snapshot_id']:
             raise ValueError('Missing or mismatched ranking')
         current = record
@@ -46,7 +49,7 @@ def report(directory, task, epoch=None):
         failures = pending.get('gallery_failures', {}).get(identity, [])
         imports = pending.get('candidate_imports', {})
         images = pending.get('gallery_manifests', {}).get(identity, {}).get('images', [])
-        uploads = pending.get('candidate_uploads', {})
+        uploads = record.get('candidate_image_receipts', {}) if resolved else pending.get('candidate_uploads', {})
         pool = ranked_pool.state(ledger, scope)
         budget = pool['policy']['budget'] + pool.get('extension', 0)
         path = (Path(directory) / 'research-scoped-dispatch.sqlite').resolve()
@@ -56,8 +59,11 @@ def report(directory, task, epoch=None):
         return dict(task=task, epoch=claim['lease_epoch'], snapshot=claim['snapshot_id'],
                     reason=reason if reason in ('ranked_browser_wait','ranked_browser_retry','browser_unavailable',
                                                  'ranked_budget_exhausted','captcha_required','login_required') else None,
-                    processed=len(ranking['decisions']), target=ranking['k'],
-                    confirmed=sum(v.get('state')=='confirmed' for v in imports.values()),
+                    processed=ranking['decision_count'] if 'decision_count' in ranking else len(ranking['decisions']),
+                    target=ranking['k'],
+                    confirmed=(result['homepage_gallery_counts']['imported'] if resolved
+                               else sum(v.get('state')=='confirmed' for v in imports.values())),
+                    confirmed_images=sum(v.get('state')=='confirmed' for v in uploads.values()),
                     pending_step=step.get('stage'), current=identity or None,
                     active_seconds_recorded=round(pool['elapsed'], 1), budget_seconds=budget,
                     current_images=len(images), current_uploaded=sum(
