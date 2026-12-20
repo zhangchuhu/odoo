@@ -4,6 +4,21 @@ import json
 import re
 from .snapshot_image_fetch import validate_url
 
+
+def color_identity(attrs_by_id):
+    """Stable group identity shared by parent snapshots and localized site variants."""
+    color = attrs_by_id['COLOR']
+    extras = tuple(sorted(
+        (key, str(attr.get('value_id') or '') or str(attr.get('value_name') or '').strip().casefold())
+        for key, attr in attrs_by_id.items() if key not in ('COLOR', 'SIZE')
+    ))
+    return ('color', str(color.get('value_id') or '') or color['value_name'].strip().casefold(), extras)
+
+
+def attribute_signature(identity):
+    return hashlib.sha256(json.dumps(identity, ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
+
+
 def traditional_groups(parent):
     if not isinstance(parent,dict) or not isinstance(parent.get('variations'),list) or not isinstance(parent.get('pictures'),list):
         raise ValueError('平台变体或图片数据不完整')
@@ -28,12 +43,11 @@ def traditional_groups(parent):
         if not isinstance(attrs,list) or any(not isinstance(a,dict) for a in attrs):raise ValueError('平台变体属性不完整')
         attrs_by_id={a.get('id'):a for a in attrs if isinstance(a.get('id'),str)}
         if len(attrs_by_id)!=len(attrs): raise ValueError('平台变体属性身份缺失或重复')
-        color=attrs_by_id.get('COLOR') or {}; name=color.get('value_name'); colorid=color.get('value_id')
+        color=attrs_by_id.get('COLOR') or {}; name=color.get('value_name')
         if not isinstance(name,str) or not name.strip():
             identity=('individual',vid);label='规格 '+vid
         else:
-            extras=tuple(sorted((k,str(a.get('value_id') or '') or str(a.get('value_name') or '').strip().casefold()) for k,a in attrs_by_id.items() if k not in ('COLOR','SIZE')))
-            identity=('color',str(colorid) if colorid else name.strip().casefold(),extras);label=name.strip()
+            identity=color_identity(attrs_by_id);label=name.strip()
         sizes=attrs_by_id.get('SIZE') or {};size=sizes.get('value_name')
         g=groups.setdefault(identity,{'label':label,'variant_ids':[],'sizes':[],'picture_ids':None,'picture_urls':[], 'stock':0,'selectable':True,'reason':None})
         g['variant_ids'].append(vid)
@@ -50,7 +64,7 @@ def traditional_groups(parent):
     for identity,g in groups.items():
         g['variant_ids'].sort();g['picture_ids']=g['picture_ids'] or []
         g['key']=hashlib.sha256(json.dumps(g['variant_ids'],separators=(',',':')).encode()).hexdigest()
-        g['attribute_signature']=hashlib.sha256(json.dumps(identity,ensure_ascii=False,separators=(',',':')).encode()).hexdigest()
+        g['attribute_signature']=attribute_signature(identity)
         result.append(g)
     return result
 

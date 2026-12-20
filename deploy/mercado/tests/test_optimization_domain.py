@@ -67,6 +67,57 @@ class TitleSuggestions(unittest.TestCase):
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 domain.validate_candidate(dict(row, **changes), kw, 60)
 
+class GarmentTargetColor(unittest.TestCase):
+    def setUp(self):
+        groups = importlib.import_module('optimization_unit.domain.variant_groups')
+        self.resolve = importlib.import_module('optimization_unit.domain.garment_selection').target_color
+
+        def row(vid, name, size):
+            return dict(id=vid, picture_ids=['p'], attribute_combinations=[
+                dict(id='COLOR', value_name=name, value_id='51994'), dict(id='SIZE', value_name=size)])
+
+        parent = dict(pictures=[dict(id='p', secure_url='https://http2.mlstatic.com/p.jpg')],
+                      variations=[row(11, 'Pink', 'S'), row(12, 'Pink', 'M')])
+        self.scope = dict(groups.traditional_groups(parent)[0], model='traditional', site_variant_ids=['21', '22'])
+        self.payload = dict(variant_scope=self.scope, variations=[row(22, 'Rosa', 'M'), row(21, 'Rosa', 'S')])
+
+    def test_localized_site_name_uses_verified_parent_color(self):
+        other = copy.deepcopy(self.payload['variations'][0])
+        other['id'] = 23
+        other['attribute_combinations'][0].update(value_name='Negro', value_id='52049')
+        self.payload['variations'].append(other)
+        self.assertEqual(self.resolve(self.payload, ['11', '12']), 'pink')
+
+    def test_localized_name_requires_full_group_and_consistent_attributes(self):
+        for change in ('no_signature', 'missing_member', 'no_id', 'other_id', 'mixed_names',
+                       'other_attribute', 'conflicting_listing', 'duplicate_id'):
+            with self.subTest(change=change):
+                payload = copy.deepcopy(self.payload)
+                attrs = payload['variations'][0]['attribute_combinations']
+                if change == 'no_signature':
+                    payload['variant_scope'].pop('attribute_signature')
+                elif change == 'missing_member':
+                    payload['variations'].pop()
+                elif change == 'no_id':
+                    attrs[0].pop('value_id')
+                elif change == 'other_id':
+                    attrs[0]['value_id'] = '52049'
+                elif change == 'mixed_names':
+                    attrs[0]['value_name'] = 'Pink'
+                elif change == 'other_attribute':
+                    attrs.append(dict(id='PATTERN', value_name='Striped'))
+                elif change == 'conflicting_listing':
+                    payload['attributes'] = [dict(id='COLOR', value_name='Negro', value_id='52049')]
+                else:
+                    attrs.append(attrs[0].copy())
+                self.assertIsNone(self.resolve(payload, ['11', '12']))
+
+    def test_literal_single_color_still_works_without_signature(self):
+        self.scope.pop('attribute_signature')
+        self.scope['label'] = 'Rosa'
+        self.assertEqual(self.resolve(self.payload, ['11', '12']), 'rosa')
+
+
 class VariantPictureGroups(unittest.TestCase):
     def test_skipped_is_a_terminal_task_state(self):
         domain.validate_transition('running', 'skipped')
