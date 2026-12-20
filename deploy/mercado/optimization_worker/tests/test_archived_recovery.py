@@ -75,7 +75,13 @@ class ScopedGalleryTest(unittest.TestCase):
     def test_shein_wait_replays_one_intent_and_suppresses_same_step_after_restart(self):
         self._check_waiting_original('captcha_required', shein=True)
 
-    def _check_waiting_original(self, reason, shein=False):
+    def test_ranked_resume_on_both_platforms(self):
+        for platform in ('shein-us', 'mercado-libre-mx'):
+            for reason in ('ranked_browser_retry', 'ranked_browser_wait'):
+                with self.subTest(platform=platform, reason=reason):
+                    self._check_waiting_original(reason, browser_platform=platform)
+
+    def _check_waiting_original(self, reason, shein=False, browser_platform=None):
         from optimization_worker.archived_recovery import resume_waiting_gallery
         from optimization_worker.domain import canonical_hash
         from optimization_worker.host_session import SessionStore
@@ -88,16 +94,22 @@ class ScopedGalleryTest(unittest.TestCase):
             claim=dict(id=240,company_id=1,snapshot_id=256,task_type='research.bestseller',
                        input_hash='hash',payload={},lease_epoch=5,lease_token='original')
             ctx={'snapshot':{'case_id':251}}
+            platform = browser_platform or ('shein-us' if shein else 'mercado-libre-mx')
+            strategy = 'shein-home-v1' if platform == 'shein-us' else 'card-home-v4'
             if reason in ('browser_unavailable','ranked_browser_retry','ranked_browser_wait'):
                 ctx['snapshot']['payload']={'collection_mode':'card-only-v1','collection_config':{
-                    'platform':'mercado-libre-mx','strategy':'card-home-v4'}}
+                    'platform':platform,'strategy':strategy}}
             request='original-request'
             plan=dict(request_id=request,company_id=1,snapshot_id=256,input_hash='hash',case_id=251,
-                      collector_id='rec',plan={'platform':'mercado-libre-mx','queries':['a','b','c'],'category':'dress'},
+                      collector_id='rec',plan={'platform':platform,'queries':['a','b','c'],'category':'dress'},
                       collection_config={'result_limit':5,'min_sold':100,'min_reviews':0,'min_rating':0})
+            if browser_platform:
+                plan['plan']['strategy'] = strategy
+                plan['collection_config'].update(platform=platform, strategy=strategy)
+                plan['ranked_policy'] = {'platform': platform}
             plan['digest']=canonical_hash(plan)
             can={'item_id':'MLM1','platform':'mercado-libre-mx','url':'https://articulo.mercadolibre.com.mx/MLM-1'}
-            if shein:
+            if platform == 'shein-us':
                 can={'item_id':'123','platform':'shein-us','url':'https://us.shein.com/x-p-123.html'}
             result={'status':'complete','evidence':[{'observed_at':'2026-01-01T00:00:00Z','source':'odoo-artifact:1611:sha256:'+DIGEST}],
                     'candidates':[can]}
@@ -106,6 +118,19 @@ class ScopedGalleryTest(unittest.TestCase):
                       state='waiting',reason=reason,resume_state='candidate_images_pending',retired=True,
                       retirement_reason='original_worker_lease_inactive',collector_artifact_id='1611',collector_evidence={},
                       collector_pending={'ledger_v1':True,'artifact_id':'1611','digest':DIGEST,'data':{},'result':result})
+            confirmed = {}
+            if browser_platform:
+                from optimization_worker.research_upload import intent_id
+                identity = platform + ':' + can['item_id']
+                key = identity + ':0'
+                source = 'https://example.test/one'
+                result['ranking_manifest'] = {'k': 1, 'order': [identity]}
+                can['images'] = [dict(order=0, source=source, artifact_id='901', sha256=DIGEST)]
+                host['collector_pending'].update(
+                    gallery_manifests={identity: {'detail_url': can['url'], 'images': [source, 'https://example.test/two']}},
+                    candidate_uploads={key: dict(order=0, source=source, artifact_id='901', digest=DIGEST,
+                                                 state='confirmed', ledger_v1=True)})
+                confirmed[intent_id('image', key)] = {'artifact_id': '901', 'digest': DIGEST}
             with store._db() as db: store._put(db,host)
             j.save(dict(claim=claim,context=ctx,request_id=request,phase='calling',sequence=3,done=True,outcome='waiting'))
             if reason=='captcha_required':
@@ -138,7 +163,13 @@ class ScopedGalleryTest(unittest.TestCase):
             client.artifact.return_value={'data':base64.b64encode(EVIDENCE).decode(),'digest':DIGEST,'mime_type':'application/json','case_id':251,'company_id':1}
             client.continue_registered_research.return_value={'request_id':request,'claim':dict(claim,lease_token='rotated')}
             dispatcher=Mock()
-            with patch('optimization_worker.archived_recovery.convert_evidence',return_value=result):
+            # The archived card evidence predates all gallery uploads. Simulate the
+            # original homepage reader while keeping the real receipt checks.
+            original = dict(result, candidates=[{k: v for k, v in can.items() if k != 'images'}])
+            reader = ('optimization_worker.visual_v3_finalize.build_result' if browser_platform
+                      else 'optimization_worker.archived_recovery.convert_evidence')
+            with patch(reader, return_value=original), patch(
+                    'optimization_worker.visual_v3_finalize.snapshot_evidence', return_value={}):
                 self.assertFalse(resume_waiting_gallery(j,store,client,dispatcher,241))
                 if shein:
                     from optimization_worker.client import APIError
@@ -170,7 +201,15 @@ class ScopedGalleryTest(unittest.TestCase):
                                  (request,'host_pending',5,'rotated'))
                 self.assertEqual(store.inspect(request)['state'],'candidate_images_pending')
                 dispatcher.acknowledge_reconciliation.assert_called_once_with(request, gallery_retry=True)
-                expected={'evidence_artifact_id':'1611','evidence_digest':DIGEST,'confirmed_images':{}}
+                expected={'evidence_artifact_id':'1611','evidence_digest':DIGEST,'confirmed_images':confirmed}
+                if browser_platform:
+                    from optimization_worker.research_return_bridge import next_gallery_step
+                    restored = store.inspect(request)
+                    self.assertEqual(row['claim']['snapshot_id'], 256)
+                    self.assertEqual(restored['context'], ctx)
+                    self.assertEqual(restored['collector_plan'], plan)
+                    self.assertEqual(restored['collector_pending'], host['collector_pending'])
+                    self.assertEqual(next_gallery_step(restored)['order'], 1)
                 if reason=='captcha_required':expected['captcha_verified']=True
                 if reason in ('browser_unavailable','ranked_browser_retry','ranked_browser_wait'):expected['browser_verified']=True
                 self.assertEqual(client.continue_registered_research.call_args.kwargs,expected)

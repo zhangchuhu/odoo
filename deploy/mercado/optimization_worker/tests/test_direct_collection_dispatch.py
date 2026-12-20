@@ -120,19 +120,39 @@ class DirectDispatchTests(unittest.TestCase):
                                 self.assertIn('用站内搜索框真实搜索', instructions)
 
     def test_browser_pause_is_bound_to_frozen_gallery_step(self):
-        from optimization_worker.research_return_bridge import gallery_wait_reason
-        candidate = dict(platform='shein-us',item_id='123',url='https://us.shein.com/Dress-p-123.html')
-        pending = {'ledger_v1':True, 'result':{'candidates':[candidate]}}
-        record = dict(self.record, state='candidate_images_pending',collector_pending=pending)
+        from optimization_worker.research_return_bridge import gallery_wait_reason, next_gallery_step
         code = 'browser_unavailable'
-        self.assertEqual(gallery_wait_reason(record,code),code)
-        record['collector_plan'] = {'ranked_policy':{'version':'shein-ranked-v1'}}
-        self.assertEqual(gallery_wait_reason(record,'captcha_required'),'captcha_required')
-        self.assertEqual(gallery_wait_reason(record,code),'ranked_browser_retry')
-        self.assertEqual(gallery_wait_reason(record,code),'ranked_browser_wait')
-        pending['gallery_manifests']={'shein-us:123':{'images':['image']}}
-        self.assertEqual(gallery_wait_reason(record,code),'ranked_browser_retry')
-        self.assertEqual(gallery_wait_reason(dict(record,state='prepared'),code),code)
+        for platform, strategy, prefix, url in (
+                ('shein-us', 'shein-home-v1', '', 'https://us.shein.com/Dress-p-{}.html'),
+                ('mercado-libre-mx', 'card-home-v4', 'MLM', 'https://articulo.mercadolibre.com.mx/MLM-{}-dress-_JM')):
+            with self.subTest(platform=platform):
+                candidates = [dict(platform=platform, item_id=prefix+i, url=url.format(i)) for i in ('123', '456')]
+                first, second = [platform + ':' + c['item_id'] for c in candidates]
+                pending = {'ledger_v1': True, 'result': {'candidates': candidates, 'ranking_manifest': {'k': 2}}}
+                payload = {'collection_mode': 'card-only-v1', 'collection_config': {
+                    'platform': platform, 'strategy': strategy}}
+                record = dict(state='candidate_images_pending', collector_pending=pending,
+                              context={'snapshot': {'payload': payload}})
+                self.assertEqual(gallery_wait_reason(record, code), code)
+                record['collector_plan'] = {'ranked_policy': {'platform': platform}}
+                self.assertEqual(gallery_wait_reason(dict(record, state='prepared'), code), code)
+                self.assertEqual(gallery_wait_reason(dict(record, collector_pending=dict(pending, ledger_v1=False)), code), code)
+
+                def check_pause(identity, stage, order=None):
+                    step = next_gallery_step(record)
+                    self.assertEqual((step['identity'], step['stage'], step.get('order')), (identity, stage, order))
+                    self.assertEqual(gallery_wait_reason(record, code), 'ranked_browser_retry')
+                    for barrier in ('captcha_required', 'login_required'):
+                        self.assertEqual(gallery_wait_reason(record, barrier), barrier)
+                    self.assertEqual(gallery_wait_reason(record, code), 'ranked_browser_wait')
+
+                check_pause(first, 'manifest')
+                pending['gallery_manifests'] = {first: {'images': ['a', 'b']}}
+                check_pause(first, 'image', 0)
+                pending['candidate_uploads'] = {first + ':0': {'state': 'confirmed'}}
+                check_pause(first, 'image', 1)
+                pending['candidate_uploads'][first + ':1'] = {'state': 'confirmed'}
+                check_pause(second, 'manifest')
 
     def test_shein_manifest_preserves_variant_and_supports_legacy_panel(self):
         from optimization_worker.research_return_bridge import next_gallery_step

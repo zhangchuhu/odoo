@@ -43,6 +43,22 @@ class GalleryDiagnostics(unittest.TestCase):
                             for stage,code in signals))
         self.assertEqual(failures,[('tab_not_found',)])
 
+    def test_tab_failure_then_native_success(self):
+        events = []
+        for index, code in enumerate(('await cua.getBrowser({url:"https://PRIVATE.test"})',
+                                      'await cua.createBrowserTab("chrome","https://PRIVATE.test")',
+                                      'let app = await cua.getApp("Google Chrome");')):
+            item = dict(type='mcp_tool_call', id=str(index), server='cua_repl', tool='js',
+                        arguments={'code': code, 'timeout_ms': 90000})
+            result = {'isError': index < 2, 'content': [{'type': 'text', 'text':
+                      'Browser unavailable PRIVATE-token' if index < 2 else 'Window: Google Chrome PRIVATE-page'}]}
+            events.extend([dict(type='item.started', item=item),
+                           dict(type='item.completed', item=dict(item, status='completed', result=result))])
+        signals, failures = self.dispatch(events)
+        ends = [code.rsplit(':', 1)[0] for stage, code in signals if stage == 'browser_end']
+        self.assertEqual(ends, ['getBrowser:failed', 'createBrowserTab:failed', 'getApp:returned'])
+        self.assertEqual(failures, [('browser_unavailable',), ('browser_unavailable',)])
+
     def test_large_result_cannot_hide_later_timeout(self):
         item = dict(type='mcp_tool_call', server='cua_repl', tool='js', id='a',
                     arguments={'code':'await app.getScreenshot()'})

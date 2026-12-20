@@ -3,6 +3,34 @@ from optimization_worker.research_return_bridge import ReturnBridge
 
 ID='8b4f7606-7811-4070-925d-d21cc78f13f0'
 class Tests(unittest.TestCase):
+    def test_resume_sixth_of_seven(self):
+        from optimization_worker.research_return_bridge import next_gallery_step, gallery_wait_reason
+        for platform, item in [('shein-us', '123'), ('mercado-libre-mx', 'MLM42')]:
+            with self.subTest(platform=platform):
+                identity = platform + ':' + item
+                candidate = dict(platform=platform, item_id=item, url='https://example.test/item')
+                images = [f'original-{i}' for i in range(7)]
+                uploads = {f'{identity}:{i}': {'state': 'confirmed'} for i in range(5)}
+                pending = dict(ledger_v1=True, candidate_import_v1=True, result={'candidates': [candidate]},
+                               gallery_manifests={identity: {'images': images}}, candidate_uploads=uploads)
+                record = dict(state='candidate_images_pending', collector_pending=pending,
+                              collector_plan={'ranked_policy': {'platform': platform}})
+                step = next_gallery_step(record)
+                self.assertEqual((step['identity'], step['stage'], step['order'], step['source']),
+                                 (identity, 'image', 5, 'original-5'))
+                uploads[identity + ':5'] = {'state': 'unknown'}
+                step = next_gallery_step(record)
+                self.assertEqual((step['stage'], step['order']), ('reconcile_image', 5))
+                self.assertEqual(gallery_wait_reason(record, 'browser_unavailable'), 'browser_unavailable')
+                for i in (5, 6):
+                    uploads[f'{identity}:{i}'] = {'state': 'confirmed'}
+                self.assertEqual(next_gallery_step(record)['stage'], 'import')
+                pending['candidate_imports'] = {identity: {'state': 'unknown'}}
+                self.assertEqual(next_gallery_step(record)['stage'], 'reconcile_import')
+                self.assertEqual(gallery_wait_reason(record, 'browser_unavailable'), 'browser_unavailable')
+                pending['candidate_imports'][identity] = {'state': 'confirmed', 'library_id': 42}
+                self.assertEqual(next_gallery_step(record), {'stage': 'finish'})
+
     def test_host_poll_reports_new_checkpoints_once_without_renewing(self):
         from contextlib import closing
         from pathlib import Path
