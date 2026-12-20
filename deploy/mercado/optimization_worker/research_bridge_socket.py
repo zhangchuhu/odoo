@@ -7,6 +7,7 @@ import socket
 import stat
 import struct
 import sys
+from .gallery_diagnostics import bridge_detail
 from .research_bridge_protocol import handle_message, staged_complete, valid_step, _PLAN_GUIDANCE, _PROFILE_HINTS, _VISUAL_REJECTIONS
 
 _MAX = 23 * 1024 * 1024
@@ -63,6 +64,9 @@ class Server:
                         if operation in _FIELDS:
                             response=json.loads(result)
                             self.on_event(operation,response.get('accepted') is True)
+                            detail = bridge_detail(operation, message, response)
+                            if detail:
+                                self.on_event(operation + ':' + detail, True)
                             step = response.get('step')
                             if operation in ('search_next', 'search_save', 'search_term_pending', 'search_term_save', 'detail_next', 'detail_save') and isinstance(step, dict):
                                 stage = step.get('stage')

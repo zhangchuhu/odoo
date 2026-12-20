@@ -132,25 +132,28 @@ function readVisibleGallery(platform, doc, isVisible, visualOnly=false, isRender
     images = [...gallery.querySelectorAll('img')].filter(img => !img.closest('button[aria-label^="Imagen"], [class*="thumbnail" i], [class*="__thumb" i]'));
   }
   const rows = [];
-  let loaded = false, large = false;
+  const excluded = {hidden:0, unloaded:0, video:0, offCenter:0, displaySmall:0, naturalSmall:0};
+  let large = false;
   const permitted = mercado ? /(^|\.)mlstatic\.com$/ : /(^|\.)(ltwebstatic|sheincdn)\.com$/;
   for (const img of images) {
-    if (!isVisible(img) || !img.complete || !img.naturalWidth || !img.naturalHeight) continue;
-    loaded = true;
+    if (!isVisible(img)) { excluded.hidden++; continue; }
+    if (!img.complete || !img.naturalWidth || !img.naturalHeight) { excluded.unloaded++; continue; }
     const box = img.getBoundingClientRect();
     if (!mercado) {
       // SHEIN keeps neighboring slides (and video posters) laid out inside the
       // swiper even when they are clipped. Only the slide under its center is current.
-      if (img.closest('[class*="video-player"], video')) continue;
+      if (img.closest('[class*="video-player"], video')) { excluded.video++; continue; }
       const swiper = img.closest('.simple-swiper__container');
       if (swiper) {
         const viewport = swiper.getBoundingClientRect();
         const x = viewport.left + viewport.width / 2, y = viewport.top + viewport.height / 2;
-        if (!(viewport.width > 0 && viewport.height > 0 && box.left <= x && x < box.left + box.width && box.top <= y && y < box.top + box.height)) continue;
+        if (!(viewport.width > 0 && viewport.height > 0 && box.left <= x && x < box.left + box.width && box.top <= y && y < box.top + box.height)) {
+          excluded.offCenter++; continue;
+        }
       }
     }
-    if (box.width < 150 || box.height < 150) continue;
-    if (!viewer && (img.naturalWidth < 500 || img.naturalHeight < 500)) continue;
+    if (box.width < 150 || box.height < 150) { excluded.displaySmall++; continue; }
+    if (!viewer && (img.naturalWidth < 500 || img.naturalHeight < 500)) { excluded.naturalSmall++; continue; }
     large = true;
     let url;
     try { url = new URL(img.currentSrc || img.src); } catch (_) { continue; }
@@ -159,8 +162,13 @@ function readVisibleGallery(platform, doc, isVisible, visualOnly=false, isRender
     if (!rows.some(row => row.url === url.href)) rows.push({url:url.href,width:img.naturalWidth,height:img.naturalHeight});
   }
   if (!rows.length && !visualOnly) {
-    if (!loaded) galleryError('gallery_image_not_loaded', '尚未观察到已加载的可见原图，请打开当前商品的放大图库');
-    if (!large) galleryError('gallery_thumbnail_only', '当前只能确认较小的预览图，请显示放大图库中的原图');
+    const detail = '（' + (viewer ? '放大层' : '主图库') + '，排除缩略图后 ' + images.length +
+      ' 张，不可见 ' + excluded.hidden + '，未加载 ' + excluded.unloaded + '，视频封面 ' + excluded.video +
+      '，偏离轮播中心 ' + excluded.offCenter + '，显示边长不足 150px ' + excluded.displaySmall +
+      (viewer ? '' : '，原图边长不足 500px ' + excluded.naturalSmall) + '）';
+    if (images.length === excluded.hidden + excluded.unloaded)
+      galleryError('gallery_image_not_loaded', '尚未观察到已加载的可见原图，请打开当前商品的放大图库' + detail);
+    if (!large) galleryError('gallery_thumbnail_only', '未找到符合要求的主图，请显示放大图库中的原图' + detail);
     galleryError('gallery_source_untrusted', '当前可见图片没有可核验的平台 HTTPS 原图地址');
   }
   const selected=mercado ? null : sheinSelectedVariant(doc,isRendered);

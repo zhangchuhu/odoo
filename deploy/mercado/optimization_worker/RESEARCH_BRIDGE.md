@@ -18,6 +18,33 @@ The worker must verify browser readiness and the original receipts before
 continuing with a rotated lease token. Both paths retain the request, epoch
 and ranking. Neither grants extra time or reruns search.
 
+### Diagnose a paused ranked gallery
+
+From the repository root, read the local worker journals for one task and lease epoch.
+
+```sh
+PYTHONPATH=deploy/mercado .venv/bin/python -m scripts.report_gallery_diagnostics 871 --epoch 1 --directory .local/optimization-codex-worker
+```
+
+The report validates the archived request and snapshot and reads up to 80 recent
+events in UTC. It does not start Chrome, resume the task or submit evidence.
+Check `pending_step`, `manifest_saved` and `confirmed` before interpreting failures.
+
+* `browser_start` gives the inferred operation and requested timeout in milliseconds.
+  `browser_end` gives the status and elapsed milliseconds between matching CLI events.
+  Multiple operations in one call are labeled `multiple`. Unpaired completions have
+  unknown duration. An oversized event is discarded and marked `event_dropped`.
+  A missing end alone cannot establish a timeout.
+* `browser_failure` reports a classified tool error. `agent_stop_signal` is only
+  a hint from the agent. Check accepted bridge events for actual progress.
+  Older journals cannot reconstruct missing operations or durations.
+* `gallery_recovery` records readiness failures, reattachment or a rejected resume.
+  Check the worker's Gallery readiness messages to distinguish Chrome and callback failures.
+* The SHEIN panel shows the read phase and counts of images excluded at each check.
+  During traversal, the last failed read is shown with the photo number if retries run out.
+  These counts are local to the panel. Worker diagnostics retain fixed labels and
+  timing data without scripts, tab contents, URLs or raw tool errors.
+
 For SHEIN and Mercado manifest steps with `export_prefix`, use the provided `gallery_url`
 as-is. Click **读取当前图库**. For SHEIN 0.5.1+, check the visible panel
 in a screenshot if the snapshot omits it. Allow 90 seconds for slow

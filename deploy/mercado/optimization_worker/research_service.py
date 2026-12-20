@@ -463,9 +463,11 @@ def main():
             def gallery_chrome(nonce):
                 ok=probe_chrome(config['home'],config['cwd'],config['computer_use_cwd'],config['proxy'],timeout=timeouts['chrome'],require_screenshot=False) is True
                 return {'nonce':nonce,'observed_at':time.time(),'ok':ok}
+            gallery_diagnostics = CapabilityDiagnostics(lambda message: print('Gallery ' + message, file=sys.stderr, flush=True))
             def observe_gallery():
-                return check_research_capabilities({'chrome':gallery_chrome,'callback':probes['callback']},
+                result = check_research_capabilities({'chrome':gallery_chrome,'callback':probes['callback']},
                     max_duration=max(timeouts.values()),max_age=max_age,required=('chrome','callback'))
+                return gallery_diagnostics.report(result)
             gallery_ready=SingleFlightReadiness(observe_gallery,ttl=cache_ttl).ready
         else:
             gallery_ready=ready

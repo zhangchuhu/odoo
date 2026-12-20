@@ -48,16 +48,19 @@ const SheinDirectGallery = (() => {
     for (const photo of initial.photos) {
       if (photo.source || checked().photos[photo.order].source) continue;
       select(photo.thumbnail,photo.order);
-      let loaded=false;
+      let loaded=false, lastReason='';
       for (let attempt=0;attempt<32;attempt++) {
         await sleep(250);
         try {
           if (checked().photos[photo.order].source) {loaded=true;break;}
+          lastReason='';
         } catch (e) {
           if (!/^(gallery_image_not_loaded|gallery_thumbnail_only)/.test(e.message)) throw e;
+          lastReason=e.message;
         }
       }
-      if (!loaded) throw Error('请查看第 '+(photo.order+1)+' 张大图，加载后重新读取');
+      if (!loaded) throw Error((lastReason ? lastReason+'。' : '') +
+        '已检查 32 次，请查看第 '+(photo.order+1)+' 张大图，加载后重新读取');
     }
     return checked();
   }
@@ -77,10 +80,16 @@ const SheinDirectGallery = (() => {
       panel=document.createElement('aside'); panel.style.cssText='position:fixed;bottom:12px;left:12px;z-index:2147483647';
       const root=panel.attachShadow({mode:'closed'}), button=document.createElement('button'), out=document.createElement('pre');
       button.textContent='读取当前图库';out.setAttribute('role','status');out.style.cssText='white-space:pre-wrap;max-height:35vh;max-width:40em;overflow:auto;background:white;color:black';
-      function observe(cache) {
+      function observe(cache,phase) {
           const canonical=productId(document.querySelector('link[rel="canonical"]')?.href);
           if(blocked() || productId(location.href)!==pid || (canonical && canonical!==pid)) throw Error('页面或身份尚未核实');
-          const page=readVisibleGallery('shein-us',document,visible,visualOnly,rendered);
+          let page;
+          try {
+            page=readVisibleGallery('shein-us',document,visible,visualOnly,rendered);
+          } catch (error) {
+            if (/^gallery_/.test(error.message)) error.message+=' ['+phase+']';
+            throw error;
+          }
           const images=[...document.querySelectorAll('.product-intro__gallery img,.product-intro__galleryWrap img,.product-intro__gallery-wrap img,section.main-picture img,.big-picture img')].filter(i=>i.complete && Math.min(i.naturalWidth,i.naturalHeight)>=500 && !i.closest('ul.one-picture__thumbs,ul.big-picture__thumbs,.thumbs-video') && /^https:\/\//.test(i.currentSrc));
           const sources=images.map(i=>i.currentSrc).filter(s=>{try{return !!key(s)}catch{return false}});
           return collect('shein-us:'+pid,location.href,page,[...sources,...page.rows.map(r=>r.url)],cache,visualOnly);
@@ -91,16 +100,16 @@ const SheinDirectGallery = (() => {
         out.textContent='正在核对图库';
         try {
           // Check a second render before merging into this tab's accumulated originals.
-          const snapshot=observe({});
+          const snapshot=observe({},'初读');
           await new Promise(resolve=>setTimeout(resolve,250));
-          const confirmed=observe({});
+          const confirmed=observe({},'复核');
           if(JSON.stringify(snapshot)!==JSON.stringify(confirmed)) throw Error('图库正在切换，请重新读取');
           if (!button.isConnected) return;
-          const initial=observe(memory);
+          const initial=observe(memory,'汇总');
           if (visualOnly) {out.textContent=JSON.stringify(initial);return;}
           const read=()=>{
             if (!button.isConnected || location.hash!=='#codex-gallery='+pid) throw Error('图库已关闭');
-            return observe(memory);
+            return observe(memory,'遍历');
           };
           const select=(thumbnail,order)=>{
             const selector='ul.one-picture__thumbs > li,ul.big-picture__thumbs > li';
@@ -126,7 +135,7 @@ const SheinDirectGallery = (() => {
           link.onclick=event=>{
             try {
               if (!link.isConnected || location.hash!=='#codex-gallery='+pid ||
-                  JSON.stringify(observe(memory))!==JSON.stringify(result))
+                  JSON.stringify(observe(memory,'导出'))!==JSON.stringify(result))
                 throw Error('图库或规格已改变，请重新读取');
             } catch (e) {
               event.preventDefault();

@@ -25,6 +25,7 @@ import copy
 from urllib.parse import urlsplit
 
 from .collection_model import collection_model_args
+from .gallery_diagnostics import browser_event, browser_error, error_text, tool_failed
 
 
 ALLOWED_ACTIONS = {'browse_research', 'collect_candidate_images'}
@@ -87,6 +88,8 @@ def _agent_stop_signals(message):
               ('gallery_unavailable',('图库','原图','图片','gallery','image')),
               ('tool_unavailable',('电脑操作','计算机使用','工具','computer use','tool')))
     signals=[code for code,words in patterns if unavailable and any(word in text for word in words)]
+    signals.extend(code for code in ('gallery_image_not_loaded', 'gallery_thumbnail_only', 'gallery_source_untrusted')
+                   if code in text)
     if unavailable and any(word in text for word in ('总数','数量','photo count','image count','total photos')):signals.append('gallery_count_unverified')
     if unavailable and any(word in text for word in ('切换','下一张','缩略图','next image','next photo','thumbnail','navigate')):signals.append('gallery_navigation_blocked')
     if any(word in text for word in ('未匹配','不匹配','source mismatch','source does not match')) and any(word in text for word in ('原图','地址','图片','source','image')):signals.append('gallery_source_mismatch')
@@ -239,6 +242,7 @@ def direct_collection_prompt(action):
             '核对同页后重新点击「读取当前图库」一次，等待按钮恢复可用。仅有预览图不代表浏览器失联。'
             if platform == 'mercado-libre-mx' else
             'SHEIN 详情页读取可能超过 30 秒，CUA 单次调用设 timeout_ms=90000。快照看不到面板时用截图操作左下角按钮。'
+            '若因面板报错停止，说明中保留面板的 gallery_ 错误码，不含网址或页面原文。'
             '如提示缺少大图，依次查看指定缩略图对应的大图，保持规格不变，每次加载后重新读取。'
             '若旧版面板显示长 JSON，双击或三击选中完整 JSON 整段后复制，用当前标签的剪贴板接口读取刚复制的内容。'
             '必须核对完整 JSON、identity、变体、顺序和所有 source 非空后将原文作为 observation 提交 direct_gallery_manifest。'
@@ -686,6 +690,17 @@ class Dispatcher:
             db.execute('CREATE TABLE IF NOT EXISTS invocation_telemetry (id INTEGER PRIMARY KEY, request_id TEXT, checkpoint TEXT, timestamp TEXT, stage TEXT, code TEXT, elapsed_ms INTEGER, stderr_present INTEGER)')
             db.execute('CREATE TABLE IF NOT EXISTS invocation_tool_failures (id INTEGER PRIMARY KEY, request_id TEXT, checkpoint TEXT, timestamp TEXT, elapsed_ms INTEGER, server TEXT, tool TEXT, error_class TEXT, http_status INTEGER)')
 
+    def gallery_diagnostic(self, request, checkpoint, code, started):
+        # A paused request can be polled indefinitely. Log state changes, not every poll.
+        key = (request, checkpoint, code)
+        if getattr(self, '_last_gallery_event', None) == key:
+            return
+        try:
+            self._telemetry(request, checkpoint, 'gallery_recovery', code, started)
+        except sqlite3.Error:
+            return
+        self._last_gallery_event = key
+
     def _tool_failure(self, request, checkpoint, item, started):
         # Record an allowlisted identity and classified error, never tool input/output.
         from datetime import datetime, timezone
@@ -711,19 +726,16 @@ class Dispatcher:
             elif isinstance(value,list): detail='list'
             else: detail='other'
             self._telemetry(request,checkpoint,'tool_'+field+'_shape',detail,started)
-        allowed={'cua_repl': {'js'}, 'mcp__cua_repl': {'js'}, 'node_repl': {'js', 'js_reset', 'js_add_node_module_dir'},
+        allowed={'cua_repl': {'js','js_reset'}, 'mcp__cua_repl': {'js','js_reset'},
+                 'mcp__computer_use': {'js','js_reset'}, 'node_repl': {'js', 'js_reset', 'js_add_node_module_dir'},
                  'computer-use': {'js', 'getApp', 'get_app', 'getState', 'getScreenshot', 'get_app_state', 'list_apps', 'perform_secondary_action', 'set_value', 'select_text', 'drag', 'press_key', 'type_text', 'screenshot', 'click', 'scroll', 'type'},
                  'computer': {'screenshot', 'click', 'scroll', 'type', 'get_state'},
                  'web': {'run'}, 'functions': {'exec'}}
         server=item.get('server'); tool=item.get('tool')
         if not isinstance(server,str) or server not in allowed: server,tool='other','other'
         elif not isinstance(tool,str) or tool not in allowed[server]: tool='other'
-        error=item.get('error'); message=error.get('message','') if isinstance(error,dict) else error
-        if not isinstance(message,str) or not message:
-            result=item.get('result')
-            blocks=result.get('content',[]) if isinstance(result,dict) else []
-            message=next((block.get('text') for block in blocks[:8] if isinstance(block,dict) and block.get('type')=='text' and isinstance(block.get('text'),str)), '') if isinstance(blocks,list) else ''
-        message=message[:4096].lower() if isinstance(message,str) else ''
+        message = error_text(item)
+        browser_cause = browser_error(message) if family == 'computer_use' else None
         signal_words={'window':('window','窗口'), 'screenshot':('screenshot','截图','截屏'),
                       'connection':('connect','连接','pipe','管道'), 'authentication':('auth','认证','授权'),
                       'timeout':('timeout','timed out','超时'), 'element':('element','元素'),
@@ -741,6 +753,7 @@ class Dispatcher:
         elif 'native communication pipe' in message and ('closed' in message or '关闭' in message): category='native_pipe_closed'
         elif 'nowindowsavailable' in message: category='no_windows_available'
         elif 'fragment unconfirmed' in message: category='operation_fragment_unconfirmed'
+        elif browser_cause: category=browser_cause
         elif status==403: category='http_forbidden'
         elif status==429: category='http_rate_limited'
         elif status: category='http_server_error'
@@ -877,12 +890,20 @@ class Dispatcher:
                     while reader.read(4096): stderr_seen.set()
             err_thread=threading.Thread(target=drain_stderr,daemon=True);err_thread.start()
             def drain():
+                active_calls = {}
                 # Inspect only bounded structural fields; discard all raw messages.
                 with os.fdopen(read_fd, 'rb') as reader:
                     while True:
                         line = reader.readline(65537)
                         if not line: break
-                        if len(line)>65536 or not line.endswith(b'\n'): continue
+                        if len(line)>65536 or not line.endswith(b'\n'):
+                            # Drain a single oversized event. Never parse its tail as a new event.
+                            reason = 'oversize' if len(line)>65536 else 'incomplete'
+                            while line and not line.endswith(b'\n'):
+                                line = reader.readline(65537)
+                            try: self._telemetry(request,checkpoint,'event_dropped',reason,started)
+                            except sqlite3.Error: pass
+                            continue
                         try: event = json.loads(line)
                         except (ValueError, UnicodeDecodeError): continue
                         if not isinstance(event,dict): continue
@@ -892,6 +913,10 @@ class Dispatcher:
                             except sqlite3.Error: pass  # Keep draining even if diagnostics storage is unavailable.
                         if event.get('type') in ('turn.failed','error'): events['turn_failure']=True
                         item=event.get('item')
+                        signal = browser_event(kind, item, active_calls)
+                        if signal:
+                            try: self._telemetry(request,checkpoint,*signal,started)
+                            except sqlite3.Error: pass
                         if events.get('captcha_active'):
                             signal=_captcha_tool_signal(kind,item)
                             if signal:
@@ -906,8 +931,10 @@ class Dispatcher:
                                 except sqlite3.Error: pass
                             if uses_binding and isinstance(message,str) and '连接当前任务' in message and any(word in message for word in ('缺少','没有','不可用','无法')):
                                 events['binding_unavailable'] = True
-                        if isinstance(item,dict) and item.get('type') in ('mcp_tool_call','tool_call') and (item.get('status') in ('failed','error') or item.get('error') is not None):
-                            events['tool_failure']=True
+                        if isinstance(item,dict) and item.get('type') in ('mcp_tool_call','tool_call') and tool_failed(item):
+                            # Nested MCP errors enrich diagnostics without changing retry decisions.
+                            if item.get('status') in ('failed','error') or item.get('error') is not None:
+                                events['tool_failure']=True
                             try: self._tool_failure(request,checkpoint,item,started)
                             except sqlite3.Error: pass
             thread=threading.Thread(target=drain,daemon=True);thread.start()

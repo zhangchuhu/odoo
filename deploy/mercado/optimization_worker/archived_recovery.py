@@ -309,10 +309,14 @@ def resume_waiting_gallery(journal, store, client, dispatcher, task_id=None, *, 
             if shein_checkpoint not in recovered:
                 recovered.append(shein_checkpoint)
         browser_verified = host.get('reason') in ('browser_unavailable','ranked_browser_retry','ranked_browser_wait')
+        started = time.monotonic()
         if browser_verified:
             from .direct_collection_mode import is_direct_collection
-            if (not is_direct_collection(host) or not _recoverable_gallery_step(step)
-                    or not callable(browser_ready) or browser_ready() is not True):
+            if not is_direct_collection(host) or not _recoverable_gallery_step(step):
+                dispatcher.gallery_diagnostic(request, checkpoint, 'step_unavailable', started)
+                continue
+            if not callable(browser_ready) or browser_ready() is not True:
+                dispatcher.gallery_diagnostic(request, checkpoint, 'probe_failed', started)
                 continue
         archived.update(gallery_resume_checkpoint=checkpoint,gallery_resume_in_flight=True)
         journal.save(archived)
@@ -320,6 +324,12 @@ def resume_waiting_gallery(journal, store, client, dispatcher, task_id=None, *, 
             _recover_archived(journal,store,client,request,browser_verified=browser_verified,
                 on_verified=lambda rid: dispatcher.acknowledge_reconciliation(rid, gallery_retry=True))
         except (APIError,ValueError) as exc:
+            if browser_verified:
+                code = 'resume_validation_failed'
+                if isinstance(exc, APIError):
+                    code = (f'resume_http_{exc.status}' if type(exc.status) is int and 100 <= exc.status < 600
+                            else 'resume_transport_failed')
+                dispatcher.gallery_diagnostic(request, checkpoint, code, started)
             # Re-read to retain the idempotency intent journaled before the RPC.
             latest = journal.db.execute("SELECT record FROM runs WHERE json_extract(record,'$.request_id')=?",(request,)).fetchone()
             if latest:
@@ -332,6 +342,8 @@ def resume_waiting_gallery(journal, store, client, dispatcher, task_id=None, *, 
                     saved.pop('gallery_resume_in_flight',None)
                 journal.save(saved)
             continue
+        if browser_verified:
+            dispatcher.gallery_diagnostic(request, checkpoint, 'reattached', started)
         if captcha_proof:
             from .home_verification_watch import consume
             with sqlite3.connect(str(ledger),timeout=10) as db,db:

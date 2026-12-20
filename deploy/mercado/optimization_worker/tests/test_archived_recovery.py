@@ -160,8 +160,11 @@ class ScopedGalleryTest(unittest.TestCase):
                     self.assertFalse(resume_waiting_gallery(j,store,client,dispatcher,240))
                     self.assertFalse(resume_waiting_gallery(j,store,client,dispatcher,240,browser_ready=lambda:False))
                     client.continue_registered_research.assert_not_called()
+                    self.assertEqual(dispatcher.gallery_diagnostic.call_args.args[2], 'probe_failed')
                     options['browser_ready']=lambda:True
                 self.assertTrue(resume_waiting_gallery(j,store,client,dispatcher,240,**options))
+                if reason in ('browser_unavailable','ranked_browser_retry','ranked_browser_wait'):
+                    self.assertEqual(dispatcher.gallery_diagnostic.call_args.args[2], 'reattached')
                 row=j.active()[0]
                 self.assertEqual((row['request_id'],row['phase'],row['claim']['lease_epoch'],row['claim']['lease_token']),
                                  (request,'host_pending',5,'rotated'))
@@ -179,6 +182,7 @@ class ScopedGalleryTest(unittest.TestCase):
                     from optimization_worker.client import APIError
                     client.continue_registered_research.side_effect=APIError(400)
                     self.assertFalse(resume_waiting_gallery(j,store,client,dispatcher,**options))
+                    self.assertEqual(dispatcher.gallery_diagnostic.call_args.args[2], 'resume_http_400')
                     self.assertEqual(client.continue_registered_research.call_count,2)
                     self.assertFalse(resume_waiting_gallery(j,store,client,dispatcher,**options))
                     self.assertEqual(client.continue_registered_research.call_count,2)
