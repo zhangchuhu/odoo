@@ -86,6 +86,11 @@ class Client:
             raise ValueError('Invalid queue precheck')
         return value['claimable']
 
+    def ranked_checkpoint(self, claim, request_id, proposal=None):
+        return self.request('POST','/internal/meli-optimization/tasks/%s/ranked-gallery/checkpoint' % _id(claim['id']),
+                            dict(lease_token=claim['lease_token'],lease_epoch=claim['lease_epoch'],
+                                 request_id=request_id,proposal=proposal))
+
     def import_research_candidate(self, claim, request_id, payload):
         return self.request('POST','/internal/meli-optimization/tasks/%s/candidate-import' % _id(claim['id']),
                             {'lease_token':claim['lease_token'],'lease_epoch':claim['lease_epoch'],'request_id':request_id,'payload':payload})

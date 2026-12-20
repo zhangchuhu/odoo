@@ -53,6 +53,14 @@ def operation(callback):
 
 
 class OptimizationAPI(http.Controller):
+    @http.route('/internal/meli-optimization/tasks/<int:task_id>/ranked-gallery/checkpoint', type='http', auth='meli_optimization', methods=['POST'], csrf=False)
+    def ranked_gallery_checkpoint(self,task_id):
+        def run():
+            data = body()
+            return reply(record('task',task_id).ranked_gallery_checkpoint(
+                data['lease_token'],data['lease_epoch'],data['request_id'],data.get('proposal')))
+        return operation(run)
+
     @http.route('/api/meli/optimization/bestseller-import/batch/<int:batch_id>', type='http', auth='meli_optimization', methods=['GET'], csrf=False)
     def bestseller_import_batch_details(self, batch_id):
         return operation(lambda: reply(request.env[PREFIX + 'case'].bestseller_batch_details(batch_id)))

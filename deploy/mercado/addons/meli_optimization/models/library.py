@@ -265,6 +265,7 @@ class GalleryTaskAutomation(models.Model):
             raise ValidationError('已入库商品不可跳过')
         original = self._homepage_observations(evidence)
         m = original['ranking_manifest']
+        self._require_ranked_source(evidence)
         self._check_ranked_manifest(m,[])
         if not self._verified_homepage_proof(m, original):
             raise ValidationError('缺少已封存的首页')
@@ -305,6 +306,7 @@ class GalleryTaskAutomation(models.Model):
             skipped={i['identity'] for i in result.get('gallery_skips',[])}
             manifest=result['ranking_manifest']
             if manifest.get('proof_version') == 2:
+                self._require_ranked_source(result['evidence'][0]['source'])
                 registered = self._homepage_failures()
                 if (skipped != {pid for pid,ids in registered.items() if len(ids)==2}
                         or any(s.get('reason')!='retry_exhausted' or
@@ -663,6 +665,7 @@ class GalleryTaskAutomation(models.Model):
                         and (manifest.get('proof_version') != 2 or
                              not self._verified_homepage_proof(manifest, original, [candidate]))):
                     raise ValidationError('首页采集证据不完整')
+                self._require_ranked_source(result['evidence'][0]['source'])
                 valid_slot = partial(hp.valid_slot,registered=self._homepage_failures())
             if not valid_slot(original['ranking_manifest'],confirmed,result.get('ranked_skips',[]),identity):
                 raise ValidationError('rank_order_conflict')

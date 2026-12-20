@@ -34,3 +34,4 @@ from . import garment_read
 from . import garment_generation
 from . import garment_video
 from . import screening_run, screening_dispatch
+from . import ranked_gallery

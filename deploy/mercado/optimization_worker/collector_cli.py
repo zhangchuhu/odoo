@@ -444,6 +444,8 @@ def reconcile_evidence(store,request_id,claim,artifact_id,client):
         if pending.get('ledger_v1') is True or ('collection_config' in record['context']['snapshot'].get('payload', {}) and all_candidates(result)):
             record['state']='candidate_images_pending'
             pending['result']=result
+            from .frozen_gallery import ensure
+            ensure(record,client,claim)
         else:
             record.update(state='resolved',result=result)
             del record['collector_pending']
