@@ -120,6 +120,21 @@ class TestGarmentSelection(GarmentSelectionCase):
         self.assertEqual(self.preview()['target_color'], 'negro')
         self.assertTrue(self.preview(garment=dict(garment, line_ids=version.line_ids.ids[:1]))['needs_anchor'])
 
+    def test_preview_resolves_localized_color_only_for_matching_group(self):
+        # Saved parent signature for COLOR 51994, independent of translated labels and sizes.
+        scope = dict(self.scope, label='Pink',
+                     attribute_signature='babcef14a65e9a9a0fc37428a560e31b4cc14913a6392e2dc1ea539a0682749d')
+        for color_id in ('51994', '52049'):
+            self.snapshot(variant_scope=scope, variations=[dict(id=41, attribute_combinations=[
+                dict(id='COLOR', value_id=color_id, value_name='Rosa')])])
+            preview = self.preview()
+            if color_id == '51994':
+                self.assertEqual(preview['target_color'], 'pink')
+                self.assertFalse(preview['blockers'])
+            else:
+                self.assertFalse(preview['target_color'])
+                self.assertTrue(preview['blockers'])
+
     def test_selection_boundaries(self):
         version = self.collect([4, 5])
         garment = self.selection(version)['garment']
