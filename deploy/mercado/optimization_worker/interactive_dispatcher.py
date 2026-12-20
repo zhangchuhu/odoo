@@ -210,7 +210,13 @@ def direct_collection_prompt(action, *, search_ready=False):
                    + '先完成本轮图库。若 finish 后请求回到 prepared，再调用 search_next 取得下一词。'
                    'interrupted 表示读取已中断，保留进度并报告，不得换词或声明首页用尽。'
                    if rounds else 'finished 后 submit_staged。')
-        if payload['collection_config'].get('full_homepage'):
+        search_flow = ''
+        if platform == 'shein-us' and payload.get('homepage_selection') and payload['collection_config'].get('full_homepage'):
+            from . import shein_homepage
+            search_flow = shein_homepage.instructions()
+            handoff = auto_handoff + ('按 search_next 补足候选，本地排名确定后才可进入图库。' if quick else
+                                      '按 search_next 返回的阶段继续，评分结束才可进入图库。')
+        elif payload['collection_config'].get('full_homepage'):
             visual_gate = ('Mercado 在同一断点连续两次无进展时会保留部分首页，按 Worker 返回的 visual 或 round_end 继续。'
                            if platform == 'mercado-libre-mx' and not auto else '只有确认页尾或无结果后才能开始视觉。')
             if quick:
@@ -258,8 +264,7 @@ def direct_collection_prompt(action, *, search_ready=False):
             '若 Chrome 确实无法操作，提交 {"operation":"page_blocked","data":{"code":"browser_unavailable"}}。'
             '验证码或登录阻塞分别用 page_blocked 的 captcha_required 或 login_required，确认 accepted=true 后停止，不得通过关键词回退绕过。'
             f'{preparation}按 search_next 返回的搜索词、fragment 和批次协议操作。'
-            '若 step 指定 sort_code，先核实采集器至少 0.5.0，在可见 Sort By 菜单选择 sort_label，确认词和首页后再设置完整 fragment。缺少排序能力请停止并提示重载扩展。'
-            '若快照含 homepage_selection，SHEIN 每词依次只采 Most Popular、Top Rated 首页，不能采 Recommend。两页完成后按返回阶段继续。禁止自行提前入库。paused 时保留进度停止。'
+            f'{search_flow}'
             '命中 homepage_selection.profiles 的品类按 RESEARCH_BRIDGE.md 对应模板补齐 ranked_source，单件裙沿用 shein-ranked-v1。'
             f'{selection_instructions}'
             f'{handoff}'

@@ -2,6 +2,13 @@
 
 ## Dual-platform card-only-v1 snapshots
 
+For sorted SHEIN search, verify the enabled extension name, load path, ID
+and version (at least 0.5.0) in Chrome extension details. Use only the matching
+SHEIN 运营中心绑定版 action. The ordinary collector.html panel is also present
+in the current version. Never infer an outdated extension from this panel.
+Only open the action after verifying query, first page, selected sort and
+the exact term fragment. Use the same search protocol in both selection modes.
+
 Use the task's Chrome tab and the platform popup for the batch protocol.
 This mode requires no legacy window registration or “连接当前任务” action.
 Use the host's verified initial status when supplied, otherwise start with

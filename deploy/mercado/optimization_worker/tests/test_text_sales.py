@@ -53,3 +53,13 @@ class LocalRanking(unittest.TestCase):
             first=gp.select_term(cfg,rows[:2],[])['picks']
             again=gp.select_term(cfg,rows,first)
             self.assertEqual([v[0] for v in again['picks']],['2'])
+
+class ModeBoundaries(unittest.TestCase):
+    def test_sealed_plan_and_mode_boundary(self):
+        from test_shein_homepage import prompt
+        for quick in (False, True):
+            text = prompt(quick)
+            self.assertNotIn('prepare_suggestions', text)
+            self.assertEqual('visual_batch_next' in text, not quick)
+            self.assertEqual('本地排名' in text, quick)
+            self.assertLess(text.index('采集当前首页'),text.index('本地排名' if quick else 'visual_batch_next'))

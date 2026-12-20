@@ -1,0 +1,53 @@
+import json
+from pathlib import Path
+import unittest
+
+from optimization_worker.interactive_dispatcher import direct_collection_prompt
+
+
+def prompt(quick=False, mx=False, gallery=False):
+    config = dict(platform='mercado-libre-mx' if mx else 'shein-us',
+                  strategy='card-home-v4' if mx else 'shein-home-v1',
+                  homepage_rounds=True, full_homepage=True)
+    policy = dict(shortlist=dict(version='global-pool-v2'))
+    if quick:
+        policy['selection_mode'] = 'text_sales'
+    payload = dict(collection_mode='card-only-v1', search_group_schema=5,
+                   collection_config=config, homepage_selection=policy)
+    action = dict(context=dict(snapshot=dict(payload=payload)), collector_plan={'queries':['dress']},
+                  action='collect_candidate_images' if gallery else 'browse_research')
+    return direct_collection_prompt(action).split('任务数据：', 1)[0]
+
+
+class SearchInstructions(unittest.TestCase):
+    def test_extension_identity_and_context(self):
+        manifest = json.loads((Path(__file__).parents[1]/'shein_extension/manifest.json').read_text())
+        for quick in (False, True):
+            text = prompt(quick)
+            self.assertIn(manifest['name'], text)
+            self.assertIn('「'+manifest['action']['default_title']+'」', text)
+            self.assertIn('0.5.0', text)
+            self.assertIn('collector.html', text)
+            self.assertIn('不选择 Collect SHEIN evidence', text)
+            self.assertLess(text.index('sort_label'), text.index('采集当前首页'))
+            for other in (prompt(quick,mx=True),prompt(quick,gallery=True)):
+                for token in ('Most Popular','Top Rated','Sort By',manifest['name']):
+                    self.assertNotIn(token, other)
+
+    def test_same_search_in_both_modes(self):
+        from test_homepage_flow import Flow
+        from optimization_worker.shein_homepage import instructions
+        common = []
+        for quick in (False, True):
+            flow = Flow()
+            self.addCleanup(flow.doCleanups)
+            case = flow.make('global-pool-v2',quick=quick)
+            step = case.step()
+            self.assertIn(step['term_id'],step['fragment'])
+            self.assertTrue(step['fragment'].endswith('~homepage~sort=popular'))
+            text = prompt(quick)
+            self.assertEqual(text.count(instructions()), 1)
+            common.append((text.split(instructions())[0], [step[k] for k in
+               ('query','query_index','protocol','sort_code','sort_label','batch_index')]))
+        self.assertEqual(common[0], common[1])
+        self.assertEqual(common[0][1][1:], [0,'homepage-continuous-v1','popular','Most Popular',0])
