@@ -120,9 +120,10 @@ def bridge_instructions(*, search=False) -> str:
         '仅使用受控桥。每次只运行当前回执要求的一条命令。禁止 heredoc、here-string 和临时脚本。'
         f'查询状态用 `{cli} --operation binding_status`。'
         f'{next_step}'
-        "其余操作将含 operation、data 的对象先 JSON 序列化，再安全引用为单个参数，"
+        "仅小型控制消息将含 operation、data 的对象先 JSON 序列化，再安全引用为单个参数，"
         f"用 printf '%s' 管道传给 {cli}。禁止把网页文本拼成命令。"
-        '以 accepted=true 为准。写入结果未知先对账，权限拒绝立即停止。'
+        f'扩展导出分片、截图包和清单用原文件重定向到标准输入，命令为 {cli} < "已核实的实际文件路径"。'
+        '禁止把文件内容放进命令行参数。以 accepted=true 为准。写入结果未知先对账，权限拒绝立即停止。'
     )
 
 
@@ -844,8 +845,12 @@ class Dispatcher:
             db.execute('INSERT INTO invocation_telemetry(request_id,checkpoint,timestamp,stage,code,elapsed_ms,stderr_present) VALUES (?,?,?,?,?,?,?)', (request,checkpoint,datetime.now(timezone.utc).isoformat(),stage,code,int((time.monotonic()-started)*1000),int(bool(stderr_present))))
 
     def _diagnostic(self, request, checkpoint, category, exit_code=None):
-        with closing(sqlite3.connect(self.journal)) as db, db:
-            db.execute('INSERT OR REPLACE INTO invocation_diagnostics VALUES (?, ?, ?, ?)', (request, checkpoint, category, exit_code))
+        try:
+            with closing(sqlite3.connect(self.journal)) as db, db:
+                db.execute('INSERT OR REPLACE INTO invocation_diagnostics VALUES (?, ?, ?, ?)', (request, checkpoint, category, exit_code))
+        except sqlite3.Error:
+            # The durable invocation fence already records the unknown outcome.
+            self._volatile_failure = {'code': category, 'exit_code': exit_code}
 
     def acknowledge_reconciliation(self, request, *, gallery_retry=False):
         with closing(sqlite3.connect(self.journal)) as db, db:
@@ -1134,7 +1139,8 @@ class Dispatcher:
         if not handed_off(current):
             if failure:
                 exit_code = result.returncode if result is not None else None
-                self._diagnostic(request, checkpoint, failure,
+                category = (search_diag.reason or failure) if search_diag and search_diag.searching else failure
+                self._diagnostic(request, checkpoint, category,
                                  exit_code if type(exit_code) is int and -255 <= exit_code <= 255 else None)
                 child_failed = failure == 'process_nonzero' or (failure == 'timeout' and events['child_timeout'])
                 visual_advanced = False
@@ -1189,11 +1195,7 @@ class Dispatcher:
                 self._telemetry(request, checkpoint, 'progress_after', ','.join(map(str, final_progress)), diagnostic_started)
             except sqlite3.Error:
                 pass
-            try:
-                self._diagnostic(request, checkpoint, category, 0)
-            except sqlite3.Error:
-                # The durable invocation fence already records the unknown outcome.
-                self._volatile_failure = {'code': category, 'exit_code': 0}
+            self._diagnostic(request, checkpoint, category, 0)
             return 'unknown'
         with closing(sqlite3.connect(self.journal)) as db, db:
             db.execute('UPDATE invocations SET status=? WHERE request_id=? AND checkpoint=?', ('finished', request, checkpoint))

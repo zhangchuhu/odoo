@@ -111,6 +111,16 @@ class Flow(unittest.TestCase):
         self.assertEqual((resume['sort_code'],resume['start_batch']),('rated',1))
         self.assertEqual(case.db.execute('SELECT count(*) FROM ranked_packets WHERE sort=?',('rated',)).fetchone()[0],1)
         case.client.create_research_artifact.assert_not_called()
+        from optimization_worker import ranked_rounds
+        new = self.recover(case)
+        target = (new['request_id'], new['collector_plan']['digest'], 2)
+        restored = ranked_rounds.next_sort_round(case.db, target, ['dress'], fence=lambda: True)
+        self.assertEqual(restored['sort_code'], 'rated')
+        from optimization_worker.term_search import WHERE
+        reads = case.db.execute('SELECT batch_index FROM shein_direct_search_reads_v1'+WHERE,
+                                ranked_rounds.child(target,'rated')).fetchall()
+        self.assertEqual(reads, [(0,)])
+        self.assertEqual(case.db.execute('SELECT count(*) FROM ranked_packets WHERE sort=?',('rated',)).fetchone()[0],1)
 
     def test_both_modes_preserve_receipts(self):
         for quick in (False,True):

@@ -1102,12 +1102,14 @@ class SearchFailureTests(unittest.TestCase):
         item = dict(type='command_execution', exit_code=1, status='failed',
                     command="python -m optimization_worker.research_bridge_socket <<'EOF'",
                     aggregated_output="zsh:1: can't create temp file for here document: operation not permitted\n")
-        for data, expected in [
-            (item, 'bridge_tempfile_denied'),
-            (dict(item, command="cat <<'EOF'"), 'search_progress_unconfirmed'),
-            (dict(item, aggregated_output='SECRET '+item['aggregated_output']), 'search_progress_unconfirmed'),
-            (dict(item, aggregated_output='x'*66000+item['aggregated_output']), 'search_progress_unconfirmed'),
-            (dict(item, type='agent_message'), 'search_progress_unconfirmed'),
+        for outcome, data, expected in [
+            (1, item, 'bridge_tempfile_denied'),
+            ('timeout', item, 'bridge_tempfile_denied'),
+            (0, item, 'bridge_tempfile_denied'),
+            (0, dict(item, command="cat <<'EOF'"), 'search_progress_unconfirmed'),
+            (0, dict(item, aggregated_output='SECRET '+item['aggregated_output']), 'search_progress_unconfirmed'),
+            (0, dict(item, aggregated_output='x'*66000+item['aggregated_output']), 'search_progress_unconfirmed'),
+            (0, dict(item, type='agent_message'), 'search_progress_unconfirmed'),
         ]:
             store = Store()
             store.action['context'] = dict(snapshot=dict(payload=dict(
@@ -1115,7 +1117,9 @@ class SearchFailureTests(unittest.TestCase):
                 collection_config=dict(strategy='shein-home-v1', platform='shein-us'))))
             def runner(*args, **kwargs):
                 kwargs['stdout'].write((json.dumps(dict(type='item.completed', item=data))+'\n').encode())
-                return subprocess.CompletedProcess(args[0], 0)
+                if outcome == 'timeout':
+                    raise subprocess.TimeoutExpired('codex', 5)
+                return subprocess.CompletedProcess(args[0], outcome)
             with self.subTest(expected=expected), tempfile.TemporaryDirectory() as tmp:
                 path = Path(tmp)/'journal'
                 dispatcher = Dispatcher(path, store, runner=runner, host_probe=lambda:True)
@@ -1150,3 +1154,7 @@ class SearchFailureTests(unittest.TestCase):
                 db.execute('DROP TABLE invocation_telemetry')
             self.assertEqual(dispatcher.tick(), 'unknown')
             self.assertEqual(dispatcher.failure_diagnostic('r1')['code'], 'search_progress_unconfirmed')
+            dispatcher.acknowledge_reconciliation('r1')
+            dispatcher.runner = lambda *a,**k: subprocess.CompletedProcess([],1)
+            self.assertEqual(dispatcher.tick(), 'unknown')
+            self.assertEqual(dispatcher.failure_diagnostic('r1')['code'], 'process_nonzero')

@@ -5,7 +5,7 @@ from pathlib import Path
 def instructions() -> str:
     extension = Path(__file__).resolve().with_name('shein_extension')
     return (
-        '仅对 search_next 返回的 stage=search 且带 sort_code 的步骤执行以下流程。'
+        '以 search_next 或 search_term_save 最新有效回执为准。仅在 protocol=homepage-continuous-v1、stage=search 且带 sort_code 时按以下流程操作。非终止分片只对账和续传，不得重新触发采集。终止回执直接给出新排序或新词时按新步骤核验。'
         '以当前回执指定的词、排序和起始批次为准。每词只采第 1 页，先 Most Popular，再 Top Rated。'
         '禁止采 Recommend，已完成的排序不重采。'
         '在 Chrome 扩展管理界面核对已启用的「SHEIN 运营中心绑定版采集器」，'

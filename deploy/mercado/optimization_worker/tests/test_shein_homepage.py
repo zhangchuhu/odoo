@@ -58,3 +58,15 @@ class SearchInstructions(unittest.TestCase):
                       'term_marker_mismatch', 'homepage_controls_missing', 'search_term_pending',
                       'search_term_save', '最多一次', '原生控件', '20 秒'):
             self.assertIn(token, text)
+
+    def test_terminal_receipt_can_supply_next_sort(self):
+        for quick in (False,True):
+            text = prompt(quick)
+            self.assertTrue('search_next 或 search_term_save' in text)
+            self.assertTrue('非终止分片' in text)
+
+    def test_large_packets_never_go_in_shell_arguments(self):
+        from optimization_worker.interactive_dispatcher import bridge_instructions
+        text = bridge_instructions(search=True)
+        self.assertTrue('小型控制消息' in text)
+        self.assertTrue('原文件重定向' in text)
