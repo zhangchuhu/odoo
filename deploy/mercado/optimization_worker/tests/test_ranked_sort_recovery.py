@@ -30,6 +30,16 @@ class Sorts(unittest.TestCase):
                                 query=step['query'],page=1,refresh='initial',screenshot_sha=hashlib.sha256(base64.b64decode(batch['screenshot'])).hexdigest())
         return self.step(data)
 
+    def test_stale_lease_cannot_submit(self):
+        step = self.step()
+        data = self.packet.packet(step, [[12345]], 'end')
+        with self.assertRaisesRegex(ValueError, 'lease'):
+            rr.run(self.db,SCOPE,self.terms[:3],self.cfg,data,lambda:False,
+                   lambda raw:self.fail('stale write'),tiers=self.terms)
+        self.assertEqual(self.step()['term_id'],step['term_id'])
+        for table in ('ranked_packets','ranked_rounds','ranked_exposures'):
+            self.assertEqual(self.db.execute('SELECT count(*) FROM '+table).fetchone()[0],0)
+
     def test_nine_terms_twenty_seven_rounds(self):
         step=self.step()
         for index in range(9):

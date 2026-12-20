@@ -535,3 +535,14 @@ export PYTHONPATH="$PWD/deploy/mercado"
 若服务端已确认交接而本地候选复制中断，先确认交接键、原请求和预算相符。修复原因后
 通过“恢复”继续原轮次。仅已授权且服务端有同一交接回执的请求可重放。重放按原始发现
 顺序复制候选，不额外追加时间。没有对应回执时保持暂停，需单独核查。
+
+### SHEIN sorted homepage retry limits
+
+Resume the sort and start batch in the latest verified step. Check the selected
+Sort By value, not the list of options. Re-locate the visible dropdown arrow
+once if the menu did not open. Use accessible controls when screenshots fail
+and the page and control can still be verified. Wait for the refreshed list
+and retain the extension's 20 second sort proof check. Reapply a missing
+fragment once only if capture has not started. If a click or a submission
+might have succeeded, check saved status and reconcile the existing packets
+first. Never refresh or repeat a capture with an unknown result.

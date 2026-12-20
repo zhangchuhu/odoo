@@ -82,6 +82,53 @@ class Flow(unittest.TestCase):
         self.assertEqual(state['reason'],'pool_full' if n==50 else 'terms_exhausted')
         return case,key
 
+    def test_resume_after_popular(self):
+        from optimization_worker import ranked_rounds
+        for quick in (False, True):
+            case = self.make('global-pool-v2',quick=quick)
+            self.send(case,case.step(),1500)
+            new = self.recover(case)
+            target = (new['request_id'],new['collector_plan']['digest'],2)
+            step = ranked_rounds.next_sort_round(case.db,target,['dress'],fence=lambda:True)
+            self.assertEqual((step['query_index'],step['sort_code']),(0,'rated'))
+
+    def test_partial_rated_ack_lost(self):
+        from test_term_search import TermSearchTests
+        case = self.make('global-pool-v2',quick=True)
+        rated = self.send(case,case.step(),1500)
+        packets = TermSearchTests()
+        packets.setUp()
+        self.addCleanup(packets.doCleanups)
+        data = packets.packet(rated,[[10001]],'read_failure')
+        batch = data['batches'][0]
+        batch['observation']['next_y'] = 640
+        batch['sort_proof'] = dict(sort_code='rated',sort_label='Top Rated',
+            round_id=rated['term_id'],query=rated['query'],page=1,refresh='initial',
+            screenshot_sha=hashlib.sha256(base64.b64decode(batch['screenshot'])).hexdigest())
+        saved = case.step('search_term_save',data)
+        self.assertEqual(case.step('search_term_save',data),saved)
+        resume = case.step()
+        self.assertEqual((resume['sort_code'],resume['start_batch']),('rated',1))
+        self.assertEqual(case.db.execute('SELECT count(*) FROM ranked_packets WHERE sort=?',('rated',)).fetchone()[0],1)
+        case.client.create_research_artifact.assert_not_called()
+
+    def test_both_modes_preserve_receipts(self):
+        for quick in (False,True):
+            case = self.make('global-pool-v2',limit=3,quick=quick)
+            step = case.step()
+            for index in range(4):
+                for sort in ('popular','rated'):
+                    self.assertEqual((step['query_index'],step['sort_code']),(index,sort))
+                    term = step['term_id']
+                    step = self.send(case,step,1500+index*500)
+                    self.assertTrue(step['receipt']['terminal'])
+                    self.assertEqual(step['receipt']['term_id'],term)
+            self.assertEqual(case.db.execute('SELECT count(*) FROM ranked_rounds').fetchone()[0],8)
+            if quick:
+                self.assertEqual(step.get('round_submission'),'gallery')
+            else:
+                self.assertEqual(step['stage'],'visual_batch')
+
     def test_five_batches_before_interruption(self):
         from test_term_search import TermSearchTests
         from optimization_worker import ranked_pool

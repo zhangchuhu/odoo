@@ -51,3 +51,10 @@ class SearchInstructions(unittest.TestCase):
                ('query','query_index','protocol','sort_code','sort_label','batch_index')]))
         self.assertEqual(common[0], common[1])
         self.assertEqual(common[0][1][1:], [0,'homepage-continuous-v1','popular','Most Popular',0])
+
+    def test_menu_and_inactive_marker_do_not_authorize_capture(self):
+        text = prompt()
+        for token in ('sort_menu_unopened', 'sort_unconfirmed', 'sort_refresh_unconfirmed',
+                      'term_marker_mismatch', 'homepage_controls_missing', 'search_term_pending',
+                      'search_term_save', '最多一次', '原生控件', '20 秒'):
+            self.assertIn(token, text)

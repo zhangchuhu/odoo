@@ -42,3 +42,12 @@ test('visible Sort By combobox attests the selected input, never a menu option',
   combo.innerText='Search';
   assert.equal(ctx.SheinSort.readSort(doc),null);
 });
+
+test('SHEIN retry cannot attest the previous sort, a busy list, or the wrong page',()=>{
+  const prior = {code:'recommend'};
+  for (const changes of [{code:'recommend'},{stable:false},{loaded:false},{ready:false}]) {
+    assert.equal(guard.verify(expected,prior,{...page,changed:true,...changes}), null);
+  }
+  assert.throws(()=>guard.verify(expected,prior,{...page,page:2,changed:true}), /sort_wrong_page/);
+  assert.equal(guard.verify(expected,prior,{...page,changed:true}).sort_label,'Most Popular');
+});
