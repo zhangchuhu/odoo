@@ -353,6 +353,8 @@ class RankedAttemptTest(unittest.TestCase):
             receipt = dict(identity=identity,library_id=3,payload_hash=digest,
                            gallery_evidence_sha256=canonical_hash(payload['gallery_evidence']))
             imports = {identity:dict(state='unknown',digest=digest,attempts=attempts,reason='gallery_conflict')} if attempts else {}
+            if attempts is None:
+                imports[identity] = dict(state='unknown',digest=digest)
             pending = dict(result=dict(ranking_manifest={'k':10}),candidate_imports=imports)
             with store._db() as db:
                 store._put(db,dict(request_id='r',state='candidate_images_pending',collector_pending=pending))
@@ -375,6 +377,11 @@ class RankedAttemptTest(unittest.TestCase):
 
     def test_legacy_attempts_pause_before_post(self):
         self.assertEqual(self.exercise(attempts=493)[1],0)
+
+    def test_legacy_missing_counter_only_checks_receipt(self):
+        record,count,reads = self.exercise(attempts=None)
+        self.assertEqual((record['reason'],count,reads),('ranked_receipt_unknown',0,2))
+        self.assertEqual(self.exercise(attempts=None,lost=True)[1:],(0,1))
 
     def test_timeout_recovers_receipt_without_resend(self):
         record,count,reads = self.exercise(lost=True)

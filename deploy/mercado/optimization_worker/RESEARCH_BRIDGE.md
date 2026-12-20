@@ -487,3 +487,34 @@ Never change sort, add a page, hand-pick replacements or infer a score from the 
 The worker allocates 8 title + 2 page slots per SHEIN sort, or 16 + 4 on Mercado.
 Submit a visual receipt for each requested identity. Only the worker may advance
 a round or offer lower-scoring eligible reserves after the last term.
+
+## 最终排名的封存与恢复
+
+两个站点的 card-only-v1、proof_version 2 择优任务在最终首页证据登记后，通过
+`ranked-gallery/checkpoint` 核对并封存评分。非最终轮次仍走原搜索交接。服务端按
+事件顺序重放已入库及已登记的失败。新请求只在 `ranked-gallery/handoff` 核验通过、
+预算及本地回执提交后才可调度。交接键可重放，旧请求及图库保持原样。
+
+- `rank_order_conflict` 表示名额或原顺序校验失败。任务显示 `ranked_import_conflict`。
+- `ranked_receipt_unknown` 表示发送结果仍不明确。先查原回执。不得用新请求绕过不确定的写入。
+- `ranked_transfer_blocked` 表示原始来源、授权或回执无法核对。核查任务、快照和各轮已确认记录。
+- `ranked_budget_exhausted` 需操作员批准追加时间。保留累计耗时。图库恢复每次授权只增加五分钟有效时间。
+
+在正式工作树以运行服务的本地账户预演。脚本针对已定位的两份最终排名冲突，
+拒绝仍在执行写入的任务。日志及报告不输出凭据、响应正文或图片地址。
+
+```bash
+export PYTHONPATH="$PWD/deploy/mercado"
+.venv/bin/python -m scripts.report_gallery_diagnostics 881 --epoch 5
+.venv/bin/python -m scripts.reconcile_ranked_gallery --runtime-root "$PWD" --task 881 --snapshot 500 --dry-run
+```
+
+收到追加一次五分钟的授权后才在预演命令中加 `--grant-five-minutes`。先部署 Web，
+再启动 Worker 让旧请求转为等待。等待状态下重新预演，核查正式回执、跳过记录和下一件。
+只对最新 ready 报告，把预演参数中的 `--dry-run` 换成 `--apply --expect-digest "$PLAN_DIGEST"`，
+其余参数不变。申请通过本机 Odoo 管理环境调用私有业务方法，锁内复查后排队原单。
+原授权只对下一轮生效。出现新事件必须重新核算。等待、过期、缺图和部分入库均不得当成完成。
+
+若出现错单、重复写入或授权不符，先停止研究调度，再核查未决请求和正式回执。
+保留事件、文件和账本。按发布清单回退兼容的代码提交，先恢复 Web。旧版不理解交接
+事件或缺少限次保护时保持 Worker 停机，修正后再启用。不要回滚数据库。

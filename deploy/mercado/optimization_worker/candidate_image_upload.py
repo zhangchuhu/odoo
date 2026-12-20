@@ -155,7 +155,11 @@ def import_candidate(store, request_id, claim, identity, client, fence_request, 
         if prior and prior.get('state')=='confirmed':return copy.deepcopy(prior['receipt'])
         if prior and prior.get('state')=='deferred':return None
         if not prior:
-            imports[identity]={'state':'unknown','digest':digest};store._put(db,record)
+            imports[identity]={'state':'unknown','digest':digest}
+            if ranked and 'primary_evidence' not in payload:
+                # Legacy unknown intents without a counter may already have been sent.
+                imports[identity]['attempts'] = 0
+            store._put(db,record)
     if ranked and 'primary_evidence' not in payload:
         from .ranked_import import deliver
         return deliver(store,request_id,claim,identity,client,fence_request,payload,digest,budget_ok)

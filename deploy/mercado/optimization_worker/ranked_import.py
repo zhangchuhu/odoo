@@ -17,7 +17,7 @@ def import_decision(intent, lookup, *, budget_ok):
         return 'confirm'
     if lookup == 'conflict' or intent.get('reason') == 'rank_order_conflict':
         return 'pause'
-    if not intent.get('attempts') and lookup == 'absent':
+    if intent.get('attempts') == 0 and lookup == 'absent':
         return 'post' if budget_ok else 'pause'
     # Never treat a null response as proof of rollback. A second attempt needs
     # explicit evidence of rejection and a fresh legal-slot check.
@@ -71,7 +71,7 @@ def deliver(store, request, claim, identity, client, fence, payload, digest, bud
     if intent['state'] != 'unknown':
         return intent.get('receipt')
     result = None
-    if not intent.get('attempts'):
+    if intent.get('attempts') == 0:
         fence()
         if not (budget_ok() if budget_ok else not exhausted(store,record,claim,fence)):
             update(intent,pause=BUDGET)
