@@ -110,7 +110,10 @@ def _record_import_problem(store, request_id, claim, identity, digest, reason, p
         if intent['state'] == 'unknown' and intent.get('attempts', 0) == previous_attempts:
             intent['attempts'] = intent.get('attempts', 0) + 1
             intent['reason'] = reason
-            if intent['attempts'] >= 2 and not record['collector_pending']['result'].get('ranking_manifest'):
+            if record['collector_pending']['result'].get('ranking_manifest'):
+                from .ranked_import import park, UNKNOWN
+                park(record,UNKNOWN,identity)
+            elif intent['attempts'] >= 2:
                 intent['state'] = 'deferred'
             store._put(db, record)
             logging.getLogger(__name__).warning(
@@ -122,9 +125,17 @@ def _record_import_problem(store, request_id, claim, identity, digest, reason, p
     return None
 
 
-def import_candidate(store, request_id, claim, identity, client, fence_request):
+def import_candidate(store, request_id, claim, identity, client, fence_request, *, budget_ok=None):
     """Persist the import intent, reconcile uncertain outcomes, and confirm its receipt."""
     from .gallery_recovery import ARCHIVE_CONFLICT, defer_archive_conflict, recover_candidate
+    current = store.inspect(request_id)
+    if current.get('retired') or current['state'] != 'candidate_images_pending':
+        return None
+    pending = current['collector_pending']
+    ranked = bool(pending.get('result',{}).get('ranking_manifest'))
+    prior = pending.get('candidate_imports',{}).get(identity,{})
+    if ranked and prior.get('state') == 'confirmed':
+        return prior['receipt']
     recovered = recover_candidate(store, request_id, claim, identity, client, fence_request)
     if recovered == ARCHIVE_CONFLICT:
         return None
@@ -145,6 +156,9 @@ def import_candidate(store, request_id, claim, identity, client, fence_request):
         if prior and prior.get('state')=='deferred':return None
         if not prior:
             imports[identity]={'state':'unknown','digest':digest};store._put(db,record)
+    if ranked and 'primary_evidence' not in payload:
+        from .ranked_import import deliver
+        return deliver(store,request_id,claim,identity,client,fence_request,payload,digest,budget_ok)
     previous_attempts = (prior or {}).get('attempts', 0)
     if 'primary_evidence' in payload:
         result=client.research_candidate_import_status(claim,request_id,identity,payload['primary_evidence']['variant_key'])

@@ -151,6 +151,8 @@ class SessionBlocked(Exception):
         'captcha_required': '采集页面要求安全验证。请完成验证后恢复原任务。',
         'login_required': '采集页面要求登录。请在专用窗口登录后恢复原任务。',
         'ranked_browser_retry': '采集浏览器连接中断，正在检查连接并保留入选结果。',
+        'ranked_import_conflict': '图库入库顺序冲突，已暂停。请核对排名和已入库回执。',
+        'ranked_receipt_unknown': '图库入库回执未确认，已暂停。请先核对入库结果。',
         'ranked_browser_wait': '浏览器重连后仍未完成。检查浏览器后点击恢复，仅继续剩余图库。',
         'homepage_profile_closed': '此快照未开放当前品类。请在品类开放后用原图新建任务。',
         'missing_search_evidence': '缺少有效搜索词。请核对类别和套装信息，补充适用人群后创建新快照。',
@@ -399,7 +401,7 @@ class SessionStore:
             uploads = pending.get('candidate_uploads', {})
             snap = r.get('context', {}).get('snapshot', {})
             isolated_gallery = (verified_gallery and r.get('retired')
-                                and ((r.get('state'), r.get('reason')) in (('unknown', 'unknown'), ('waiting', 'page_unreadable'), ('waiting','ranked_budget_exhausted'))
+                                and ((r.get('state'), r.get('reason')) in (('unknown', 'unknown'), ('waiting', 'page_unreadable'), ('waiting','ranked_budget_exhausted'),('waiting','ranked_import_conflict'),('waiting','ranked_receipt_unknown'))
                                      or (verified_browser and r.get('state')=='waiting' and r.get('reason') in ('browser_unavailable','ranked_browser_retry','ranked_browser_wait'))
                                      or (verified_captcha and (r.get('state'),r.get('reason')) == ('waiting','captcha_required')))
                                 and r.get('resume_state') == 'candidate_images_pending')
@@ -1588,7 +1590,14 @@ class SessionProvider:
             if record['state'] == 'unknown':
                 raise SessionUnknown()
         if record['state'] == 'waiting' and record.get('reason') in SessionBlocked.MESSAGES:
-            raise SessionBlocked(record['reason'])
+            reason = record['reason']
+            if reason in ('ranked_import_conflict','ranked_receipt_unknown'):
+                pending = record['collector_pending']
+                count = sum(v.get('state')=='confirmed' for v in pending.get('candidate_imports',{}).values())
+                target = pending['result']['ranking_manifest']['k']
+                item = record.get('ranked_wait_identity','').split(':')[-1]
+                raise SessionBlocked(reason,message=SessionBlocked.MESSAGES[reason]+f' 已确认 {count}/{target} 件，待核对商品 {item}')
+            raise SessionBlocked(reason)
         if record['state'] == 'terminal':
             raise SessionFailure(record['reason'], record.get('failure_detail'))
         if record['state'] == 'unknown' and task_type in ('research.bestseller', 'research.keywords', 'product.facts'):

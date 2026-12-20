@@ -965,7 +965,7 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
             return status
         if is_direct_collection(current_record) and current_record.get('state') == 'candidate_images_pending':
             step=next_gallery_step(current_record)
-            if step and step.get('stage') in ('manifest','image') and budget(current_record,c):
+            if step and step.get('stage') in ('manifest','image','import') and budget(current_record,c):
                 page_blocked(c,dict(code='ranked_budget_exhausted'))
                 return {'anchor_required':False,'gallery_step':{'stage':'paused','reason':'ranked_budget_exhausted'}}
             if step and step.get('stage')=='manifest' and current_record.get('collector_evidence'):

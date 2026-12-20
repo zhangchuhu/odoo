@@ -665,7 +665,7 @@ class GalleryTaskAutomation(models.Model):
                     raise ValidationError('首页采集证据不完整')
                 valid_slot = partial(hp.valid_slot,registered=self._homepage_failures())
             if not valid_slot(original['ranking_manifest'],confirmed,result.get('ranked_skips',[]),identity):
-                raise ValidationError('入库名额已满或递补顺序与已确认回执不符')
+                raise ValidationError('rank_order_conflict')
         output=case._library_research_import_result(case,self,result,{},allow_same_gallery=True,scope=scope)
         if output['pending'] or len(output['library_ids'])!=1: raise ValidationError('商品图库校验未通过')
         returned={'identity':identity,'library_id':output['library_ids'][0],'payload_hash':digest}

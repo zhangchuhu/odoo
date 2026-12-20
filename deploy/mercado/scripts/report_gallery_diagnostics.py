@@ -57,7 +57,9 @@ def report(directory, task, epoch=None):
             events = timeline(db, scope[0])
         reason = record.get('reason')
         return dict(task=task, epoch=claim['lease_epoch'], snapshot=claim['snapshot_id'],
-                    reason=reason if reason in ('ranked_browser_wait','ranked_browser_retry','browser_unavailable',
+                    import_attempts=imports.get(identity,{}).get('attempts',0),
+                    receipt_queries=imports.get(identity,{}).get('queries',0),
+                    reason=reason if reason in ('ranked_import_conflict','ranked_receipt_unknown','ranked_browser_wait','ranked_browser_retry','browser_unavailable',
                                                  'ranked_budget_exhausted','captcha_required','login_required') else None,
                     processed=ranking['decision_count'] if 'decision_count' in ranking else len(ranking['decisions']),
                     target=ranking['k'],

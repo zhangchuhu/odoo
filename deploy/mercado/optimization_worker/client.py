@@ -10,7 +10,8 @@ from .domain import canonical_hash
 
 
 class APIError(RuntimeError):
-    def __init__(self, status=0):
+    def __init__(self, status=0, *, code=None):
+        self.code = code if code == 'rank_order_conflict' else None
         self.status = status
         super().__init__('Optimization API request failed (status %s)' % status)
 
@@ -61,7 +62,13 @@ class Client:
                     raise APIError(response.status)
                 return envelope['data']
         except urllib.error.HTTPError as exc:
-            raise APIError(exc.code) from None
+            code = None
+            if exc.code == 409:
+                try:
+                    code = json.loads(exc.read(2048)).get('error')
+                except (ValueError,AttributeError,OSError,TypeError):
+                    pass
+            raise APIError(exc.code,code=code) from None
         except (OSError, ValueError) as exc:
             raise APIError() from None
 

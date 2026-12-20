@@ -224,7 +224,10 @@ def process_candidate_import_step(store, client, journal, request, *, dispatcher
         from .gallery_recovery import recover_candidate
         return recover_candidate(store, request, active[0], step['identity'], client, renew) is not None
     if step['stage']=='finish':finish(store,request,active[0],renew,require_manifest=True,client=client)
-    else:import_candidate(store,request,active[0],step['identity'],client,renew)
+    else:
+        receipt = import_candidate(store,request,active[0],step['identity'],client,renew)
+        if not receipt and record['collector_pending'].get('result',{}).get('ranking_manifest'):
+            return store.inspect(request)['state'] != record['state']
     return True
 
 

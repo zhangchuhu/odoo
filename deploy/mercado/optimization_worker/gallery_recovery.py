@@ -71,7 +71,11 @@ def recover_candidate(store, request, claim, identity, client, fence):
             from .client import APIError
             raise APIError()
         if saved == ARCHIVE_CONFLICT:
-            defer_archive_conflict(now, identity)
+            if now['result'].get('ranking_manifest'):
+                from .ranked_import import park, CONFLICT
+                park(current,CONFLICT,identity)
+            else:
+                defer_archive_conflict(now, identity)
         elif saved is None:
             now.setdefault('gallery_lookup_misses', {})[identity] = checkpoint
         else:

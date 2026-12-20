@@ -339,3 +339,48 @@ class CandidateUploadTest(unittest.TestCase):
             urls=['https://cdn.example.com/'+str(i)+'.png' for i in range(31)]
             self.assertEqual(upload.bind_gallery(store,'r',claim,'shein-us:1',{'detail_url':candidate['url'],'images':urls},screen,lambda:None),31)
             self.assertEqual(store.inspect('r')['collector_pending']['gallery_manifests']['shein-us:1']['images'],urls)
+
+class RankedAttemptTest(unittest.TestCase):
+    def exercise(self, attempts=0, lost=False, budget=True, code=None):
+        from unittest.mock import Mock, patch
+        from optimization_worker.client import APIError
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/'host.sqlite'
+            store = SessionStore(path,'test')
+            identity = 'shein-us:1'
+            payload = dict(identity=identity, gallery_evidence={'variant':'blue'})
+            digest = canonical_hash(payload)
+            receipt = dict(identity=identity,library_id=3,payload_hash=digest,
+                           gallery_evidence_sha256=canonical_hash(payload['gallery_evidence']))
+            imports = {identity:dict(state='unknown',digest=digest,attempts=attempts,reason='gallery_conflict')} if attempts else {}
+            pending = dict(result=dict(ranking_manifest={'k':10}),candidate_imports=imports)
+            with store._db() as db:
+                store._put(db,dict(request_id='r',state='candidate_images_pending',collector_pending=pending))
+            client = Mock(spec=['research_candidate_import_status','import_research_candidate'])
+            client.import_research_candidate.side_effect = TimeoutError() if lost else APIError(409,code=code)
+            client.research_candidate_import_status.return_value = receipt if lost else None
+            with patch.object(upload,'prepare_candidate_import',return_value=payload):
+                for i in range(500):
+                    if i==1:
+                        store = SessionStore(path,'test')
+                    upload.import_candidate(store,'r',{},identity,client,lambda:None,budget_ok=lambda:budget)
+            return store.inspect('r'),client.import_research_candidate.call_count,client.research_candidate_import_status.call_count
+
+    def test_ranked_conflict_stops_after_two_posts(self):
+        record, count, reads = self.exercise()
+        self.assertTrue(0 < count <= 2)
+        self.assertLessEqual(reads,2)
+        self.assertEqual(record['reason'],'ranked_import_conflict')
+        self.assertEqual(self.exercise(code='rank_order_conflict')[1],1)
+
+    def test_legacy_attempts_pause_before_post(self):
+        self.assertEqual(self.exercise(attempts=493)[1],0)
+
+    def test_timeout_recovers_receipt_without_resend(self):
+        record,count,reads = self.exercise(lost=True)
+        self.assertEqual((count,reads),(1,1))
+        self.assertEqual(record['collector_pending']['candidate_imports']['shein-us:1']['library_id'],3)
+
+    def test_no_post_after_budget(self):
+        record,count,_ = self.exercise(budget=False)
+        self.assertEqual((record['reason'],count),('ranked_budget_exhausted',0))

@@ -45,6 +45,8 @@ def operation(callback):
     except AccessError:
         return request.make_json_response({'success': False, 'error': 'access_denied'}, status=403)
     except ValidationError as exc:
+        if str(exc) == 'rank_order_conflict':
+            return request.make_json_response({'success':False,'error':'rank_order_conflict'},status=409)
         return request.make_json_response({'success': False, 'error': 'invalid_operation', 'message': str(exc)}, status=409)
     except (KeyError, TypeError, ValueError):
         return request.make_json_response({'success': False, 'error': 'invalid_request'}, status=400)
