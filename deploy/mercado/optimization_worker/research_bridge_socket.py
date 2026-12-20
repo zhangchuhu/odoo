@@ -131,11 +131,19 @@ def send(path,message):
 
 
 def main():
-    parser=argparse.ArgumentParser();parser.add_argument('--socket',required=True);args=parser.parse_args()
+    parser = argparse.ArgumentParser(allow_abbrev=False)
+    parser.add_argument('--socket', required=True)
+    parser.add_argument('--operation', choices=('binding_status', 'search_next'))
+    args = parser.parse_args()
     try:
-        raw=sys.stdin.buffer.read(_MAX+1)
-        if len(raw)>_MAX: raise ValueError('Message too large')
-        response=send(args.socket,json.loads(raw))
+        if args.operation:
+            message = {'operation': args.operation, 'data': {}}
+        else:
+            raw = sys.stdin.buffer.read(_MAX+1)
+            if len(raw) > _MAX:
+                raise ValueError('Message too large')
+            message = json.loads(raw)
+        response = send(args.socket, message)
         print(json.dumps(response,separators=(',',':')))
         return 0 if response['accepted'] else 1
     except Exception:

@@ -4,9 +4,11 @@ CHROME_APP_CALL: str = 'let app = await cua.getApp("Google Chrome");'
 CHROME_ACTION_TIMEOUT_MS: int = 90000
 
 
-def native_chrome_instructions() -> str:
+def native_chrome_instructions(*, search_ready=False) -> str:
+    entry = ('宿主已核实当前请求 binding_status，gallery_step=null，next_operation=search_next。'
+             '直接执行一次 search_next，不重复首查。' if search_ready else '先读取 binding_status，')
     return (
-        '先读取 binding_status，纯回执操作无需打开网页。首次需要浏览器时，'
+        f'{entry}纯回执操作无需打开网页。首次需要浏览器时，'
         f'单独调用 `{CHROME_APP_CALL}`，任务中每次 CUA 调用设置 timeout_ms={CHROME_ACTION_TIMEOUT_MS}。'
         '核对 Chrome 普通原生窗口、任务标签和扩展。本次执行复用已核实的窗口，勿操作无痕或无关页面。'
         'CLI 重启后重新获取原生窗口，不跨进程复用句柄。'

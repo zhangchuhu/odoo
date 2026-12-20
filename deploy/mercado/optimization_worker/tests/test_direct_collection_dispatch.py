@@ -270,3 +270,10 @@ class PilotDispatchTests(unittest.TestCase):
                            dict(platform='mercado-libre-mx', strategy='card-home-v4')]:
                 with patch.dict(cfg, change):
                     self.assertFalse(pilot_enabled(record, claim, profile))
+
+class FixedCommandTests(unittest.TestCase):
+    def test_no_tempfile_in_card_search(self):
+        payload = dict(collection_mode='card-only-v1',collection_config=dict(platform='shein-us',strategy='shein-home-v1'))
+        prompt = research_prompt(dict(context=dict(snapshot=dict(payload=payload))))
+        for part in ('--operation binding_status', '--operation search_next', "printf '%s'", '禁止 heredoc'):
+            self.assertIn(part,prompt)

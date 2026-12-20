@@ -4,7 +4,13 @@
 
 Use the task's Chrome tab and the platform popup for the batch protocol.
 This mode requires no legacy window registration or “连接当前任务” action.
-Start with `binding_status`. Resume an existing `binding.gallery_step` first.
+Use the host's verified initial status when supplied, otherwise start with
+`binding_status`. Resume an existing `binding.gallery_step` first. Use the exact
+single-line commands in this request for `--operation binding_status` and
+`--operation search_next`. Never request the next step as a health check.
+For data operations use a safely quoted single-line JSON pipe, never heredocs,
+here-strings or temporary scripts. Keep file exports on the existing shard
+protocol. Stop on a permission denial. Reconcile unknown writes before retry.
 Only when a browser is needed, start with a standalone
 `let app = await cua.getApp("Google Chrome");` as in the window readiness probe.
 Set `timeout_ms=90000` for task CUA calls. Verify and reuse the ordinary

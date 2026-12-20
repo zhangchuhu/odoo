@@ -1054,3 +1054,44 @@ class WaitingHandoffTests(unittest.TestCase):
                                     host_probe=lambda: True, progress_probe=probe)
             with self.assertRaises(ValueError):
                 dispatcher.tick()
+
+class PreparedSearchTests(unittest.TestCase):
+    def run_prepared(self, reply, platform='shein-us', gallery=False, request='r1'):
+        store = Store()
+        config = dict(platform=platform, strategy='shein-home-v1' if platform=='shein-us' else 'card-home-v4')
+        payload = dict(collection_mode='card-only-v1', collection_config=config)
+        store.action.update(context=dict(snapshot=dict(payload=payload)), collector_plan={'plan':{'queries':['pants']}})
+        if gallery:
+            store.action.update(state='candidate_images_pending', action='collect_candidate_images')
+        calls, prompts = [], []
+        class Bridge:
+            request_id = request
+            def call(self, req, op, data):
+                calls.append((req, op, data))
+                if isinstance(reply, Exception):
+                    raise reply
+                return reply
+        def runner(cmd, **kw):
+            prompts.append(kw['input'])
+            return subprocess.CompletedProcess(cmd,0)
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = dict(home=tmp, cwd=tmp, computer_use_cwd=tmp)
+            worker = Dispatcher(Path(tmp)/'journal', store, runner=runner, host_probe=lambda:True,
+                                bridge_factory=lambda _:Bridge(), config=cfg)
+            worker.tick()
+        return calls, prompts
+
+    def test_prepared_shein_status_is_prefetched_once(self):
+        response = dict(accepted=True, binding=dict(anchor_required=False, next_operation='search_next',gallery_step=None))
+        calls, prompts = self.run_prepared(response)
+        self.assertEqual(calls, [('r1','binding_status',{})])
+        self.assertIn('宿主已核实', prompts[0])
+        self.assertNotIn('先读取 binding_status', prompts[0])
+        self.assertEqual(self.run_prepared(response, request='wrong'), ([],[]))
+        for bad in (dict(accepted=False), ValueError('stale lease'),
+                    dict(accepted=True, binding=dict(next_operation='search_next', gallery_step={'stage':'image'}))):
+            self.assertEqual(self.run_prepared(bad)[1], [])
+        for opts in (dict(platform='mercado-libre-mx'),dict(gallery=True)):
+            calls, prompts = self.run_prepared(response, **opts)
+            self.assertFalse(calls)
+            self.assertEqual(len(prompts),1)

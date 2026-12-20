@@ -160,3 +160,51 @@ class ChildProcessTests(unittest.TestCase):
                 thread.join(2)
                 self.assertEqual(process.returncode,0)
                 self.assertEqual(json.loads(process.stdout),{'accepted':True})
+
+class ShortcutTests(unittest.TestCase):
+    def test_fixed_bridge_shortcuts(self):
+        import os
+        import shlex
+        import subprocess
+        import sys
+        seen = []
+
+        class Bridge:
+            request_id = 'bound'
+            def call(self, request, op, data):
+                seen.append((request, op, data))
+                if op == 'binding_status':
+                    return {'accepted': True, 'binding': {'next_operation': 'search_next'}}
+                if op == 'search_next':
+                    return {'accepted': True, 'step': {'stage': 'search'}}
+                return {'accepted': False}
+
+        with tempfile.TemporaryDirectory() as tmp, Server(Path(tmp)/'s', Bridge()) as server:
+            cmd = shlex.join([sys.executable, '-m', 'optimization_worker.research_bridge_socket',
+                              '--socket', str(server.path)])
+            data = {'profile': {'text': """O'Neil "中" $(false)"""}}
+            packet = json.dumps({'operation': 'seal_suggestions', 'data': data}, ensure_ascii=False)
+            for command, accepted in [(cmd+' --operation binding_status', True),
+                                      (cmd+' --operation search_next', True),
+                                      ("printf '%s' "+shlex.quote(packet)+" | "+cmd, False)]:
+                thread = threading.Thread(target=server.serve_once)
+                thread.start()
+                run = subprocess.run(['zsh', '-f', '-c', command], input='invalid', text=True,
+                                     capture_output=True, timeout=5, env=dict(os.environ, TMPDIR='/dev/null'))
+                thread.join(2)
+                self.assertEqual(run.returncode, 0 if accepted else 1, run.stderr)
+                self.assertIs(json.loads(run.stdout)['accepted'], accepted)
+            self.assertEqual(seen, [('bound','binding_status',{}), ('bound','search_next',{}),
+                                    ('bound','seal_suggestions',data)])
+
+    def test_reject_invalid_operation_before_send(self):
+        from unittest.mock import patch
+        from optimization_worker import research_bridge_socket as cli
+        import io
+        with patch.object(cli, 'send') as send, patch('sys.stderr', io.StringIO()):
+            with patch('sys.argv', ['cli','--socket','x','--operation','finish']), self.assertRaises(SystemExit):
+                cli.main()
+            with patch('sys.argv',['cli','--socket','x']), patch.object(cli,'_MAX',5), \
+                    patch('sys.stdin',io.TextIOWrapper(io.BytesIO(b'{"x":0}'))), patch('sys.stdout',io.StringIO()):
+                self.assertEqual(cli.main(), 1)
+            send.assert_not_called()
