@@ -53,6 +53,14 @@ def operation(callback):
 
 
 class OptimizationAPI(http.Controller):
+    @http.route('/internal/meli-optimization/tasks/<int:task_id>/ranked-gallery/handoff', type='http', auth='meli_optimization', methods=['POST'], csrf=False)
+    def ranked_gallery_handoff(self,task_id):
+        def run():
+            data = body()
+            return reply(record('task',task_id).ranked_gallery_handoff(
+                data['lease_token'],data['lease_epoch'],data['request_id'],data['data']))
+        return operation(run)
+
     @http.route('/internal/meli-optimization/tasks/<int:task_id>/ranked-gallery/checkpoint', type='http', auth='meli_optimization', methods=['POST'], csrf=False)
     def ranked_gallery_checkpoint(self,task_id):
         def run():

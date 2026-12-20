@@ -115,3 +115,87 @@ class RankedGallery(models.Model):
             return self._ranked_checkpoint(request_id,proposal)
         except ValidationError:
             return {'state':'conflict'}
+
+    def ranked_gallery_handoff(self,token,epoch,request_id,data):
+        from ..domain import validate_gallery_evidence, gallery_image_identity
+        self._ranked_scope(token,epoch,request_id)
+        key = canonical_hash([request_id,epoch,data])
+        past = self._ranked_events(['ranked_gallery_handoff']).filtered(lambda e:e.receipt['request_id']==request_id)
+        if past:
+            if len(past)!=1 or past.digest!=key or past.worker_uid!=self.env.user:
+                raise ValidationError('Conflicting gallery handoff')
+            return past.receipt
+        cp = self._ranked_checkpoint(request_id,data['proposal'])
+        if (cp['state']!='frozen' or any(data[k]!=cp[k] for k in ('input_hash','next','confirmed','failures'))
+                or data['sources'].get(cp['source_request'])!=cp['source_epoch']):
+            raise ValidationError('rank_order_conflict')
+        for rid, old_epoch in data['sources'].items():
+            if not self.authorize_search_checkpoint(token,epoch,request_id,rid,old_epoch).get('allowed'):
+                raise AccessError('Unverified source request')
+        artifacts = self._ranked_events(['research_artifact'])
+        if any(e.payload['request_id']==request_id for e in artifacts):
+            raise ValidationError('Target request already has artifacts')
+        expected = {}
+        for identity in cp['confirmed']:
+            saved = self.research_candidate_recovery(token,epoch,request_id,identity,None)
+            if not saved or not saved.get('candidate'):
+                raise ValidationError('Confirmed gallery missing')
+            for i,photo in enumerate(saved['candidate']['images']):
+                intent = 'image:'+hashlib.sha256(f'{identity}:{i}'.encode()).hexdigest()
+                expected[intent] = (str(photo['artifact_id']),photo['sha256'])
+        gallery = data['gallery']
+        if gallery:
+            identity = cp['next']
+            if not identity or self.research_candidate_recovery(token,epoch,request_id,identity,None):
+                raise ValidationError('Next gallery already exists')
+            platform = identity.split(':')[0]
+            proof = gallery['gallery_evidence']
+            validate_gallery_evidence(proof,platform,identity,gallery['images'])
+            original = self._homepage_observations(cp['source'])
+            photos = [r for r in original['photos'] if r['identity']==identity and r['status']=='qualified']
+            if (len(photos)!=1 or gallery.get('variant')!=proof['variant']
+                    or gallery.get('evidence_sha256')!=canonical_hash(proof)
+                    or photos[0].get('selected_variant') not in (None,'',proof['variant'])
+                    or gallery_image_identity(photos[0]['images'][0]['source'],platform)
+                    not in [gallery_image_identity(url,platform) for url in gallery['images']]):
+                raise ValidationError('Gallery variant changed')
+            missing = False
+            for i in range(len(gallery['images'])):
+                intent = 'image:'+hashlib.sha256(f'{identity}:{i}'.encode()).hexdigest()
+                if intent not in data['proofs']:
+                    missing = True
+                elif missing:
+                    raise ValidationError('Out of order image')
+                else:
+                    expected[intent]=None
+        final_key = 'evidence:'+hashlib.sha256(b'').hexdigest()
+        expected[final_key] = (cp['source'].split(':')[1],cp['source'].split(':')[-1])
+        for event in artifacts:
+            if event.payload['request_id']==cp['source_request'] and event.payload['intent_id'] in self._round_evidence_keys():
+                expected[event.payload['intent_id']]=(str(event.receipt['artifact_id']),event.receipt['digest'])
+        if set(expected)!=set(data['proofs']):
+            raise ValidationError('Gallery receipts incomplete')
+        events = self.env[PREFIX+'event'].sudo()
+        for intent, proof in data['proofs'].items():
+            rid = proof['owner']
+            original = artifacts.filtered(lambda e:e.submission_key==self._research_intent_key(rid,intent))
+            pair = (proof['artifact_id'],proof['digest'])
+            if (rid not in data['sources'] or len(original)!=1 or original.worker_uid!=self.env.user
+                    or original.payload['request_id']!=rid or original.payload['intent_id']!=intent
+                    or pair!=(str(original.receipt['artifact_id']),original.receipt['digest'])
+                    or expected[intent] and pair!=expected[intent]
+                    or intent.startswith('evidence:') and rid!=cp['source_request']):
+                raise ValidationError('Unverified artifact reference')
+            art = self.env[PREFIX+'artifact'].sudo().browse(int(pair[0])).exists()
+            if (not art or art.case_id!=self.case_id or art.company_id!=self.company_id or art.digest!=pair[1]
+                    or hashlib.sha256(base64.b64decode(art.data,validate=True)).hexdigest()!=pair[1]):
+                raise ValidationError('Invalid gallery bytes')
+            events._append(dict(task_id=self.id,company_id=self.company_id.id,worker_uid=self.env.uid,
+                submission_key=self._research_intent_key(request_id,intent),kind='research_artifact',
+                payload=dict(original.payload,request_id=request_id),digest=original.digest,receipt=original.receipt))
+        receipt = dict(key=key,request_id=request_id,grant=cp.get('grant',0))
+        events._append(dict(task_id=self.id,company_id=self.company_id.id,worker_uid=self.env.uid,
+            submission_key='ranked-handoff:'+key,kind='ranked_gallery_handoff',
+            payload=data,digest=key,receipt=receipt))
+        self._set({'research_heartbeat_at':fields.Datetime.now()})
+        return receipt

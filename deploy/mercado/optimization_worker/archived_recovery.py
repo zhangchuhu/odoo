@@ -151,11 +151,18 @@ def _recover_archived(journal, store, client, request_id, on_verified=None, *, b
         journal_path=journal.db.execute('PRAGMA database_list').fetchone()[2]
         ledger_path=str(Path(journal_path).parent/'collector-bindings.sqlite')
         key=(request_id,plan['digest'],claim['lease_epoch'])
-        review=VisualCandidate(ledger_path,key,params,config,claim)
+        source = current.get('ranked_transfer',{}).get('source_scope')
+        if source:
+            from .frozen_gallery import describe
+            if describe(current)!=current['ranked_seal']:
+                raise ValueError('Changed frozen gallery')
+            key = tuple(source)
+        review=VisualCandidate(ledger_path,key,params,config,dict(claim,lease_epoch=key[2]))
         with closing(sqlite3.connect(ledger_path)) as db:
             verified=build_result(db,key,review.scope,params,config,observed,lambda filename,sha:review.photo(store.files,filename,sha))
             from .direct_collection_mode import is_direct_collection
-            if snapshot_evidence(db,key,review.scope,params,verified,plan['collector_id'],
+            from .collector_cli import collector_id
+            if snapshot_evidence(db,key,review.scope,params,verified,collector_id(key[0]) if source else plan['collector_id'],
                                  direct=is_direct_collection(current),homepage_rounds=config.get('homepage_rounds') is True)!=pending['data']:
                 raise ValueError('Original card evidence changed')
     elif params.get('strategy') == 'visual-v2':

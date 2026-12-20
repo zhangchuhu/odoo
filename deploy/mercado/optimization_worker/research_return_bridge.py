@@ -1401,7 +1401,9 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
     bridge._close=lambda: supervisor.close() if supervisor is not None else None
     if getattr(client, 'research_ledger_enabled', False) is True:
         active_claim = claim()
-        if active_claim['lease_epoch'] > 1:
+        if active_claim['lease_epoch'] > 1 and store.inspect(request_id).get('ranked_transfer',{}).get('phase')=='applied':
+            bridge.restored_plan = store.inspect(request_id)['collector_plan']
+        elif active_claim['lease_epoch'] > 1:
             from .prepared_search_recovery import restore_search_checkpoint
             restored = restore_search_checkpoint(TabReceiptStore(str(ledger_path)), store,
                 worker_records(journal), client, request_id, active_claim, renew)

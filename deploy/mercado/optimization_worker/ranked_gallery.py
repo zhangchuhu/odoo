@@ -77,7 +77,10 @@ def heartbeat(db,scope,marker,now,*,fence,waiting=False):
     if hp.enabled(data['policy']):
         if marker and marker != data.get('resume_marker'):
             if data['elapsed'] >= data['policy']['soft'] + data.get('extension',0):
-                data['extension'] = data.get('extension',0) + data['policy']['budget']
+                if data.get('phase')=='gallery':
+                    data['extension'] = max(data.get('extension',0),data['elapsed']-data['policy']['budget'])+300
+                else:
+                    data['extension'] = data.get('extension',0) + data['policy']['budget']
             data['resume_marker'] = marker
             pool.put(db,scope,data)
         return data['elapsed'] >= data['policy']['budget'] + data.get('extension',0)

@@ -209,6 +209,27 @@ def process_candidate_import_step(store, client, journal, request, *, dispatcher
                                dispatch_diagnostic={'code': 'round_receipt_unconfirmed'})
                 store._put(db, current)
         return True
+    if record.get('state')=='prepared' and not record.get('retired'):
+        from .frozen_gallery import eligible, resolve_frozen_gallery
+        if eligible(record) and not record.get('ranked_search_started'):
+            run = next(r for r in worker_records(journal,active_only=True) if r['request_id']==request)
+            if run['claim']['lease_epoch']>1 and not record.get('collector_plan'):
+                try:
+                    status = resolve_frozen_gallery(store,journal,client,run['claim'],request)
+                except (ValueError,KeyError,IndexError,TypeError):
+                    status='blocked'
+                if status=='blocked':
+                    with store._db() as db:
+                        current=store._get(db,request)
+                        if current['state']=='prepared':
+                            current.update(state='waiting',reason='ranked_transfer_blocked',resume_state='prepared')
+                            store._put(db,current)
+                if status!='absent':
+                    return status!='pending'
+                with store._db() as db:
+                    current=store._get(db,request)
+                    current['ranked_search_started']=True
+                    store._put(db,current)
     if record.get('retired') or record.get('state')!='candidate_images_pending':return False
     step=next_gallery_step(record)
     lookup_step = (step and step.get('stage') in ('manifest', 'image')
@@ -220,6 +241,11 @@ def process_candidate_import_step(store, client, journal, request, *, dispatcher
     if len(active)!=1:raise ValueError('Original active research lease required')
     def renew():
         fence(client, journal, request, expected_claim=active[0])
+    from .frozen_gallery import guard_existing, ready
+    if ready(record) and not record.get('ranked_seal'):
+        guard_existing(store,client,active[0],request)
+        if store.inspect(request)['state']!='candidate_images_pending':
+            return True
     if lookup_step:
         from .gallery_recovery import recover_candidate
         return recover_candidate(store, request, active[0], step['identity'], client, renew) is not None
@@ -405,6 +431,8 @@ def continue_scoped_startup(client, task_id, store, journal, dispatcher):
             or not all(identity.get(k) is True for k in ('scoped_worker','non_admin','legacy_artifact_denied'))):
         raise ValueError('Scoped worker identity not verified')
     continue_registered_run(client, row, journal)
+    from .frozen_gallery import guard_existing
+    guard_existing(store,client,row['claim'],request)
     # After the server and the exclusive local service lock establish ownership,
     # retire only the stale invocation of a stage with no unacknowledged write.
     pending = host.get('collector_pending') or {}

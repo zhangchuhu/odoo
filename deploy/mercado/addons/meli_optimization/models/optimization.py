@@ -1158,7 +1158,7 @@ class Task(models.Model):
             return dict(prior.receipt)
         if not self._unresolved_requests():
             raise ValidationError('No uncertain request to retry')
-        if (self.status_detail or {}).get('code') in ('ranked_import_conflict','ranked_receipt_unknown','ranked_browser_retry','ranked_browser_wait','ranked_budget_exhausted'):
+        if (self.status_detail or {}).get('code') in ('ranked_transfer_blocked','ranked_import_conflict','ranked_receipt_unknown','ranked_browser_retry','ranked_browser_wait','ranked_budget_exhausted'):
             return {'task_id': self.id, 'source_task_id': self.id, 'state': 'waiting'}
         if automatic:
             if (self.status_detail or {}).get('code') in (
@@ -1229,7 +1229,7 @@ class Task(models.Model):
             if (task.status_detail or {}).get('code') in (
                     'captcha_required', 'login_required', 'page_unreadable',
                     'homepage_no_eligible', 'homepage_gallery_failed', 'missing_search_evidence', 'browser_unavailable', 'research_retry_limit', 'homepage_evidence_expired', 'homepage_budget_exhausted',
-                    'ranked_import_conflict','ranked_receipt_unknown','ranked_browser_retry', 'ranked_browser_wait', 'ranked_budget_exhausted'):
+                    'ranked_transfer_blocked','ranked_import_conflict','ranked_receipt_unknown','ranked_browser_retry', 'ranked_browser_wait', 'ranked_budget_exhausted'):
                 continue
             if not task._collection_start_authorized():
                 continue

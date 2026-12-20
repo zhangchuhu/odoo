@@ -58,6 +58,9 @@ class CollectionRetryConcurrencyCase(TransactionCase):
 
 @tagged('post_install', '-at_install')
 class CollectionStartCase(TransactionCase):
+    def test_wait_releases_lease_and_requires_recheck(self):
+        self._check_waiting_gallery('ranked_import_conflict')
+
     def test_waiting_gallery_continues_only_with_all_original_receipts(self):
         self._check_waiting_gallery('page_unreadable')
 
@@ -158,7 +161,7 @@ class CollectionStartCase(TransactionCase):
             if reason in ('browser_unavailable','ranked_browser_wait','ranked_browser_retry'): changes.setdefault('browser_verified',True)
             return owner.continue_registered_research(supplied, epoch, request_id, intent,
                 claim['snapshot_id'], claim['input_hash'], **dict(proof, **changes))
-        if reason == 'ranked_browser_wait':
+        if reason in ('ranked_browser_wait','ranked_import_conflict'):
             with self.assertRaises(ValidationError): attach()
             resume = task.sudo().resume()
             self.assertTrue(resume['gallery_resume'])

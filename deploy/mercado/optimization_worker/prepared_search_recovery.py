@@ -398,6 +398,12 @@ def restore_search_checkpoint(ledger, store, runs, client, request_id, claim, re
     target = store.inspect(request_id)
     if target.get('retired') or target.get('state') != 'prepared' or claim['lease_epoch'] < 2:
         return False
+    from .frozen_gallery import resolve_frozen_gallery
+    status = resolve_frozen_gallery(store,runs,client,claim,request_id)
+    if status!='absent':
+        if status!='restored':
+            raise ValueError('Frozen gallery recovery required')
+        return True
     # Even if an automatic retry gets a new lease, a pending original
     # upload must never fall through to a fresh search and second POST.
     from .host_session import UnknownHostRequest
