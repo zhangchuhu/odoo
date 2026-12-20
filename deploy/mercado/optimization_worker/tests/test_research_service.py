@@ -424,3 +424,46 @@ class ScopedResumePreflightTest(unittest.TestCase):
         with self.assertRaises(ValueError): validate_scoped_preflight(object(),None,229,[row,row],lambda *a,**k:True)
         with self.assertRaises(ValueError): validate_scoped_preflight(object(),85,229,[row],lambda *a,**k:True)
         with self.assertRaises(ValueError): validate_scoped_preflight(object(),None,229,[row],lambda *a,**k:False)
+
+class RankedDispatchBudgetTest(unittest.TestCase):
+    def test_gate_checks_before_and_after_browser_probe(self):
+        from unittest.mock import Mock, patch
+        from optimization_worker import research_service as service
+        from optimization_worker.host_session import SessionStore
+        for times, probes, allowed in [([True],0,False),([False,True],1,False),([False,False],1,True)]:
+            with self.subTest(times=times), tempfile.TemporaryDirectory() as directory:
+                store=SessionStore(Path(directory)/'host.sqlite','test')
+                record=dict(state='candidate_images_pending',request_id='r',
+                            collector_plan=dict(ranked_policy={'version':2}),
+                            collector_pending=dict(result=dict(ranking_manifest={'k':10})))
+                with store._db() as db:
+                    store._put(db,record)
+                action=dict(state=record['state'],action='collect_candidate_images',request_id='r')
+                ready=Mock(return_value=True)
+                with patch('optimization_worker.ranked_import.exhausted',side_effect=times), patch(
+                        'optimization_worker.host_session.worker_records',return_value=[dict(request_id='r',claim={})]):
+                    self.assertEqual(service.gallery_dispatch_ready(action,ready,ready,store,Mock(),'journal'),allowed)
+                self.assertEqual(ready.call_count,probes)
+                self.assertEqual(store.inspect('r').get('reason'),None if allowed else 'ranked_budget_exhausted')
+
+    def test_expired_unconfirmed_image_only_reconciles_and_parks(self):
+        from unittest.mock import Mock, patch
+        from optimization_worker import research_service as service
+        from optimization_worker.host_session import SessionStore
+        with tempfile.TemporaryDirectory() as directory:
+            store=SessionStore(Path(directory)/'host.sqlite','test')
+            pending=dict(candidate_uploads={'shein-us:12:0':dict(state='unknown')},
+                         result=dict(ranking_manifest={'k':10}))
+            with store._db() as db:
+                store._put(db,dict(state='candidate_images_pending',request_id='r',
+                    collector_plan=dict(ranked_policy={'version':2}),collector_pending=pending))
+            ready=Mock()
+            action=dict(state='candidate_images_pending',action='collect_candidate_images',request_id='r')
+            with patch('optimization_worker.ranked_import.exhausted',return_value=True), patch(
+                    'optimization_worker.host_session.worker_records',return_value=[dict(request_id='r',claim={})]), patch.object(
+                    service,'settle_interrupted_upload',return_value=False) as reconcile:
+                self.assertFalse(service.gallery_dispatch_ready(action,ready,ready,store,Mock(),'journal'))
+                reconcile.assert_called_once()
+            ready.assert_not_called()
+            self.assertEqual(store.inspect('r')['reason'],'ranked_receipt_unknown')
+            self.assertEqual(store.inspect('r')['collector_pending'],pending)

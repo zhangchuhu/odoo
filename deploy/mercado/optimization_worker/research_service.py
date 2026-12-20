@@ -263,6 +263,52 @@ def research_dispatch_ready(action,full_ready,gallery_ready):
     return full_ready() is True
 
 
+def gallery_dispatch_ready(action, full_ready, gallery_ready, store, client, journal):
+    # A readiness probe can outlast the remaining gallery time. Check both sides
+    # of it, before the dispatcher can start a native browser invocation.
+    if action.get('action')!='collect_candidate_images' or action.get('state')!='candidate_images_pending':
+        return research_dispatch_ready(action,full_ready,gallery_ready)
+    from .host_session import fence, worker_records
+    from .ranked_import import exhausted, park, BUDGET, UNKNOWN
+    from .client import APIError
+    request=action['request_id']
+    record=store.inspect(request)
+    if record.get('retired') or record['state']!='candidate_images_pending':
+        return False
+    if not (record.get('collector_plan') or {}).get('ranked_policy'):
+        return gallery_ready() is True
+    active=[row['claim'] for row in worker_records(journal,active_only=True)
+            if row.get('request_id')==request and not row.get('done') and not row.get('recovery_pending')]
+    if len(active)!=1:
+        return False
+
+    def allowed():
+        if store.inspect(request)!=record:
+            return False
+        try:
+            if not exhausted(store,record,active[0],lambda:fence(client,journal,request,expected_claim=active[0])):
+                return True
+        except (APIError, OSError, sqlite3.OperationalError, ValueError):
+            return False
+        pending=record['collector_pending']
+        missing=next((key for key,v in pending.get('candidate_uploads',{}).items()
+                      if v.get('state')!='confirmed'),None)
+        if missing:
+            try:
+                if settle_interrupted_upload(store,client,journal,request):
+                    return False
+            except (APIError,OSError):
+                pass
+        with store._db() as db:
+            current=store._get(db,request)
+            if current==record:
+                park(current,UNKNOWN if missing else BUDGET,missing.rsplit(':',1)[0] if missing else '')
+                store._put(db,current)
+        return False
+
+    return allowed() and gallery_ready() is True and allowed()
+
+
 def settle_interrupted_upload(store, client, journal, request):
     """Read back an original receipt before retrying interrupted gallery work."""
     from .candidate_image_upload import reconcile
@@ -503,7 +549,7 @@ def main():
         else:
             gallery_ready=ready
         def dispatch_ready():
-            return research_dispatch_ready(store.next(kinds={'research.bestseller'}),ready,gallery_ready)
+            return gallery_dispatch_ready(store.next(kinds={'research.bestseller'}),ready,gallery_ready,store,client,journal)
         gate=ClaimGate(ready)
         gated_client=GatedClient(client,gate,queue_check=client.has_claimable_research if args.task_id is None else None)
         worker=Worker(gated_client,journal,providers={'research.bestseller':SessionProvider(store)},
