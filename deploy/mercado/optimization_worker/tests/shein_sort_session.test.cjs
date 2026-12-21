@@ -1,0 +1,56 @@
+const test=require('node:test'), assert=require('node:assert/strict');
+require('../shein_extension/term_collection.js');
+require('../shein_extension/sort_session.js');
+const id='a'.repeat(64);
+function fixture(){
+  const tab={id:4,windowId:2,active:true,url:'https://us.shein.com/pdsearch/dress/#codex-term='+id+'~dress~0~homepage~sort=popular'};
+  const b=SheinTerm.binding(tab.url),requests=[],started=[];
+  const storage=()=>{const data={};return {get:async k=>structuredClone(k?{[k]:data[k]}:data),
+    set:async o=>Object.assign(data,structuredClone(o)),remove:async k=>delete data[k]}};
+  const api={storage:{local:storage(),session:storage()},tabs:{get:async()=>tab,query:async()=>[tab],
+    sendMessage:async(t,m)=>m.type==='SHEIN_SORT_CAPABILITIES'?api.cap:new Promise(resolve=>requests.push({m,resolve}))},
+    cap:{sort_capability:'controls-v1',document_id:'doc',selected:'recommend'}};
+  const create=()=>SheinSortSession.create(api,async()=>'session',fn=>fn(),async(...args)=>started.push(args));
+  let session=create();
+  const act=(action='start',attempt)=>session.action({action,attempt},tab,b);
+  const reserve=(i=0)=>session.reserve({...requests[i].m,phase:'select'},{tab,frameId:0});
+  const reply=async(state,i=0)=>{
+    const {m,resolve}=requests[i];api.cap.selected=state==='verified'?'popular':'recommend';
+    resolve({attempt:m.attempt,document_id:'doc',state,selected:api.cap.selected,
+      proof:{round_id:id,sort_code:'popular',query:'dress',page:1,refresh:'changed'}});
+    await new Promise(r=>setImmediate(r));
+  };
+  return {tab,act,api,reserve,requests,started,reply,restart(){session=create();}};
+}
+test('one_start_for_double_click and popup_closed_during_switch',async()=>{
+  const f=fixture();await f.act();await f.act();
+  assert.equal(f.requests.length,1);assert.equal((await f.act('status')).sort_state.state,'preparing');
+  assert.ok(await f.reserve());assert.ok(!await f.reserve());await f.reply('verified');
+  assert.equal(f.started.length,1);
+});
+test('stale_content_script_rejected',async()=>{
+  const f=fixture();f.api.cap={};await assert.rejects(f.act(),/upgrade/);assert.equal(f.requests.length,0);
+});
+for(const change of ['active_tab_changed','navigation_lost_fragment','stale_completion_ignored']){
+  test(change,async()=>{const f=fixture();await f.act();await f.reserve();
+    if(change==='active_tab_changed')f.tab.active=false;
+    else if(change==='navigation_lost_fragment')f.tab.url=f.tab.url.split('#')[0];
+    else f.api.cap.document_id='new';
+    await f.reply('verified');assert.equal(f.started.length,0);
+  });
+}
+test('takeover_waits_for_quiescence and late_extension_click_after_handoff',async()=>{
+  const f=fixture();const {sort_state:s}=await f.act();await assert.rejects(f.act('takeOver',s.attempt));
+  await f.reply('needs_native');
+  const {sort_state:n}=await f.act('takeOver',s.attempt);
+  assert.equal(n.state,'native_active');assert.notEqual(n.attempt,s.attempt);
+  assert.ok(!await f.reserve());await assert.rejects(f.act('takeOver',s.attempt));
+  await f.act('verifyAndStart',n.attempt);assert.equal(f.requests[1].m.type,'SHEIN_SORT_CHECK');
+  await f.reply('verified',1);assert.equal(f.started.length,1);
+});
+test('lost_reply_after_select and restart_does_not_repeat_unknown_selection',async()=>{
+  const f=fixture();await f.act();await f.reserve();await f.reply('unknown');
+  f.api.storage.session={get:async()=>({}),set:async()=>{}};f.restart();
+  const r=await f.act();assert.equal(r.sort_state.state,'unknown');assert.equal(f.requests.length,1);
+  await assert.rejects(f.act('takeOver',r.sort_state.attempt));assert.equal(f.started.length,0);
+});

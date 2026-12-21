@@ -83,6 +83,7 @@
     if(page.page_url!==s.url)throw Error('document_changed');
     if(normalize(page.search_query||'')!==normalize(s.query))throw Error('query_mismatch');
     if(s.sort){
+      if(s.sortDocument && s.sortDocument!==page.document_id)throw Error('document_changed');
       const proof=await chrome.tabs.sendMessage(s.tab,{type:'SHEIN_SORT_CONFIRM',code:s.sort,id:s.id,query:s.query});
       if(proof?.blocked)throw Error('verification_required');
       if(proof?.error && diagnosticCodes.has(proof.error))throw Error(proof.error);
@@ -275,12 +276,29 @@
     }finally{active.delete(s.id);watched.delete(s.id);}
   }
   const status=s=>({count:s.count,diagnostic:s.diagnostic,error:errors.get(s.id)||s.last_error||null,prefix_exported:s.prefix_exported,reason:s.reason,paused:s.paused,exported:!!s.exported,acknowledged:!!s.acknowledged,running:active.has(s.id)});
+  const lock=fn=>navigator.locks.request('shein-term-action',fn);
+  const resumable=(s,b)=>s?.paused && !s.reason && s.prefix_exported===s.count &&
+    b.offset===s.count && s.query===b.query && s.sort===b.sort && s.offset<b.offset && !active.has(b.id);
+  const sorting=SheinSortSession.create(chrome,sessionId,lock,async(tab,b,doc)=>{
+    const old=await read('terms',b.id);
+    if(active.has(b.id)||(old&&!resumable(old,b)))throw Error('term_binding_conflict');
+    await begin(tab,b,null,doc);
+  });
   async function action(m){
     const tab=await chrome.tabs.get(m.tab);
     const b=binding(tab.url);
     if(!b||!tab.active||b.id!==m.id)throw Error('term_binding_mismatch');
     let s=await read('terms',b.id);
+    if(!b.ack && ((b.sort&&!['popular','rated'].includes(b.sort)) || (s&&s.sort!==b.sort)))throw Error('term_binding_conflict');
+    const sorted=b.fullPage && b.sort && !b.ack;
+    // Keep the old prefix intact until the continuation is verified and begin() commits.
+    if(sorted && resumable(s,b))s=null;
     if(s && (s.query!==b.query || (!b.ack && s.offset!==b.offset)))throw Error('term_binding_conflict');
+    if(sorted && ['status','start','takeOver','verifyAndStart'].includes(m.action)){
+      const result={protocol:'homepage-continuous-v1',...(s?status(s):{state:'ready'})};
+      if(s&&m.action!=='status')return result;
+      return {...result,...await sorting.action(m,tab,b)};
+    }
     if(m.action==='status')return {protocol:b.fullPage||s?.fullPage?'homepage-continuous-v1':(b.viewport!=null||s?.viewport!=null)?'homepage-batch-v1':'continuous-v1',...(s?status(s):{state:'ready'})};
     if(active.has(b.id))return status(s);
     if(b.ack){
@@ -299,6 +317,7 @@
     }
     if(m.action==='export'){
       if(!s)throw Error('no_durable_record');
+      if(sorted && !s.reason && s.count===s.offset)return status(s);
       if(s.paused && s.count===s.offset)return status(s);
       if(!s.paused && !s.reason){s.reason='read_failure';await save(s);}
       active.add(b.id);
@@ -308,17 +327,28 @@
     if(m.action!=='start')throw Error('unknown_term_action');
     if(s?.reason)return status(s);
     if(s && (s.tab!==tab.id || s.window!==tab.windowId || s.url!==tab.url))throw Error('window_unavailable');
+    return begin(tab,b,s);
+  }
+  async function begin(tab,b,s,sortDocument){
     if(!s)s={sort:b.sort,fullPage:b.fullPage,viewport:b.viewport,anchor:b.anchor,anchorY:b.anchorY,id:b.id,query:b.query,offset:b.offset,count:b.offset,tab:tab.id,window:tab.windowId,url:tab.url,
       products:{},excluded:Object.fromEntries(b.seen.map(id=>[id,true])),remaining:b.remaining,stalls:0,bottom:0,last_added:Date.now(),reason:null};
     const session=await sessionId();
     if(s.session && s.session!==session)throw Error('browser_session_changed_export_saved');
+    if(sortDocument)s.sortDocument=sortDocument;
     s.session=session;s.paused=null;delete s.last_error;delete s.diagnostic;errors.delete(s.id);await save(s);active.add(s.id);
     watched.set(s.id,{tab:s.tab,window:s.window,epoch:0});
     void collect(s);return status(s);
   }
   chrome.runtime.onMessage.addListener((m,sender,respond)=>{
+    if(m?.type==='SHEIN_SORT_RESERVE' && sender.id===chrome.runtime.id && sender.tab){
+      lock(()=>sorting.reserve(m,sender)).then(ok=>respond({ok}),()=>respond({ok:false}));
+      return true;
+    }
+    if(m?.type==='SHEIN_SORT_PROBE' && sender.id===chrome.runtime.id && sender.url===chrome.runtime.getURL('collector.html')){
+      respond({sort_capability:'controls-v1',version:chrome.runtime.getManifest().version});return false;
+    }
     if(m?.type!=='SHEIN_TERM_ACTION'||sender.id!==chrome.runtime.id||sender.url!==chrome.runtime.getURL('popup_entry.html'))return false;
-    navigator.locks.request('shein-term-action',()=>action(m)).then(respond,e=>respond({error:e.message}));
+    lock(()=>action(m)).then(respond,e=>respond({error:e.message}));
     return true;
   });
 })();

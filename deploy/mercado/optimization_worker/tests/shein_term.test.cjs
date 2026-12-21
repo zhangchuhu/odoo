@@ -61,6 +61,7 @@ function worker(db,tab,respondToTab,files,platform="SHEIN"){
   let listener,activeTab=tab;
   const event={addListener(){}};
   const chrome={
+    storage:{session:{get:async()=>({})},local:{get:async()=>({})}},
     tabs:{get:async()=>tab,query:async()=>[activeTab],onUpdated:event,onActivated:event,
       sendMessage:async(_id,msg)=>respondToTab(msg),captureVisibleTab:async()=>'data:image/jpeg;base64,YQ=='},
     downloads:{download:async({filename,url})=>{files.set(filename,JSON.parse(Buffer.from(url.split(',')[1],'base64')));}},
@@ -71,7 +72,7 @@ function worker(db,tab,respondToTab,files,platform="SHEIN"){
     setTimeout:(fn)=>setTimeout(fn,0),sessionId:async()=>'browser-session',
     FileReader:class{async readAsDataURL(blob){this.result='data:application/json;base64,'+Buffer.from(await blob.arrayBuffer()).toString('base64');this.onload();}},
   });
-  for(const file of ['term_collection','term_background']){
+  for(const file of ['term_collection',...(platform==='SHEIN'?['sort_session']:[]),'term_background']){
     vm.runInContext(fs.readFileSync(path.join(__dirname,(platform==='SHEIN'?'../shein_extension':'../chrome_extension'),file+'.js'),'utf8'),context);
   }
   return {switchAway(){activeTab={id:99};},action(action){
@@ -284,4 +285,23 @@ test('Mercado resumes from the last row after layout shifts, without returning t
   assert.deepEqual(moves,[800,400,1200]);
   const packet=[...files.values()][0].data;
   assert.equal(packet.reason,'end');assert.equal(packet.first_batch,10);assert.equal(packet.batches.length,1);
+});
+test('marker_required_before_sort and stale content never creates a term',async()=>{
+  const db=databaseFixture(),files=new Map(),tab={id:1,windowId:2,active:true,url:'https://us.shein.com/pdsearch/dress/'};
+  const w=worker(db,tab,()=>({}),files);
+  assert.equal((await w.action('start')).error,'term_binding_mismatch');
+  tab.url+='#codex-term='+id+'~dress~0~homepage~sort=popular';
+  assert.equal((await w.action('start')).error,'sort_extension_upgrade_required');
+  assert.equal(db.stores.terms.size,0);assert.equal(files.size,0);
+});
+test('resume_prefix_does_not_export_empty_failure',async()=>{
+  const db=databaseFixture(),files=new Map(),tab={id:1,windowId:2,active:true,
+    url:'https://us.shein.com/pdsearch/dress/#codex-term='+id+'~dress~1~viewport=800~homepage~anchor=12~sort=rated'};
+  const w=worker(db,tab,()=>({}),files);
+  await w.action('status');
+  db.stores.terms.set(JSON.stringify(id),{id,query:'dress',sort:'rated',offset:0,count:1,paused:'window_unavailable',prefix_exported:1});
+  assert.equal((await w.action('status')).error,'sort_extension_upgrade_required');
+  assert.equal((await w.action('start')).error,'sort_extension_upgrade_required');
+  assert.equal(db.stores.terms.get(JSON.stringify(id)).offset,0);
+  assert.equal(files.size,0);
 });
