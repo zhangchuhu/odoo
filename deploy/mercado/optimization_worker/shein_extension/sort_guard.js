@@ -90,39 +90,36 @@ globalThis.SheinSort = (() => {
                            attributeFilter:['aria-selected','aria-checked']});
     }
   }
-  async function waitForSortedPage(expected,before,timeoutMs=20000){
-    if(before===undefined){
-      observe();
-      before=prior;
+  // One observation per call. Time separates samples, never expires a sort.
+  function sample(expected,track){
+    validate(expected);
+    const before=track.before===undefined?prior:track.before;
+    const {nodes,signature:key,code:active}=snapshot(expected.code);
+    const ready=!busy()&&document.readyState==='complete';
+    track.loading ||= busy();
+    if(!ready||!active){track.last=null;return null;}
+    const last=track.last;
+    if(!last||last.key!==key||last.active!==active||last.nodes.some((n,i)=>n!==nodes[i])){
+      track.last={key,active,nodes,at:Date.now()};
+      return null;
     }
-    const deadline=Date.now()+Math.min(20000,timeoutMs);
-    let last=null,loading=false;
-    do {
-      validate(expected);
-      const nodes=cards(),key=signature(nodes),pending=busy();
-      loading ||= pending;
-      const active=readSort(document);
-      if(!before && observed && active && observed.code!==active){
-        before=prior={...observed,selected:active};
-      }
-      const proof=verify(expected,before,{
-        query:expected.query,code:active,page:1,
-        ready:!pending && document.readyState==='complete',stable:last===key && active===expected.code,
-        loaded:!!nodes.length || expected.empty(),
-        replaced:before?.nodes.length && before.nodes.every(n=>!n.isConnected),
-        changed:before?.signature && before.signature!==key,finished:(loading||before?.navigated)&&!pending,
-      });
-      if(proof && (!before||before.selected===active)){
-        confirmedUrl=location.href;
-        confirmation={...proof,round_id:expected.id};
-        observed={code:active,nodes,signature:key};
-        prior=null;
-        return confirmation;
-      }
-      last=!pending && active===expected.code?key:null;
-      await new Promise(resolve=>setTimeout(resolve,200));
-    }while(Date.now()<deadline);
-    throw Error('sort_timeout');
+    if(Date.now()-last.at<200)return null;
+    if(active!==expected.code){
+      if(track.loading||before&&before.code&&active!==before.code)throw Error('sort_unconfirmed');
+      return null;
+    }
+    const proof=verify(expected,before,{
+      query:expected.query,code:active,page:1,ready,stable:true,
+      loaded:!!nodes.length||expected.empty(),
+      replaced:before?.nodes.length&&before.nodes.every(n=>!n.isConnected),
+      changed:before?.signature&&before.signature!==key,finished:track.loading,
+    });
+    if(!proof||before&&before.selected!==active)return null;
+    confirmedUrl=location.href;
+    confirmation={...proof,round_id:expected.id};
+    observed={code:active,nodes,signature:key};
+    prior=null;
+    return confirmation;
   }
   let confirmedUrl;
   async function confirm(expected){
@@ -131,7 +128,7 @@ globalThis.SheinSort = (() => {
       if(confirmedUrl!==location.href || confirmation.sort_code!==expected.code || busy() || readSort(document)!==expected.code)throw Error('sort_changed');
       return confirmation;
     }
-    return waitForSortedPage(expected);
+    throw Error('sort_action_unconfirmed');
   }
-  return {control,visible,snapshot,busy,validate,labels,readSort,verify,waitForSortedPage,confirm};
+  return {control,visible,snapshot,busy,validate,labels,readSort,verify,sample,confirm};
 })();

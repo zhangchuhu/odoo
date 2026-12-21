@@ -26,17 +26,47 @@ globalThis.SheinSortControls=(()=>{
     return target([...menu.querySelectorAll('[role=option],[role=menuitem],[role=menuitemradio],li')]
       .filter(visible),label);
   }
-  const mode='native-sort-v2';
+  const mode='native-sort-v3';
   // The browser owns all input. An event only requests verification, never capture.
+  function clear(){
+    pending?.observer?.disconnect();
+    pending=null;
+  }
+  document.addEventListener('visibilitychange',()=>{if(document.hidden)clear();});
+  for(const name of ['pagehide','hashchange','popstate','resize']){
+    globalThis.addEventListener?.(name,clear);
+  }
+  function watch(p){
+    if(typeof MutationObserver==='undefined')return;
+    const observer=p.observer=new MutationObserver(records=>{
+      if(p!==pending)return;
+      if(document.hidden||location.hash!==p.marker){clear();return;}
+      if(p.native){diagnostics();return;}
+      // Include a busy pulse that started and finished between status reads.
+      if(guard.busy()||records.some(r=>r.attributeName==='aria-busy'&&r.oldValue==='true'&&
+        r.target.matches('.product-list-v2__section, .product-list-v2__section .product-list'))){
+        p.loading=true;p.last=null;
+      }
+      if(p.scheduled||p.proof)return;
+      p.scheduled=true;
+      requestAnimationFrame(()=>{
+        p.scheduled=false;
+        if(p!==pending||p.native||p.proof)return;
+        try{p.proof=guard.sample(p.expected,p);}catch(e){p.error=e.message;}
+      });
+    });
+    observer.observe(document,{attributes:true,attributeOldValue:true,
+      attributeFilter:['aria-expanded','aria-busy','aria-selected'],childList:true,subtree:true});
+  }
   function diagnostics(){
     const p=pending;
     if(!p)return {};
     try{if(menuFor(p.combo))p.menuSeen=true;}catch{p.menuSeen=true;}
-    return {selected_at:p.selectedAt,menu_seen:!!p.menuSeen,expand_input:p.expandInput||'unknown'};
+    return {sort_attempt:p.attempt,selected_at:p.selectedAt,menu_seen:!!p.menuSeen,expand_input:p.expandInput||'unknown'};
   }
   function captureNative(event){
     const p=pending;
-    if(!p?.native || !event.isTrusted || Date.now()>=p.until)return;
+    if(!p?.native || !event.isTrusted)return;
     const {combo,code}=p;
     try{
       if(event.type==='pointerdown'&&(combo===event.target||combo.contains(event.target)))
@@ -56,7 +86,7 @@ globalThis.SheinSortControls=(()=>{
       p.before=guard.snapshot(code);
       p.selectedAt=Date.now();
       p.native=false;
-      p.observer?.disconnect();
+      p.last=null;
       p.notify();
     }catch{} // ambiguous or unrelated input leaves the attempt unconfirmed
   }
@@ -76,20 +106,32 @@ globalThis.SheinSortControls=(()=>{
       if(headings.some(h=>norm(h[1])!==norm(query)))throw Error('sort_wrong_page');
     }
     const expected={id,code,query,validate,blocked:env.blocked,empty:env.empty};
-    const checking=m.type==='SHEIN_SORT_CHECK';
+    const checking=['SHEIN_SORT_CHECK','SHEIN_SORT_RECHECK'].includes(m.type);
+    if(m.type==='SHEIN_SORT_CANCEL'){
+      if(m.mode===mode&&m.document_id===env.documentId&&pending?.key===key)clear();
+      return result('cancelled');
+    }
     try{
       guard.validate(expected);
       if(checking){
         const p=pending;
         if(p?.key!==key||p.native)throw Error('sort_action_unconfirmed');
-        const proof=p.proof?await guard.confirm(expected):
-          await guard.waitForSortedPage(expected,p.before,env.timeoutMs);
+        if(p.error)throw Error(p.error);
+        if(m.type==='SHEIN_SORT_RECHECK'&&!p.proof)throw Error('sort_action_unconfirmed');
+        const proof=p.proof?await guard.confirm(expected):guard.sample(expected,p);
+        if(!proof)return result('pending');
         if(p!==pending||p.proof&&proof!==p.proof)throw Error('sort_changed');
+        if(m.type==='SHEIN_SORT_RECHECK'){
+          const now=guard.snapshot(code);
+          if(!p.last||now.signature!==p.last.key||p.last.nodes.some((n,i)=>n!==now.nodes[i]))
+            throw Error('sort_changed');
+          p.observer?.disconnect();
+        }
         p.proof=proof;
         return result('verified','',proof);
       }
       // A verified page may be reused for the next bound sort or a committed pause.
-      if(pending?.proof&&pending.key!==key)pending=null;
+      if(pending?.proof&&pending.key!==key)clear();
       const combo=guard.control(document),before=guard.snapshot(code);
       if(m.type!=='SHEIN_SORT_ARM'||pending||!combo||!enabled(combo)||!before.code||
         guard.busy()||document.readyState!=='complete'||(!before.nodes.length&&!env.empty()))
@@ -103,13 +145,9 @@ globalThis.SheinSortControls=(()=>{
       const native=current.code!==code;
       if(native&&(combo.tagName==='SELECT'||combo.getAttribute('aria-expanded')==='true'||menuFor(combo))&&
         !item(combo,guard.labels[code]))throw Error('sort_ambiguous');
-      pending={key,combo,code,before:native?before:null,native,expected,notify:env.notify,until:Date.now()+90000};
+      pending={key,attempt,marker:location.hash,combo,code,before:native?before:null,native,expected,notify:env.notify};
       diagnostics();
-      if(native&&typeof MutationObserver!=='undefined'){
-        const observer=pending.observer=new MutationObserver(diagnostics);
-        observer.observe(combo,{attributes:true,attributeFilter:['aria-expanded'],childList:true,subtree:true});
-        setTimeout(()=>observer.disconnect(),90000);
-      }
+      watch(pending);
       return result(native?'armed':'already_selected');
     }catch(e){
       return result(checking?'unknown':'blocked',e.message);

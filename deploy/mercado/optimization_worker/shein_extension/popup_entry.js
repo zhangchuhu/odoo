@@ -9,7 +9,7 @@
     panel.append(status);document.body.replaceChildren(panel);
     status.setAttribute('role','status');
     const sorted=term.fullPage && ['popular','rated'].includes(term.sort);
-    const mode='native-sort-v2';
+    const mode='native-sort-v3';
     let attempt,documentId,licensed,timer,busy=false,closed=false;
     const outcome=document.createElement('select');
     if(sorted){
@@ -20,7 +20,7 @@
       panel.append(outcome);
     }
     const labels=term.ack?{ack:'确认 Worker 回执',status:'刷新状态'}:
-      {...(sorted?{startNative:'开始原生排序',reportNativeBlocked:'未选择，记录阻塞',verifyOnly:'仅复核排序'}:
+      {...(sorted?{startNative:'开始原生排序',beginVerified:'开始已核验首页采集',cancelNative:'撤销本轮排序',reportNativeBlocked:'未选择，记录阻塞',verifyOnly:'仅复核排序'}:
         {start:term.fullPage?'采集当前首页':term.viewport!=null?'读取本批卡片':'开始连续采集'}),export:'导出已保存批次',finishSaved:'原标签已关闭，结束并补交',status:'刷新状态'};
     const buttons={};
     const label=code=>({popular:'Most Popular',rated:'Top Rated',recommend:'Recommend'})[code]||'未知';
@@ -29,7 +29,7 @@
       if(result.mode!==mode||result.page_mode!==mode||result.sort_capability!=='controls-v1'||
         s?.target!==term.sort||s.term_id!==term.id||s.offset!==term.offset)throw Error('sort_extension_upgrade_required');
       const active=s.state==='native_active'&&s.owner==='native'&&s.selection_state==='reserved'&&
-        s.tab===tab.id&&s.window===tab.windowId&&s.attempt&&s.remaining_ms>0&&s.deadline>Date.now();
+        s.tab===tab.id&&s.window===tab.windowId&&s.attempt;
       if(!active||licensed!==s.attempt)licensed=null;
       if(action==='startNative'&&active&&result.grant===true)licensed=s.attempt;
       attempt=s.attempt;documentId=s.document_id;
@@ -37,6 +37,8 @@
       outcome.hidden=!active;
       for(const option of outcome.options)if(option.value.startsWith('visual_'))option.disabled=!visual;
       const allowed={startNative:s.state==='ready'&&result.count===undefined,
+        beginVerified:s.state==='verified'&&s.begin_count===0,
+        cancelNative:['native_active','verifying','verified'].includes(s.state)&&!s.begin_count,
         reportNativeBlocked:active&&s.selected!==s.target,verifyOnly:active&&s.selected===s.target,
         export:result.count>term.offset&&!result.running,finishSaved:result.count>term.offset&&!result.running&&!result.reason,status:true};
       for(const [name,button] of Object.entries(buttons)){
@@ -46,12 +48,12 @@
       outcome.onchange();
       const notice=licensed?'本次原生操作已授权 grant=true':
         ['native_active','unknown'].includes(s.state)?'仅复核，勿重新点击页面':'';
-      const time=s.remaining_ms==null?'':' · 剩余 '+Math.max(0,Math.floor(Math.min(s.deadline-Date.now(),s.remaining_ms)/1000)||0)+' 秒';
+      const time=' · 已用 '+Math.floor(s.elapsed_ms/1000)+' 秒';
       status.textContent='后台及当前页 controls-v1 '+mode+(visual?' visual-native-v1':'')+
         ' · '+notice+' · 搜索词 '+term.query+' · 目标 '+label(term.sort)+' · 当前 '+label(s.selected)+
         ' · 执行主体 Codex · 阶段 '+s.state+time+' · 已存批数 '+(result.count??term.offset)+
         ' · '+(s.reason||result.error||'')+' · '+JSON.stringify({...result,grant:undefined});
-      if(!closed&&(['arming','native_active','verifying'].includes(s.state)||result.running)){
+      if(!closed&&(['arming','native_active','verifying','collecting'].includes(s.state)&&result.count===undefined||result.running)){
         timer=setTimeout(()=>act('status'),1000);
       }
     }

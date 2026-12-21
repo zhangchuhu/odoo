@@ -1,18 +1,20 @@
 const test=require('node:test'),assert=require('node:assert/strict');
 require('../shein_extension/term_collection.js');
 require('../shein_extension/sort_session.js');
-const id='a'.repeat(64),mode='native-sort-v2',key='sort:'+id+':0:popular';
+const id='a'.repeat(64),mode='native-sort-v3',key='sort:'+id+':0:popular';
 function fixture(){
   const tab={id:4,windowId:2,active:true,url:'https://us.shein.com/pdsearch/dress/#codex-term='+id+'~dress~0~homepage~sort=popular'};
   const b=SheinTerm.binding(tab.url),requests=[],started=[];
   const storage=()=>{const data={};return {get:async k=>structuredClone(k?{[k]:data[k]}:data),
     set:async o=>Object.assign(data,structuredClone(o)),remove:async k=>delete data[k]}};
-  const cap={mode,sort_capability:'controls-v1',document_id:'doc',selected:'recommend',native_pending:true};
+  const cap={mode,visual_capability:'visual-native-v1',sort_capability:'controls-v1',document_id:'doc',selected:'recommend',native_pending:true};
   const api={storage:{local:storage(),session:storage()},tabs:{get:async()=>tab,query:async()=>[tab],
     sendMessage:async(t,m)=>{
       if(m.type==='SHEIN_SORT_CAPABILITIES')return cap;
+      if(m.type==='SHEIN_SORT_CANCEL')return {};
+      if(m.type==='SHEIN_SORT_RECHECK')return api.stale?null:api.proof;
       if(m.type==='SHEIN_SORT_ARM'){
-        api.arm=m;
+        api.arm=m;cap.sort_attempt=m.attempt;
         return api.lost?null:{...m,selected:cap.selected,state:cap.selected===b.sort?'already_selected':'armed'};
       }
       return new Promise(resolve=>requests.push({m,resolve}));
@@ -28,7 +30,7 @@ function fixture(){
   });
   const reply=async(refresh='changed',reason)=>{
     const {m,resolve}=requests[0];cap.selected='popular';
-    resolve({...m,state:reason?'unknown':'verified',reason,proof:{round_id:id,sort_code:'popular',query:'dress',page:1,refresh}});
+    resolve(api.proof={...m,state:reason?'unknown':'verified',reason,proof:{round_id:id,sort_code:'popular',query:'dress',page:1,refresh}});
     await new Promise(r=>setImmediate(r));await chain;
   };
   return {tab,cap,act,api,observe,requests,started,reply,restart(){session=create();}};
@@ -39,12 +41,14 @@ test('one grant, one verification and one capture even across popup reopen',asyn
   f.restart();assert.ok(!(await f.act('status')).grant);
   assert.equal(await f.observe(1),false);assert.equal(await f.observe(),true);
   await f.observe();assert.equal(f.requests.length,1);
-  await f.reply();await f.observe();assert.equal(f.started.length,1);
+  await f.reply();await f.observe();assert.equal(f.started.length,0);
+  assert.equal((await f.act('status')).sort_state.state,'verified');
+  await f.act('beginVerified');await f.act('beginVerified');assert.equal(f.started.length,1);
   assert.equal((await f.act('status')).sort_state.state,'collecting');
 });
 test('already selected never grants and only then accepts initial',async()=>{
   const f=fixture();f.cap.selected='popular';assert.ok(!(await f.act()).grant);
-  await f.reply('initial');assert.equal(f.started.length,1);
+  await f.reply('initial');await f.act('beginVerified');assert.equal(f.started.length,1);
   const g=fixture();await g.act();await g.observe();await g.reply('initial');assert.equal(g.started.length,0);
 });
 test('stale scripts and old actions fail closed',async()=>{
@@ -61,46 +65,60 @@ test('legacy local intent blocks a first-read shortcut',async()=>{
   const f=fixture();await f.api.storage.local.set({[key]:{owner:'extension',attempt:'old'}});
   f.cap.selected='popular';assert.equal((await f.act()).sort_state.state,'unknown');assert.ok(!f.api.arm);
 });
-for(const change of ['inactive','document','window','marker','time']){
+for(const change of ['inactive','document','window','marker']){
   test('reject stale completion '+change,async()=>{
     const f=fixture();await f.act();await f.observe();
     if(change==='inactive')f.tab.active=false;
     if(change==='document')f.cap.document_id='new';
     if(change==='window')f.tab.windowId++;
     if(change==='marker')f.tab.url=f.tab.url.split('#')[0];
-    const now=Date.now;
-    try{if(change==='time')Date.now=()=>now()+20000;await f.reply();}finally{Date.now=now;}
+    await f.reply();await f.act('beginVerified').catch(()=>{});
     assert.equal(f.started.length,0);
   });
 }
-test('native expiry cannot be extended',async()=>{
-  const f=fixture();await f.act();const now=Date.now;
-  try{Date.now=()=>now()+90000;assert.equal(await f.observe(),false);
-    assert.equal((await f.act()).sort_state.state,'unknown');}finally{Date.now=now;}
-});
-test('ARM deadline includes the first page inspection',async()=>{
+test('delayed ARM and ten minute native selection require a fresh begin',async()=>{
   const f=fixture(),now=Date.now,send=f.api.tabs.sendMessage;
   f.api.tabs.sendMessage=async(t,m)=>{
     const r=await send(t,m);
-    if(m.type==='SHEIN_SORT_ARM')Date.now=()=>now()+5000;
+    if(m.type==='SHEIN_SORT_ARM')Date.now=()=>now()+6000;
     return r;
   };
-  try{assert.equal((await f.act()).sort_state.state,'unknown');}finally{Date.now=now;}
-  assert.ok(!(await f.act()).grant);
+  try{
+    assert.equal((await f.act()).grant,true);
+    Date.now=()=>now()+606000;assert.equal(await f.observe(),true);
+    Date.now=()=>now()+636000;await f.reply();
+    assert.equal((await f.act('status')).sort_state.state,'verified');
+    assert.equal(f.started.length,0);await f.act('beginVerified');assert.equal(f.started.length,1);
+  }finally{Date.now=now;}
 });
+for(const fault of ['cancel','stale','revision','old']){
+  test('no initiation after '+fault,async()=>{
+    const f=fixture();await f.act();await f.observe();
+    if(fault==='cancel'){await f.act('cancelNative');await f.act('cancelNative');}
+    await f.reply();
+    if(fault==='stale')f.api.stale=true;
+    if(['revision','old'].includes(fault)){
+      let disk=(await f.api.storage.local.get(key))[key];
+      if(fault==='revision')disk.revision++;else disk.mode='native-sort-v2';
+      await f.api.storage.local.set({[key]:disk});
+    }
+    await f.act('beginVerified').catch(()=>{});
+    assert.equal(f.started.length,0);assert.ok(!(await f.act()).grant);
+  });
+}
 test('verify only uses an existing observed selection',async()=>{
   const f=fixture();await f.act();f.cap.selected='popular';
   await assert.rejects(f.act('verifyOnly'));f.cap.native_pending=false;f.cap.selected_at=Date.now();
   assert.ok(!(await f.act('verifyOnly')).grant);
   await assert.rejects(f.act('verifyOnly'));
-  await f.reply();assert.equal(f.started.length,1);
+  await f.reply();await f.act('beginVerified');assert.equal(f.started.length,1);
 });
 test('verified value without refresh and absent selection are distinct',async()=>{
   for(const selected of ['recommend','popular']){
     const f=fixture();await f.act();await f.observe();
     const send=f.api.tabs.sendMessage;
     f.api.tabs.sendMessage=(t,m)=>{f.cap.selected=selected;return send(t,m);};
-    await f.reply(null,'sort_timeout');
+    await f.reply(null,'sort_refresh_unconfirmed');
     const s=(await f.act('status')).sort_state;
     assert.equal(s.reason,selected==='popular'?'sort_refresh_unconfirmed':'sort_action_unconfirmed');
     assert.equal(s.begin_count,0);assert.equal(s.selection_state,'observed');
@@ -132,12 +150,12 @@ test('same-offset pause never grants after session loss',async()=>{
   assert.equal((await f.act('startNative',null,{},'same')).sort_state.state,'unknown');
   assert.ok(!f.api.arm);
 });
-test('lost observation cannot restart the verify clock',async()=>{
+test('lost observation can only verify, even much later',async()=>{
   const f=fixture();await f.act();f.cap.selected='popular';f.cap.native_pending=false;
   f.cap.selected_at=Date.now();const now=Date.now;
   try{
     Date.now=()=>now()+20001;
-    await assert.rejects(f.act('verifyOnly'));
-    assert.equal(f.requests.length,0);
+    await f.act('verifyOnly');await f.reply();
+    assert.equal(f.started.length,0);
   }finally{Date.now=now;}
 });

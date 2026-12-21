@@ -24,7 +24,7 @@ test('keyboard selection cannot attest old cards as initial',async()=>{
       URL,getComputedStyle:()=>({}),setTimeout};
   vm.runInNewContext(require('node:fs').readFileSync(require.resolve('../shein_extension/sort_guard.js'),'utf8'),context);
   label.innerText='Sort By Most Popular';
-  await assert.rejects(context.SheinSort.waitForSortedPage({...expected,id:'t',blocked:()=>false},undefined,350),/sort_timeout/);
+  assert.equal(context.SheinSort.sample({...expected,id:'t',blocked:()=>false},{}),null);
 });
 
 test('visible Sort By combobox attests the selected input, never a menu option',()=>{

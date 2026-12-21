@@ -28,7 +28,7 @@ function fixture({open=false,focus=false,wrong=false,duplicate=false,selected=fa
     URL,Event,getComputedStyle:()=>({}),setTimeout};
   for(const script of ['term_collection','sort_guard','sort_controls'])
     vm.runInNewContext(fs.readFileSync(require.resolve('../shein_extension/'+script+'.js'),'utf8'),ctx);
-  const msg={id,query:'dress',offset:0,code:'popular',attempt:'one',document_id:'doc',mode:'native-sort-v2',type:'SHEIN_SORT_ARM'};
+  const msg={id,query:'dress',offset:0,code:'popular',attempt:'one',document_id:'doc',mode:'native-sort-v3',type:'SHEIN_SORT_ARM'};
   const run=changes=>ctx.SheinSortControls.run({...msg,...changes},{documentId:'doc',blocked:()=>false,
     visibleQuery:()=> 'dress',empty:()=>false,notify:()=>notes.push(1),timeoutMs:550});
   return {notes,clicks,run,ctx,events,opt,input,attrs,combo,show(){open=true;attrs['aria-expanded']='true';},redraw(){link.isConnected=false;link={...link,isConnected:true};},
@@ -37,6 +37,18 @@ function fixture({open=false,focus=false,wrong=false,duplicate=false,selected=fa
       input.value='Most Popular';}};
 }
 const check={type:'SHEIN_SORT_CHECK'};
+async function stable(f){
+  assert.equal((await f.run(check)).state,'pending');
+  await new Promise(resolve=>setTimeout(resolve,230));
+  return f.run(check);
+}
+test('no refresh remains pending, late redraw verifies, hiding the tab revokes',async()=>{
+  const f=fixture();await f.run();f.native();
+  assert.equal((await stable(f)).state,'pending');
+  f.redraw();assert.equal((await stable(f)).state,'verified');
+  f.ctx.document.hidden=true;f.events.visibilitychange.at(-1)();
+  f.ctx.document.hidden=false;assert.equal((await f.run(check)).state,'unknown');
+});
 for(const params of [{},{open:true},{selected:true},{native:true}]){
   test('passive ARM '+JSON.stringify(params),async()=>{
     const f=fixture(params),r=await f.run();
@@ -48,7 +60,7 @@ for(const params of [{},{open:true},{selected:true},{native:true}]){
     }else if(!params.selected)f.native();
     if(!params.selected)f.redraw();
     assert.equal(f.notes.length,params.selected?0:1);
-    assert.equal((await f.run(check)).proof.refresh,params.selected?'initial':'replaced');
+    assert.equal((await stable(f)).proof.refresh,params.selected?'initial':'replaced');
     assert.equal((await f.run({...check,attempt:'other'})).state,'unknown');
     assert.deepEqual(f.clicks,[]);
   });
@@ -75,12 +87,12 @@ test('ignored carousel changes and unrelated busy indicator',async()=>{
   f.ctx.banner={getClientRects:()=>[{}],href:'https://us.shein.com/b-p-120.html'};
   await f.run();f.native();const p=f.run(check);setTimeout(()=>{f.ctx.banner.href='https://us.shein.com/b-p-123.html';f.ctx.unrelatedBusy=true;},80);
   setTimeout(()=>f.ctx.unrelatedBusy=false,290);
-  assert.equal((await p).state,'unknown');
+  assert.equal((await p).state,'pending');
 });
 test('redraw before native selection is not the requested refresh',async()=>{
   const f=fixture({focus:true});assert.equal((await f.run()).state,'armed');
   f.redraw();f.native();
-  assert.equal((await f.run({type:'SHEIN_SORT_CHECK'})).state,'unknown');
+  assert.equal((await f.run({type:'SHEIN_SORT_CHECK'})).state,'pending');
 });
 test('focus is not selection and a trusted child captures the before snapshot once',async()=>{
   const f=fixture({focus:true});await f.run();
@@ -92,7 +104,7 @@ test('focus is not selection and a trusted child captures the before snapshot on
   const child={};f.opt.contains=node=>node===child;send(child);
   assert.equal(f.ctx.SheinSortControls.nativePending(),false);
   f.input.value='Most Popular';f.redraw();
-  assert.equal((await f.run({type:'SHEIN_SORT_CHECK'})).state,'verified');
+  assert.equal((await stable(f)).state,'verified');
 });
 test('a vanished menu cannot authorize the same-document check',async()=>{
   const f=fixture({focus:true});await f.run();
@@ -106,6 +118,6 @@ for(const native of [false,true])test('redraw before selection with unreadable o
     f.combo.selectedOptions=[f.opt];
     f.events.change.at(-1)({type:'change',target:f.combo,isTrusted:true});
   }else{f.input.value='';f.native();}
-  assert.equal((await f.run(check)).state,'unknown');
+  assert.equal((await f.run(check)).state,'pending');
   assert.ok(f.ctx.SheinSortControls.diagnostics().selected_at>0);
 });
