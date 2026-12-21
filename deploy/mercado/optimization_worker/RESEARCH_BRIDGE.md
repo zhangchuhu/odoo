@@ -458,7 +458,7 @@ BLIND_LABELS=/本地路径/labels.json 读取，输出含初始三词加权同�
 
 仅当 search_next 或分片保存返回 visual_batch 时，调用 visual_batch_next({})，在同一次判断中查看源图和每个 path，按各自 identity 独立记录。visual_batch_save 提交 batch_id 和 items，保留每件 identity、receipt_id、photo_sha256、submission_id，去掉 path，加入 features 对象和 differences 可见差异字符串数组，禁止填分。按 next_stage 再取批次或 search_next。超时先核对状态。round_end 遵守上方 round_submission 分流规则。不能用旧版逐件回执或提前下载图库。
 
-若返回 sort_code，核对 0.5.4 以上绑定版、完整 fragment 和 controls-v1。由扩展先切换再验证。只在 needs_native 和 can_take_over=true 时接管一次，核实 native_active 与新 attempt。通过 Chrome 原生控件树先读当前值，已选中不点。菜单关闭时优先悬停，300 毫秒后复读并观察至 2 秒，仍明确关闭才原生展开一次。禁止截图定位。只选一次精确目标项，60 秒后不再发起新动作。回弹窗复核，未知结果只能 CHECK，禁止补点。扩展确认目标值与列表刷新后自动采集，保留每个分片的 sort_proof。未确认时先对账再按 page_blocked 规则报告。仅在完整菜单明确缺少该选项且未开始采集时，使用 search_term_save，reason 填 sort_unavailable，menu_labels 填完整可见选项，batches 为空，first_batch 与 final_count 填 0。登录、验证码、超时、扩展旧版不得填缺项。所有排序均缺失则暂停。
+若返回 sort_code，核对 0.5.4 以上绑定版、完整 fragment 和 controls-v1。由扩展先切换再验证。只在 needs_native 和 can_take_over=true 时接管一次，核实 native_active 与新 attempt。通过 Chrome 原生控件树先读当前值，已选中不点。菜单关闭时优先悬停，300 毫秒后复读并观察至 2 秒，仍明确关闭才原生展开一次。默认禁止截图定位。仅当本次 Worker 指令明确允许时，按下述受限规则执行。只选一次精确目标项，60 秒后不再发起新动作。回弹窗复核，未知结果只能 CHECK，禁止补点。扩展确认目标值与列表刷新后自动采集，保留每个分片的 sort_proof。未确认时先对账再按 page_blocked 规则报告。仅在完整菜单明确缺少该选项且未开始采集时，使用 search_term_save，reason 填 sort_unavailable，menu_labels 填完整可见选项，batches 为空，first_batch 与 final_count 填 0。登录、验证码、超时、扩展旧版不得填缺项。所有排序均缺失则暂停。
 
 #### 试运行与验收
 
@@ -546,3 +546,11 @@ and retain the extension's 20 second sort proof check. Reapply a missing
 fragment once only if capture has not started. If a click or a submission
 might have succeeded, check saved status and reconcile the existing packets
 first. Never refresh or repeat a capture with an unknown result.
+
+### SHEIN 排序原生接管的视觉定位
+
+仅当 Worker 设置 `SHEIN_VISUAL_NATIVE_SORT=1` 且当前绑定弹窗核实 0.5.5 以上后台和内容脚本均有 `controls-v1` 与 `visual-native-v1` 时，可在本次刚成功的原生接管中使用。限定美国站首页搜索的 popular 和 rated。原生控件可精确执行时优先使用。历史预留或操作结果不确定时只复核。
+
+按 tests/fixtures/shein_native_runbook.md 先验证当前会话的原图坐标。校准计入任务耗时。不得在业务页校准。仅用当前窗口新截图定位箭头和菜单目标文字。每次点击前核实原标签、词、页、焦点、缩放、遮挡和时间。控件和坐标共享一次展开和一次选择。动作后重读控件树。展开后重新取图，在确认菜单归属且目标唯一时选择。不得保存定位图、控件树或坐标。原始 60 秒不续期。
+
+确认未选择时，无法校准或目标不明确，选择 visual_uncalibrated 或 visual_ambiguous，报告 sort_native_unavailable。未展开选 visual_menu_unopened，报告 sort_native_menu_unopened。点「未选择，记录阻塞」只记录失败。选择可能已发生时只能 CHECK。visual_arrow、visual_option、visual_both 只描述点击方式。扩展仍须确认原词、首页、排序和列表稳定刷新才可采集。
