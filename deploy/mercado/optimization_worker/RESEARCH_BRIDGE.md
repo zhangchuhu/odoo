@@ -536,16 +536,9 @@ export PYTHONPATH="$PWD/deploy/mercado"
 通过“恢复”继续原轮次。仅已授权且服务端有同一交接回执的请求可重放。重放按原始发现
 顺序复制候选，不额外追加时间。没有对应回执时保持暂停，需单独核查。
 
-### SHEIN sorted homepage retry limits
+### SHEIN 首页恢复
 
-Resume the sort and start batch in the latest verified step. Check the selected
-Sort By value, not the list of options. Re-locate the visible dropdown arrow
-once if the menu did not open. Use accessible controls when screenshots fail
-and the page and control can still be verified. Wait for the refreshed list
-and retain the extension's 20 second sort proof check. Reapply a missing
-fragment once only if capture has not started. If a click or a submission
-might have succeeded, check saved status and reconcile the existing packets
-first. Never refresh or repeat a capture with an unknown result.
+沿用最近一次确认的排序和批次。截图无法核实就暂停。仅在尚未启动采集且原窗口、标签、搜索词、首页均可验证时补回一次丢失的标记。点击或提交结果不明时，先核实原状态并对账，禁止重复点击或重新采集。
 
 ### SHEIN 排序原生接管的视觉定位
 

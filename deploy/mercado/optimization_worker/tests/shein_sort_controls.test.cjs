@@ -121,3 +121,10 @@ for(const native of [false,true])test('redraw before selection with unreadable o
   assert.equal((await f.run(check)).state,'pending');
   assert.ok(f.ctx.SheinSortControls.diagnostics().selected_at>0);
 });
+test('switching away and back during ARM permanently invalidates that grant',async()=>{
+  const f=fixture(), response=f.run();
+  f.ctx.document.hidden=true;f.events.visibilitychange.at(-1)();
+  f.ctx.document.hidden=false;
+  assert.equal((await response).state,'blocked');
+  assert.equal(f.ctx.SheinSortControls.nativePending(),false);
+});

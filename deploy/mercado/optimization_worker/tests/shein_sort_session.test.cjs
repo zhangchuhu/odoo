@@ -180,3 +180,16 @@ test('two slow native reads like 933 and delayed return cannot regrant or start 
     }
   }finally{Date.now=now;}
 });
+test('revocation after RECHECK cannot start an invalidated attempt',async()=>{
+  const f=fixture();
+  await f.act();await f.observe();await f.reply();
+  const send=f.api.tabs.sendMessage;
+  f.api.tabs.sendMessage=async(t,m)=>{
+    const r=await send(t,m);
+    if(m.type==='SHEIN_SORT_RECHECK')delete f.cap.sort_attempt;
+    return r;
+  };
+  const s=(await f.act('beginVerified')).sort_state;
+  assert.equal(f.started.length,0);
+  assert.equal(s.state,'unknown');
+});

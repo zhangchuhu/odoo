@@ -85,7 +85,7 @@ globalThis.SheinSortSession=(()=>{
       try{
         const tab=await api.tabs.get(s.tab),cap=await inspect(tab,b);
         diagnostics(s,cap);
-        if(!await matches(s,tab,cap)||r?.attempt!==s.attempt||r.document_id!==s.document_id)throw Error();
+        if(cap.sort_attempt!==s.attempt||!await matches(s,tab,cap)||r?.attempt!==s.attempt||r.document_id!==s.document_id)throw Error();
         if(r.state==='pending')return;
         if(r.reason==='sort_unconfirmed')reason=r.reason;
         if(cap.selected!==b.sort)throw Error();
@@ -115,11 +115,13 @@ globalThis.SheinSortSession=(()=>{
       try{
         const r=await bounded(api.tabs.sendMessage(s.tab,request(s,b,'SHEIN_SORT_RECHECK')));
         const tab=await api.tabs.get(s.tab),cap=await inspect(tab,b);
-        if(!await matches(s,tab,cap)||cap.selected!==b.sort||
+        if(cap.sort_attempt!==s.attempt||!await matches(s,tab,cap)||cap.selected!==b.sort||
            proofOf(r,s,b).refresh!==s.refresh||s.begin_count!==0)throw Error();
         s.begin_count=1;
         transition(s,'starting');
         await persist(key,s);
+        const final=await inspect(tab,b);
+        if(final.sort_attempt!==s.attempt||final.selected!==b.sort||!await matches(s,tab,final))throw Error();
         await begin(tab,b,s.document_id);
         transition(s,'collecting');
         await session.set({[key]:s});
@@ -133,7 +135,7 @@ globalThis.SheinSortSession=(()=>{
       const key=keyOf(b),s=await load(key);
       if(s?.state!=='native_active'||s.attempt!==m.attempt||s.document_id!==m.document_id)return false;
       const cap=await inspect(tab,b);
-      if(!await matches(s,tab,cap))return false;
+      if(cap.sort_attempt!==s.attempt||!await matches(s,tab,cap))return false;
       diagnostics(s,cap);
       await verify(key,s,b,false,cap.selected_at??null);
       return true;
@@ -159,7 +161,7 @@ globalThis.SheinSortSession=(()=>{
           return s;
         }
         const current=await bounded(inspect(tab,b));
-        if(!await matches(s,tab,current)||!s.selected||
+        if(current.sort_attempt!==s.attempt||!await matches(s,tab,current)||!s.selected||
            s.selected!==r.selected||s.selected!==current.selected)throw Error();
         diagnostics(s,current);
         if(r.state==='already_selected'&&s.selected===b.sort)await verify(key,s,b,true);
@@ -221,14 +223,18 @@ globalThis.SheinSortSession=(()=>{
     }
     // A toolbar popup keeps its parent window. Switching windows revokes
     // outstanding grants even when the original window later regains focus.
-    api.windows?.onFocusChanged?.addListener(windowId=>{
+    function invalidateWhere(invalid){
       void lock(async()=>{
         for(const [key,s] of Object.entries(await session.get(null))){
-          if(!key.startsWith('sort:')||s.mode!==mode||!open.has(s.state)||s.window===windowId)continue;
+          if(!key.startsWith('sort:')||s.mode!==mode||!open.has(s.state)||!invalid(s))continue;
           if((await load(key))?.attempt===s.attempt)await stop(key,s,'window_unavailable');
         }
       }).catch(()=>{});
-    });
+    }
+    api.windows?.onFocusChanged?.addListener(id=>invalidateWhere(s=>s.window!==id));
+    api.tabs.onActivated?.addListener(({windowId,tabId})=>
+      invalidateWhere(s=>s.window===windowId&&s.tab!==tabId));
+    api.tabs.onRemoved?.addListener(id=>invalidateWhere(s=>s.tab===id));
     return {action,observed};
   }
   return {create,visualCapabilities,mode,actions};

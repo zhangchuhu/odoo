@@ -129,6 +129,8 @@ with sync_playwright() as pw:
                         status.filter(has_text='已导出').wait_for(timeout=10000)
                     except Exception:
                         raise AssertionError(status.inner_text())
+                    popup.locator('#beginVerifiedTerm').evaluate('button=>button.click()')
+                    assert not popup.locator('#beginVerifiedTerm').is_visible()
                     packets=worker.evaluate('packets')
                     assert len(packets)==n+1, len(packets)
                     last=packets[-1]
@@ -143,5 +145,67 @@ with sync_playwright() as pw:
                     status.filter(has_text='export_failed').wait_for()
                     assert popup.locator('#exportTerm').is_enabled() and popup.locator('#exportTerm').is_visible()
                     print('native popup auto verification',scale,code,flush=True)
+                # Exercise invalidation and paused records against the installed
+                # extension, entirely inside this disposable profile.
+                if scale==2:
+                    for scenario, digit in [('cancel','1'), ('switch','2'), ('zero','3'), ('prefix','4')]:
+                        token=digit*64
+                        count=int(scenario=='prefix')
+                        if scenario in ('zero','prefix'):
+                            await_seed="""([id,count])=>new Promise((resolve,reject)=>{
+                              const request=indexedDB.open('shein-search-term-v1');
+                              request.onsuccess=()=>{
+                                const db=request.result,tx=db.transaction('terms','readwrite');
+                                tx.objectStore('terms').put({id,count,offset:0,query:'dress',sort:'popular',
+                                  prefix_exported:count,paused:'window_unavailable'},id);
+                                tx.oncomplete=()=>{db.close();resolve();};
+                                tx.onabort=()=>reject(tx.error);
+                              };
+                              request.onerror=()=>reject(request.error);
+                            })"""
+                            worker.evaluate(await_seed,[token,count])
+                        fragment='1~viewport=800~homepage~anchor=123' if count else '0~homepage'
+                        page.goto('about:blank')
+                        page.goto('https://us.shein.com/pdsearch/dress/?mode=selected#codex-term='+
+                                  token+'~dress~'+fragment+'~sort=popular')
+                        popup.goto(popup_url)
+                        popup.locator('#startNativeTerm').wait_for(state='visible')
+                        popup.locator('#startNativeTerm').evaluate('button=>button.click()')
+                        status.filter(has_text='阶段 verified').wait_for()
+                        assert '刷新 initial' in status.inner_text()
+                        assert page.evaluate('counts')==dict(trigger=0,selected=0)
+                        if scenario=='switch':
+                            # Headless Chrome can leave both renderers visible.
+                            # Switch the actual active tab, then wait for revocation.
+                            popup.evaluate('''async token=>{
+                              const [tab]=await chrome.tabs.query({active:true,currentWindow:true});
+                              const other=await chrome.tabs.getCurrent();
+                              const key='sort:'+token+':0:popular';
+                              const revoked=new Promise(resolve=>{
+                                chrome.storage.session.onChanged.addListener(changes=>{
+                                  if(changes[key]?.newValue?.state==='unknown')resolve();
+                                });
+                              });
+                              await chrome.tabs.update(other.id,{active:true});
+                              await Promise.race([revoked,new Promise((_,reject)=>
+                                setTimeout(()=>reject(Error('grant survived tab switch')),3500))]);
+                              await chrome.tabs.update(tab.id,{active:true});
+                            }''',token)
+                            popup.locator('#statusTerm').evaluate('button=>button.click()')
+                            status.filter(has_text='阶段 unknown').wait_for()
+                        else:
+                            popup.locator('#cancelNativeTerm').evaluate('button=>button.click()')
+                            status.filter(has_text='sort_cancelled').wait_for()
+                        assert not popup.locator('#beginVerifiedTerm').is_visible()
+                        assert len(worker.evaluate('packets'))==2
+                        if scenario in ('zero','prefix'):
+                            assert worker.evaluate("""id=>new Promise(resolve=>{
+                              const r=indexedDB.open('shein-search-term-v1');
+                              r.onsuccess=()=>{
+                                const read=r.result.transaction('terms').objectStore('terms').get(id);
+                                read.onsuccess=()=>{resolve([read.result.count,read.result.offset]);r.result.close();};
+                              };
+                            })""",token)==[count,0]
+                        print('isolated recovery',scenario,flush=True)
             finally:
                 context.close()

@@ -28,7 +28,9 @@ globalThis.SheinSortControls=(()=>{
   }
   const mode='native-sort-v3';
   // The browser owns all input. An event only requests verification, never capture.
+  let generation=0;
   function clear(){
+    generation++;
     pending?.observer?.disconnect();
     pending=null;
   }
@@ -136,10 +138,11 @@ globalThis.SheinSortControls=(()=>{
       if(m.type!=='SHEIN_SORT_ARM'||pending||!combo||!enabled(combo)||!before.code||
         guard.busy()||document.readyState!=='complete'||(!before.nodes.length&&!env.empty()))
         throw Error('sort_ambiguous');
+      const initialGeneration=generation;
       await new Promise(resolve=>setTimeout(resolve,200));
       guard.validate(expected);
       const current=guard.snapshot(code);
-      if(pending||guard.control(document)!==combo||!enabled(combo)||guard.busy()||
+      if(generation!==initialGeneration||pending||guard.control(document)!==combo||!enabled(combo)||guard.busy()||
          current.code!==before.code||current.signature!==before.signature||
          before.nodes.some((n,i)=>n!==current.nodes[i]))throw Error('sort_changed');
       const native=current.code!==code;
