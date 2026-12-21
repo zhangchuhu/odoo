@@ -1,0 +1,18 @@
+const test=require('node:test'), assert=require('node:assert/strict'), fs=require('node:fs'),path=require('node:path');
+const file=path.join(__dirname,'fixtures/shein_sort_controls.html');
+test('isolated sort fixture has no production host grants or live assets',()=>{
+  const html=fs.readFileSync(file,'utf8');
+  assert.doesNotMatch(html,/https?:|<script[^>]+src/i);
+  const manifest=require('../shein_extension/manifest.json');
+  assert.deepEqual(manifest.host_permissions,['https://us.shein.com/*']);
+  assert.equal(manifest.version,'0.5.4');
+  const scripts=manifest.content_scripts[0].js;
+  assert.ok(scripts.indexOf('sort_controls.js')>scripts.indexOf('sort_guard.js'));
+  assert.ok(scripts.indexOf('content.js')>scripts.indexOf('sort_controls.js'));
+});
+if(process.env.SHEIN_FIXTURE_PY)test('isolated Chrome input and extension integration',()=>{
+  const r=require('node:child_process').spawnSync(process.env.SHEIN_FIXTURE_PY,
+    [path.join(__dirname,'fixtures/run_sort_fixture.py')],{encoding:'utf8',timeout:110000});
+  console.log(r.stdout);
+  assert.equal(r.status,0,r.stderr);
+});
