@@ -38,9 +38,9 @@ with sync_playwright() as pw:
                         page.add_script_tag(path=str(ext / (name+'.js')))
                     def run(kind):
                         return page.evaluate("""([type,code])=>SheinSortControls.run({
-                            type,code,mode:'native-sort-v2',id:'a'.repeat(64),query:'dress',attempt:'fixture',offset:0,document_id:'doc'},
+                            type,code,mode:'native-sort-v3',id:'a'.repeat(64),query:'dress',attempt:'fixture',offset:0,document_id:'doc'},
                             {documentId:'doc',visibleQuery:()=>'dress',blocked:()=>false,
-                             empty:()=>false,notify:()=>{},timeoutMs:2000})""", [kind,code])
+                             empty:()=>false,notify:()=>{}})""", [kind,code])
                     result = run('SHEIN_SORT_ARM')
                     assert page.evaluate('counts')==dict(trigger=0,selected=0)
                     if mode!='selected':
@@ -53,8 +53,13 @@ with sync_playwright() as pw:
                     else:
                         assert result['state']=='already_selected', result
                     result = run('SHEIN_SORT_CHECK')
+                    for _ in range(12):
+                        if result['state']!='pending':
+                            break
+                        page.wait_for_timeout(110)
+                        result=run('SHEIN_SORT_CHECK')
                     if mode=='noRefresh':
-                        assert result['state']=='unknown' and result['reason']=='sort_timeout',result
+                        assert result['state']=='pending',result
                         continue
                     assert result['state']=='verified' and result['selected']==code, result
                     counts = page.evaluate('counts')
@@ -85,7 +90,7 @@ with sync_playwright() as pw:
                               ('de'[n]*64)+'~dress~0~homepage~sort='+code)
                     popup.goto(popup_url)
                     status = popup.get_by_role('status')
-                    status.filter(has_text='native-sort-v2').wait_for()
+                    status.filter(has_text='native-sort-v3').wait_for()
                     assert popup.locator('#startTerm,#takeOverTerm').count()==0
                     legacy=popup.evaluate('''async () => {
                       const [tab]=await chrome.tabs.query({active:true,currentWindow:true});
@@ -110,10 +115,18 @@ with sync_playwright() as pw:
                     page.get_by_role('option',name='Most Popular' if code=='popular' else 'Top Rated').click()
                     page.get_by_text('New dress').wait_for()
                     popup.goto(popup_url)
-                    status.filter(has_text='collecting').wait_for()
+                    status.filter(has_text='阶段 verified').wait_for()
+                    assert '启动次数 0' in status.inner_text()
+                    assert '菜单 已见' in status.inner_text()
+                    assert not popup.locator('details pre').is_visible()
+                    assert len(worker.evaluate('packets'))==n
+                    popup.reload()
+                    popup.locator('#beginVerifiedTerm').wait_for(state='visible')
+                    popup.locator('#beginVerifiedTerm').evaluate('button=>button.click()')
+                    status.filter(has_text='阶段 collecting').wait_for()
                     assert page.evaluate('counts')==dict(trigger=1,selected=1)
                     try:
-                        status.filter(has_text='"exported":true').wait_for(timeout=10000)
+                        status.filter(has_text='已导出').wait_for(timeout=10000)
                     except Exception:
                         raise AssertionError(status.inner_text())
                     packets=worker.evaluate('packets')

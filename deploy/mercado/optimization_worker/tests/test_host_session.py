@@ -899,3 +899,11 @@ class SearchMessageTests(unittest.TestCase):
             self.assertEqual(err.exception.message, text)
         self.assertEqual(hs.SessionUnknown(dict(code='bridge_tempfile_denied')).user_message(), '查询或提交进度时创建临时文件被拒绝')
         self.assertEqual(hs.SessionUnknown(dict(code='search_progress_unconfirmed')).user_message(), '本轮未取得进度回执，原因未确认')
+
+class SortTelemetry(unittest.TestCase):
+    def test_only_explicit_sort_markers_are_recorded(self):
+        from optimization_worker.interactive_dispatcher import _sort_events
+        self.assertEqual(_sort_events('排序绑定，可能点过'), [])
+        self.assertEqual(_sort_events('SHEIN_SORT:expand_sent\nSHEIN_SORT:verified\n'
+                                      'SHEIN_SORT:select_sent secret\nSHEIN_SORT:click_at_123'),
+                         ['expand_sent','verified'])

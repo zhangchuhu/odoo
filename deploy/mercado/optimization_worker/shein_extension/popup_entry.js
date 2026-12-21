@@ -12,7 +12,14 @@
     const mode='native-sort-v3';
     let attempt,documentId,licensed,timer,busy=false,closed=false;
     const outcome=document.createElement('select');
+    const details=document.createElement('details'),payload=document.createElement('pre');
     if(sorted){
+      status.style.whiteSpace='pre-line';
+      panel.style.minWidth='340px';
+      const summary=document.createElement('summary');
+      summary.textContent='查看协议详情';
+      payload.style.cssText='white-space:pre-wrap;overflow-wrap:anywhere';
+      details.append(summary,payload);
       outcome.setAttribute('aria-label','未选择原因');
       outcome.hidden=true;
       for(const value of ['unknown','control_unavailable','menu_unopened','menu_lost',
@@ -49,10 +56,17 @@
       const notice=licensed?'本次原生操作已授权 grant=true':
         ['native_active','unknown'].includes(s.state)?'仅复核，勿重新点击页面':'';
       const time=' · 已用 '+Math.floor(s.elapsed_ms/1000)+' 秒';
-      status.textContent='后台及当前页 controls-v1 '+mode+(visual?' visual-native-v1':'')+
-        ' · '+notice+' · 搜索词 '+term.query+' · 目标 '+label(term.sort)+' · 当前 '+label(s.selected)+
-        ' · 执行主体 Codex · 阶段 '+s.state+time+' · 已存批数 '+(result.count??term.offset)+
-        ' · '+(s.reason||result.error||'')+' · '+JSON.stringify({...result,grant:undefined});
+      status.textContent=[
+        '后台及当前页 controls-v1 '+mode+(visual?' visual-native-v1':''),
+        notice, '搜索词 '+term.query,
+        '目标 '+label(term.sort)+' · 当前 '+label(s.selected),
+        '执行主体 Codex · 阶段 '+s.state+time,
+        '菜单 '+(s.menu_seen?'已见':'未知')+' · 展开输入 '+(s.expand_input||'unknown'),
+        '选择 '+(s.selection_state||'unknown')+' · 刷新 '+(s.refresh||'unknown'),
+        '启动次数 '+(s.begin_count??(s.state==='ready'?0:'unknown'))+' · 已存批数 '+(result.count??term.offset),
+        result.exported?'已导出':'',s.reason||result.error||result.paused||result.reason
+      ].filter(Boolean).join('\n');
+      payload.textContent=JSON.stringify({...result,grant:undefined},null,2);
       if(!closed&&(['arming','native_active','verifying','collecting'].includes(s.state)&&result.count===undefined||result.running)){
         timer=setTimeout(()=>act('status'),1000);
       }
@@ -91,6 +105,7 @@
       if(sorted&&action!=='status')button.hidden=true;
       button.onclick=()=>act(action);panel.append(button);
     }
+    if(sorted)panel.append(details);
     await act('status');return;
   }
   const match = url?.origin === 'https://us.shein.com' && /^#codex-search=([a-f0-9]{64})~(.+?)(~end)?$/.exec(url.hash);

@@ -101,6 +101,14 @@ def _agent_stop_signals(message):
     return signals or ['unclassified']
 
 
+def _sort_events(message):
+    # Only explicit milestones, no free-form browser or agent content.
+    if not isinstance(message, str):
+        return []
+    return re.findall(r'^SHEIN_SORT:(screenshot|located|expand_sent|select_sent|verified|'
+                      r'begin_sent|first_batch|terminal)$', message[:8192], re.MULTILINE)[:8]
+
+
 def _agent_message_topics(message):
     """Bounded vocabulary for debugging, never the untrusted host text."""
     if not isinstance(message,str):return []
@@ -1010,6 +1018,8 @@ class Dispatcher:
                             message = item.get('text')
                             if kind == 'item.completed':
                                 try:
+                                    for event in _sort_events(message):
+                                        self._telemetry(request,checkpoint,'agent_shein_sort',event,started)
                                     for signal in _agent_stop_signals(message): self._telemetry(request,checkpoint,'agent_stop_signal',signal,started)
                                     for topic in _agent_message_topics(message): self._telemetry(request,checkpoint,'agent_message_topic',topic,started)
                                 except sqlite3.Error: pass

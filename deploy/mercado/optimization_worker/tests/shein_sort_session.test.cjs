@@ -159,3 +159,24 @@ test('lost observation can only verify, even much later',async()=>{
     assert.equal(f.started.length,0);
   }finally{Date.now=now;}
 });
+test('two slow native reads like 933 and delayed return cannot regrant or start on cancel',async()=>{
+  const now=Date.now;
+  try{
+    for(const cancel of [true,false]){
+      let elapsed=0;
+      Date.now=()=>now()+elapsed;
+      const f=fixture();assert.equal((await f.act()).grant,true);
+      for(const ms of [45780,38607,30000]){
+        elapsed+=ms;
+        const r=await f.act('status');
+        assert.equal(r.grant,false);assert.ok(r.sort_state.elapsed_ms>=elapsed);
+      }
+      await f.observe();
+      if(cancel)await f.act('cancelNative');
+      await f.reply();
+      assert.equal(f.started.length,0);
+      await f.act('beginVerified');
+      assert.equal(f.started.length,Number(!cancel));
+    }
+  }finally{Date.now=now;}
+});
