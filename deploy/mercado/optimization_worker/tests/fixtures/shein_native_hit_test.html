@@ -1,0 +1,88 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<title>Offline sort calibration</title>
+<style>
+body {font:20px system-ui; margin:4vh 6vw; min-height:90vh}
+button,input {font:inherit; background:white; padding:10px; border:1px solid grey}
+button {cursor:pointer}
+#sort {position:relative; width:370px; margin:50px auto; border:1px solid; padding:10px}
+#menu {position:absolute; top:100%; left:0; width:100%}
+#menu button {display:block; width:100%; text-align:left}
+#arrow {width:58px}
+#cover {position:absolute; inset:0; background:#666; color:white}
+#mark {position:fixed; pointer-events:none; transform:translate(-50%,-50%); color:red}
+#pad {position:fixed; inset:0; background:#eef; text-align:center}
+#pad b {position:absolute; transform:translate(-50%,-50%)}
+</style>
+<div id="pad">
+  <button id="done">Start sort test</button>
+  <b style="top:20%;left:20%">+ A</b><b style="top:20%;left:80%">+ B</b>
+  <b style="top:80%;left:20%">+ C</b><b style="top:80%;left:80%">+ D</b>
+  <b style="top:50%;left:50%">+ E</b>
+  <p id="feedback"></p>
+</div>
+<main hidden>
+  <header><button>click</button> <button>hoverOnly</button> <button>delayed</button> <button>overlay</button></header>
+  <p id="status" role="status"></p>
+  <div id="sort" role="combobox" aria-expanded="false" aria-label="Sort By" aria-controls="menu">
+    Sort By <input readonly size="14" value="Recommend"><button id="arrow" aria-label="Expand">⌄</button>
+    <div id="menu" role="listbox" hidden>
+      <button role="option">Most Popular</button><button role="option">Top Rated</button>
+    </div>
+    <div id="cover" hidden>Blocked</div>
+  </div>
+</main>
+<span id="mark"></span>
+<script>
+const find = s => document.querySelector(s);
+const sort = find('#sort'), menu = find('#menu'), current = find('input');
+let mode = 'click', counts, timer;
+function render() {
+  sort.setAttribute('aria-expanded', String(!menu.hidden));
+  find('#status').textContent = [mode, current.value, menu.hidden ? 'closed' : 'open',
+    ...Object.entries(counts).map(([key,value]) => key+'='+value)].join(' · ');
+}
+function reset(next) {
+  clearTimeout(timer);
+  mode = next;
+  counts = {focusCount:0,openCount:0,selectCount:0,missCount:0};
+  current.value = 'Recommend';
+  menu.hidden = true;
+  find('#cover').hidden = mode !== 'overlay';
+  render();
+}
+function expand() {
+  if (!menu.hidden) return;
+  menu.hidden = false;
+  counts.openCount++;
+  render();
+}
+sort.onmouseenter = () => { if (mode === 'hoverOnly') expand(); };
+current.onfocus = () => { counts.focusCount++; render(); };
+document.onclick = e => {
+  const mark = find('#mark');
+  mark.style.left = e.clientX+'px';
+  mark.style.top = e.clientY+'px';
+  mark.textContent = '+';
+  find('#feedback').textContent = 'Hit '+e.clientX+', '+e.clientY;
+  if (!find('#pad').hidden) {
+    if (e.target.id === 'done') {
+      find('#pad').hidden = true;
+      find('main').hidden = false;
+      reset('click');
+    }
+    return;
+  }
+  if (e.target.matches('header button')) reset(e.target.textContent);
+  else if (e.target.id === 'arrow') {
+    if (mode === 'click') expand();
+    if (mode === 'delayed') timer = setTimeout(expand, 650);
+  } else if (e.target.matches('#menu button') && !menu.hidden) {
+    current.value = e.target.textContent;
+    counts.selectCount++;
+    menu.hidden = true;
+  } else if (e.target !== current) counts.missCount++;
+  render();
+};
+</script>
