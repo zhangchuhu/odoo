@@ -1,0 +1,74 @@
+<templates xml:space="preserve">
+<t t-name="meli_optimization.ScreeningRunPanel">
+  <section class="mw-card mw-bulk">
+    <t t-set="run" t-value="state.run"/>
+    <div class="mw-card-heading">
+      <h2>我的批量筛选<t t-if="run"> #<t t-esc="run.run_id"/> · <t t-esc="label(run.state)"/></t></h2>
+      <div class="mw-actions">
+        <button t-if="run" class="mw-button" t-att-disabled="state.busy" t-on-click="() => this.history(0)">返回筛选历史</button>
+        <button class="mw-button" t-att-disabled="state.busy" t-on-click="props.onClose">当前店铺批次</button>
+      </div>
+    </div>
+    <p t-if="state.error" role="alert" class="mw-error" t-esc="state.error"/>
+    <form t-if="props.enabled and (!run or run.state === 'preview')" t-on-submit.prevent="preview">
+      <fieldset t-att-disabled="state.busy">
+        <div class="mw-actions"><strong>选择店铺 · MLM Full 仓</strong>
+          <button type="button" class="mw-button" t-on-click="selectAll">全选可用店铺</button>
+          <button type="button" class="mw-button" t-on-click="example">一键套用上次示例</button>
+        </div>
+        <div class="mw-bulk-stores">
+          <label t-foreach="props.stores" t-as="shop" t-key="shop.id">
+            <input type="checkbox" t-att-disabled="!shop.available" t-att-checked="state.ids.includes(shop.id)" t-on-change="() => this.toggle(shop.id)"/>
+            #<t t-esc="shop.id"/> · <t t-esc="shop.name"/> · <t t-esc="shop.site"/>
+            <small t-esc="shop.reason || shop.warning"/>
+          </label>
+        </div>
+        <div class="mw-actions" t-on-input="change">
+          <label>可售库存 <select t-model="state.stockOp"><option value="gt">大于</option><option value="gte">至少</option></select>
+            <input aria-label="库存件数" type="number" required="required" min="0" step="1" t-model="state.stock"/> 件</label>
+          <label>销量 <select t-model="state.salesOp"><option value="lt">小于</option><option value="lte">至多</option><option value="off">不限</option></select>
+            <t t-if="state.salesOp !== 'off'"><input aria-label="销量件数" type="number" required="required" t-att-min="state.salesOp === 'lt' ? 1 : 0" step="1" t-model="state.sales"/> 件</t>
+          </label>
+          <select t-if="state.salesOp !== 'off'" aria-label="统计时间" t-model="state.window"><option value="rolling_168h">最近 168 小时</option><option value="previous_7_days">前 7 个完整站点日</option></select>
+          <label><input type="checkbox" t-model="state.allSizes"/> 要求已列尺码不断码</label>
+          <button class="mw-button primary" t-att-disabled="!state.ids.length">预览筛选</button>
+        </div>
+      </fieldset>
+    </form>
+    <t t-if="run">
+      <p t-if="run.restricted" class="mw-error">部分店铺权限或身份已变化，已隐藏相关结果，请重新预览。</p>
+      <p class="mw-note">可查看 <t t-esc="run.lines.length"/> 家 · 按图片变体组汇总库存，至少 <t t-esc="run.criteria.stock_min"/> 件 · 整条链接销量<t t-esc="run.criteria.sales_max === undefined ? '不限，不读取订单' : '最多 ' + run.criteria.sales_max + ' 件'"/> · <t t-esc="run.criteria.require_all_skus_in_stock ? '要求不断码' : '允许断码'"/> · 未知数据单列</p>
+      <p class="mw-note" t-if="run.criteria.start">墨西哥城时间 <t t-esc="run.criteria.start"/> 至 <t t-esc="run.criteria.end"/>（不含结束时刻）。按下单时间统计已付款件数，排除取消，不扣退货退款。</p>
+      <div class="mw-bulk-table"><table>
+        <thead><tr><th>店铺</th><th>阶段</th><th>已读取</th><th t-foreach="Object.keys(metrics)" t-as="key" t-key="key" t-esc="metrics[key]"/><th>进度与异常（UTC）</th><th>批次</th><th>操作</th></tr></thead>
+        <tbody><tr t-foreach="run.lines" t-as="line" t-key="line.id">
+          <td><t t-if="line.shop_id">#<t t-esc="line.shop_id"/> · <t t-esc="line.site"/> · </t><t t-esc="line.name"/></td>
+          <td><t t-esc="label(line.state)"/><small t-if="line.stage and line.stage !== line.state" t-esc="label(line.stage)"/></td>
+          <td t-esc="line.completed_reads ?? '—'"/>
+          <td t-foreach="Object.keys(metrics)" t-as="key" t-key="key" t-esc="count(line,key)"/>
+          <td><strong t-if="line.error_code" t-esc="line.error_code"/><small t-esc="line.last_progress_at || ''"/>
+            <small t-if="line.next_retry_at">第 <t t-esc="line.attempts"/> 次重试 · <t t-esc="line.next_retry_at"/></small>
+            <small t-if="line.stale">进度长时间未更新，请检查筛选服务，恢复后自动继续。</small></td>
+          <td t-esc="line.batch_id ? '#' + line.batch_id : '—'"/>
+          <td><button t-if="line.batch_id" class="mw-button" t-att-disabled="state.busy" t-on-click="() => props.onOpenBatch(line.shop_id,line.batch_id,run.run_id)">切换至 #<t t-esc="line.shop_id"/> 并查看批次</button>
+            <button t-if="line.state === 'failed' and props.enabled and !['cancelled','cancelling'].includes(run.state)" class="mw-button" t-att-disabled="state.busy" t-on-click="() => this.retry(line)">重试此店</button></td>
+        </tr></tbody>
+        <tfoot t-if="run.totals"><tr><th colspan="3">已完成店铺合计</th><th t-foreach="Object.keys(metrics)" t-as="key" t-key="key" t-esc="run.totals[key]"/><th colspan="3"/></tr></tfoot>
+      </table></div>
+      <div class="mw-actions" t-if="run.state === 'preview'">
+        <p>确认后每店独立建批，只写入优化系统，已有记录不重复创建，不发布到平台。</p>
+        <button class="mw-button primary" t-att-disabled="state.busy || run.restricted" t-on-click="confirm">确认筛选 <t t-esc="run.lines.length"/> 家店铺</button>
+      </div>
+      <div t-if="active(run)" class="mw-actions"><span>后台执行中，每 5 秒更新</span><button class="mw-button" t-att-disabled="state.busy || run.state === 'cancelling'" t-on-click="cancel">取消未完成任务</button></div>
+    </t>
+    <t t-else="">
+      <h3>已确认的筛选任务</h3>
+      <button class="mw-batch" t-foreach="state.history" t-as="row" t-key="row.run_id" t-att-disabled="state.busy" t-on-click="() => this.show(row.run_id)">
+        <strong>#<t t-esc="row.run_id"/> · <t t-esc="label(row.state)"/></strong><span><t t-esc="row.lines.length"/> 家店铺 · <t t-esc="row.confirmed_at"/> UTC</span>
+      </button>
+      <p class="mw-note" t-if="!state.history.length">暂无已确认的筛选任务</p>
+      <div class="mw-actions" t-if="state.page || state.more"><button class="mw-button" t-att-disabled="!state.page || state.busy" t-on-click="() => this.history(state.page-1)">上一页</button><button class="mw-button" t-att-disabled="!state.more || state.busy" t-on-click="() => this.history(state.page+1)">下一页</button></div>
+    </t>
+  </section>
+</t>
+</templates>

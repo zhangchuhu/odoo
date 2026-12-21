@@ -60,9 +60,75 @@ class NativeSupervisor:
         if self.thread: self.thread.join(10)
         if self.thread and self.thread.is_alive(): raise RuntimeError('Native broker did not stop')
 
+    def operator_connection(self):
+        broker=self.active_broker
+        if self.failure_code=='browser_unavailable':
+            return 'browser'
+        if getattr(broker,'rebind_requested',False):
+            return 'recovering'
+        # Display polling reads local guard state. Authorization stays in the write RPC.
+        if broker and (getattr(broker,'query_verified',False) or
+                       (broker._tab_guard_connected() and (not broker.anchor_origin or broker._anchor_connected()))):
+            return 'active'
+        return getattr(self,'pending_connection','active')
+
     def fresh_confirmation(self):
         broker=self.active_broker
         return bool(broker and broker.guard_alive())
+
+    def confirmed_task_target(self, request_id, lease_epoch):
+        broker = self.active_broker
+        if (not broker or broker.conflict or broker.rebind_requested or
+                broker.challenge.get('platform') != 'shein-us' or
+                broker.challenge.get('request_id') != request_id or
+                broker.challenge.get('lease_epoch') != lease_epoch or not broker.fence() or
+                not broker.guard_alive(broker.session) or not broker.anchor_guard_alive()):
+            return None
+        binding = broker.store.current_binding(request_id) or {}
+        expected = dict(tab_id=broker.tab, window_id=broker.window, session_id=broker.session,
+                        plan_digest=broker.challenge['plan_digest'])
+        if any(binding.get(key) != value for key, value in expected.items()):
+            return None
+        return dict(tab_id=broker.tab, window_id=broker.window)
+
+    def direct_read_action(self):
+        """Identify the durable business step independently of the host symptom."""
+        from contextlib import closing
+        import sqlite3
+        broker=self.active_broker
+        if not broker:
+            return None
+        challenge=broker.challenge
+        scope=tuple(challenge[k] for k in ('request_id','plan_digest','lease_epoch'))
+        counts=[]
+        with closing(sqlite3.connect(broker.store.path)) as db:
+            db.execute('BEGIN')
+            for table in ('card_v3_pages','card_v3_details','card_v3_visual'):
+                exists=db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",(table,)).fetchone()
+                count=db.execute('SELECT count(*) FROM '+table+' WHERE request_id=? AND plan_digest=? AND lease_epoch=?',scope).fetchone()[0] if exists else 0
+                counts.append(count)
+        if broker is not self.active_broker:
+            return None
+        return [*scope,challenge['query_index'],*counts]
+
+    def reread_landed_product(self, request_id, lease_epoch):
+        target=self.confirmed_task_target(request_id,lease_epoch)
+        broker=self.active_broker
+        landing=getattr(broker,'last_detail_landing',None)
+        if (not target or not landing or time.monotonic()>landing['deadline'] or
+                landing['session_id']!=broker.session or any(landing[k]!=v for k,v in target.items())):
+            return None
+        from .collector_progress import handle_progress
+        try:
+            progress=handle_progress(broker,dict(operation='next_candidate',request_id=request_id,
+                session_id=broker.session,native_origin=broker.peer_origin,**target))
+        except ValueError:
+            return None
+        identity=(progress.get('candidate') or {}).get('identity')
+        if identity!=landing['identity'] or self.active_broker is not broker or broker.last_detail_landing is not landing:
+            return None
+        broker.last_detail_landing=None
+        return dict(identity=identity,**target)
 
     def anchor_active(self):
         broker=self.active_broker
@@ -78,6 +144,35 @@ class NativeSupervisor:
             return {'registered':True,'window_id':broker.window,'observation_seconds_remaining':round(remaining,1)}
         except Exception:
             return empty
+
+
+class GallerySupervisor(NativeSupervisor):
+    """Restore a gallery tab without reopening or replaying search pages."""
+    def run(self):
+        retries=0;rebind=False
+        try:
+            self.diagnostic('supervisor','started',None)
+            while not self.stop.is_set():
+                try:
+                    with self.factory(0,rebind=rebind,watch_only=True) as broker:
+                        self.active_broker=broker;self.diagnostic('supervisor','broker_ready',None)
+                        while not self.stop.is_set() and not getattr(broker,'rebind_requested',False):
+                            if callable(getattr(broker,'guard_alive',None)) and broker.guard_alive():retries=0
+                            broker.serve_once()
+                        self.active_broker=None
+                        if self.stop.is_set():return
+                        self.pending_connection='recovering'
+                except OSError:
+                    self.pending_connection='browser'
+                    self.active_broker=None
+                if retries>=3:raise ValueError('browser_unavailable')
+                if self.stop.wait((2,5,10)[retries]):return
+                retries+=1;rebind=True
+        except Exception as exc:
+            self.active_broker=None;self.error=type(exc).__name__
+            if str(exc)=='browser_unavailable':self.failure_code='browser_unavailable'
+            self.diagnostic('supervisor','broker_exception',self.error)
+            _record_api_failure(self.diagnostic,exc)
 
 
 class CardPageSupervisor(NativeSupervisor):
@@ -115,15 +210,19 @@ class CardPageSupervisor(NativeSupervisor):
                             while not self.stop.is_set() and not broker.done and not getattr(broker,'rebind_requested',False):broker.serve_once()
                             self.active_broker=None
                             if getattr(broker,'rebind_requested',False):
+                                self.pending_connection='recovering'
                                 if self.homepage:
                                     delay=self._retry_delay(index,retries)
                                     retries+=1
                                     if self.stop.wait(delay):return
                                 rebind=True;continue
+                            if callable(getattr(self.page_state,'invalidate',None)):self.page_state.invalidate()
                             if not self.stop.is_set() and (self.homepage or not rebind) and self.page_state()==step:raise ValueError('Page completion was not durable')
                             if self.homepage and self.clear_retry and not self.stop.is_set():self.clear_retry(index)
+                            self.pending_connection='active'
                             rebind=False;retries=0
                     except OSError:
+                        self.pending_connection='browser'
                         self.active_broker=None
                         if not self.homepage:raise
                         delay=self._retry_delay(index,retries);retries+=1
@@ -136,6 +235,7 @@ class CardPageSupervisor(NativeSupervisor):
                             while not self.stop.is_set() and self.page_state() is None and not getattr(broker,'rebind_requested',False):broker.serve_once()
                             self.active_broker=None
                             if getattr(broker,'rebind_requested',False):
+                                self.pending_connection='recovering'
                                 if self.homepage:
                                     if not callable(self.rebind_step):raise ValueError('browser_unavailable')
                                     delay=self._retry_delay(self.rebind_step()[0],retries)
@@ -143,6 +243,7 @@ class CardPageSupervisor(NativeSupervisor):
                                     if self.stop.wait(delay):return
                                 rebind=True
                     except OSError:
+                        self.pending_connection='browser'
                         self.active_broker=None
                         if not self.homepage or not callable(self.rebind_step):raise
                         delay=self._retry_delay(self.rebind_step()[0],retries);retries+=1

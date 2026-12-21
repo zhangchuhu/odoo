@@ -1,0 +1,96 @@
+{
+  "facts": {
+    "服装类别": "连衣裙",
+    "领型": "衬衫式尖翻领",
+    "袖型": "及肘短袖，袖口呈波浪形",
+    "剪裁": "收腰剪裁，腰部以下有褶裥",
+    "版型": "上身合体，下身呈A字形",
+    "裙摆": "宽松外扩，波浪形花边下摆",
+    "颜色": "浅粉色",
+    "图案": "满身同色花卉及枝叶纹样",
+    "闭合方式": "前中单排纽扣",
+    "可见装饰": "花卉镂空细节、浅色腰带、圆形装饰腰扣、金色小纽扣",
+    "长度": "及踝长裙"
+  },
+  "words": [
+    "dress",
+    "light pink dress",
+    "ankle length maxi dress",
+    "A-line maxi dress",
+    "collared shirt dress",
+    "pointed collar dress",
+    "button front maxi dress",
+    "elbow length short sleeve dress",
+    "scalloped sleeve dress",
+    "fit and flare dress",
+    "fitted waist dress",
+    "pleated A-line dress",
+    "scalloped hem maxi dress",
+    "tonal floral dress",
+    "allover floral and leaf pattern dress",
+    "floral cutout dress",
+    "belted maxi dress",
+    "round buckle belted dress",
+    "gold button dress",
+    "light pink floral maxi dress",
+    "short sleeve belted shirt dress",
+    "floral cutout A-line maxi dress",
+    "light pink button front shirt dress",
+    "scalloped hem floral maxi dress"
+  ],
+  "profile": {
+    "category_code": "dress",
+    "category": "dress",
+    "subtype": "lace shirt dress",
+    "silhouette": "A-line skirt",
+    "fit": "fitted waist and flared skirt",
+    "color": "light pink",
+    "style_codes": [
+      "romantic"
+    ],
+    "style": [
+      "romantic"
+    ],
+    "selling_point_codes": [
+      "shirt_collar",
+      "short_sleeve",
+      "button_front",
+      "lace",
+      "belted",
+      "a_line"
+    ],
+    "selling_points": [
+      "shirt collar",
+      "short sleeve",
+      "button front",
+      "lace",
+      "belted",
+      "A-line"
+    ],
+    "construction": [
+      "floral lace",
+      "short sleeve",
+      "button front"
+    ],
+    "defining_features": [
+      "shirt collar",
+      "ankle length flared skirt",
+      "belt"
+    ],
+    "exclusions": [
+      "pants"
+    ],
+    "scene_codes": [
+      "outdoor"
+    ],
+    "use_scene": [
+      "outdoor"
+    ],
+    "query_language": "en-US",
+    "query_seeds": [
+      "lace shirt dress",
+      "button front lace maxi dress",
+      "romantic lace maxi dress"
+    ]
+  }
+}

@@ -62,6 +62,19 @@ class GalleryDownloadTests(unittest.TestCase):
     def next(self):
         return self.handler.handle(self.broker,dict(self.base,operation='gallery_download_next'))
 
+    def test_v2_download_saves_original_without_screenshot(self):
+        evidence={'version':'gallery_evidence_v2','platform':'mercado-libre-mx','identity':self.identity,'variant':'original',
+                  'photos':[{'order':i,'thumbnail':url,'source':url} for i,url in enumerate(self.sources)]}
+        with self.store._db() as db:
+            record=self.store._get(db,self.request);manifest=record['collector_pending']['gallery_manifests'][self.identity]
+            manifest.pop('screenshot_path');manifest.pop('screenshot_sha256')
+            manifest.update(gallery_evidence=evidence,evidence_sha256=canonical_hash(evidence))
+            self.store._put(db,record)
+        offer=self.next();path=self.downloads/offer['filename'];path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(self.raw[0])
+        receipt=self.saved(offer)
+        self.assertEqual(receipt['order'],0)
+        self.assertNotIn('screenshot_path',self.store.inspect(self.request)['collector_pending']['candidate_uploads'][self.identity+':0'])
+
     def saved(self,offer,**changed):
         index=offer['order']
         event=dict(self.base,operation='gallery_download_saved',order=index,source=self.sources[index],token=offer['token'],

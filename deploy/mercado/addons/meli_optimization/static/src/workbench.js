@@ -2,16 +2,62 @@
 import { Component, onWillStart, useState, useEffect, onWillUnmount } from '@odoo/owl';
 import { registry } from '@web/core/registry';
 import { useService } from '@web/core/utils/hooks';
+import { user } from '@web/core/user';
+import { ScreeningRunPanel } from './screening_run';
 import { session } from '@web/session';
-import { candidateRows, displayValue, moveSelection, productFactsView, libraryMetadataOrigin, productSourceImages, groupResearchRetries, visibleCollectionTasks, groupImageTasks, imagePlanGroups, imageReviewWaiting, workbenchLocation, workbenchListPosition } from './workbench_helpers';
+import { searchGroupRows, rankingDetails, rankingProgressText, rankedTaskVisible, garmentUsage, garmentScope, garmentPrice, candidateRows, displayValue, moveSelection, productFactsView, libraryGalleryLabel, libraryMetadataOrigin, productSourceImages, groupResearchRetries, visibleCollectionTasks, groupImageTasks, imagePlanGroups, imageReviewWaiting, workbenchLocation, workbenchListPosition, collectionSubmission } from './workbench_helpers';
+
+const SIZE_CHART_FIELDS = {
+    bust:'胸围', waist:'腰围', skirt_length:'裙长', dress_length:'连衣裙长', hip:'臀围',
+    chest:'胸宽 / 胸围（Pecho）', length:'衣长', shoulder:'肩宽', sleeve_length:'袖长',
+    underbust:'下胸围', thigh:'大腿围', inseam:'内侧裤长',
+    vest_chest:'背心胸围', vest_length:'背心衣长', trouser_waist:'裤腰', trouser_length:'裤长',
+};
 
 export class OptimizationWorkbench extends Component {
     static template = 'meli_optimization.Workbench';
+    static get components() { return { ScreeningRunPanel }; }
+    bulkActivity(busy,dirty) { this.state.bulkBusy=busy; this.state.bulkDirty=dirty; }
+    showRuns(id=false) {
+        if (this.state.bulkBusy) return;
+        this.back();
+        Object.assign(this.state,{section:'batches',bulkOpen:true,bulkRunId:id});
+    }
+    closeRuns() {
+        this.state.bulkOpen=false;
+        return this.refresh();
+    }
+    async openRunBatch(shop,batch,run) {
+        if (shop!==this.state.selection && !(await this.storeService.select(shop))) return;
+        if (this.state.selection!==shop || this.disposed) return;
+        this.state.bulkOpen=false;
+        this.state.returnRun=run;
+        return this.openBatch(batch);
+    }
     static props = ['*'];
     setup() {
+        // A COS outage or blocked image should not break the optimization workflow.
+        const fallback = (event) => {
+            const image = event.target;
+            if (!(image instanceof HTMLImageElement)) return;
+            if (image.hasAttribute('data-garment')) {
+                image.hidden = true;
+                image.nextElementSibling.hidden = false;
+                return;
+            }
+            const match = /^\/optimization\/media\/(\d+)\/(?:300|800|original)$/.exec(image.getAttribute('src') || '');
+            if (match) image.src = `/web/image/meli.optimization.artifact/${match[1]}/data`;
+        };
+        useEffect(() => {
+            document.addEventListener("error", fallback, true);
+            return () => document.removeEventListener("error", fallback, true);
+        }, () => []);
         this.navigationVersion = 0;
         this.disposed = false;
         onWillUnmount(() => { this.disposed = true; this.navigationVersion++; });
+        this.user = user;
+        this.storeService = useService('meli_store_selection');
+        onWillUnmount(() => this.unregisterStore?.());
         this.orm = useService('orm');
         this.notification = useService('notification');
         this.storeSelection = useService('meli_store_selection');
@@ -24,13 +70,47 @@ export class OptimizationWorkbench extends Component {
         const initialList = workbenchListPosition(storedLocation?.list);
         this.initialScrollTop = initialLocation.scrollTop;
         this.locationReady = false;
-        this.state = useState({ loading: false, error: '', data: null, detail: null, tab: 'snapshot', query: '', page: 0,
-            batch: '', status: '', shop: '', site: '', section: 'cases', modal: '', form: {}, variantShops: [], variantForm: {}, variantPreview: null, variantSelection: [], variantResults: null, taskType: 'product.facts',
-            taskValues: {}, selections: {}, imagePlanSelections: {}, preview: null, imagePublishPreview: null, imagePublishVariant: '', imagePublishSkuConfirmed: false, imageDecision: null, collections: [], collectionStartStatus: null, collectionFilters: {query:'',platform:''}, collectionApplied: {}, library: [], librarySelection: null, libraryContext: null, libraryIndices: [], garmentArtifact: '', garmentUploadBusy: false, libraryQuery: '', librarySite: '', libraryFilters: {query:'', platform:'', dateFrom:'', dateTo:''}, libraryApplied: {}, libraryPage: 0, libraryPageSize: 50, libraryTotal: 0, libraryResults: [], shippingStores: [], shippingFilters: {store:'', query:'', status:'', shipping_date:''}, shippingApplied: {}, shippingRows: [], shippingTotal: 0, shippingPlan: null, shippingSku: '', shippingScanBusy: false, shippingHighlight: null, shippingPage: 0, shippingPageSize: 20, pendingDeletePlanId: null, shippingCreateForm: {name:'', plan_name:'', store:'', shipping_date:'', note:''} });
+        this.state = useState({ tokenRows:[], garments:this.newGarments(), loading: false, priceBusy: false, priceProgress: '', metricBusy: false, metricProgress: '', effects: null, effectError: '', effectDraft: {date:'', type:'price', note:''}, effectScope:'listing', error: '', data: null, detail: null, tab: 'snapshot', query: '', page: 0,
+            batch: '', status: '', shop: '', site: '', section: 'cases',
+            screening: null, screeningShowCases: false, screeningQuery: '', screeningDisposition: '', screeningPage: 0, modal: '', form: {}, variantShops: [], variantForm: {}, variantPreview: null, variantSelection: [], variantResults: null, taskType: 'product.facts',
+            taskValues: {}, selections: {}, imagePlanSelections: {}, preview: null, imagePublishPreview: null, imagePublishVariant: '', imagePublishSkuConfirmed: false, imageDecision: null, collections: [], collectionStartStatus: null, collectionFilters: {query:'',platform:''}, collectionApplied: {}, library: [], librarySelection: null, libraryContext: null, libraryIndices: [], garmentArtifact: '', garmentUploadBusy: false, detailLinkUrl: '', detailLinkPreview: '', detailLinkJobs: [], detailLinkError: '', libraryQuery: '', librarySite: '', libraryFilters: {query:'', platform:'', dateFrom:'', dateTo:''}, libraryApplied: {}, libraryPage: 0, libraryPageSize: 20, libraryTotal: 0, libraryResults: [], shippingStores: [], shippingFilters: {store:'', query:'', status:'', shipping_date:''}, shippingApplied: {}, shippingRows: [], shippingTotal: 0, shippingPlan: null, shippingSku: '', shippingScanBusy: false, shippingHighlight: null, shippingPage: 0, shippingPageSize: 20, pendingDeletePlanId: null, shippingCreateForm: {name:'', plan_name:'', store:'', shipping_date:'', note:''} });
         Object.assign(this.state, initialList);
         try { const saved = JSON.parse(sessionStorage.getItem(this.imagePlanKey) || '{}'); if (saved && typeof saved === 'object' && !Array.isArray(saved)) this.state.imagePlanSelections = saved; } catch {}
         this.tabs = [['snapshot','商品快照'],['facts','商品事实'],['tasks','任务队列'],['titles','标题候选'],['research','爆款研究'],
-            ['gallery','类似爆款'],['images','图片与质检'],['proposals','变更确认'],['activity','活动与广告'],['effects','效果观察'],['audit','审计记录']];
+            ['gallery','类似爆款'],['images','爆款复刻'],['proposals','变更确认'],['activity','活动与广告'],['effects','效果观察'],['audit','审计记录']];
+        useEffect(() => {
+            const caseId = this.state.detail?.id;
+            this.state.effects = null;
+            this.state.effectError = '';
+            if (caseId && this.state.tab === 'effects') this.loadEffects();
+            return () => { this.effectsRequest = (this.effectsRequest || 0) + 1; };
+        }, () => [this.state.detail?.id, this.state.tab]);
+        useEffect(() => {
+            if (this.state.section !== 'detailLinks' || this.state.detail) return;
+            let active = true, timer;
+            const poll = async () => {
+                try {
+                    if (!this.state.loading) await this.refreshDetailLinkJobs();
+                } finally {
+                    if (active) timer = setTimeout(poll, 5000);
+                }
+            };
+            timer = setTimeout(poll, 5000);
+            return () => { active = false; clearTimeout(timer); };
+        }, () => [this.state.section, this.state.detail?.id, this.state.data?.company_id]);
+        this.activitySerial = 0;
+        useEffect(() => {
+            this.activitySerial++;
+            if (this.state.tab === 'activity' && this.state.detail?.id) this.openActivity('ads');
+            return () => { this.activitySerial++; };
+        }, () => [this.state.detail?.id, this.state.tab]);
+        this.activityMetrics = {impressions:'曝光', clicks:'点击', ctr:'点击率', cost:'花费', ad_sales:'广告销售额', direct_units:'直接归因件数', direct_sales:'直接归因销售额', acos:'ACOS', roas:'ROAS'};
+        this.activityReasons = {ownership_denied:'商品归属校验失败', authorization_unavailable:'店铺授权不可用', authorization_required:'需要店铺授权',
+            missing_currency:'币种缺失', mixed_currency:'涉及多种币种', incomplete_metrics:'部分指标缺失', pagination_incomplete:'分页不完整',
+            no_verified_ad_group:'没有已核实的广告组', site_timezone_unknown:'站点时区待核验', platform_read_failed:'平台读取失败',
+            rate_limited:'平台限流', shared_or_ambiguous_ads:'共享广告组或归属待核验', identity_unverified:'部分记录归属待核验',
+            resource_unconfirmed:'资源待核验', ad_day_missing:'部分日期缺少数据'};
+        this.activityGroups = {enrolled:'已参加', eligible:'可报名', unknown:'资格待核验'};
         this.taskLabels = {'product.facts':'整理商品事实','research.keywords':'关键词研究','research.bestseller':'爆款研究',
             'gallery.collect':'采集 SKU 图库','title.generate':'生成标题候选','image.generate':'逐图生成','image.qc':'图片质检'};
         this.labels = {cases:'商品流程', batches:'优化批次', waiting:'等待条件', failed:'失败任务', pending:'待确认方案'};
@@ -60,7 +140,22 @@ export class OptimizationWorkbench extends Component {
             dialog.addEventListener('keydown', trap);
             return () => {dialog.removeEventListener('keydown', trap); previous?.focus();};
         }, () => [this.state.modal]);
-        onWillStart(() => this.restoreWorkbenchLocation(initialLocation));
+        useEffect(() => {
+            if (!this.garmentPolling) return;
+            let active = true, timer;
+            const poll = async () => {
+                try {
+                    if (!this.state.loading && !this.state.garments.uploading) await this.pollGarments();
+                } catch (error) {
+                    if (active) this.garmentError(error);
+                } finally {
+                    if (active && this.garmentPolling) timer = setTimeout(poll,5000);
+                }
+            };
+            timer = setTimeout(poll,5000);
+            return () => { active = false; clearTimeout(timer); };
+        }, () => [this.garmentPolling, this.state.data?.company_id]);
+        onWillStart(() => this.startWorkbench(initialLocation));
     }
     saveWorkbenchLocation(scrollTop = null) {
         if (!this.locationReady) return;
@@ -71,14 +166,17 @@ export class OptimizationWorkbench extends Component {
         try { sessionStorage.setItem(this.locationKey, JSON.stringify(value)); } catch { /* Storage may be disabled. */ }
     }
     async restoreWorkbenchLocation(location) {
+        const version=this.navigationVersion;
         this.state.section = location.section;
         if (location.caseId) {
             try {
                 const detail = await this.rpc('workbench_detail',[location.caseId]);
+                if (this.disposed || version!==this.navigationVersion) return;
                 const validTabs = detail.collection ? ['tasks','research','gallery','audit'] : this.tabs.map(([key]) => key);
                 this.state.detail = detail;
                 this.state.tab = validTabs.includes(location.tab) ? location.tab : (detail.collection ? 'tasks' : 'snapshot');
             } catch {
+                if (this.disposed || version!==this.navigationVersion) return;
                 this.state.detail = null;
                 this.state.section = 'cases';
                 this.state.tab = 'snapshot';
@@ -89,14 +187,442 @@ export class OptimizationWorkbench extends Component {
         this.locationReady = true;
         return this.refresh();
     }
-    modalKeydown(event) { if (event.key === 'Escape') this.state.modal = ''; }
-    async rpc(method, args) { return this.orm.call('meli.optimization.case', method, args); }
-    async perform(action, message) {
+    modalKeydown(event) {
+        if (event.key !== 'Escape') return;
+        this.closeWorkbenchDialog();
+    }
+    closeWorkbenchDialog() {
+        const g = this.state.garments;
+        const scope = {'garment-detail':g.page,'garment-picker':g.picker,'library-select':g.mix}[this.state.modal];
+        if (scope?.zoom) scope.zoom = null;
+        else if (this.state.modal === 'garment-picker') this.cancelGarmentPicker();
+        else if (!g.uploading && !(this.state.loading && this.state.modal === 'library-select')) {
+            if (this.state.modal === 'garment-detail') {
+                g.page.video = null;
+                g.page.videoRequest = (g.page.videoRequest || 0) + 1;
+                g.page.downloadRequest = (g.page.downloadRequest || 0) + 1;
+            }
+            this.state.modal = '';
+        }
+    }
+    async loadEffects(publicationId = null, showFeedback = false) {
+        const caseId = this.state.detail?.id;
+        const request = this.effectsRequest = (this.effectsRequest || 0) + 1;
+        this.state.effectError = '';
+        this.state.effectsLoading = true;
+        try {
+            const result = await this.rpc('workbench_effects', [caseId, publicationId]);
+            if (this.effectsRequest === request && this.state.detail?.id === caseId) {
+                this.state.effects = result;
+                if (showFeedback) this.notification.add('已重新读取效果数据', {type: 'info'});
+            }
+        } catch (error) {
+            if (this.effectsRequest === request) this.state.effectError = error.data?.message || error.message;
+        } finally {
+            if (this.effectsRequest === request) this.state.effectsLoading = false;
+        }
+    }
+    async toggleEffectSync(event) {
+        const enabled = event.target.checked;
+        const caseId = this.state.detail.id;
+        const publication = this.state.effects.observation?.id ?? null;
+        event.target.checked = !enabled;
+        await this.perform(async () => {
+            await this.rpc('workbench_effect_sync_toggle', [caseId, enabled]);
+            if (this.state.detail?.id === caseId) await this.loadEffects(publication);
+        }, enabled ? '已开启整条链接的效果同步，最近 14 天已加入队列' : '已关闭整条链接的效果同步');
+    }
+    async syncEffects() {
+        const caseId = this.state.detail.id;
+        const publication = this.state.effects.observation?.id ?? null;
+        await this.perform(async () => {
+            await this.rpc('workbench_effect_sync', [caseId, publication]);
+            if (this.state.detail?.id === caseId) await this.loadEffects(publication);
+        }, '已加入效果数据同步队列');
+    }
+    async saveEffectEvent() {
+        const caseId = this.state.detail.id;
+        const {date, type, note} = this.state.effectDraft;
+        const publication = this.state.effects.observation?.id ?? null;
+        await this.perform(async () => {
+            await this.rpc('workbench_effect_event_add', [caseId, date, type, note]);
+            if (this.state.detail?.id === caseId) {
+                this.state.effectDraft.note = '';
+                await this.loadEffects(publication);
+            }
+        }, '已登记同期变动');
+    }
+    effectFields(scope) {
+        const ads = [['units_per_click','归因件数 / 点击'], ['cost_per_unit','每件广告花费'], ['ctr','广告 CTR'],
+            ['impressions','曝光'], ['clicks','点击'], ['cpc','平均点击成本'], ['direct_units','直接归因售出件数'],
+            ['cost','广告花费'], ['direct_sales','直接归因销售额'], ['acos','ACOS']];
+        if (this.state.effects?.observation?.kind !== 'detail_images') ads.unshift(...ads.splice(2, 1));
+        return {
+            listing: [['conversion','链接下单转化率'], ['visits','访问量（平台日桶）'], ['orders','已付款订单（站点日）'], ['units','售出件数'], ['conversion_orders','转化率分子订单（访问日桶）']],
+            variant: [['units','售出件数'], ['orders','已付款订单'], ['stock','期内最新库存'], ['out_of_size','断码天数']],
+            ads,
+        }[scope];
+    }
+    effectValue(row, key) {
+        const value = row?.metrics?.[key];
+        if (value == null) {
+            const denominators = {conversion:'visits', ctr:'impressions', units_per_click:'clicks',
+                cost_per_unit:'direct_units', cpc:'clicks', acos:'ad_sales'};
+            return row?.metrics?.[denominators[key]] === 0 ? '不可计算' : '缺数据';
+        }
+        if (['ctr','conversion','acos'].includes(key)) return (value * 100).toFixed(2) + '%';
+        const money = ['cost','cost_per_unit','cpc','direct_sales'].includes(key);
+        const number = Number(value).toLocaleString(undefined, {maximumFractionDigits: key === 'units_per_click' ? 4 : 2});
+        return money && row.currency ? number + ' ' + row.currency : number;
+    }
+    effectDelta(left, right, key) {
+        const before = right?.metrics?.[key], after = left?.metrics?.[key];
+        if (before == null || after == null || left.currency !== right.currency && ['cost','cost_per_unit','cpc','direct_sales','acos'].includes(key)) return '—';
+        const rate = ['ctr','conversion','acos'].includes(key);
+        const diff = (after - before) * (rate ? 100 : 1);
+        return (diff > 0 ? '+' : '') + Number(diff.toFixed(2)) + (rate ? ' 个百分点' : '');
+    }
+    effectRange(row) {
+        if (!row?.range) return '—';
+        const end = new Date(row.range[1] + 'T00:00:00Z');
+        end.setUTCDate(end.getUTCDate() - 1);
+        return row.range[0] + ' 至 ' + end.toISOString().slice(0, 10);
+    }
+    openActivity(section) {
+        this.activitySerial++;
+        this.state.activity = {section, busy:false, snapshot:null, error:'', dialog:null, filter:'', operations:[], operation:null};
+        return this.readActivity(false);
+    }
+    async activityRequest(method, args, apply) {
+        const a = this.state.activity, id = this.state.detail.id, serial = this.activitySerial;
+        if (a.busy) return;
+        const current = () => !this.disposed && this.activitySerial === serial && this.state.tab === 'activity' && this.state.detail?.id === id;
+        const submitting = method.endsWith('_submit') || method.endsWith('_reconcile');
+        if (submitting) this.activityWrites = (this.activityWrites || 0) + 1;
+        a.busy = true;
+        a.error = '';
+        try {
+            const result = await this.rpc(method, args);
+            if (current()) apply(result);
+        } catch (err) {
+            if (current()) {
+                a.error = err.data?.message || err.message || '请求失败';
+                if (method === 'workbench_activity_ads_refresh' && a.snapshot) {
+                    a.snapshot = {...a.snapshot, status:'error', reason:'platform_read_failed'};
+                }
+            }
+        } finally {
+            if (submitting) this.activityWrites--;
+            if (current()) a.busy = false;
+        }
+    }
+    readActivity(refresh) {
+        const a = this.state.activity;
+        return this.activityRequest('workbench_activity_ads_' + (refresh ? 'refresh' : 'get'), [this.state.detail.id, a.section], result => {
+            a.snapshot = result;
+            if (result.reason === 'ownership_denied') {
+                this.activitySerial++;
+                Object.assign(a, {busy:false, dialog:null, operation:null, operations:[]});
+            } else if (!refresh) {
+                a.operations = result.operations || [];
+            }
+        });
+    }
+    activityGroupId(group) {
+        const id = group.id;
+        if (typeof id === 'number' && Number.isSafeInteger(id) && id > 0) return String(id);
+        if (typeof id === 'string' && /^[1-9][0-9]*$/.test(id)) return id;
+        return '未知';
+    }
+    activityMetric(key) {
+        const value = this.state.activity.snapshot?.data?.summary?.[key];
+        if (typeof value !== 'number') return '—';
+        return ['ctr','acos'].includes(key) ? (value * 100).toFixed(2) + '%' : value.toLocaleString('zh-CN',{maximumFractionDigits:2});
+    }
+    activityOptions() {
+        const a = this.state.activity;
+        if (a.snapshot?.reason === 'ownership_denied') return;
+        return this.activityRequest('workbench_ad_group_options',[this.state.detail.id],result => {
+            a.dialog = {kind:'ad_group', options:result.options || [], currentCampaign:result.current_campaign_name || result.current_campaign_id, reason:result.reason, target:'', check:null};
+        });
+    }
+    changeActivityPricingMode(event) {
+        const d = this.state.activity.dialog;
+        d.valid = false;
+        d.mode = event.target.value;
+        d.reason = '';
+        if (d.mode === 'mxn') return this.activityCheck();
+    }
+    activityCheck(row) {
+        const a = this.state.activity;
+        if (a.snapshot?.reason === 'ownership_denied' || (!row && !a.dialog)) return;
+        if (row) a.dialog = {kind:'promotion', target:row.action_target || row.promotion_id, name:row.name, check:null, amount:'', mode:'price', mxn:'', discount:'', startDate:'', finishDate:''};
+        const d = a.dialog, field = d.check?.field;
+        const args = [this.state.detail.id, d.target];
+        if (d.kind === 'promotion') {
+            const value = d.mode === 'discount' ? this.discountedActivityPrice(d) : d.amount;
+            if (d.mode === 'discount' && value === null) {
+                d.valid = false;
+                d.reason = '请输入大于 0 且小于 100 的折扣百分比';
+                return;
+            }
+            const offer = d.mode !== 'mxn' && field && value !== '' && value != null ? {[field]:value} : {};
+            if (d.check?.type === 'PRICE_DISCOUNT') {
+                if (d.startDate) offer.start_date = d.startDate;
+                if (d.finishDate) offer.finish_date = d.finishDate;
+            }
+            args.push(offer);
+            if (d.mode === 'mxn') args.push(String(d.mxn ?? ''));
+        }
+        d.valid = false;
+        return this.activityRequest('workbench_' + d.kind + '_preflight', args, result => {
+            d.check = result;
+            d.reason = result.reason;
+            d.valid = result.enabled;
+            if (d.mode === 'mxn' && !d.mxn && result.fx?.suggestion) d.mxn = result.fx.suggestion;
+            if (result.offer) d.amount = result.offer[result.field];
+            if (d.mode === 'discount' && Number(this.discountedActivityPrice(d)) !== Number(d.amount)) {
+                d.valid = false;
+                d.reason = '参考价或计价规则已变化，请核对折后售价并重新核验';
+            }
+        });
+    }
+    discountedActivityPrice(d) {
+        const check = d.check || {};
+        const base = String(check.reference_price ?? '');
+        const pct = String(d.discount ?? '');
+        const scale = check.precision;
+        if (check.pricing_model !== 'listing_price' || !/^\d{1,16}(\.\d{1,8})?$/.test(base) ||
+            !/^\d{1,2}(\.\d{1,2})?$/.test(pct) || !Number.isInteger(scale) || scale < 0 || scale > 8) return null;
+        const [whole, fraction = ''] = base.split('.');
+        const [percent, decimal = ''] = pct.split('.');
+        const percentBasisPoints = BigInt(percent + decimal.padEnd(2, '0'));
+        if (percentBasisPoints === 0n) return null;
+        const denominator = 10000n * 10n ** BigInt(fraction.length);
+        const numerator = BigInt(whole + fraction) * (10000n - percentBasisPoints) * 10n ** BigInt(scale);
+        const minor = (numerator + denominator / 2n) / denominator;
+        if (minor <= 0n) return null;
+        const digits = String(minor).padStart(scale + 1, '0');
+        return scale ? digits.slice(0, -scale) + '.' + digits.slice(-scale) : digits;
+    }
+    activitySubmit() {
+        const a = this.state.activity, d = a.dialog;
+        if (a.snapshot?.reason === 'ownership_denied' || !d?.valid || !d.check?.enabled) return;
+        const args = [this.state.detail.id, d.target];
+        if (d.kind === 'promotion') args.push(d.check.offer);
+        args.push(d.check.preflight_version);
+        return this.activityRequest('workbench_' + d.kind + '_submit', args, result => {
+            if (result.state === 'reconfirm') {
+                d.check = result;
+                d.valid = result.enabled;
+                d.amount = result.offer?.[result.field] ?? d.amount;
+                d.reason = result.reason || '平台条件已变化，请重新确认';
+                if (d.mode === 'discount' || d.mode === 'mxn') {
+                    d.valid = false;
+                    d.reason = '平台条件已变化，请重新核验活动售价';
+                }
+                return;
+            }
+            this.recordActivityOperation(result, d.target);
+            a.dialog = null;
+        });
+    }
+    recordActivityOperation(result, target) {
+        const a = this.state.activity;
+        if (!result.operation_id) {
+            a.operation = result;
+            return;
+        }
+        a.operation = null;
+        a.operations = [{...result,target}, ...(a.operations || []).filter(row => row.operation_id !== result.operation_id)];
+    }
+    reconcileActivity(operation) {
+        if (this.state.activity.snapshot?.reason === 'ownership_denied') return;
+        return this.activityRequest('workbench_activity_operation_reconcile',[operation.operation_id],
+            result => this.recordActivityOperation(result, operation.target));
+    }
+    activityPricingModel(model) {
+        if (model === 'listing_price') return '商品挂牌价';
+        if (model === 'net_proceeds') return '卖家净收入';
+        return '未知';
+    }
+    activityState(state) {
+        return {pending_reconcile:'待平台核对',confirmed:'已确认成功',rejected:'平台已拒绝',
+            blocked:'操作受限',not_applied:'已核实未生效'}[state] || state;
+    }
+    async rpc(method, args) {
+        if (!this.state.scope?.enabled) return this.orm.call('meli.optimization.case', method, args);
+        return this.orm.call('meli.optimization.case', method, args, {context:{
+            optimization_scope_v2:true, meli_store_selection:this.state.selection,
+        }});
+    }
+    setStoreKeys() {
+        const key = [session.db,user.userId,this.state.scope.company_id,this.state.selection].join(':');
+        this.locationKey = 'meli.optimization.workbench.location.v2:' + key;
+        this.imagePlanKey = 'meli.optimization.image-plans.v2:' + key;
+        this.state.imagePlanSelections = {};
+        try { this.state.imagePlanSelections = JSON.parse(sessionStorage.getItem(this.imagePlanKey)) || {}; } catch {}
+    }
+    get sharedSection() {
+        return ['library','collections','detailLinks','garments','tokens'].includes(this.state.section);
+    }
+    get scopeLabel() {
+        if (this.sharedSection) return '公司共享';
+        const store = this.state.scope?.stores.find(s=>s.id===this.state.selection);
+        return store ? '#' + store.id + ' · ' + store.name : this.state.selection==='unassigned' ? '待归属商品' : '请在顶部选择店铺';
+    }
+    confirmDiscard() { return window.confirm('切换店铺将关闭当前表单，放弃未保存的内容？'); }
+    async switchStore(id, commit) {
+        if (this.disposed || (id!=='unassigned' && !this.state.scope.stores.some(s=>s.id===id))) return false;
+        if (id===this.state.selection) return true;
+        const s=this.state;
+        if (this.writing || this.activityWrites || s.priceBusy || s.metricBusy || s.garmentUploadBusy || s.bulkBusy) {
+            this.notification.add('操作进行中，请完成后切换店铺。',{type:'warning'});
+            return false;
+        }
+        if ((s.modal || s.activity?.dialog || s.bulkDirty || s.effectDraft?.note) && !this.confirmDiscard()) return false;
+        this.back();
+        this.loadGeneration=(this.loadGeneration||0)+1;
+        this.effectsRequest=(this.effectsRequest||0)+1;
+        commit();
+        Object.assign(s,{selection:id,activity:null,data:null,batch:'',page:0,query:'',shop:'',site:'',status:'',tab:'snapshot',
+            screening:null,screeningShowCases:false,screeningQuery:'',screeningDisposition:'',screeningPage:0,
+            selections:{},form:{},variantForm:{},variantShops:[],variantPreview:null,variantSelection:[],variantResults:null,
+            librarySelection:null,libraryContext:null,libraryIndices:[],effects:null,effectDraft:{date:'',type:'price',note:''},
+            taskValues:{},imagePublishPreview:null,imageDecision:null,bulkDirty:false,bulkOpen:false,returnRun:false,error:''});
+        this.setStoreKeys();
+        this.initialScrollTop=0;
+        this.locationReady=true;
+        this.saveWorkbenchLocation(0);
+        await this.refresh();
+        return true;
+    }
+    priceLines(prices = {}) {
+        return [['listing', '刊登价'], ['buyer', '买家价']].map(([key, label]) => {
+            const value = prices?.[key] || {};
+            const present = amount => amount !== false && amount != null && amount !== '' && Number.isFinite(Number(amount));
+            const original = present(value.amount) && value.currency ? value.currency + ' ' + Number(value.amount).toFixed(2) : '';
+            const converted = present(value.mxn) ? 'MXN ' + Number(value.mxn).toFixed(2) : '';
+            const foreign = key === 'listing' && original && value.currency !== 'MXN';
+            let amount = foreign && converted ? '≈ ' + converted + '（' + original + '）' : converted;
+            if (!amount && foreign) amount = original + '（换算待更新）';
+            const reason = String(value.reason || '');
+            const denied = /authoriz|forbidden|token|403|授权/i.test(reason);
+            const status = denied ? '授权失效或无权读取' : reason ? '暂未取得' : '';
+            if (!amount) amount = status || (value.attempt_at ? '暂未取得' : '未同步');
+            else if (reason && converted) amount += '（上次成功价）';
+            return {key, label, amount, value, status};
+        });
+    }
+    get showingScreeningResults() {
+        return this.state.section === 'cases' && !this.state.detail && !this.state.screeningShowCases && !!this.screeningResult;
+    }
+    get screeningCaseIds() {
+        return [...new Set((this.screeningResult?.rows || []).map(row => row.case_id).filter(Boolean))];
+    }
+    screeningPrice(price) {
+        return Number.isFinite(price?.mxn) ? new Intl.NumberFormat('es-MX', {
+            minimumFractionDigits:2, maximumFractionDigits:2,
+        }).format(price.mxn) : '未同步';
+    }
+    async syncListMetrics() {
+        if (this.state.metricBusy || this.state.loading || !this.state.data?.can_edit) return;
+        const screening = this.showingScreeningResults;
+        const ids = screening ? this.screeningCaseIds : this.state.data.rows.map(row => row.id);
+        if (!ids.length) return;
+        const scope = this.loadScope();
+        this.state.metricBusy = true;
+        this.state.metricProgress = '准备同步…';
+        try {
+            const prepared = await this.rpc('workbench_prepare_metric_sync', [ids]);
+            const {failed} = prepared;
+            const jobs = screening ? prepared.jobs.filter(job => job.source === 'orders') : prepared.jobs;
+            const failures = [];
+            if (failed) failures.push(`${failed} 条商品无法确认店铺`);
+            for (const [index, job] of jobs.entries()) {
+                if (this.disposed) return;
+                this.state.metricProgress = `${screening ? "同步销量" : "同步销量和库存"} ${index + 1}/${jobs.length}`;
+                try {
+                    await this.rpc('workbench_sync_list_metric', [job.ids, job.source, job.day || null]);
+                } catch (error) {
+                    const reason = error.data?.message || error.message || '平台读取失败';
+                    failures.push(`${job.day || '库存'} · ${reason}`);
+                }
+            }
+            if (this.disposed) return;
+            this.notification.add(failures.length ? `同步有 ${failures.length} 项失败，${failures[0]}` : screening ? '本页销量已同步' : '本页销量和库存已同步',
+                {type: failures.length ? 'warning' : 'success'});
+            if (this.loadScope() === scope) await this.load();
+        } catch (error) {
+            if (!this.disposed) this.notification.add(error.data?.message || error.message || '同步失败', {type:'danger'});
+        } finally {
+            if (!this.disposed) this.state.metricBusy = false;
+        }
+    }
+    async syncPrices() {
+        const data = this.state.data;
+        if (this.state.priceBusy || this.state.loading || !data?.can_edit) return;
+        const detail = this.state.detail;
+        const screening = this.showingScreeningResults;
+        const ids = screening ? this.screeningCaseIds : [...new Set(detail ? [detail.id] : data.rows.map(row => row.id))];
+        if (!ids.length) return;
+        const scope = this.loadScope(), generation = this.loadGeneration;
+        const current = () => !this.disposed && this.loadScope() === scope && this.loadGeneration === generation;
+        const counts = {success:0, partial:0, failed:0};
+        const accept = result => {
+            counts[result.status]++;
+            if (!current()) return;
+            for (const record of [...data.rows, detail]) {
+                if (!record || !result.case_ids.includes(record.id)) continue;
+                if (result.reason) {
+                    record.prices = Object.fromEntries(['listing', 'buyer'].map(key =>
+                        [key, {...record.prices?.[key], reason:result.reason}]));
+                } else {
+                    record.prices = result.prices;
+                }
+            }
+        };
+        this.state.priceBusy = true;
+        this.state.priceProgress = '正在准备价格同步…';
+        try {
+            const batch = detail ? {groups:[ids], results:[]} :
+                await this.rpc('workbench_prepare_price_sync', [ids]);
+            for (const result of batch.results) accept(result);
+            const total = batch.groups.length + batch.results.length;
+            let done = batch.results.length;
+            for (const group of batch.groups) {
+                if (this.disposed) return;
+                this.state.priceProgress = `同步价格 ${done}/${total} 件`;
+                try {
+                    const args = detail ? [group] : [group, batch.fx_token];
+                    const {results} = await this.rpc('workbench_sync_product_prices', args);
+                    for (const result of results) accept(result);
+                } catch (error) {
+                    accept({status:'failed', case_ids:group, reason:error.data?.message || error.message || '价格同步失败'});
+                }
+                done++;
+            }
+            if (this.disposed) return;
+            this.notification.add(`完成 ${counts.success} 件，部分成功 ${counts.partial} 件，失败 ${counts.failed} 件`,
+                {type: counts.failed || counts.partial ? 'warning' : 'success'});
+            if (screening && current()) await this.load();
+        } catch (error) {
+            if (current()) this.notification.add(error.data?.message || error.message || '价格同步失败', {type:'danger'});
+        } finally {
+            if (!this.disposed) {
+                this.state.priceBusy = false;
+                this.state.priceProgress = '';
+            }
+        }
+    }
+    async perform(action, message, reading=false) {
         if (this.state.loading) return;
+        this.writing = !reading;
         this.state.loading = true; this.state.error = '';
         try { const result = await action(); if (message) this.notification.add(message, { type:'success' }); return result; }
         catch (error) { this.state.error = error.data?.message || error.message || '操作失败，请重试'; this.notification.add(this.state.error, { type:'danger' }); }
         finally {
+            this.writing = false;
             this.state.loading = false;
             if (this.refreshPending) {
                 this.refreshPending = false;
@@ -109,7 +635,8 @@ export class OptimizationWorkbench extends Component {
     }
     loadScope() {
         return JSON.stringify([this.navigationVersion, this.state.query, this.state.page, this.state.batch,
-            this.state.status, this.state.shop, this.state.site, this.state.section, this.state.detail?.id || false]);
+            this.state.status, this.state.shop, this.state.site, this.state.section, this.state.detail?.id || false,
+            this.state.screeningShowCases, this.state.screeningQuery, this.state.screeningDisposition, this.state.screeningPage]);
     }
     async load() {
         const scope = this.loadScope();
@@ -117,16 +644,34 @@ export class OptimizationWorkbench extends Component {
         const current = () => !this.disposed && this.loadGeneration === generation && this.loadScope() === scope;
         const section = this.state.section, detailId = this.state.detail?.id;
         try {
-            const data = await this.rpc('workbench_overview', [this.state.query,this.state.page,this.state.batch || false,this.state.status,this.state.shop,this.state.site]);
+            if (section === 'garments') return this.refreshGarments();
+            // These lists only need the existing company and permission context.
+            const independentList = section === 'collections' || section === 'library';
+            const [data, collections, library] = await Promise.all([
+                independentList && this.state.data ? this.state.data : this.rpc('workbench_overview', [
+                    this.state.query, this.state.page, this.state.batch || false, this.state.status, this.state.shop, this.state.site,
+                ]),
+                section === 'collections' ? this.rpc('workbench_collections', []) : null,
+                section === 'library' ? this.readLibraryPage(this.state.libraryPage, this.state.libraryApplied) : null,
+            ]);
             if (!current()) return;
-            const collections = section === 'collections' ? await this.rpc('workbench_collections', []) : null;
-            const library = section === 'library' ? await this.rpc('workbench_library',['','',this.state.libraryApplied,this.state.libraryPage*this.state.libraryPageSize]) : null;
+            const batch = Number(this.state.batch);
+            const screening = section === 'cases' && !detailId && data.screening_batch_ids?.includes(batch)
+                ? await this.rpc('workbench_screening_results', [batch, this.state.screeningQuery, this.state.screeningDisposition, this.state.screeningPage])
+                : null;
             const shipping = section === 'shipping' ? await this.loadShippingData() : null;
             const detail = detailId ? await this.rpc('workbench_detail',[detailId]) : null;
             if (!current()) return;
             this.state.data = data;
+            if (section === 'tokens') {
+                if (data.can_manage_tokens) return await this.readTokens();
+                this.state.tokenRows = [];
+                this.state.section = 'cases';
+            }
+            if (!detailId) this.state.screening = screening || null;
+            if (section === 'detailLinks' && !detailId) return this.refreshDetailLinkJobs();
             if (collections) this.state.collections = collections;
-            if (library) { this.state.libraryResults = library.rows; this.state.libraryTotal = library.total; this.state.libraryPageSize = library.limit; }
+            if (library) this.setLibraryPage(library);
             if (shipping) { this.state.shippingRows = shipping.rows; this.state.shippingTotal = shipping.total; }
             if (detail) {
                 this.state.detail = detail;
@@ -141,16 +686,88 @@ export class OptimizationWorkbench extends Component {
                 (this.refreshWaiters ||= []).push(resolve);
             });
         }
-        return this.perform(() => this.load());
+        return this.perform(() => this.load(), null, true);
     }
     async filter() { this.state.page = 0; return this.refresh(); }
+    get screeningResult() {
+        const result = this.state.screening;
+        return result?.batch_id === Number(this.state.batch) ? result : null;
+    }
+    async readTokens(action='status', shopId=null) {
+        const scope = this.loadScope();
+        const args = shopId === null ? [action] : [action, shopId];
+        const rows = await this.orm.call('meli.independent.store', 'token_dashboard', args);
+        if (this.disposed || this.state.section !== 'tokens' || scope !== this.loadScope()) return;
+        this.state.tokenRows = rows;
+        if (action === 'status') return;
+        const targets = rows.filter(r => shopId === null || r.id === shopId);
+        const ok = targets.every(r => action === 'check' ? r.comparison === 'matched'
+            : action === 'disable' ? !r.enabled : !r.enabled || r.status === 'healthy');
+        const message = {check:'线上映射与版本一致', disable:'本机同步已暂停', enable:'已启用本机同步', sync:'已同步启用的店铺'};
+        this.notification.add(ok ? message[action] : '请查看店铺状态和最近记录', {type:ok ? 'success' : 'warning'});
+    }
+    tokenAction(action, shopId=null) {
+        return this.perform(() => this.readTokens(action, shopId));
+    }
+    tokenTime(value) {
+        if (!value) return '—';
+        const utc = String(value).replace(' ', 'T');
+        return this.screeningTime(/(?:[+-]\d\d:\d\d|Z)$/.test(utc) ? utc : utc + 'Z');
+    }
+    tokenLabel(status) {
+        return ({
+            healthy:'正常', disabled:'本机已暂停', expired:'已过期', expiring:'即将过期', stale:'巡检超时',
+            matched:'映射和版本一致', waiting:'待同步', error:'同步失败', identity:'身份不匹配',
+            invalid_grant:'需重新授权', invalid_client:'应用配置错误', unauthorized:'访问令牌无效',
+            version_regression:'线上版本回退', version_conflict:'同版本凭据冲突', missing_source:'线上店铺未启用',
+            pending:'线上刷新待确认', unknown:'刷新结果待核对', unverified:'等待平台核验',
+            source_expiring:'线上令牌即将过期', source_unavailable:'线上暂不可用',
+        })[status] || status;
+    }
+    tokenBadge(status) {
+        if (['healthy','matched'].includes(status)) return 'succeeded';
+        if (status === 'disabled') return '';
+        return ['waiting','expiring','stale','unverified','pending'].includes(status) ? 'waiting' : 'failed';
+    }
+    screeningTime(value) {
+        if (!value) return '当次未保存';
+        return new Intl.DateTimeFormat('zh-CN', {
+            dateStyle:'short', timeStyle:'medium', timeZone:'Asia/Shanghai', hour12:false,
+        }).format(new Date(value));
+    }
+    screeningDiagnosticLabel(reason) {
+        return ({
+            variant_identity_unverified:'变体身份无法核实', variant_stock_unknown:'变体库存缺失',
+            variant_size_unknown:'变体尺码无法核实',
+        })[reason] || '筛选证据待核实';
+    }
+    filterScreening() {
+        this.state.screeningPage = 0;
+        return this.refresh();
+    }
+    pageScreening(delta) {
+        this.state.screeningPage += delta;
+        return this.refresh();
+    }
     openBatch(batchId) {
         this.back();
         this.state.batch = Number(batchId);
         this.state.section = 'cases';
+        this.state.query = '';
+        this.state.shop = '';
+        this.state.site = '';
+        this.state.status = '';
+        this.state.screeningShowCases = false;
+        this.state.screeningQuery = '';
+        this.state.screeningDisposition = '';
+        this.state.screeningPage = 0;
         return this.filter();
     }
     back() { this.navigationVersion++; this.state.detail=null; this.state.preview=null; this.state.modal=''; this.state.shippingPlan=null; this.state.shippingSku=''; }
+    backToList() {
+        this.back();
+        if (this.state.section === 'cases' && this.state.batch && !this.screeningResult) return this.refresh();
+    }
     async open(id) {
         if (this.state.loading) return;
         const version = ++this.navigationVersion;
@@ -160,15 +777,21 @@ export class OptimizationWorkbench extends Component {
             try { detail = await this.rpc('workbench_detail',[id]); } catch (error) { if (current()) throw error; return; }
             if (!current()) return;
             this.state.detail=detail; this.state.tab=detail.collection ? 'tasks' : 'snapshot'; this.state.selections={}; this.state.preview=null;
-        });
+        },null,true);
     }
-    async navigate(section) { this.back(); this.state.section=section; this.state.status=''; this.state.page=0; return this.refresh(); }
+    async navigate(section) {
+        if (this.state.bulkBusy) return;
+        this.state.bulkOpen=false;
+        this.state.returnRun=false;
+        this.back(); this.state.section=section; this.state.status=''; this.state.page=0; return this.refresh(); }
     async page(delta) { this.state.page += delta; return this.refresh(); }
     async createForm() {
-        this.state.variantForm={shop_id:'',item_id:'',batch_name:''};this.state.variantShops=[];this.state.variantPreview=null;this.state.variantSelection=[];this.state.variantResults=null;this.state.modal='variant-create';
+        this.state.variantForm={shop_id:Number.isInteger(this.state.selection)?String(this.state.selection):'',item_id:'',batch_name:''};this.state.variantShops=[];this.state.variantPreview=null;this.state.variantSelection=[];this.state.variantResults=null;this.state.modal='variant-create';
         return this.perform(async()=>{const shops=await this.rpc('workbench_variant_shops',[]);if(this.state.modal==='variant-create')this.state.variantShops=shops;});
     }
-    manualCreateForm() { this.state.form = {shop:'',item_id:'',title:'',site_id:'MLM',seller_sku:'',available_quantity:'',image_url:'',batch_name:''}; this.state.modal='create'; }
+    manualCreateForm() {
+        const store=this.state.scope?.stores.find(s=>s.id===this.state.selection);
+        this.state.form = {shop:store?.name || '',item_id:'',title:'',site_id:store?.site || 'MLM',seller_sku:'',available_quantity:'',image_url:'',batch_name:''}; this.state.modal='create'; }
     variantItemId(value) { const id=String(value || '').trim().toUpperCase();return /^[0-9]+$/.test(id) ? 'MLM'+id : id; }
     async readVariants() {
         const f=this.state.variantForm, shop=Number(f.shop_id), id=this.variantItemId(f.item_id);
@@ -242,7 +865,7 @@ export class OptimizationWorkbench extends Component {
         });
     }
     collectionForm() {
-        this.state.form={name:'',source_sku:'',source_url:'',source_mode:'existing',platform:'mercado-libre-mx',min_sold:500,min_reviews:50,min_rating:4.1,result_limit:15};
+        this.state.form={name:'',source_sku:'',source_url:'',source_mode:'existing',garment:'',search_audience:'',card_only_acceptance:false,platform:'mercado-libre-mx',min_sold:500,min_reviews:50,min_rating:4.1,result_limit:15};
         this.state.collectionResults=null;this.state.collectionSelected=null;this.state.collectionRequestKey=globalThis.crypto.randomUUID().replaceAll('-','');
         this.state.collectionRequestPayload=null;this.state.modal='collection';
     }
@@ -313,8 +936,7 @@ export class OptimizationWorkbench extends Component {
         const version=this.navigationVersion, sourceForm=this.state.form;
         const current=()=>!this.disposed && this.navigationVersion===version && this.state.modal==='collection' && this.state.form===sourceForm;
         await this.perform(async()=>{
-            const form={...this.state.form};
-            for (const key of ['min_sold','min_reviews','min_rating','result_limit']) form[key]=Number(form[key]);
+            const form=collectionSubmission(this.state.form);
             const fingerprint=JSON.stringify(form);
             if (this.state.collectionRequestPayload && this.state.collectionRequestPayload!==fingerprint) throw new Error('上次创建结果尚未确认，请恢复原内容后重试，或关闭并重新填写');
             this.state.collectionRequestPayload=fingerprint;
@@ -331,15 +953,434 @@ export class OptimizationWorkbench extends Component {
             if (current()) { this.state.detail=detail;this.state.modal='';this.state.tab='tasks';await this.load(); }
         }, start ? '采集记录已保存，执行状态请查看任务列表' : '采集记录已保存');
     }
-    async loadLibrary() { this.state.library=(await this.rpc('workbench_library',[this.state.libraryQuery,this.state.librarySite])).rows; }
-    get filteredLibrary() { return this.state.libraryResults; }
-    async fetchLibraryPage() {
-        const result = await this.rpc('workbench_library',['','',this.state.libraryApplied,this.state.libraryPage*this.state.libraryPageSize]);
-        this.state.libraryResults=result.rows; this.state.libraryTotal=result.total; this.state.libraryPageSize=result.limit;
+    async previewDetailLink() {
+        const url = this.state.detailLinkUrl.trim();
+        if (!url) return;
+        try {
+            const target = await this.rpc('workbench_detail_link_preview', [url]);
+            if (this.state.detailLinkUrl.trim() === url) {
+                const site = target.platform === 'temu' ? 'Temu' : target.platform === 'shein-us' ? 'SHEIN 美国站' : '美客多墨西哥站';
+                this.state.detailLinkPreview = [site, target.item, target.listing].filter(Boolean).join(' · ');
+            }
+        } catch (error) {
+            if (this.state.detailLinkUrl.trim() === url) this.state.detailLinkPreview = error.data?.message || error.message;
+        }
     }
-    async applyLibraryFilters() { return this.perform(()=>{ this.state.libraryApplied = {...this.state.libraryFilters}; this.state.libraryPage=0; return this.fetchLibraryPage(); }); }
-    async resetLibraryFilters() { if (this.state.loading) return; this.state.libraryFilters = {query:'', platform:'', dateFrom:'', dateTo:''}; return this.applyLibraryFilters(); }
-    async libraryPageBy(delta) { return this.perform(()=>{ this.state.libraryPage += delta; return this.fetchLibraryPage(); }); }
+    async refreshDetailLinkJobs() {
+        if (this.disposed || this.state.section !== 'detailLinks' || this.state.detail) return;
+        const request = this.linkRequest = (this.linkRequest || 0) + 1;
+        const generation = this.loadGeneration, navigation = this.navigationVersion;
+        const company = this.state.data?.company_id;
+        if (company !== this.linkCompany) {
+            this.linkCompany = company;
+            this.state.detailLinkJobs = [];
+            this.state.detailLinkError = '';
+        }
+        const current = () => !this.disposed && request === this.linkRequest &&
+            generation === this.loadGeneration && navigation === this.navigationVersion &&
+            this.state.section === 'detailLinks' && !this.state.detail && company === this.state.data?.company_id;
+        try {
+            const jobs = await this.rpc('workbench_detail_link_jobs', []);
+            if (!current()) return;
+            this.state.detailLinkJobs = jobs;
+            this.state.detailLinkError = '';
+        } catch (error) {
+            if (!current()) return;
+            if (error.data?.name === 'odoo.exceptions.AccessError') this.state.detailLinkJobs = [];
+            this.state.detailLinkError = error.data?.message || '任务列表刷新中断，5 秒后自动重试。';
+        }
+    }
+    async submitDetailLink() {
+        const url = this.state.detailLinkUrl.trim();
+        return this.perform(async () => {
+            if (this.pendingLink?.url !== url) this.pendingLink = {url, key: crypto.randomUUID()};
+            await this.rpc('workbench_detail_link_submit', [url, this.pendingLink.key]);
+            this.pendingLink = null;
+            this.state.detailLinkUrl = '';
+            this.state.detailLinkPreview = '';
+            await this.refreshDetailLinkJobs();
+        }, '商品链接已加入采集队列');
+    }
+    async detailLinkAction(job, action) {
+        return this.perform(async () => {
+            await this.rpc('workbench_detail_link_action', [job.id, action]);
+            await this.refreshDetailLinkJobs();
+        });
+    }
+    newGarments() {
+        return {enabled:false, can_edit:false, page:garmentScope(), picker:garmentScope(),
+            jobs:[], files:[], uploading:false, draft:{url:''}, link:null, pending:[]};
+    }
+    async startWorkbench(location) {
+        if (this.storeService) {
+            const scope = await this.rpc('workbench_store_scope', []);
+            if (this.disposed) return;
+            this.state.scope = scope;
+            if (scope.enabled) {
+                this.unregisterStore = this.storeService.registerWorkbenchSwitch?.((id,commit)=>this.switchStore(id,commit));
+                const id=this.storeService.selection;
+                this.state.selection=id==='unassigned'||scope.stores.some(store=>store.id===id) ? id : 'choose';
+                this.setStoreKeys();
+                let saved;
+                try { saved=JSON.parse(sessionStorage.getItem(this.locationKey)); } catch {}
+                location=workbenchLocation(saved);
+                Object.assign(this.state,workbenchListPosition(saved?.list),{shop:''});
+                this.initialScrollTop=location.scrollTop;
+            }
+        }
+        const capabilities = this.rpc('workbench_garment_capabilities', []).then(result => {
+            if (!this.disposed) Object.assign(this.state.garments, result);
+        }).catch(() => {
+            if (!this.disposed) this.notification.add('公司图库暂时不可用，请重新加载工作台。', {type:'warning'});
+        });
+        if (location.section === 'garments') {
+            await capabilities;
+            if (!this.state.garments.enabled) location = workbenchLocation(null);
+        }
+        await Promise.all([capabilities, this.restoreWorkbenchLocation(location)]);
+    }
+    // Keep independent sequences for jobs, lists and detail. A new picker instance invalidates both reads.
+    garmentRequest(scope, key) {
+        const list = this.state.garments[scope];
+        const sequence = list[key] = (list[key] || 0) + 1;
+        const context = () => JSON.stringify([this.navigationVersion, this.state.section, this.user?.activeCompany?.id,
+            this.state.data?.company_id, this.state.data?.company, this.state.detail?.id,
+            this.state.detail?.revision, this.state.detail?.snapshot?.id,
+            scope !== 'page' || key === 'detailRequest' ? this.state.modal : null]);
+        const start = context();
+        return () => !this.disposed && this.state.garments[scope] === list && list[key] === sequence && start === context();
+    }
+    garmentError(error) {
+        const message = error.data?.message || error.message || '公司图库加载失败，请重试';
+        this.notification.add(message, {type:'danger'});
+    }
+    async loadGarments(page, filters, scope='page') {
+        const list = this.state.garments[scope];
+        const current = this.garmentRequest(scope,'pageRequest');
+        const applied = {...filters};
+        list.fetching = true;
+        try {
+            const result = await this.rpc('workbench_garments',[applied,page]);
+            if (current()) Object.assign(list, result, {applied});
+        } catch (error) { if (current()) this.garmentError(error); }
+        if (!current()) return;
+        list.fetching = false;
+        // A terminal poll can arrive after the server read this page but before the response.
+        if (list.refreshAfterFetch) {
+            list.refreshAfterFetch = false;
+            await this.loadGarments(list.page,list.applied,scope);
+        }
+    }
+    filterGarments(scope, reset=false) {
+        const list = this.state.garments[scope];
+        if (reset) list.filters = garmentScope().filters;
+        return this.loadGarments(0,list.filters,scope);
+    }
+    garmentPages(list) {
+        const count = Math.ceil(list.total / list.limit);
+        const first = Math.max(0, Math.min(list.page - 2, count - 5));
+        return {count, numbers:Array.from({length:Math.min(5,count)}, (_,i) => first+i)};
+    }
+    async goToGarmentPage(scope,page) {
+        const list = this.state.garments[scope];
+        if (page < 0 || page >= this.garmentPages(list).count || page === list.page) return;
+        await this.loadGarments(page,list.applied,scope);
+        if (!this.disposed && list.page === page) {
+            document.querySelector(`.mw-garment-${scope}`)?.scrollIntoView({block:'start'});
+        }
+    }
+    async openGarment(id, scope='page') {
+        const g = this.state.garments, list = g[scope];
+        if (scope === 'page') {
+            if (g.uploading) return;
+            this.state.modal = 'garment-detail';
+            g.files = [];
+        }
+        if (scope === 'picker') {
+            const previous = list.detail ? (list.selected.length && list.detail.id) : g.mix?.company?.id;
+            if (previous && previous !== id && !this.confirmGarmentSwitch()) return;
+            list.reading = true;
+        } else Object.assign(list,{detail:null,selected:[],zoom:null,video:null});
+        await this.readGarmentDetail(id,scope);
+    }
+    async openGarmentVideo(id, download=false) {
+        const list = this.state.garments.page, detail = list.detail;
+        if (this.state.modal !== 'garment-detail' || !detail?.videos?.some(row => row.id === id)) return;
+        const active = this.garmentRequest('page',download ? 'downloadRequest' : 'videoRequest');
+        const current = () => active() && this.state.modal === 'garment-detail'
+            && list.detail?.id === detail.id && list.detail.videos?.some(row => row.id === id);
+        if (!download) list.video = {id, loading:true};
+        try {
+            const result = await this.rpc('workbench_garment_video',[detail.id,id,download]);
+            if (!current()) return;
+            const url = this.safeUrl(result.url);
+            if (!url) throw new Error('商品视频暂不可用，请稍后重试');
+            if (download) {
+                const link = document.createElement('a');
+                link.href = url;
+                link.download = 'product-video.mp4';
+                link.rel = 'noreferrer';
+                link.click();
+            } else {
+                list.video = {id, url, cover:this.safeUrl(result.cover_url)};
+            }
+        } catch (error) {
+            if (!current()) return;
+            if (!download) list.video = null;
+            this.garmentError(error);
+        }
+    }
+    stopTrackingUnavailableGarment(id,error) {
+        if (['odoo.exceptions.AccessError','odoo.exceptions.MissingError'].includes(error.data?.name)
+            || error.data?.message === '公司图库记录不存在') {
+            const g = this.state.garments;
+            g.pending = g.pending.filter(other => other !== id);
+            return true;
+        }
+        return false;
+    }
+    async readGarmentDetail(id,scope='page') {
+        const g = this.state.garments, list = g[scope];
+        const current = this.garmentRequest(scope,'detailRequest');
+        try {
+            const detail = await this.rpc('workbench_garment_detail',[id]);
+            if (!current() || detail.id !== id) return;
+            if (scope === 'picker') {
+                const company = g.mix?.company;
+                list.browsing = false;
+                list.changed = company?.id === id && company.version_id !== detail.version_id;
+                if (list.changed) {
+                    // Cancel restores the confirmed choices, but cannot make their old version current.
+                    company.expired = true;
+                    Object.assign(g.mix,{preview:null,busy:false,retry:''});
+                }
+                if (list.detail?.id !== id || list.detail.version_id !== detail.version_id) {
+                    list.selected = company?.id === id && !list.changed ? company.lines.map(line => line.id) : [];
+                }
+                list.zoom = null;
+            } else if (list.detail?.version_id !== detail.version_id) {
+                list.selected = [];
+                list.zoom = null;
+            }
+            list.detail = detail;
+            if (scope === 'page') {
+                g.pending = g.pending.filter(other => other !== id);
+                if (detail.uploads.some(row => row.state === 'waiting_cos')) g.pending.push(id);
+            }
+            return detail;
+        } catch (error) {
+            if (current()) {
+                if (scope === 'page' && (this.stopTrackingUnavailableGarment(id,error) || !list.detail)) this.state.modal = '';
+                this.garmentError(error);
+            }
+        } finally {
+            if (scope === 'picker' && current()) list.reading = false;
+        }
+    }
+    toggleGarmentLine(scope,id) {
+        const list = this.state.garments[scope];
+        list.selected = list.selected.includes(id) ? list.selected.filter(value => value !== id) : [...list.selected,id];
+    }
+    garmentPlatform(site) {
+        return ({temu:'Temu','shein-us':'SHEIN US','mercado-libre-mx':'Mercado Libre México'})[site] || '未知';
+    }
+    garmentStatus(status) {
+        return ({waiting_color:'待重试入库',waiting:'等待验证',waiting_cos:'等待 COS 核验',done:'已完成',superseded:'已被新批次替代',uploading:'上传中',pending:'等待上传'})[status]
+            || this.label(status) || '未知';
+    }
+    garmentPrice(row) { return garmentPrice(row); }
+    garmentThumb(id) { return this.validImageArtifactId(id) ? `/optimization/media/${id}/300` : ''; }
+    garmentZoom(line) { return this.validImageArtifactId(line?.artifact_id) ? `/optimization/media/${line.artifact_id}/800` : ''; }
+    canCancelGarmentJob(state) {
+        return ['queued','running','waiting','waiting_cos','waiting_color','failed'].includes(state);
+    }
+    get garmentPolling() {
+        const g = this.state.garments;
+        return !this.disposed && this.state.section === 'garments' && (g.pending.length > 0 ||
+            g.jobs.some(job => ['queued','running','waiting','waiting_cos'].includes(job.state)));
+    }
+    async loadGarmentJobs() {
+        const current = this.garmentRequest('page','jobsRequest');
+        const g = this.state.garments;
+        try {
+            const jobs = await this.rpc('workbench_garment_jobs',[]);
+            if (!current()) return;
+            const changed = jobs.length !== g.jobs.length || jobs.some((job,i) => job.id !== g.jobs[i]?.id || job.state !== g.jobs[i]?.state);
+            g.jobs = jobs;
+            return changed;
+        } catch (error) { if (current()) this.garmentError(error); }
+    }
+    async pollGarments() {
+        const g = this.state.garments, list = g.page;
+        const current = this.garmentRequest('page','pollRequest');
+        const changed = await this.loadGarmentJobs();
+        if (!current() || this.state.loading || g.uploading) return;
+        const detail = this.state.modal === 'garment-detail' && list.detail;
+        const pending = [...g.pending];
+        if (detail && (changed || pending.includes(detail.id))) await this.readGarmentDetail(detail.id);
+        // Closed dialogs may still have files waiting for COS. Stop following each record on completion.
+        for (const id of pending) {
+            if (!current() || this.state.loading || g.uploading) return;
+            if (id === detail?.id) continue;
+            try {
+                const result = await this.rpc('workbench_garment_detail',[id]);
+                if (current() && !result.uploads.some(row => row.state === 'waiting_cos')) {
+                    g.pending = g.pending.filter(other => other !== id);
+                }
+            } catch (error) {
+                if (!current()) return;
+                // Forget confirmed access loss. Keep transient failures eligible for the next poll.
+                if (this.stopTrackingUnavailableGarment(id,error)) this.garmentError(error);
+            }
+        }
+        if (current() && (changed || pending.length)) {
+            if (list.fetching) list.refreshAfterFetch = true;
+            else await this.loadGarments(list.page,list.applied);
+        }
+    }
+    async refreshGarments() {
+        const g = this.state.garments, list = g.page;
+        await Promise.all([this.loadGarments(list.page,list.applied), this.loadGarmentJobs(),
+            this.state.modal === 'garment-detail' && list.detail ? this.readGarmentDetail(list.detail.id) : null]);
+    }
+    garmentLinkForm(row) {
+        if (!this.state.garments.can_edit || !row?.url) return;
+        this.state.garments.link = {url:row.url, row, key:null};
+        this.state.modal = 'garment-link';
+    }
+    async submitGarmentLink() {
+        const g = this.state.garments;
+        if (this.state.loading || !g.can_edit || this.state.section !== 'garments') return;
+        const link = this.state.modal === 'garment-link' ? g.link : !this.state.modal && g.draft;
+        if (!link || !link.url.trim()) return;
+        const url = link.url.trim();
+        if (link.row && url !== link.row.url) return;
+        const current = this.garmentRequest('page','submitRequest');
+        return this.perform(async () => {
+            if (link.sentUrl !== url) Object.assign(link,{sentUrl:url,key:crypto.randomUUID()});
+            const args = [url,link.key];
+            if (link.row) args.push(link.row.id,link.row.version_id);
+            await this.rpc('workbench_garment_collect',args);
+            if (!current()) return;
+            if (link === g.draft && link.url.trim() === url) g.draft = {url:''};
+            if (link === g.link && this.state.modal === 'garment-link') this.state.modal = '';
+            await this.refreshGarments();
+        });
+    }
+    async garmentAction(id, action, upload=false) {
+        const g = this.state.garments;
+        if (!g.can_edit || g.uploading) return;
+        return this.perform(async () => {
+            const current = this.garmentRequest('page','actionRequest');
+            await this.rpc(upload ? 'workbench_garment_upload_action' : 'workbench_garment_action',[id,action]);
+            if (current()) await this.refreshGarments();
+        });
+    }
+    confirmGarmentRemoval(count) {
+        return window.confirm(`确认删除所选的 ${count} 张图片？仅从当前图库移除，不影响历史版本。`);
+    }
+    async removeGarments(lineIds) {
+        const g = this.state.garments, detail = g.page.detail;
+        if (!g.can_edit || g.uploading || this.state.loading || !detail || !lineIds.length || !this.confirmGarmentRemoval(lineIds.length)) return;
+        return this.perform(async () => {
+            const current = this.garmentRequest('page','actionRequest');
+            try { await this.rpc('workbench_garment_remove',[detail.id,detail.version_id,[...lineIds]]); }
+            finally { if (current()) await this.refreshGarments(); }
+        });
+    }
+    async readGarmentFile(file) {
+        if (!['image/jpeg','image/png','image/webp'].includes(file.type) || file.size > 8*1024*1024) {
+            throw Error('请选择不超过 8 MiB 的 JPEG、PNG 或 WebP 图片');
+        }
+        return new Promise((resolve,reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(reader.result.split(',')[1]);
+            reader.onerror = () => reject(Error('图片读取失败，请重新选择'));
+            reader.readAsDataURL(file);
+        });
+    }
+    async uploadGarments(files, retry=null) {
+        const g = this.state.garments, list = g.page;
+        if (!g.can_edit || g.uploading || this.state.loading || !list.detail || this.state.modal !== 'garment-detail') return;
+        const id = list.detail.id, current = this.garmentRequest('page','uploadRequest');
+        g.uploading = true;
+        try {
+            const start = g.files.length;
+            for (const file of files) g.files.push({file,name:file.name,key:crypto.randomUUID(),state:'pending'});
+            for (const row of retry ? [retry] : g.files.slice(start)) {
+                if (!current()) break;
+                row.state = 'uploading';
+                try {
+                    const data = await this.readGarmentFile(row.file);
+                    for (let attempt=0; current(); attempt++) {
+                        const version = list.detail.version_id;
+                        try {
+                            const result = await this.rpc('workbench_garment_upload',[id,version,row.key,data,row.file.type]);
+                            if (!current()) return;
+                            Object.assign(row,result,{file:null});
+                            if (row.state === 'waiting_cos' && !g.pending.includes(id)) g.pending.push(id);
+                            break;
+                        } catch (error) {
+                            if (!current()) return;
+                            if (attempt >= 2 || !(error.data?.message || error.message).includes('版本已变化')) throw error;
+                            const fresh = await this.readGarmentDetail(id);
+                            if (!fresh || fresh.version_id === version) throw error;
+                        }
+                    }
+                } catch (error) {
+                    if (current()) Object.assign(row,{state:'failed',message:error.data?.message || error.message});
+                }
+            }
+            if (current()) await this.refreshGarments();
+        } finally { g.uploading = false; }
+    }
+    async loadLibrary() { return (await this.rpc('workbench_library',[this.state.libraryQuery,this.state.librarySite])).rows; }
+    async viewImportedCandidate(item) {
+        return this.perform(async()=>{
+            const rows=(await this.rpc('workbench_library',[item.identity.split(':').slice(1).join(':'),''])).rows;
+            const entry=rows.find(row=>row.id===item.library_id);
+            if (!entry) throw new Error('图库记录不存在或无权访问');
+            this.state.librarySelection=entry;this.state.modal='library-detail';
+        });
+    }
+    get filteredLibrary() { return this.state.libraryResults; }
+    get libraryPageCount() {
+        return Math.ceil(this.state.libraryTotal / this.state.libraryPageSize);
+    }
+    get libraryPageNumbers() {
+        const first = Math.max(0, Math.min(this.state.libraryPage - 2, this.libraryPageCount - 5));
+        return Array.from({length: Math.min(5, this.libraryPageCount)}, (_, i) => first + i);
+    }
+    readLibraryPage(page, filters) {
+        const size = this.state.libraryPageSize;
+        return this.rpc('workbench_library', ['', '', filters, page * size, size]);
+    }
+    setLibraryPage(result) {
+        this.state.libraryResults = result.rows;
+        this.state.libraryTotal = result.total;
+        this.state.libraryPageSize = result.limit;
+        this.state.libraryPage = Math.floor(result.offset / result.limit);
+    }
+    async fetchLibraryPage(page = this.state.libraryPage, filters = this.state.libraryApplied, scroll = false) {
+        const scope = this.loadScope();
+        const result = await this.readLibraryPage(page, filters);
+        if (this.disposed || this.loadScope() !== scope) return;
+        this.state.libraryApplied = filters;
+        this.setLibraryPage(result);
+        if (scroll) document.querySelector('.meli-workbench .mw-main')?.scrollTo(0, 0);
+    }
+    async applyLibraryFilters() {
+        return this.perform(() => this.fetchLibraryPage(0, {...this.state.libraryFilters}));
+    }
+    async resetLibraryFilters() {
+        if (this.state.loading) return;
+        this.state.libraryFilters = {query:'', platform:'', dateFrom:'', dateTo:''};
+        return this.applyLibraryFilters();
+    }
+    async goToLibraryPage(page) {
+        if (page < 0 || page >= this.libraryPageCount || page === this.state.libraryPage) return;
+        return this.perform(() => this.fetchLibraryPage(page, this.state.libraryApplied, true));
+    }
     currentShippingStoreId() {
         const selection = this.storeSelection && this.storeSelection.enabled ? this.storeSelection.selection : null;
         if (selection && selection !== 'unassigned') return selection;
@@ -561,7 +1602,14 @@ export class OptimizationWorkbench extends Component {
             this.state.shippingPlan = await this.rpc('workbench_shipping_plan_detail', [this.state.shippingPlan.id]);
         });
     }
-    async filterLibrary() { return this.perform(()=>this.loadLibrary()); }
+    async filterLibrary() {
+        const context = this.state.libraryContext;
+        return this.perform(async () => {
+            const rows = await this.loadLibrary();
+            if (this.state.modal === 'library-select' && context === this.state.libraryContext
+                && this.contextMatches(context) && context.scope === this.libraryScope()) this.state.library = rows;
+        });
+    }
     async recollectLibrary(entry) {
         return this.perform(async()=>{
             const result = await this.rpc('workbench_library_recollect',[entry.id]);
@@ -570,16 +1618,163 @@ export class OptimizationWorkbench extends Component {
         });
     }
     async importGallery(task) {
-        return this.perform(async()=>{await this.rpc('workbench_library_import',[this.state.detail.id,task.id,task.result_hash]);}, '已验证图片已保存到公司图库');
+        return this.perform(async()=>{await this.rpc('workbench_library_import',[this.state.detail.id,task.id,task.result_hash]);}, '已验证图片已保存到爆款图库');
     }
+    libraryGalleryLabel(state) { return libraryGalleryLabel(state); }
     libraryMetadataOrigin(origin) { return libraryMetadataOrigin(origin); }
-    libraryImage(image) { return `/web/image/meli.optimization.artifact/${image.artifact_id}/data`; }
-    async selectLibrary() {
-        const context={version:this.navigationVersion,case_id:this.state.detail.id,revision:this.state.detail.revision};
-        return this.perform(async()=>{await this.loadLibrary();if(!this.contextMatches(context)) return;this.state.libraryContext=context;this.state.librarySelection=null;this.state.libraryIndices=[];this.state.garmentArtifact='';this.state.modal='library-select';});
+    libraryImage(image) {
+        const size = this.state.modal === 'library-detail' || this.state.librarySelection || this.state.detail ? 800 : 300;
+        return `/optimization/media/${image.artifact_id}/${size}`;
     }
-    chooseLibrary(entry) { this.state.librarySelection=entry;this.state.libraryIndices=[]; }
-    toggleLibrary(index) { const list=this.state.libraryIndices;this.state.libraryIndices=list.includes(index)?list.filter(i=>i!==index):[...list,index]; }
+    libraryScope() {
+        return JSON.stringify([this.state.section,this.user?.activeCompany?.id,this.state.data?.company_id,
+            this.state.data?.company,this.state.detail?.snapshot?.id]);
+    }
+    async selectLibrary() {
+        const context = {version:this.navigationVersion,case_id:this.state.detail.id,revision:this.state.detail.revision,
+            snapshot_id:this.state.detail.snapshot?.id,scope:this.libraryScope()};
+        const modal = this.state.modal;
+        return this.perform(async () => {
+            const rows = await this.loadLibrary();
+            if (!this.contextMatches(context) || context.scope !== this.libraryScope() || modal !== this.state.modal) return;
+            Object.assign(this.state,{library:rows,libraryContext:context,librarySelection:null,libraryIndices:[],
+                garmentArtifact:'',modal:'library-select'});
+            const g = this.state.garments;
+            if (!g?.enabled) return;
+            const originals = [...new Set(this.productImages(this.state.detail.snapshot)
+                .map(image => Number(image.artifact_id)).filter(id => this.validImageArtifactId(id)))];
+            g.mix = {originals,selected:originals,company:null,anchor:null,preview:null,zoom:null,
+                key:null,error:'',retry:'',busy:false,previewRequest:0};
+        });
+    }
+    chooseLibrary(entry) {
+        if (this.state.loading || this.state.librarySelection?.id === entry.id) return;
+        this.state.librarySelection = entry;
+        this.state.libraryIndices = [];
+        if (this.state.garments?.enabled) return this.previewGarmentSelection();
+    }
+    toggleLibrary(index) {
+        if (this.state.loading) return;
+        const list = this.state.libraryIndices;
+        this.state.libraryIndices = list.includes(index) ? list.filter(i => i !== index) : [...list,index];
+        if (this.state.garments?.enabled) return this.previewGarmentSelection();
+    }
+    get garmentContextCurrent() {
+        const context = this.state.libraryContext;
+        return this.state.garments.enabled && context && this.contextMatches(context)
+            && context.scope === this.libraryScope();
+    }
+    selectOriginals(ids) {
+        if (this.state.loading) return;
+        const mix = this.state.garments.mix;
+        const selected = mix.originals.filter(id => ids.includes(id));
+        if (selected.length === mix.selected.length && selected.every((id,i) => mix.selected[i] === id)) return;
+        mix.selected = selected;
+        return this.setGarmentAnchor(null);
+    }
+    toggleOriginal(id) {
+        const ids = this.state.garments.mix.selected;
+        return this.selectOriginals(ids.includes(id) ? ids.filter(value => value !== id) : [...ids,id]);
+    }
+    async openGarmentPicker() {
+        if (this.state.loading || !this.garmentContextCurrent || this.state.modal !== 'library-select') return;
+        const g = this.state.garments, company = g.mix.company;
+        g.mix.previewRequest++;
+        g.picker = garmentScope();
+        this.state.modal = 'garment-picker';
+        await Promise.all([this.loadGarments(0,g.picker.filters,'picker'),
+            company ? this.openGarment(company.id,'picker') : null]);
+    }
+    confirmGarmentSwitch() {
+        return window.confirm('切换颜色记录将清除上一条公司图的勾选，商品原图保持不变。继续吗？');
+    }
+    cancelGarmentPicker() {
+        const g = this.state.garments;
+        g.picker = garmentScope();
+        this.state.modal = 'library-select';
+        if (g.mix.busy) return this.previewGarmentSelection();
+    }
+    confirmGarmentPicker() {
+        const g = this.state.garments, list = g.picker, detail = list.detail;
+        if (this.state.modal !== 'garment-picker' || !this.garmentContextCurrent || !detail || list.reading) return;
+        const lines = detail.lines.filter(row => list.selected.includes(row.id));
+        const company = g.mix.company;
+        const unchanged = company ? company.id === detail.id && company.version_id === detail.version_id
+            && company.lines.length === lines.length && lines.every((row,i) => company.lines[i].id === row.id)
+            : !lines.length;
+        if (unchanged) return this.cancelGarmentPicker();
+        g.mix.company = lines.length ? {id:detail.id,version_id:detail.version_id,color_name:detail.color_name,lines} : null;
+        g.picker = garmentScope();
+        this.state.modal = 'library-select';
+        return this.setGarmentAnchor(null);
+    }
+    clearCompanyImages() {
+        if (this.state.loading) return;
+        this.state.garments.mix.company = null;
+        return this.setGarmentAnchor(null);
+    }
+    setGarmentAnchor(ref) {
+        if (this.state.loading) return;
+        this.state.garments.mix.anchor = ref;
+        return this.previewGarmentSelection();
+    }
+    buildGarmentSelection() {
+        const {case_id,revision,snapshot_id} = this.state.libraryContext;
+        const {selected,company,anchor} = this.state.garments.mix;
+        return {case_id,snapshot_id,expected_revision:revision,library_id:this.state.librarySelection.id,
+            indices:[...this.state.libraryIndices],snapshot_ids:[...selected],anchor_ref:anchor,
+            garment:company ? {id:company.id,version_id:company.version_id,line_ids:company.lines.map(row => row.id)} : null};
+    }
+    async previewGarmentSelection() {
+        if (!this.garmentContextCurrent || this.state.modal !== 'library-select' || !this.state.librarySelection) return;
+        const mix = this.state.garments.mix;
+        if (mix.company?.expired) return;
+        const selection = this.buildGarmentSelection();
+        const signature = JSON.stringify(selection);
+        if (signature !== mix.signature) Object.assign(mix,{signature,key:null,retry:''});
+        Object.assign(mix,{preview:null,error:'',busy:true});
+        const current = this.garmentRequest('mix','previewRequest');
+        try {
+            const preview = await this.rpc('workbench_garment_preview',[selection]);
+            if (current()) mix.preview = preview;
+        } catch (error) {
+            if (current()) mix.error = error.data?.message || error.message || '预览失败，请重试';
+        } finally {
+            if (current()) mix.busy = false;
+        }
+    }
+    get garmentBlockers() {
+        const {mix,can_edit} = this.state.garments;
+        if (!this.garmentContextCurrent || this.state.modal !== 'library-select') return ['商品、快照或公司已变化，请重新打开选图窗口'];
+        if (mix.company?.expired) return ['公司图库版本已变化，请重新选择或清空公司图'];
+        if (mix.error) return [mix.error];
+        if (mix.busy) return ['正在核对图片和颜色…'];
+        if (!mix.preview || mix.signature !== JSON.stringify(this.buildGarmentSelection())) return ['请重新预览选图'];
+        if (!can_edit) return ['当前账号或公司无法提交换装任务，请核对权限和图片存储配置'];
+        return mix.preview.blockers;
+    }
+    async submitGarmentGeneration() {
+        if (this.state.loading || this.garmentBlockers.length) return;
+        const mix = this.state.garments.mix, selection = this.buildGarmentSelection();
+        const current = this.garmentRequest('mix','submitRequest');
+        return this.perform(async () => {
+            mix.key ||= crypto.randomUUID();
+            try {
+                await this.rpc('workbench_garment_generate',[selection,mix.key]);
+            } catch (error) {
+                if (!current()) return;
+                if (error.data?.message) mix.error = error.data.message;
+                else mix.retry = '提交结果未知。请保留当前选图并重试，系统将复用本次请求。';
+                return;
+            }
+            if (!current()) return;
+            this.state.modal = '';
+            this.state.tab = 'tasks';
+            this.notification.add('所选目标图已冻结计划并逐图加入队列',{type:'success'});
+            await this.load();
+        });
+    }
+    garmentUsage(task) { return garmentUsage(task); }
     get garmentArtifacts() { return (this.state.detail?.artifacts || []).filter(a=>a.mime_type?.startsWith('image/') && !a.library_origin_id); }
     async uploadGarment(event) {
         if (this.state.garmentUploadBusy || this.state.loading) return;
@@ -678,6 +1873,7 @@ export class OptimizationWorkbench extends Component {
     reviewCheckStatus(status) { return ({failed:'未通过',unknown:'无法确定',passed:'通过'})[status] || status; }
     openImageDecision(task, action) {
         if (!this.imageDecisionAvailable(task) || !['regenerate','manual_accept'].includes(action)) return;
+        if (action === 'manual_accept' && garmentUsage(task)?.wrongColor) return;
         this.state.imageDecision = {task, action, note:'', intent_id:crypto.randomUUID().replaceAll('-', '')};
         this.state.modal = 'image-decision';
     }
@@ -703,6 +1899,70 @@ export class OptimizationWorkbench extends Component {
                 this.notification.add(requested === false ? '旧复核状态已恢复，请再次点击继续复核' : '已请求继续复核原图片', {type: 'success'});
             }
         });
+    }
+    sizeChartAvailable(task) {
+        const status = task?.status_detail;
+        if (task?.state !== 'skipped' || task.snapshot_id !== this.state.detail?.snapshot?.id) return false;
+        return status?.code === 'size_chart_review_required' || (
+            status?.code === 'reference_insufficient' && status.evidence?.texts?.some(row =>
+                /(?:(?:gu[ií]a|tabla|carta|cuadro)\s+de\s+(?:tallas|tamaños))|\bsize\s+(?:chart|guide)\b|尺码[表指南]/iu.test(row.replacement || ''))
+        );
+    }
+    openSizeChart(task) {
+        if (!this.sizeChartAvailable(task)) return;
+        const draft = task.status_detail.evidence.size_chart_draft;
+        const values = draft?.values;
+        const fields = Object.keys(values?.measurements || {}).filter(key => Object.hasOwn(SIZE_CHART_FIELDS, key));
+        const rows = values?.sizes.map((size, index) => [
+            size, ...fields.map(field => {
+                const cell = values.measurements[field]?.[index];
+                return cell === 'unreadable' ? '?' : (cell ?? '-');
+            }),
+        ].join(' ')).join('\n');
+        const context = { version: this.navigationVersion, case_id: this.state.detail.id, revision: this.state.detail.revision };
+        this.state.sizeChart = { task, context, fields, labels: SIZE_CHART_FIELDS, issue: draft?.issue, reference: values?.reference_id || '',
+            model: values?.model_id || '', unit: values?.unit || '', rows: rows || '', preview: null };
+        this.state.modal = 'size-chart';
+    }
+    toggleChartField(key) {
+        const draft = this.state.sizeChart;
+        if (!draft || draft.rows.trim()) return;
+        draft.fields = draft.fields.includes(key) ? draft.fields.filter(k => k !== key) : [...draft.fields, key];
+        draft.preview = null;
+    }
+    async previewSizeChart() {
+        const draft = this.state.sizeChart;
+        if (!draft || !this.contextMatches(draft.context)) return;
+        const rows = draft.rows.trim().split(/\r?\n/).map(line => line.trim().split(/\s+(?!\()/));
+        if (!draft.fields.length || rows.some(row => row.length !== draft.fields.length + 1)) {
+            this.notification.add('请按所选列的顺序填写尺码和测量值。缺失填 -，看不清填 ?。', { type: 'danger' });
+            return;
+        }
+        const parseCell = value => value === '-' ? null : value === '?' ? 'unreadable' : value;
+        const values = {
+            reference_id: draft.reference, model_id: draft.model || null, unit: draft.unit || null,
+            sizes: rows.map(row => row[0]),
+            measurements: Object.fromEntries(draft.fields.map((name, index) => [
+                name, rows.map(row => parseCell(row[index + 1])),
+            ])),
+        };
+        return this.perform(async () => {
+            const result = await this.rpc('workbench_size_chart', [draft.context.case_id, draft.task.id, values]);
+            if (this.contextMatches(draft.context) && this.state.modal === 'size-chart' && this.state.sizeChart === draft) {
+                draft.preview = { ...result, values };
+            }
+        });
+    }
+    async saveSizeChart() {
+        const draft = this.state.sizeChart;
+        if (!draft?.preview || !this.contextMatches(draft.context)) return;
+        return this.perform(async () => {
+            await this.rpc('workbench_size_chart', [draft.context.case_id, draft.task.id, draft.preview.values, draft.preview.review_digest]);
+            if (this.contextMatches(draft.context) && this.state.modal === 'size-chart' && this.state.sizeChart === draft) {
+                this.state.modal = '';
+                await this.load();
+            }
+        }, '尺码图已保存到原计划');
     }
     async retryDerived(task) { return this.perform(async () => { const result = await this.rpc('workbench_retry_derived',[this.state.detail.id,task.id]); await this.load(); if (!result.ok) throw new Error('后续操作仍未完成，请检查任务详情'); }, '后续操作已完成'); }
     get groupedTasks() { return visibleCollectionTasks(groupResearchRetries(this.state.detail?.tasks || [], this.state.detail?.retry_events || []), this.state.detail); }
@@ -735,9 +1995,29 @@ export class OptimizationWorkbench extends Component {
             if (this.contextMatches(context)) { this.state.preview={...proposal,case_id:context.case_id,revision:context.revision}; this.state.modal='preview'; }
         });
     }
+    get titleFlowNotice() {
+        const detail = this.state.detail;
+        const latest = detail?.tasks?.find(t => t.snapshot_id === detail.snapshot?.id && t.task_type === 'research.keywords');
+        if (latest?.result?.status === 'empty') return latest.result.reason || '缺少可核实的商品品类，请核对原图。';
+        if (latest?.status_detail?.code === 'title_flow_blocked') return latest.status_detail.message;
+        return '';
+    }
+    titleEvidence(result, row) {
+        const known = Array.isArray(row.fact_refs) && Array.isArray(row.suggestion_refs);
+        const suggestions = (result.observations || []).filter(obs => row.suggestion_refs?.includes(obs.id)).map(obs => obs.text);
+        const facts = (result.visual_facts || []).filter(fact => row.fact_refs?.includes(fact.id)).map(fact => fact.name + '：' + fact.value);
+        const source = !known ? '来源未记录' : suggestions.length ? '使用平台联想' : '仅依据商品事实';
+        return {source, suggestions, facts, length:[...row.text.normalize('NFC')].length, limit:result.max_title_length};
+    }
+    titleFallback(reason) {
+        return ({browser_unavailable:'未能连接浏览器',page_unavailable:'搜索页暂时不可用',
+            suggestions_unavailable:'未取得可用的搜索框联想',no_suggestions:'搜索框未返回联想',
+            no_prefix:'缺少可用的搜索前缀',no_relevant_suggestions:'联想词与商品事实不符',browser_timeout:'读取平台联想超时'})[reason] || reason;
+    }
     get visibleTasks() {
         const kinds={titles:['title.generate'],research:['research.bestseller','research.keywords'],gallery:['gallery.collect'],images:['image.generate','image.qc']};
-        return this.groupedTasks.filter(t => (kinds[this.state.tab] || []).includes(t.task_type));
+        return this.groupedTasks.filter(t => (kinds[this.state.tab] || []).includes(t.task_type)
+            || (this.state.tab === 'gallery' && rankedTaskVisible(t,this.state.detail?.snapshot?.id)));
     }
     get unmappedResultTasks() {
         if (this.state.tab !== 'images') return this.visibleTasks;
@@ -749,13 +2029,16 @@ export class OptimizationWorkbench extends Component {
         return detail?.host_status?.online === false && (detail.tasks || []).some(task => task.state === 'running' && ['research.keywords','title.generate'].includes(task.task_type));
     }
     get factsView() { return productFactsView(this.state.detail); }
+    rankingDetails(row) { return rankingDetails(row); }
+    searchGroupRows(task) { return searchGroupRows(task.research_operator_progress?.search_groups_v5); }
+    rankingProgressText(data) { return rankingProgressText(data); }
     rows(result) { return candidateRows(result); }
     value(value) { return displayValue(value); }
     json(value) { return JSON.stringify(value,null,2); }
-    researchReason(value) { return ({target_reached:'达到目标结果数量',candidates_exhausted:'已核验完可用候选',budget_exhausted:'达到候选核验数量上限',time_budget_exhausted:'达到采集时间上限',search_plan_exhausted:'搜索词及候选已处理完',visual_candidate_limit_reached:'已完成最多 30 个候选的视觉筛选'})[value] || value; }
+    researchReason(value) { return ({target_reached:'达到目标结果数量',candidates_exhausted:'已核验完可用候选',budget_exhausted:'达到候选核验数量上限',time_budget_exhausted:'达到采集时间上限',search_plan_exhausted:'搜索词及候选已处理完',visual_candidate_limit_reached:'达到本次款式核验上限'})[value] || value; }
     similarityLabel(value) { return ({highly_similar:'高度相似',competitor:'类似竞品',broad_competitor:'宽范围竞品'})[value] || value; }
     designComparison(row) {
-        const labels={category:'商品类别',components:'套装组成',length:'主要长度',shoulders:'肩部形态',structure:'穿着结构',silhouette:'整体廓形',fit:'整体版型',sleeve_length:'袖长'};
+        const labels={category:'商品类别',components:'套装组成',piece_count:'套装件数',top_length:'上衣衣长',skirt_length:'裙长',length:'主要长度',shoulders:'肩部形态',structure:'穿着结构',silhouette:'整体廓形',fit:'整体版型',sleeve_length:'袖长'};
         const states={match:'符合',mismatch:'不符合',unknown:'待核对',not_applicable:'未比较'};
         const fields=row?.design_comparison?.features;
         const comparison=row?.design_comparison;
@@ -765,23 +2048,36 @@ export class OptimizationWorkbench extends Component {
         return fields && typeof fields==='object' ? Object.entries(fields).map(([key,value])=>`${labels[key] || key}：${states[value] || '未知'}`).join('；') : '';
     }
     collectionImportFailed(task) { return !!this.state.detail?.collection && task.task_type === 'research.bestseller' && task.state === 'succeeded' && task.status_detail?.code === 'derived_action_failed'; }
-    taskStatusClass(task) { return this.collectionImportFailed(task) ? 'failed' : (imageReviewWaiting(task) || (task.state === 'running' && task.lease_expired) ? 'waiting' : task.state); }
+    taskStatusClass(task) { return this.collectionImportFailed(task) ? 'failed' : (imageReviewWaiting(task) || task.status_detail?.code === 'size_chart_review_required' || (task.state === 'running' && task.lease_expired) ? 'waiting' : task.state); }
     taskStatusLabel(task) {
         if (this.collectionImportFailed(task)) return '入库失败／待重试';
+        if (task.status_detail?.code === 'size_chart_review_required') return '尺码表待核对';
         if (task.state === 'running' && task.lease_expired) return '租约已过期';
         if (imageReviewWaiting(task)) return '待处理';
         if (task.task_type === 'image.generate' && task.state === 'succeeded' && task.result?.visual_qc?.status === 'manual_accepted') return '已完成 · 人工确认使用';
         if (task.task_type === 'research.bestseller') {
             if (task.status_detail?.code === 'research_images_pending') return '结果待入库';
+            if (task.state === 'succeeded' && task.result?.gallery_deferred?.length) return '已完成 · 部分入库待核对';
+            if (task.state === 'succeeded' && task.result?.gallery_skips?.length) return (task.result?.candidates?.length || task.result?.supplemental_candidates?.length) ? '已完成 · 部分商品跳过' : '已完成 · 无可入库商品';
             if (task.state === 'succeeded' && Array.isArray(task.result?.candidates) && !task.result.candidates.length) return task.result?.supplemental_candidates?.length ? '未达销量门槛 · 有补充候选' : '未找到候选商品';
         }
         return this.label(task.state);
+    }
+    galleryItemReason(reason) {
+        return ({
+            gallery_conflict: '已有图库与本次证据冲突',
+            archive_unverified: '历史图库凭证待核对',
+            receipt_unknown: '入库结果待确认',
+            operator_requested: '人工跳过',
+            retry_exhausted: '重试后采集失败',
+            primary_unverified: '主图未能核验',
+        })[reason] || reason;
     }
     label(state) { return ({queued:'排队中',running:'执行中',waiting:'等待条件',succeeded:'已完成',failed:'失败',cancelled:'已取消',skipped:'已跳过'})[state] || state; }
     safeUrl(value) { return typeof value === 'string' && /^https?:\/\//i.test(value) ? value : ''; }
     imageUrl(row) {
         const artifact = (this.state.detail?.artifacts || []).find(a => String(a.id) === String(row.artifact_id));
-        return artifact?.mime_type?.startsWith('image/') ? `/web/image/meli.optimization.artifact/${artifact.id}/data` : this.safeUrl(row.image_url);
+        return artifact?.mime_type?.startsWith('image/') ? `/optimization/media/${artifact.id}/original` : this.safeUrl(row.image_url);
     }
     selectable(task) { return task.state==='succeeded' && task.snapshot_id === this.state.detail.snapshot.id && ['title.generate','research.bestseller','gallery.collect','image.generate'].includes(task.task_type); }
     selected(task, index) { return (this.state.selections[task.id] || []).includes(index); }
@@ -812,28 +2108,134 @@ export class OptimizationWorkbench extends Component {
         });
     }
     preview(proposal) { this.state.preview={...proposal,case_id:this.state.detail.id,revision:this.state.detail.revision}; this.state.modal='preview'; }
-    async previewImagePublish(proposal, variantId=null) {
+    async refreshImageProposal(proposal) {
+        const context = {version:this.navigationVersion, case_id:this.state.detail.id, revision:this.state.detail.revision};
+        await this.perform(async () => {
+            const refreshed = await this.rpc('workbench_refresh_image_proposal', [context.case_id, proposal.id, context.revision]);
+            if (!this.contextMatches(context)) return;
+            await this.load();
+            if (!this.contextMatches(context)) return;
+            const draft = this.state.detail.proposals.find(row => row.id === refreshed.id);
+            if (draft) this.preview(draft);
+        }, '已基于同步后的图库创建待确认方案');
+    }
+    titlePublicationLabel(state) {
+        return ({ready:'可发布', already_current:'平台标题已一致', blocked:'无法发布',
+            conflict:'标题冲突', queued:'排队中', sending:'正在提交', pending:'待回读核对',
+            published:'已发布并核验', failed:'发布失败'})[state] || state;
+    }
+    proposalStatus(proposal) {
+        if (!proposal.current) return '输入已失效';
+        if (!proposal.confirmed) return '待确认';
+        if (proposal.payload.action === 'title') {
+            const latest = this.state.detail.title_publications?.find(job => job.proposal_id === proposal.id);
+            if (latest) return this.titlePublicationLabel(latest.state);
+        }
+        return '已确认';
+    }
+    async previewTitlePublish(proposal) {
+        const context = {version:this.navigationVersion, case_id:this.state.detail.id, revision:this.state.detail.revision};
+        await this.perform(async () => {
+            const preview = await this.rpc('workbench_title_publish_preview', [context.case_id, proposal.id, proposal.digest]);
+            if (!this.contextMatches(context)) return;
+            this.state.titlePublishPreview = {...preview, context, proposal_id:proposal.id, proposal_digest:proposal.digest};
+            this.state.titlePublishConfirmed = false;
+            this.state.modal = 'title-publish-preview';
+        });
+    }
+    async startTitlePublish() {
+        const preview = this.state.titlePublishPreview;
+        if (preview?.status === 'ready' && this.state.titlePublishConfirmed) await this.submitTitlePreview(preview);
+    }
+    async recordMatchingTitle() {
+        const preview = this.state.titlePublishPreview;
+        if (preview?.status === 'already_current') await this.submitTitlePreview(preview);
+    }
+    async submitTitlePreview(preview) {
+        if (this.state.modal !== 'title-publish-preview' || !preview.preview_digest || !this.contextMatches(preview.context)) return;
+        await this.perform(async () => {
+            await this.rpc('workbench_title_publish_start', [preview.context.case_id, preview.proposal_id,
+                preview.proposal_digest, preview.preview_digest]);
+            if (!this.contextMatches(preview.context)) return;
+            this.state.modal = '';
+            await this.load();
+        });
+    }
+    async reconcileTitlePublication(job) {
+        const context = {version:this.navigationVersion, case_id:this.state.detail.id, revision:this.state.detail.revision};
+        await this.perform(async () => {
+            await this.rpc('workbench_title_publish_reconcile', [context.case_id, job.id]);
+            if (this.contextMatches(context)) await this.load();
+        });
+    }
+    pendingImagePublication(proposalId) {
+        return this.state.detail?.image_publications?.find(job => job.proposal_id === proposalId &&
+            ['queued', 'uploading', 'linking', 'updating', 'reconciliation_required'].includes(job.state));
+    }
+    showPendingImagePublication(proposalId) {
+        const job = this.pendingImagePublication(proposalId);
+        if (!job) return false;
+        this.state.modal = '';
+        this.state.tab = 'proposals';
+        this.notification.add(`请在图片发布记录 #${job.id} 中核对平台结果或继续发布`, {type:'warning'});
+        return true;
+    }
+    async previewImagePublish(proposal, variantId=null, imageIndices=null) {
+        if (this.showPendingImagePublication(proposal.id)) return;
         const context={version:this.navigationVersion,case_id:this.state.detail.id,revision:this.state.detail.revision};
         await this.perform(async () => {
             const args=[context.case_id,proposal.id,proposal.digest];
-            if (variantId) args.push(variantId);
+            if (variantId || imageIndices) args.push(variantId);
+            if (imageIndices) args.push(imageIndices);
             const preview=await this.rpc('workbench_image_publish_preview',args);
             if (!this.contextMatches(context)) return;
             this.state.imagePublishPreview={...preview,proposal_id:proposal.id};
             this.state.imagePublishVariant=variantId || '';
+            this.state.imagePublishSelection=imageIndices || (preview.all_desired_value || []).map((_, i) => i);
             this.state.imagePublishSkuConfirmed=false;
             this.state.modal='image-publish-preview';
         });
     }
+    togglePublishImage(index) {
+        const selection=this.state.imagePublishSelection || [];
+        this.state.imagePublishSelection=selection.includes(index) ? selection.filter(i=>i!==index) : [...selection,index];
+    }
+    movePublishImage(index, delta) {
+        const selection=[...(this.state.imagePublishSelection || [])], pos=selection.indexOf(index), dest=pos+delta;
+        if (pos < 0 || dest < 0 || dest >= selection.length) return;
+        [selection[pos],selection[dest]]=[selection[dest],selection[pos]];
+        this.state.imagePublishSelection=selection;
+    }
+    imagePublishSelectionMatches() {
+        const p=this.state.imagePublishPreview;
+        if (!p || !Array.isArray(this.state.imagePublishSelection)) return false;
+        const checked=p.image_indices || (p.all_desired_value || []).map((_,i)=>i);
+        return checked.length === this.state.imagePublishSelection.length && checked.every((value,i)=>value===this.state.imagePublishSelection[i]);
+    }
     async startImagePublish() {
         const p=this.state.imagePublishPreview;
         if (!p || this.state.detail?.id !== p.case_id) return;
+        if (this.showPendingImagePublication(p.proposal_id)) return;
+        if (this.state.imagePublishSelection && !this.imagePublishSelectionMatches()) return;
         if (p.target?.selected_variant_id && !this.state.imagePublishSkuConfirmed) return;
         const context={version:this.navigationVersion,case_id:p.case_id,revision:this.state.detail.revision};
         await this.perform(async () => {
             const args=[p.case_id,p.proposal_id,p.proposal_digest,p.digest];
             if (p.target?.selected_variant_id) args.push(p.target.selected_variant_id, true);
-            const job=await this.rpc('workbench_image_publish_start',args);
+            if (p.image_indices) {
+                if (!p.target?.selected_variant_id) args.push(null, false);
+                args.push(p.image_indices);
+            }
+            let job;
+            try {
+                job = await this.rpc('workbench_image_publish_start', args);
+            } catch (error) {
+                if (this.contextMatches(context)) {
+                    await this.load();
+                    if (this.contextMatches(context) && this.showPendingImagePublication(p.proposal_id)) return;
+                }
+                throw error;
+            }
             if (!this.contextMatches(context)) return;
             await this.runImagePublication(context,job.id);
         });
@@ -848,7 +2250,7 @@ export class OptimizationWorkbench extends Component {
             const result=await this.rpc('workbench_image_publish_reconcile',[context.case_id,job.id]);
             if (!this.contextMatches(context)) return;
             await this.load();
-            const message=result.state === 'published' ? '平台图片已核验' : result.code === 'link_verified' ? '图片绑定已核验，可继续发布' : result.message || '平台结果仍需核对';
+            const message=result.state === 'published' ? '平台图片已核验' : result.state === 'linking' ? '已核对平台结果，可继续发布' : result.message || '平台结果仍需核对';
             this.notification.add(message, {type:['published','linking'].includes(result.state) ? 'success' : 'warning'});
         });
     }

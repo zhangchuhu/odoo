@@ -22,10 +22,20 @@ access_confirmation_worker,confirmation worker,model_meli_optimization_confirmat
 access_library_editor,library editor,model_meli_optimization_library,group_editor,1,1,1,0
 access_library_worker,library worker,model_meli_optimization_library,group_worker,1,1,1,0
 
+access_screening_run,screening run,model_meli_optimization_screening_run,group_editor,1,1,1,0
+access_screening_run_line,screening run line,model_meli_optimization_screening_run_line,group_editor,1,1,1,0
 access_screening_editor,screening editor,model_meli_optimization_screening,group_editor,1,1,1,0
 access_screening_worker,screening worker,model_meli_optimization_screening,group_worker,1,0,0,0
 access_image_publication_editor,image publication editor,model_meli_optimization_image_publication,group_editor,1,1,1,0
 access_image_publication_worker,image publication worker,model_meli_optimization_image_publication,group_worker,1,0,0,0
+access_product_price_system,price evidence,model_meli_optimization_product_price,base.group_system,1,0,0,0
+access_title_publication_editor,title publication editor,model_meli_optimization_title_publication,group_editor,1,0,0,0
+access_garment_worker,garment worker,model_meli_optimization_garment,group_worker,1,0,0,0
+access_garment_version_worker,garment version worker,model_meli_optimization_garment_version,group_worker,1,0,0,0
+access_garment_line_worker,garment line worker,model_meli_optimization_garment_line,group_worker,1,0,0,0
+access_garment_upload_worker,garment upload worker,model_meli_optimization_garment_upload,group_worker,1,0,0,0
+access_garment_request_editor,garment request editor,model_meli_optimization_garment_request,group_editor,1,0,0,0
+access_garment_video_worker,garment video worker,model_meli_optimization_garment_video,group_worker,1,0,0,0
 access_shipping_plan_editor,shipping plan editor,model_meli_shipping_plan,group_editor,1,1,1,1
 access_shipping_plan_worker,shipping plan worker,model_meli_shipping_plan,group_worker,1,1,1,0
 access_shipping_plan_line_editor,shipping plan line editor,model_meli_shipping_plan_line,group_editor,1,1,1,1

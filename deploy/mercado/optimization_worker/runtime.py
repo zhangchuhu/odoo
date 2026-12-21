@@ -8,7 +8,7 @@ import uuid
 from .client import APIError
 from .domain import DomainError, canonical_hash
 from .handlers import CapabilityMissing, TASK_TYPES, prepare, product_facts, validate_output
-from .journal import Journal
+from .journal import Journal, sqlite_contention
 from .host_session import SessionPending, SessionFailure, SessionUnknown, SessionBlocked, SessionSkipped
 
 REGISTERED_RUN_PHASES = ('host_pending', 'calling', 'ready', 'result', 'validated', 'provider_terminal', 'provider_missing')
@@ -24,6 +24,15 @@ def continue_registered_run(client, record, journal):
     if (record.get('done') or record.get('recovery_pending') or record.get('pending')
             or record.get('phase') not in REGISTERED_RUN_PHASES):
         raise ValueError('Registered in-progress request required')
+    recovered = request_registered_claim(client, record, journal)
+    record.update(claim=recovered)
+    record.pop('scoped_continue_intent')
+    journal.save(record)
+    return recovered
+
+
+def request_registered_claim(client, record, journal):
+    """Obtain a fenced claim without activating the run until its host is ready."""
     claim = record['claim']
     if not record.get('scoped_continue_intent'):
         record['scoped_continue_intent'] = uuid.uuid4().hex
@@ -35,9 +44,6 @@ def continue_registered_run(client, record, journal):
             or recovered.get('task_type') != 'research.bestseller'
             or any(k not in claim or recovered.get(k) != claim[k] for k in ('id', 'company_id', 'snapshot_id', 'input_hash', 'task_type', 'payload', 'lease_epoch'))):
         raise ValueError('Registered research continuation does not match local run')
-    record.update(claim=recovered)
-    record.pop('scoped_continue_intent')
-    journal.save(record)
     return recovered
 
 
@@ -262,7 +268,11 @@ class Worker:
             if record['phase'] == 'calling' and getattr(self.providers.get(claim['task_type']), 'durable_session', False):
                 record['phase'] = 'ready'
                 save()
-            if record['phase'] == 'host_pending':
+            # A durable gallery poll reads the same registered request. Keep the
+            # committed host_pending checkpoint until there is an actual result.
+            polling = (record['phase'] == 'host_pending' and claim['task_type'] == 'research.bestseller'
+                       and getattr(self.providers.get(claim['task_type']), 'durable_session', False))
+            if record['phase'] == 'host_pending' and not polling:
                 record['phase'] = 'ready'
                 save()
             if record['phase'] == 'calling':
@@ -279,10 +289,12 @@ class Worker:
                     save()
                 else:
                     checkpoint('unknown')
-            if record['phase'] == 'ready':
+            if record['phase'] == 'ready' or polling:
                 pulse.check()
+                # Waiting outcomes must retain 'calling' for archived recovery.
                 record['phase'] = 'calling'
-                save()  # A crash beyond this point must never automatically call the provider again.
+                if not polling:
+                    save()  # Persist initial dispatch before calling the provider.
                 results = queue.Queue(maxsize=1)
                 provider = self.providers.get(claim['task_type'])
                 if provider is None:
@@ -292,9 +304,9 @@ class Worker:
                         results.put(('ok', provider.run(claim['task_type'], copy.deepcopy(claim['payload']),
                                      copy.deepcopy(record['context']), record['request_id'])))
                     except SessionFailure as exc:
-                        results.put(('terminal', exc.code))
+                        results.put(('terminal', (exc.code, exc.detail)))
                     except SessionSkipped as exc:
-                        results.put(('skipped', {'message':exc.message, 'evidence':exc.evidence}))
+                        results.put(('skipped', {'code':exc.code, 'message':exc.message, 'evidence':exc.evidence}))
                     except SessionBlocked as exc:
                         results.put(('blocked', exc))
                     except SessionPending:
@@ -303,8 +315,11 @@ class Worker:
                         results.put(('unknown', exc.user_message()))
                     except CapabilityMissing:
                         results.put(('missing', None))
-                    except Exception:
-                        results.put(('unknown', None))
+                    except Exception as exc:
+                        if polling and sqlite_contention(exc):
+                            results.put(('contention', exc))
+                        else:
+                            results.put(('unknown', None))
                 threading.Thread(target=invoke, daemon=True).start()
                 try:
                     outcome, output = results.get(timeout=self.provider_timeout)
@@ -312,7 +327,7 @@ class Worker:
                     outcome, output = 'unknown', None
                 pulse.check()
                 if outcome == 'terminal':
-                    record['provider_failed'] = output
+                    record['provider_failed'], record['provider_error_message'] = output
                     record['phase'] = 'provider_terminal'
                     save()
                 elif outcome == 'skipped':
@@ -322,14 +337,23 @@ class Worker:
                     record['phase'] = 'provider_skip_checkpoint'
                     save()
                 elif outcome == 'blocked':
-                    if output.code == 'window_registration_failed':
+                    if output.code in ('window_registration_failed', 'image_capability_unavailable'):
                         checkpoint('failed')
+                    if self.diagnostic and claim['task_type'] == 'image.generate':
+                        self.diagnostic('host_wait', output.code, dict(claim, request_id=record['request_id']), None)
                     return status('wait', output.code, output.message)
+                elif outcome == 'contention':
+                    raise output
                 elif outcome == 'host_pending':
                     record['phase'] = 'host_pending'
-                    save()
+                    if not polling:
+                        save()
                     return 'host_pending'
                 elif outcome == 'unknown':
+                    if claim['task_type'] == 'image.generate':
+                        if self.diagnostic:
+                            self.diagnostic('host_wait', 'image_result_unknown', dict(claim, request_id=record['request_id']), None)
+                        return status('wait', 'image_result_unknown', '图片生成结果未确认，原任务将重新排队。')
                     return status('wait', 'external_result_unknown', output or 'Provider outcome unknown; operator reconciliation required')
                 elif outcome == 'missing':
                     record['provider_missing'] = True
@@ -349,7 +373,7 @@ class Worker:
             if record['phase'] == 'provider_skip_checkpoint':
                 checkpoint('failed')
             if record.get('provider_skipped') and record['phase'] == 'terminal_checkpoint':
-                submit('skip', {'code':'reference_insufficient', 'message':record['provider_skipped']['message'],
+                submit('skip', {'code':record['provider_skipped'].get('code', 'reference_insufficient'), 'message':record['provider_skipped']['message'],
                                 'evidence':record['provider_skipped']['evidence'], 'request_id':record['request_id']})
                 return record['outcome']
             if record['phase'] == 'provider_terminal':
@@ -368,7 +392,7 @@ class Worker:
             if record.get('provider_missing'):
                 return status('wait', 'capability_missing', 'Provider reports unavailable capability')
             if record.get('provider_failed'):
-                return status('fail', record['provider_failed'], 'Host confirmed terminal outcome; preserved original request, no retry')
+                return status('fail', record['provider_failed'], record.get('provider_error_message') or 'Host confirmed terminal outcome; preserved original request, no retry')
             if record.get('invalid'):
                 return status('fail', 'invalid_result', 'Provider output failed domain or artifact validation')
             submit('complete', record['output'])

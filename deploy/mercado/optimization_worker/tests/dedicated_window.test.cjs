@@ -111,3 +111,13 @@ test('concurrent preparation is single flight', async () => {
   assert.equal(f.windows.length, 1);
   assert.equal(f.tabs.length, 2);
 });
+
+test('timeout distinguishes a control tab without a live document from a missing pinned tab', async () => {
+  const control = fixture(), pinned = fixture();
+  control.api.runtime.getContexts = async () => [];
+  pinned.api.tabs.create = async () => ({});
+  await Promise.all([
+    assert.rejects(control.ensure, {code: 'anchor_control_not_ready'}),
+    assert.rejects(pinned.ensure, {code: 'anchor_pinned_missing'}),
+  ]);
+});

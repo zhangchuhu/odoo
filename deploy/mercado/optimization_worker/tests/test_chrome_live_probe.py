@@ -15,6 +15,23 @@ def screenshot_event():
     return {'type': 'item.completed', 'item': {'type':'mcp_tool_call','server':'cua_repl','tool':'js','status':'completed','error':None,'arguments':{'code':'await app.getScreenshot();'},'result':{'content':[{'type':'image','mimeType':'image/jpeg','data':'/9j/2Q=='}]}}}
 
 class ChromeProbeTests(unittest.TestCase):
+    def test_failed_window_probe_reports_native_error_without_tool_content(self):
+        failure = event(status='failed')
+        failure['item']['result']['content'] = [
+            {'type':'text', 'text':'Computer Use server error -10005: timeoutReached'},
+            {'type':'text', 'text':'private-window-content'},
+        ]
+        with tempfile.TemporaryDirectory() as root:
+            runner = lambda *a, **kw: subprocess.CompletedProcess(a, 0, json.dumps(failure))
+            with self.assertLogs('optimization_worker.chrome_live_probe') as logs:
+                self.assertFalse(probe_chrome(root, root, root, '', runner=runner))
+        self.assertIn('hint=cua_error_-10005_timeoutReached', logs.output[0])
+        self.assertNotIn('private-window-content', str(logs.output))
+
+    def test_gallery_window_probe_does_not_require_a_screenshot(self):
+        with tempfile.TemporaryDirectory() as root:
+            runner=lambda command,**kwargs:subprocess.CompletedProcess(command,0,json.dumps(event()))
+            self.assertTrue(probe_chrome(root,root,root,'',runner=runner,require_screenshot=False))
     def test_screenshot_wrapped_as_json_text_is_verified(self):
         with tempfile.TemporaryDirectory() as root:
             capture=screenshot_event()
@@ -26,6 +43,8 @@ class ChromeProbeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             seen = {}
             def runner(command, **kwargs):
+                self.assertEqual(command[command.index('-m') + 1], 'gpt-6.1-terra')
+                self.assertIn('model_reasoning_effort="medium"', command)
                 seen.update(kwargs)
                 return subprocess.CompletedProcess(command, 0, json.dumps(event()) + '\n' + json.dumps(screenshot_event()) + '\n')
             self.assertTrue(probe_chrome(root, root, root, '', runner=runner))
@@ -70,6 +89,13 @@ class ChromeProbeTests(unittest.TestCase):
                 with self.subTest(code=code), self.assertLogs('optimization_worker.chrome_live_probe', level='WARNING') as logs:
                     self.assertFalse(probe_chrome(root,root,root,'',runner=runner))
                 self.assertIn(code, logs.output[0])
+
+    def test_distinguishes_probe_that_never_requested_screenshot(self):
+        with tempfile.TemporaryDirectory() as root:
+            runner=lambda command,**kwargs: subprocess.CompletedProcess(command,0,json.dumps(event()))
+            with self.assertLogs('optimization_worker.chrome_live_probe',level='WARNING') as logs:
+                self.assertFalse(probe_chrome(root,root,root,'',runner=runner))
+            self.assertIn('chrome_screenshot_not_attempted',logs.output[0])
 
     def test_compact_probe_proof_requires_exact_tool_code(self):
         from optimization_worker.chrome_live_probe import _COMPACT_CAPTURE

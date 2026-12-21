@@ -48,7 +48,7 @@ async function createOrRestore(api, generateMarker) {
 
   let creatingPersistent = false;
   for (let attempt = 0; attempt < 20; attempt++) {
-    ({control, persistent} = await findAnchors(api, controlUrl, persistentUrl));
+    ({control, persistent, controlTab} = await findAnchors(api, controlUrl, persistentUrl));
     if (control?.windowId === windowId && !persistent && !creatingPersistent) {
       await api.tabs.create({windowId, url: persistentUrl, pinned: true, active: false});
       creatingPersistent = true;
@@ -59,7 +59,12 @@ async function createOrRestore(api, generateMarker) {
     }
     await new Promise(resolve => setTimeout(resolve, 100));
   }
-  throw Error('window marker unavailable');
+  const error = Error('window marker unavailable');
+  if (control?.windowId === windowId) error.code = 'anchor_pinned_missing';
+  else if (controlTab?.windowId === windowId) error.code = 'anchor_control_not_ready';
+  else if (persistent?.windowId === windowId) error.code = 'anchor_control_missing';
+  else error.code = 'anchor_both_missing';
+  throw error;
 }
 
 function ensureWindow(api, generateMarker) {

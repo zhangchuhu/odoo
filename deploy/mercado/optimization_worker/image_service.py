@@ -28,8 +28,11 @@ def image_error_event(stage, exc, *, task_id=None, epoch=None):
 def image_diagnostic(stage, code, claim, exc):
     messages = {'claim_succeeded': '任务领取成功', 'claim_error': '任务领取请求失败',
                 'lease_renewed': '任务租约续期成功', 'lease_rejected': '任务租约已失效或被拒绝',
-                'lease_renewal_error': '任务租约续期请求失败'}
+                'lease_renewal_error': '任务租约续期请求失败',
+                'image_capability_unavailable': '图片宿主能力不可用，等待恢复',
+                'image_result_unknown': '图片生成结果未确认，原任务将重新排队'}
     print(json.dumps({'at': datetime.now(timezone.utc).isoformat(), 'stage': stage, 'code': code,
+        'request_id': claim.get('request_id') if claim else None,
         'task_id': claim.get('id') if claim else None, 'lease_epoch': claim.get('lease_epoch') if claim else None,
         'http_status': getattr(exc, 'status', None), 'exception_type': type(exc).__name__ if exc else None,
         'message': messages.get(code, '图片任务执行异常')},

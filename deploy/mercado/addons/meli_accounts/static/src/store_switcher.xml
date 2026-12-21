@@ -10,7 +10,7 @@
         <t t-set-slot="content">
           <DropdownItem t-foreach="store.stores" t-as="shop" t-key="shop.id" onSelected="() => store.select(shop.id)">
             <i t-att-class="shop.id === store.selection ? 'fa fa-check me-2' : 'fa fa-fw me-2'"/>
-            <t t-esc="shop.name"/>
+            #<t t-esc="shop.id"/> · <t t-esc="shop.name"/>
           </DropdownItem>
           <div class="dropdown-divider"/>
           <DropdownItem onSelected="() => store.select('unassigned')">待归属商品</DropdownItem>

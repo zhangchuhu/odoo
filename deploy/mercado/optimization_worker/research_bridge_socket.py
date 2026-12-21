@@ -7,7 +7,7 @@ import socket
 import stat
 import struct
 import sys
-from .research_bridge_protocol import handle_message, _PLAN_GUIDANCE
+from .research_bridge_protocol import handle_message, staged_complete, valid_step, _PLAN_GUIDANCE, _PROFILE_HINTS, _VISUAL_REJECTIONS
 
 _MAX = 23 * 1024 * 1024
 CALL_TIMEOUT = 600
@@ -61,7 +61,30 @@ class Server:
                         from .research_return_bridge import _FIELDS
                         message=json.loads(raw);operation=message.get('operation') if isinstance(message,dict) else None
                         if operation in _FIELDS:
-                            self.on_event(operation,json.loads(result).get('accepted') is True)
+                            response=json.loads(result)
+                            self.on_event(operation,response.get('accepted') is True)
+                            step = response.get('step')
+                            if operation in ('search_next', 'search_save', 'search_term_pending', 'search_term_save', 'detail_next', 'detail_save') and isinstance(step, dict):
+                                stage = step.get('stage')
+                                if stage not in ('search', 'detail', 'visual', 'pagination', 'finished', 'finish', 'complete',
+                                                 'interrupted', 'awaiting_term', 'round_end', 'visual_batch', 'paused'):
+                                    stage = 'other'
+                                self.on_event(operation + ':stage_' + stage, True)
+                                if stage == 'awaiting_term':
+                                    info = step.get('pending_diagnostic', {})
+                                    for field in ('query_index', 'nonempty_batches', 'repeated_batches'):
+                                        value = info.get(field) if isinstance(info, dict) else None
+                                        if type(value) is int and value >= 0:
+                                            self.on_event(f'{operation}:pending_{field}_{value}', True)
+                                diagnostic = step.get('receipt', {}).get('diagnostic')
+                                from .term_search import _valid_diagnostic
+                                if operation == 'search_term_save' and _valid_diagnostic(diagnostic):
+                                    self.on_event(operation + ':viewport_' + diagnostic['code'], True)
+                                reason = step.get('reason')
+                                if stage == 'interrupted' and reason in ('read_failure', 'timeout'):
+                                    self.on_event(operation + ':reason_' + reason, True)
+                            if operation=='submit_visual_verdict' and response.get('accepted') is False and response.get('code') in {*_VISUAL_REJECTIONS.values(),'visual_unknown'}:
+                                self.on_event(operation+':'+response['code'],False)
                     except (ValueError,TypeError,UnicodeDecodeError,OSError): pass
             except (ValueError,OSError): result=b'{"accepted":false}'
             try: _send(conn,result)
@@ -80,16 +103,26 @@ def send(path,message):
         conn.settimeout(CALL_TIMEOUT);conn.connect(str(path));_send(conn,raw)
         response=json.loads(_recv(conn,65536))
     allowed=({'accepted':True},{'accepted':False}, {'accepted':False,'code':'invalid_plan','guidance':_PLAN_GUIDANCE})
+    if staged_complete(message.get('operation'),response):
+        return response
+    if (message.get('operation')=='seal_suggestions' and isinstance(response,dict)
+            and set(response)=={'accepted','code','guidance'} and response['accepted'] is False
+            and response['code']=='invalid_profile' and response['guidance'] in _PROFILE_HINTS):
+        return response
     binding=(message.get('operation')=='binding_status' and isinstance(response,dict) and set(response)=={'accepted','binding'} and response['accepted'] is True and isinstance(response['binding'],dict))
     prior=(message.get('operation')=='prior_lease_status' and isinstance(response,dict) and set(response)=={'accepted','inactive'} and response['accepted'] is True and type(response['inactive']) is bool)
-    visual = (message.get('operation') in ('visual_candidate_status','submit_visual_verdict')
+    visual = (message.get('operation') in ('visual_batch_next','visual_batch_save','visual_candidate_status','submit_visual_verdict')
               and isinstance(response,dict) and set(response)=={'accepted','visual'}
               and response['accepted'] is True and isinstance(response['visual'],dict))
-    home_key = {'seal_suggestions':'selection', 'home_expansion_options':'expansion',
-                'reserve_captcha_attempt':'captcha', 'arm_home_verification':'watch'}.get(message.get('operation'))
+    visual_rejected=(message.get('operation')=='submit_visual_verdict' and isinstance(response,dict)
+              and set(response)=={'accepted','code'} and response['accepted'] is False
+              and response['code'] in {*_VISUAL_REJECTIONS.values(),'visual_unknown'})
+    home_key = {'search_next':'step','search_save':'step','search_term_save':'step','search_term_pending':'step','detail_next':'step', 'detail_save':'step', 'seal_suggestions':'selection', 'home_expansion_options':'expansion',
+                'reserve_captcha_attempt':'captcha', 'arm_home_verification':'watch', 'candidate_failure':'failure'}.get(message.get('operation'))
     home = (home_key is not None and isinstance(response,dict) and set(response)=={'accepted',home_key}
-            and response['accepted'] is True and isinstance(response[home_key],dict))
-    if response not in allowed and not binding and not prior and not visual and not home: raise ValueError('Invalid response')
+            and response['accepted'] is True and isinstance(response[home_key],dict)
+            and (home_key != 'step' or valid_step(response[home_key])))
+    if response not in allowed and not binding and not prior and not visual and not visual_rejected and not home: raise ValueError('Invalid response')
     return response
 
 

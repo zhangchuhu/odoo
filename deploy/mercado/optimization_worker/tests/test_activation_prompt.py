@@ -8,7 +8,8 @@ class ActivationPromptTest(unittest.TestCase):
             target = '打开当前合格商品图库' if action['action'] == 'collect_candidate_images' else '切换到已绑定任务标签'
             self.assertIn(target,prompt)
             self.assertIn('不得通过窗口标题猜测',prompt)
-            self.assertIn('截图不可用时暂停',prompt)
+            if action['action']=='collect_candidate_images':self.assertIn('不调用浏览器或电脑截图工具',prompt)
+            else:self.assertIn('截图不可用时暂停',prompt)
 
 
     def test_mercado_screens_before_visual_and_recaptures_only_when_needed(self):

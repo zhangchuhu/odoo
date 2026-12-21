@@ -6,6 +6,8 @@ import stat
 import sys
 from pathlib import Path
 
+from .shein_round_submit import auto_round_scope
+
 SOURCE_KEYS = {'ODOO_API_KEY','ODOO_OPTIMIZATION_URL','OPTIMIZATION_JOURNAL','OPTIMIZATION_HOST_SESSION'}
 LABEL = 'local.odoo.optimization-research-host'
 
@@ -28,6 +30,14 @@ def scoped_identity_preflight(client, task_id, *, resume=None, case_id=None):
     except Exception:
         return False
 
+def four_group_scope():
+    value = os.environ.get('SHEIN_FOUR_GROUP_SNAPSHOTS','off')
+    if value not in ('off','all'):
+        print('Invalid SHEIN_FOUR_GROUP_SNAPSHOTS, disabled', file=sys.stderr)
+        return 'off'
+    return value
+
+
 def service_environment(values, root, private, home, *, scoped=False):
     if not isinstance(values, dict) or set(values) != SOURCE_KEYS or not all(isinstance(v,str) and v for v in values.values()):
         raise ValueError('Invalid credential source')
@@ -49,7 +59,14 @@ def service_environment(values, root, private, home, *, scoped=False):
         'OPTIMIZATION_WORKSPACE':str(root), 'OPTIMIZATION_COMPUTER_USE_CWD':str(home/'.codex/computer-use'),
         'OPTIMIZATION_CODEX_PROXY':'http://127.0.0.1:7897',
         'OPTIMIZATION_USE_LIVE_ADAPTERS':'1','OPTIMIZATION_PROBE_CASE_ID':'229'}
-    if scoped: result['OPTIMIZATION_RESEARCH_LEDGER_V1']='1'
+    if scoped:
+        result['SHEIN_FOUR_GROUP_SNAPSHOTS']=four_group_scope()
+        result['SHEIN_AUTO_ROUND_SUBMIT']=auto_round_scope()
+        result['OPTIMIZATION_RESEARCH_LEDGER_V1']='1'
+        for key,default in [('SNAPSHOTS','off'),('BATCH','1'),('SORTS','single')]:
+            name='SHEIN_RANKED_'+key
+            result[name]=os.environ.get(name,default)
+        result['SHEIN_DRESS_V4_SNAPSHOTS'] = os.environ.get('SHEIN_DRESS_V4_SNAPSHOTS', 'all')
     return result
 
 def plist_bytes(root, private, *, scoped=False):
@@ -57,7 +74,13 @@ def plist_bytes(root, private, *, scoped=False):
     if not root.is_absolute() or not private.is_absolute(): raise ValueError('Absolute paths required')
     if type(scoped) is not bool: raise ValueError('Invalid scoped mode')
     variables={'PATH':'/opt/homebrew/bin:/usr/bin:/bin','PYTHONPATH':str(root/'deploy/mercado')}
-    if scoped: variables['OPTIMIZATION_RESEARCH_SCOPED']='1'
+    if scoped:
+        variables['SHEIN_FOUR_GROUP_SNAPSHOTS']=four_group_scope()
+        variables['SHEIN_AUTO_ROUND_SUBMIT']=auto_round_scope()
+        variables['OPTIMIZATION_RESEARCH_SCOPED']='1'
+        for name in ('SHEIN_RANKED_SNAPSHOTS','SHEIN_RANKED_BATCH','SHEIN_RANKED_SORTS'):
+            if name in os.environ:
+                variables[name]=os.environ[name]
     return plistlib.dumps({'Label':LABEL,'ProgramArguments':[str(root/'.venv/bin/python'),'-m','optimization_worker.research_launchd'],
         'WorkingDirectory':str(root),'EnvironmentVariables':variables,
         'RunAtLoad':True,'KeepAlive':True,'ThrottleInterval':60,
@@ -136,6 +159,9 @@ def main():
         if not path.exists(): raise ValueError('Required local path missing')
     os.chdir(root)
     python=str(root/'.venv/bin/python')
+    if scoped:
+        print('SHEIN_FOUR_GROUP_SNAPSHOTS='+environment['SHEIN_FOUR_GROUP_SNAPSHOTS']+' revision=1',file=sys.stderr,flush=True)
+        print('SHEIN_AUTO_ROUND_SUBMIT='+environment['SHEIN_AUTO_ROUND_SUBMIT'], file=sys.stderr, flush=True)
     os.execve(python,[python,'-m','optimization_worker.research_service','loop'],environment)
 
 if __name__=='__main__':

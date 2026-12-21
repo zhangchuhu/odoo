@@ -8,6 +8,18 @@ class Client:
     def claim(self, capabilities, task_id=None): self.calls.append((capabilities,task_id)); return False
 
 class CooperativeTest(unittest.TestCase):
+    def test_stop_during_pending_poll_drains_one_receipt_without_claiming(self):
+        calls = []
+        class Worker:
+            def once(self, *, allow_claim):
+                calls.append(allow_claim)
+                if allow_claim:
+                    host.stop_new_claims()
+                return 'host_pending'
+        host = CooperativeResearchHost(ClaimGate(lambda: True), Worker(), lambda: None)
+        host._run_worker()
+        self.assertEqual(calls, [True, False])
+
     def test_transport_fault_recovers_and_shutdown_keeps_pending_checkpoint(self):
         from optimization_worker.client import APIError
         recovered = threading.Event()
@@ -89,6 +101,29 @@ class CooperativeTest(unittest.TestCase):
             self.assertEqual(dispatched,[True])
             host.stop_new_claims(); finish.set(); host.worker_thread.join(1)
         finally: host.stop_new_claims(); finish.set()
+
+    def test_local_progress_can_finish_existing_work_without_browser(self):
+        calls=[]
+        class Worker:
+            def once(self, **kwargs): return 'idle'
+        host=CooperativeResearchHost(ClaimGate(lambda:False),Worker(),lambda:calls.append('dispatch'),
+                                     local_progress=lambda:calls.append('import') or True)
+        try:
+            self.assertEqual(host.tick(),'running')
+            self.assertEqual(calls,['import'])
+        finally:
+            host.stop_new_claims(); host.worker_thread.join(1)
+
+    def test_existing_gallery_can_dispatch_without_visual_probe_but_revocation_still_blocks(self):
+        calls=[]
+        class Worker:
+            def once(self,**kwargs):return 'idle'
+        gate=ClaimGate(lambda:False)
+        host=CooperativeResearchHost(gate,Worker(),lambda:calls.append('gallery'),dispatch_ready=lambda:True)
+        try:
+            self.assertEqual(host.tick(),'running');self.assertEqual(calls,['gallery'])
+            gate.revoke();self.assertEqual(host.tick(),'waiting');self.assertEqual(calls,['gallery'])
+        finally:host.stop_new_claims();host.worker_thread.join(1)
 
     def test_process_restart_rechecks_probe_and_does_not_assume_ready(self):
         state=[False]; called=[]; raw=Client(); gate=ClaimGate(lambda:state[0]); client=GatedClient(raw,gate)

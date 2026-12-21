@@ -55,6 +55,13 @@ test('card sales reads only an unambiguous visible product-sales label', () => {
   const node=(text,seller=false)=>({innerText:text,textContent:text,children:[],closest:()=>seller?{}:null,
     getBoundingClientRect:()=>({width:10,height:10,bottom:10,right:10,top:0,left:0})});
   const extract=context.__MERCADO_COLLECTOR_TEST__.cardSales;
+  const amount={...node('$\n279\n,\n36'),getAttribute:()=>'279 pesos mexicanos con 36 centavos'};
+  assert.equal(context.__MERCADO_COLLECTOR_TEST__.cardMetrics({querySelectorAll:sel=>sel.includes('money-amount')?[amount]:[]}).price_display,'$279.36');
+  for (const rating of ['4.2','4.7','4.3','4.8','4,2']) {
+    const card={querySelectorAll:sel=>sel==='span, p, div'?[node(rating+' | +1000 vendidos')]:[]};
+    assert.equal(extract(card,true).text,'+1000 vendidos');
+    assert.equal(context.__MERCADO_COLLECTOR_TEST__.cardMetrics(card).rating_display,rating);
+  }
   assert.equal(extract({querySelectorAll:()=>[node('+500 vendidos')]}).text,'+500 vendidos');
   assert.equal(extract({querySelectorAll:()=>[node('| +1000 vendidos')]}).text,'+1000 vendidos');
   assert.equal(extract({querySelectorAll:()=>[node('4.6 | +1000 vendidos')]}).status,'missing');
@@ -91,4 +98,12 @@ test('page binding reads a rendered search input even when scrolled off screen',
   vm.createContext(context);vm.runInContext(fs.readFileSync('deploy/mercado/optimization_worker/chrome_extension/content.js','utf8'),context);
   assert.equal(context.__MERCADO_COLLECTOR_TEST__.extractBoundSearchIdentity().search_query,'dress');
   hidden=true;assert.equal(context.__MERCADO_COLLECTOR_TEST__.extractBoundSearchIdentity().search_query,null);
+});
+
+test('homepage batches require an explicit empty state outside the search results',()=>{
+  const scope={querySelectorAll:()=>[]};
+  const inside=collector([scope],'No encontramos resultados').extractSearch('dress',[],100,true,true,true,true);
+  assert.equal(inside.no_results,false);
+  const empty=collector([],'No encontramos resultados').extractSearch('dress',[],100,true,true,true,true);
+  assert.equal(empty.no_results,true);
 });

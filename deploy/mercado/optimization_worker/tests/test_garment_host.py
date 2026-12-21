@@ -1,0 +1,398 @@
+import base64
+import hashlib
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from optimization_worker.domain import canonical_hash, DomainError
+from optimization_worker.handlers import prepare
+from optimization_worker.host_session import QC_CHECKS, SessionStore
+from test_host_session import png, caps
+from test_outfit_quality import report
+
+
+class GarmentHost(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.store = SessionStore(self.root / 'session.db', 'test')
+        self.chosen = list(map(str, range(1, 13)))
+        self.items = {}
+        self.fetched = []
+        for i in range(1, 17):
+            raw = png((0, 0, i))
+            self.items[str(i)] = dict(artifact_id=i, case_id=8, company_id=1, mime_type='image/png',
+                                      data=base64.b64encode(raw).decode(), digest=hashlib.sha256(raw).hexdigest())
+        self.plan = dict(selection_version=2, snapshot_id=6, case_id=8, source_artifact_ids=self.chosen,
+                         operation='garment_swap', target_color='black', anchor_artifact_id='12',
+                         source_manifest=[dict(artifact_id=s, order=i, digest=self.items[s]['digest'])
+                                          for i, s in enumerate(self.chosen)],
+                         target_artifact_ids=['13', '14'], target_digests={s:self.items[s]['digest'] for s in ('13','14')})
+        self.items['20'] = dict(artifact_id=20, company_id=1, case_id=8, payload=self.plan,
+                                digest=canonical_hash(self.plan))
+        self.payload = dict(schema_version='1', generation_plan_id='20', target_artifact_id='14',
+                            source_artifact_ids=self.chosen)
+        self.claim = dict(task_type='image.generate', company_id=1, snapshot_id=6, payload=self.payload)
+
+    def artifact(self, ref):
+        self.fetched.append(ref)
+        self.assertNotEqual(ref, 'unselected')
+        return self.items[ref]
+
+    def snapshot(self, ref):
+        return dict(snapshot_id=ref, case_id=8, company_id=1,
+                    payload=dict(source_image_artifact_ids=['unselected'], source_images=[dict(path='unselected')]))
+
+    def start(self, target='14'):
+        payload = dict(self.payload, target_artifact_id=target)
+        context = prepare(self, dict(self.claim, payload=payload))
+        self.assertNotIn('unselected', str(context))
+        self.store.enqueue(target, 'image.generate', payload, context)
+        angle = 'front' if target == '13' else 'back'
+        refs = ['1', '2'] if target == '13' else ['2', '1']
+        evidence = [dict(source_id=s, angle={'1':'front','2':'back'}.get(s, 'detail or flat lay'),
+                         information_score=95, roles=['size_chart' if s == '3' else 'model'],
+                         observed_color='white' if s == '2' else 'black') for s in self.chosen]
+        return dict(selected_reference_ids=refs + ['12'], target_color='black', source_evidence=evidence,
+                    classification=angle, garment_instances=['dress'],
+                    garment_facts=dict(required=['garment_type:dress','color:white'], forbidden=[]),
+                    viewed_digests=self.store.next(request_id=target)['input_digests'])
+
+    def generate(self, target='14'):
+        plan = self.start(target)
+        self.store.plan(target, plan)
+        self.store.adaptation(target, dict(viewed_digests=plan['viewed_digests'], texts=[], regions=[
+            dict(index=0, decision='direct', source_ids=plan['selected_reference_ids'], detail='visible')]))
+        self.store.plan(target, plan)
+        action = self.store.next(request_id=target)
+        result = self.store.dispatch(target, caps(), action['input_digests'])
+        usage = self.store.inspect(target)['quality_cycle']['attempts'][0]['usage']
+        paths = result['invocation']['referenced_image_paths']
+        self.assertEqual(paths, [action['image_paths'][i] for i in [target]+usage['selected_reference_ids']])
+        self.assertEqual(set(action['image_paths'].values()), set(paths))
+        self.assertNotIn('white', result['invocation']['prompt'])
+        self.assertIn('black', result['invocation']['prompt'])
+        self.assertEqual(usage['roles']['2'], 'structure_only')
+        self.assertEqual(usage['excluded']['3'], 'size_chart')
+        self.assertEqual(set(usage['excluded']), set(self.chosen)-set(usage['selected_reference_ids']))
+        return usage, result
+
+    def test_twelve_sources_two_angles(self):
+        front, back = [self.generate(t)[0]['selected_reference_ids'] for t in ('13','14')]
+        self.assertNotEqual(front[0], back[0])
+        self.assertEqual(self.fetched.count('20'), 2)
+        for used in (front, back):
+            self.assertTrue(1 <= len(used) <= 9 and set(used) <= set(self.chosen) and '12' in used)
+
+    def test_bad_binding_before_host(self):
+        for changes in (dict(source_artifact_ids=self.chosen[::-1]), dict(target_artifact_id='15')):
+            with self.assertRaises(DomainError):
+                prepare(self, dict(self.claim, payload=dict(self.payload, **changes)))
+        self.assertEqual(self.fetched, ['20','20'])
+        self.items['1']['data'] = self.items['2']['data']
+        with self.assertRaises(DomainError):
+            prepare(self, self.claim)
+
+    def test_no_usable_source(self):
+        for target in ('13','14'):
+            plan = self.start(target)
+            if target == '13':
+                for e in plan['source_evidence']:
+                    e['roles'] = ['size_chart']
+                plan['selected_reference_ids'] = []
+                plan['garment_facts']['required'] = []
+            else:
+                plan['source_evidence'][-1]['observed_color'] = 'white'
+            self.store.plan(target, plan)
+            self.assertEqual(self.store.inspect(target)['reason'], 'target_color_unconfirmed')
+            self.assertFalse(self.store.dispatch(target, caps(), {})['should_invoke'])
+
+    def create_artifact(self, case_id, **values):
+        digest = hashlib.sha256(values['data']).hexdigest()
+        return dict(artifact_id=next(i for i in (15, 16) if self.items[str(i)]['digest'] == digest), digest=digest)
+
+    def candidate(self, invocation, color, ref='15'):
+        path = self.root / f'out-{ref}.png'
+        path.write_bytes(base64.b64decode(self.items[ref]['data']))
+        self.store.image('14', path, self, invocation['attempt_id'], invocation['invocation_id'])
+        qc = self.store.next()
+        self.assertEqual(qc['review_image_ids'], ['14','2','1','12',ref])
+        return dict(viewed_digests=qc['input_digests'], quality_binding=qc['quality_binding'],
+                    review_binding=qc['review_binding'], skill_report=report('candidate_' + str(qc['quality_attempt'])),
+                    checks=[dict(name=n, status='passed', evidence='visible', observed_color=color) for n in QC_CHECKS])
+
+    def test_white_back_black_target(self):
+        usage, invocation = self.generate()
+        self.assertEqual(usage['target_color'], 'black')
+        self.store.qc('14', self.candidate(invocation, 'white'))
+        self.assertIsNone(self.store.result('14'))
+        self.assertIn('wrong_color', self.store.inspect('14')['qc']['skill_report']['critical_defects'])
+        retry = self.store.dispatch('14', caps(), self.store.next()['input_digests'])
+        self.assertIn('black', retry['invocation']['prompt'].split('Correction:')[-1])
+        self.assertEqual(self.store.inspect('14')['quality_cycle']['attempts'][1]['usage'], usage)
+
+    def test_resume_binds_actual_inputs(self):
+        usage, first = self.generate()
+        self.store.report_service_error('14', first['invocation_id'], 'unavailable', confirmed_finished=True)
+        action = self.store.next()
+        with patch('optimization_worker.host_session.time.time', return_value=action['not_before']+1):
+            resumed = self.store.claim_service_retry('14', action['expected_unknown_at'], caps(), action['input_digests'])
+        self.assertEqual(first['invocation'], resumed['invocation'])
+        self.store.qc('14', self.candidate(resumed, 'unknown'))
+        evidence = self.store.review_evidence('14')
+        self.assertEqual(evidence['report']['usage'], usage)
+        self.store.consume_review_resume('14', 'resume', evidence['review_seq'])
+        self.store.acknowledge_review_resume('14', 'resume')
+        qc = self.store.next()
+        self.assertEqual(qc['usage'], usage)
+        updated = evidence['report']
+        updated['review_binding'] = qc['review_binding']
+        updated['checks'] = [dict(c, status='passed', observed_color='black') for c in updated['checks']]
+        self.store.qc('14', updated)
+        self.assertEqual(self.store.result('14')['visual_qc']['report']['usage'], usage)
+        self.fetched.clear()
+        payload = dict(schema_version='1', image_artifact_id='15', generation_plan_id='20')
+        context = prepare(self, dict(self.claim, payload=payload, task_type='image.qc', generation_task_id=42,
+                                     generation_usage=usage, generation_target_artifact_id='14'))
+        self.assertEqual(set(self.fetched), {'14','2','1','12','15','20'})
+        self.store.enqueue('qc', 'image.qc', payload, context)
+        self.assertEqual(self.store.next()['review_image_ids'], ['14','2','1','12','15'])
+        action = self.store.next()
+        quality = dict(schema_version='1', status='passed', image_artifact_id='15',
+                       evidence=[dict(id='v', source='vision', observed_at='2026-12-01T00:00:00Z')],
+                       checks=[dict(c, evidence_ids=['v']) for c in updated['checks']],
+                       quality_binding=action['quality_binding'], viewed_digests=action['input_digests'],
+                       skill_report=report())
+        with self.assertRaises(DomainError):
+            self.store.submit('qc', dict(quality, checks=[dict(c, observed_color='white')
+                                                          for c in quality['checks']]), caps())
+        self.store.submit('qc', quality, caps())
+        self.assertEqual(self.store.result('qc')['usage'], usage)
+
+    def test_v2_host_prompt(self):
+        from types import SimpleNamespace
+        from optimization_worker import image_host
+        self.start()
+        prompts = []
+        def run(args, **kwargs):
+            prompts.append(kwargs['input'])
+            return SimpleNamespace(returncode=0)
+        with patch.dict('os.environ', {'OPTIMIZATION_CODEX_HOME': str(self.root)}), \
+                patch.object(image_host, 'synchronize_live'), patch.object(image_host, 'fence'):
+            image_host.run_one(self.store, SimpleNamespace(base_url='http://localhost', _api_key='unused'),
+                               self.root / 'journal', runner=run)
+        self.assertNotIn('Do not gate generation on color metadata', prompts[0])
+        for value in ('black', '12', 'observed_color', 'wrong_color', 'color_material'):
+            self.assertIn(value, prompts[0])
+
+    def test_originals_only_black_front_can_anchor_white_back(self):
+        from optimization_worker.color_guard import ColorUncertain
+        from optimization_worker.outfit_plan import garment_usage, validate_and_render
+
+        plan = self.start('14')
+        originals = self.chosen[:2]
+        plan.update(selected_reference_ids=['2'], source_evidence=plan['source_evidence'][:2])
+        manifest = [dict(row, origins=[dict(snapshot_id=6)]) for row in self.plan['source_manifest'][:2]]
+        selection = dict(self.plan, generation_plan_id='20', source_artifact_ids=originals,
+                         source_manifest=manifest, anchor_artifact_id=None)
+        digests = {ref: self.items[ref]['digest'] for ref in originals}
+        with self.assertRaises(ColorUncertain):
+            validate_and_render(plan, originals, digests, selection=selection)
+        selection['anchor_artifact_id'] = '1'
+        validated, prompt = validate_and_render(plan, originals, digests, selection=selection)
+        usage = garment_usage(selection, validated, '14')
+        self.assertEqual(usage['selected_reference_ids'], ['2', '1'])
+        self.assertEqual(usage['roles'], {'1': 'color_anchor', '2': 'structure_only'})
+        self.assertEqual(usage['target_color'], 'black')
+        self.assertIn('Match only the garment in Image 3', prompt)
+
+    def test_native_input_limit_keeps_angle_anchor_and_adaptation(self):
+        plan = self.start()
+        plan['selected_reference_ids'] = ['2', '1', '4', '5', '6', '7', '8', '12']
+        self.store.plan('14', plan)
+        self.store.adaptation('14', dict(viewed_digests=plan['viewed_digests'], texts=[], regions=[
+            dict(index=0, decision='direct', source_ids=['2', '8'], detail='visible')]))
+        self.store.plan('14', plan)
+        action = self.store.next()
+        result = self.store.dispatch('14', caps(), action['input_digests'])
+        self.assertTrue(result['should_invoke'])
+        self.assertEqual(action['usage']['selected_reference_ids'], ['2', '1', '8', '12'])
+        self.assertEqual(action['usage']['excluded']['4'], 'limit')
+        self.assertEqual(result['invocation']['referenced_image_paths'],
+                         [action['image_paths'][i] for i in ['14', '2', '1', '8', '12']])
+        self.assertIn('Match only the garment in Image 5', result['invocation']['prompt'])
+        self.assertEqual(self.store.inspect('14')['payload']['source_artifact_ids'], self.chosen)
+
+    def test_over_budget_adaptation_requires_reselection(self):
+        plan = self.start()
+        self.store.plan('14', plan)
+        with self.assertRaisesRegex(ValueError, 'reference budget'):
+            self.store.adaptation('14', dict(viewed_digests=plan['viewed_digests'], texts=[], regions=[
+                dict(index=0, decision='direct', source_ids=['2', '1', '4', '5'], detail='visible')]))
+        self.assertEqual(self.store.next()['action'], 'select_references')
+        self.assertNotIn('adaptation_report', self.store.inspect('14'))
+
+    def test_lower_tool_capacity_blocks_without_dispatch(self):
+        from optimization_worker.host_session import SessionProvider, SessionBlocked
+        plan = self.start()
+        self.store.plan('14', plan)
+        self.store.adaptation('14', dict(viewed_digests=plan['viewed_digests'], texts=[], regions=[
+            dict(index=0, decision='direct', source_ids=['2'], detail='visible')]))
+        self.store.plan('14', plan)
+        result = self.store.dispatch('14', dict(caps(), max_input_images=3), self.store.next()['input_digests'])
+        self.assertFalse(result['should_invoke'])
+        with self.assertRaises(SessionBlocked) as ctx:
+            SessionProvider(self.store).run('image.generate', self.payload, prepare(self, self.claim), '14')
+        self.assertEqual(ctx.exception.code, 'image_capability_unavailable')
+        self.assertIn('输入图片数量', ctx.exception.message)
+
+    def test_retry_does_not_replay_an_oversized_frozen_invocation(self):
+        _, first = self.generate()
+        self.store.report_service_error('14', first['invocation_id'], 'unavailable', confirmed_finished=True)
+        action = self.store.next()
+        with patch('optimization_worker.host_session.NATIVE_IMAGE_LIMIT', 3), \
+             patch('optimization_worker.host_session.time.time', return_value=action['not_before'] + 1):
+            result = self.store.claim_service_retry('14', action['expected_unknown_at'], caps(), action['input_digests'])
+        self.assertFalse(result['should_invoke'])
+        self.assertEqual(result['reason'], 'capacity_insufficient')
+
+    def test_nine_including_late_anchor(self):
+        from optimization_worker.outfit_plan import validate_and_render
+        plan = self.start()
+        plan['selected_reference_ids'] = ['2', '1', '4', '5', '6', '7', '8', '9', '10']
+        digests = {ref:self.items[ref]['digest'] for ref in self.chosen}
+        validated, prompt = validate_and_render(plan, self.chosen, digests, selection=self.plan)
+        self.assertEqual(validated['selected_reference_ids'], ['2','1','4','5','6','7','8','9','12'])
+        self.assertIn('Image 10', prompt)
+        plan['selected_reference_ids'] = ['1', '2']
+        with self.assertRaises(ValueError):
+            validate_and_render(plan, self.chosen, digests, selection=self.plan)
+
+    def test_retry_requires_original_usage(self):
+        _, first = self.generate()
+        self.store.report_service_error('14', first['invocation_id'], 'unavailable', confirmed_finished=True)
+        action = self.store.next()
+        with self.store._db() as db:
+            r = self.store._get(db, '14')
+            r['generation_retry']['usage']['selected_reference_ids'].reverse()
+            self.store._put(db, r)
+        with self.assertRaises(ValueError), patch('optimization_worker.host_session.time.time', return_value=action['not_before']+1):
+            self.store.claim_service_retry('14', action['expected_unknown_at'], caps(), action['input_digests'])
+
+    def test_comparison_and_manual_review_keep_color_binding(self):
+        usage, invocation = self.generate()
+        for n in range(3):
+            if n:
+                invocation = self.store.dispatch('14', caps(), self.store.next()['input_digests'])
+            self.store.qc('14', self.candidate(invocation, 'white'))
+        comparison = self.store.next()
+        self.assertEqual(comparison['action'], 'compare_candidates')
+        evidence = dict(viewed_digests=comparison['input_digests'], usage=usage,
+                        reports=[dict(report(f'candidate_{n}'), decision='reject', primary_defect='wrong_color',
+                                      critical_defects=['wrong_color']) for n in (1,2,3)])
+        with self.assertRaises(ValueError):
+            self.store.compare('14', dict(evidence, usage=dict(usage, target_color='white')))
+        self.store.compare('14', evidence)
+        review = self.store.review_evidence('14')
+        self.assertEqual(review['report']['usage'], usage)
+        decision = dict(review, intent_id='c'*32, action='manual_accept', report_hash=canonical_hash(review['report']))
+        with self.assertRaises(ValueError):
+            self.store.consume_image_decision('14', decision, 27)
+        self.assertIsNone(self.store.result('14'))
+
+    def test_resolved_qc_replay_and_candidate_binding(self):
+        _, first = self.generate()
+        evidence = self.candidate(first, 'black')
+        self.store.qc('14', evidence)
+        self.store.qc('14', evidence)
+        changed = dict(evidence, quality_binding=dict(evidence['quality_binding'], candidate_sha256='f'*64))
+        with self.assertRaises(ValueError):
+            self.store.qc('14', changed)
+
+    def test_resumed_wrong_color_requires_new_image(self):
+        _, invocation = self.generate()
+        initial = self.candidate(invocation, 'white')
+        initial['skill_report']['confidence'] = .4
+        self.store.qc('14', initial)
+        evidence = self.store.review_evidence('14')
+        self.assertIn('wrong_color', evidence['report']['skill_report']['critical_defects'])
+        self.store.consume_review_resume('14', 'resume', evidence['review_seq'])
+        self.store.acknowledge_review_resume('14', 'resume')
+        clean = dict(initial, review_binding=self.store.next()['review_binding'], skill_report=report(),
+                     checks=[dict(c, observed_color='black') for c in initial['checks']])
+        self.store.qc('14', clean)
+        self.assertIsNone(self.store.result('14'))
+        self.assertEqual(self.store.next()['action'], 'generate')
+        self.assertIn('wrong_color', self.store.inspect('14')['qc']['skill_report']['critical_defects'])
+
+        retry = self.store.dispatch('14', caps(), self.store.next()['input_digests'])
+        self.store.qc('14', self.candidate(retry, 'black', '16'))
+        self.assertEqual(self.store.result('14')['image']['artifact_id'], '16')
+
+    def _comparison_inputs(self):
+        usage, invocation = self.generate()
+        for n in range(3):
+            if n:
+                invocation = self.store.dispatch('14', caps(), self.store.next()['input_digests'])
+            initial = self.candidate(invocation, 'black', '16' if n == 1 else '15')
+            initial['skill_report'].update(decision='reject', critical_defects=['wrong_collar'],
+                                           primary_defect='wrong_collar')
+            self.store.qc('14', initial)
+        comparison = self.store.next()
+        reports = [report(f'candidate_{n}') for n in (3, 1, 2)]
+        return usage, initial, comparison, reports
+
+    def test_comparison_finding_follows_selected_image(self):
+        usage, initial, comparison, reports = self._comparison_inputs()
+        reports[-1]['scores']['garment_construction'] = 96
+        reports[-1].update(decision='reject', primary_defect='wrong_color')
+        self.store.compare('14', dict(viewed_digests=comparison['input_digests'], usage=usage, reports=reports))
+        evidence = self.store.review_evidence('14')
+        self.assertEqual(evidence['candidate_attempt_number'], 2)
+        self.assertIn('wrong_color', evidence['report']['skill_report']['critical_defects'])
+        self.assertEqual(evidence['report']['comparison_report'], reports[-1])
+        decision = dict(evidence, intent_id='c'*32, action='manual_accept', report_hash=canonical_hash(evidence['report']))
+        with self.assertRaises(ValueError):
+            self.store.consume_image_decision('14', decision, 27)
+        selected = self.store.inspect('14')['best_of_budget']
+        self.store.consume_best_resume('14', 'review', evidence['review_seq'], selected)
+        self.store.acknowledge_review_resume('14', 'review')
+        qc = self.store.next()
+        clean = dict(initial, skill_report=report('candidate_2'), quality_binding=qc['quality_binding'],
+                     review_binding=qc['review_binding'], viewed_digests=qc['input_digests'])
+        self.store.qc('14', clean)
+        self.assertIsNone(self.store.result('14'))
+        self.assertIn('wrong_color', self.store.review_evidence('14')['report']['skill_report']['critical_defects'])
+
+    def test_comparison_mismatch_follows_identical_bytes_across_aliases(self):
+        usage, _, comparison, reports = self._comparison_inputs()
+        reports[0]['scores']['garment_construction'] = 96  # candidate_3 uses image 15
+        reports[1].update(decision='reject', critical_defects=['wrong_color'])  # candidate_1 also uses 15
+        self.store.compare('14', dict(viewed_digests=comparison['input_digests'], usage=usage, reports=reports))
+        evidence = self.store.review_evidence('14')
+        self.assertEqual(evidence['candidate_attempt_number'], 3)
+        self.assertEqual(evidence['report']['comparison_report'], reports[0])
+        self.assertIn('wrong_color', evidence['report']['skill_report']['critical_defects'])
+        decision = dict(evidence, intent_id='d'*32, action='manual_accept', report_hash=canonical_hash(evidence['report']))
+        with self.assertRaises(ValueError):
+            self.store.consume_image_decision('14', decision, 28)
+
+    def test_successful_best_review_replays_original_submission(self):
+        usage, initial, comparison, reports = self._comparison_inputs()
+        reports[-1]['scores']['garment_construction'] = 96  # candidate_2 uses image 16
+        reports[1].update(decision='reject', primary_defect='wrong_color')
+        self.store.compare('14', dict(viewed_digests=comparison['input_digests'], usage=usage, reports=reports))
+        selected = self.store.inspect('14')['best_of_budget']
+        self.store.consume_best_resume('14', 'review', self.store.review_evidence('14')['review_seq'], selected)
+        self.store.acknowledge_review_resume('14', 'review')
+        qc = self.store.next()
+        clean = dict(initial, skill_report=report('candidate_2'), quality_binding=qc['quality_binding'],
+                     review_binding=qc['review_binding'], viewed_digests=qc['input_digests'])
+        self.store.qc('14', clean)
+        self.assertEqual(self.store.result('14')['visual_qc']['report']['comparison_report'], reports[-1])
+        self.store.qc('14', clean)
+        with self.assertRaises(ValueError):
+            self.store.qc('14', dict(clean, comparison_report=reports[1]))
+        self.assertIn(self.items['15']['digest'], self.store.inspect('14')['wrong_color_findings'])

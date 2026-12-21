@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 import subprocess
 
+from .collection_model import collection_model_args
 from .interactive_dispatcher import codex_settings
 from .research_capability_probe import chrome_event_verified
 
@@ -89,7 +90,7 @@ def _screenshot_status(item):
     return 'invalid' if image_present else 'missing'
 
 
-def probe_chrome(codex_home, workspace, computer_use_cwd, proxy, *, runner=subprocess.run, timeout=90):
+def probe_chrome(codex_home, workspace, computer_use_cwd, proxy, *, runner=subprocess.run, timeout=90, require_screenshot=True):
     try:
         settings = codex_settings({'home': codex_home, 'cwd': workspace,
                                    'computer_use_cwd': computer_use_cwd, 'proxy': proxy})
@@ -97,20 +98,45 @@ def probe_chrome(codex_home, workspace, computer_use_cwd, proxy, *, runner=subpr
             return False
         env = {key: os.environ[key] for key in ('PATH', 'HOME', 'TMPDIR', 'LANG', 'LC_ALL') if key in os.environ}
         env.update(settings['env'])
-        command = ['codex', 'exec', '-c', settings['mcp_override'], '--disable', 'shell_tool',
+        command = ['codex', 'exec', *collection_model_args(), '-c', settings['mcp_override'], '--disable', 'shell_tool',
                    '--disable', 'unified_exec', '--skip-git-repo-check', '--ephemeral', '--json', '-']
         prompt = ('Read only: call exactly `let app = await cua.getApp("Google Chrome");`, then in a separate '
                   f'cua_repl.js call run exactly `{_COMPACT_CAPTURE}` to capture and verify a native screenshot. '
                   'Do not click, navigate, type, change data, use other tools or print page content. '
                   'Afterwards follow the tool completion instructions and report only success or failure.')
+        if not require_screenshot:
+            prompt='Read only: call exactly `let app = await cua.getApp("Google Chrome");` once. Do not click, navigate, type, capture screenshots, use other tools or print page content. Then report success or failure.'
         result = runner(command, input=prompt, text=True, stdout=subprocess.PIPE,
                         stderr=subprocess.DEVNULL, env=env, cwd=settings['cwd'], timeout=timeout, check=False)
         if result.returncode != 0 or not isinstance(result.stdout, str) or len(result.stdout) > 8 * 1024 * 1024:
             return _failed('process', 'chrome_probe_process_failed')
         verified = False
         screenshot_verified = False
+        tool_events = 0
+        failed_calls = 0
+        chrome_calls = 0
+        messages = 0
+        turn_failed = False
+        failure_hint = 'none'
         for line in result.stdout.splitlines():
-            item = json.loads(line).get('item', {})
+            event = json.loads(line)
+            item = event.get('item', {})
+            turn_failed |= event.get('type') == 'turn.failed'
+            messages += item.get('type') == 'agent_message'
+            if item.get('type') == 'mcp_tool_call':
+                tool_events += 1
+                chrome_calls += item.get('server') == 'cua_repl'
+                failed_calls += item.get('status') == 'failed'
+            if item.get('server') == 'cua_repl' and item.get('status') == 'failed':
+                result_content = (item.get('result') or {}).get('content') or []
+                first = result_content[0] if isinstance(result_content, list) and result_content else {}
+                message = first.get('text') if isinstance(first, dict) else None
+                if isinstance(message, str):
+                    match = re.fullmatch(r'Computer Use server error (-?[0-9]{1,8}): ([A-Za-z]{1,48})', message.strip())
+                    if match:
+                        failure_hint = 'cua_error_' + match[1]
+                        if match[2] == 'timeoutReached':
+                            failure_hint += '_timeoutReached'
             if item.get('type') != 'mcp_tool_call' or item.get('status') != 'completed':
                 continue
             if chrome_event_verified(item):
@@ -125,9 +151,12 @@ def probe_chrome(codex_home, workspace, computer_use_cwd, proxy, *, runner=subpr
                       and item.get('error') is None and set(item.get('arguments', {})) == {'completion_summary'}):
                 return _failed('receipt', 'chrome_probe_unexpected_receipt' if verified else 'chrome_window_unverified')
         if not verified:
+            _logger.warning('Chrome window probe evidence screenshot_required=%s tool_events=%d cua_events=%d '
+                            'failed_calls=%d agent_messages=%d turn_failed=%s hint=%s',
+                            require_screenshot, tool_events, chrome_calls, failed_calls, messages, turn_failed, failure_hint)
             return _failed('window', 'chrome_window_unverified')
-        if not screenshot_verified:
-            return _failed('screenshot', 'chrome_screenshot_missing')
+        if require_screenshot and not screenshot_verified:
+            return _failed('screenshot', 'chrome_screenshot_not_attempted')
         return True
     except subprocess.TimeoutExpired:
         return _failed('process', 'chrome_probe_timeout')

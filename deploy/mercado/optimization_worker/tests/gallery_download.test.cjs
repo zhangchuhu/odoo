@@ -11,6 +11,7 @@ for (const [ext, platform, product, cdn] of [
   ['shein_extension', 'shein-us', '13', 'img.ltwebstatic.com'],
 ]) {
   const {downloadGallery} = require('../'+ext+'/gallery_download.js');
+  const visualPhoto = globalThis.downloadVisualCandidatePhoto;
   const identity = platform+':'+product;
   const request = '2f2051c9-cd0e-4232-a2a3-5dc4a163f45a';
   const draft = {identity, total:2, confirmed:'d'.repeat(64), images:[1,2].map(n=>'https://'+cdn+'/'+n+'.jpg')};
@@ -54,6 +55,29 @@ for (const [ext, platform, product, cdn] of [
     assert.equal(await run(),2);assert.deepEqual(state.started,draft.images);
     assert.deepEqual(state.receipts.map(x=>x.order),[0,1]);assert.ok(state.verifies>=4);
     assert.equal(await run(),2);assert.equal(state.started.length,2);
+  });
+
+  test(platform+' falls back to the signed visual source when Chrome overrides the filename',async t=>{
+    const {api,state}=fixture(t);
+    const source=draft.images[0], token='1'.repeat(32);
+    const filename='Odoo-Research/'+request+'/5/'+token+'.jpg';
+    const start=api.downloads.download;
+    api.downloads.download=async opts=>{
+      const id=await start(opts);
+      state.files.get(id).filename='/Downloads/platform-default.jpg';
+      return id;
+    };
+    const calls=[];
+    const receipt=await visualPhoto({api,requestId:request,observation:{source},
+      recheck:async()=>calls.push('recheck'),
+      checkpoint:async (operation,data)=>{
+        if(operation==='visual_photo_start')return {ok:true,source,filename,token,receipt:token};
+        calls.push([operation,data]);
+        return {ok:true,receipt:token,sha256:'a'.repeat(64)};
+      }});
+    assert.deepEqual(calls,['recheck',['visual_photo_saved',{receipt:token,download_error:'gallery_download_filename_mismatch'}]]);
+    assert.equal(receipt.sha256,'a'.repeat(64));
+    assert.equal(state.started.length,1);
   });
   test(platform+' collector button saves only its confirmed active candidate and reports business completion',async t=>{
     const {api,state,checkpoint}=fixture(t);

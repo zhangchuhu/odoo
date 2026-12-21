@@ -13,6 +13,28 @@ class PipelineTest(unittest.TestCase):
             c=dict(product_id='MLM'+str(i),url='https://articulo.mercadolibre.com.mx/MLM'+str(i),query=q,rank=1,first_seen=i,sales_text='+%s vendidos'%(500-i*150))
             append_page_batch(self.db,self.scope,i,1,0,[c],fence=lambda:True)
             finish_page(self.db,self.scope,i,1,'end_of_results',fence=lambda:True)
+    def test_continuous_progress_requires_same_scope_candidate_evidence(self):
+        from optimization_worker.tiered_search import continuous_progress
+        self.db.execute('CREATE TABLE visual_photos (scope TEXT, sha TEXT)')
+        freeze_queue(self.db,self.scope,plan_exhausted=True,fence=lambda:True)
+        record_detail(self.db,self.scope,0,'MLM0','+500 vendidos',500,fence=lambda:True)
+        def read():
+            return continuous_progress(self.db,self.scope,'photo-scope',0,4)
+        self.assertEqual(read(), (0,1,0,9,7))
+        self.db.execute('INSERT INTO visual_photos VALUES (?,?)', ('photo-scope','sha'))
+        before_skip = read()
+        self.db.execute('DELETE FROM visual_photos')
+        self.db.execute("""UPDATE card_v3_details SET body=json_set(body,'$.visual_failures',
+            json('[{"decision":"skipped","released_photos":1}]'))""")
+        self.assertEqual(read(), before_skip)
+        self.db.execute('UPDATE card_v3_queue SET lease_epoch=2')
+        with self.assertRaisesRegex(ValueError,'identity mismatch'):
+            read()
+        self.db.execute('UPDATE card_v3_queue SET lease_epoch=1')
+        self.db.execute('UPDATE card_v3_batches SET request_id="another"')
+        with self.assertRaisesRegex(ValueError,'require confirmed'):
+            read()
+
     def test_requires_plan_exhaustion_when_under_target_and_preserves_sorted_results(self):
         with self.assertRaises(ValueError):freeze_queue(self.db,self.scope,plan_exhausted=False,fence=lambda:True)
         self.assertEqual(freeze_queue(self.db,self.scope,plan_exhausted=True,fence=lambda:True),['MLM0','MLM1','MLM2'])
@@ -26,6 +48,27 @@ class PipelineTest(unittest.TestCase):
         result=selection(self.db,self.scope,10)
         self.assertEqual([x['identity'] for x in result['threshold_met']],['MLM0'])
         self.assertEqual([x['identity'] for x in result['supplemental']],['MLM1'])
+    def test_versioned_skirt_set_budget_only_extends_when_needed(self):
+        from optimization_worker.card_sales_v3_pipeline import visual_budget
+        freeze_queue(self.db, self.scope, plan_exhausted=True, fence=lambda: True)
+        record_detail(self.db, self.scope, 0, 'MLM0', '+500 vendidos', 500, fence=lambda: True)
+        config = dict(visual_limit=15, result_limit=1)
+        plan = dict(visual_rules_version='skirt-set-v2')
+        self.assertEqual(visual_budget(self.db, self.scope, {}, config), 15)
+        self.assertEqual(visual_budget(self.db, self.scope, plan, config), 25)
+        source = dict(category='womens_skirt_set', components='cropped top and skirt', length='long skirt',
+                      shoulders='covered', structure='two_piece', silhouette='a_line', fit='fitted', sleeve_length='long sleeve')
+        record_visual_observation(self.db, self.scope, 0, 'MLM0', source, source, ['lace'], ['lace'],
+                                  [], [], fence=lambda: True, rules_version='skirt-set-v2')
+        self.assertEqual(visual_budget(self.db, self.scope, plan, config), 15)
+        for i, count in ((1, 350), (2, 200)):
+            record_detail(self.db, self.scope, i, 'MLM'+str(i), f'+{count} vendidos',500,fence=lambda:True)
+            record_visual_observation(self.db,self.scope,i,'MLM'+str(i),source,source,['lace'],[],[],[],
+                                      fence=lambda:True,rules_version='skirt-set-v2')
+        self.assertEqual(len(selection(self.db,self.scope,1,rules_version='skirt-set-v2')['threshold_met']),1)
+        with self.assertRaises(ValueError):
+            selection(self.db,self.scope,1)
+
     def test_retry_and_changed_results(self):
         freeze_queue(self.db,self.scope,plan_exhausted=True,fence=lambda:True)
         record_detail(self.db,self.scope,0,'MLM0','+500 vendidos',500,fence=lambda:True)
@@ -82,6 +125,7 @@ class PipelineTest(unittest.TestCase):
         with self.assertRaises(ValueError):selection(self.db,scope,10)
         record_visual_observation(self.db,scope,29,queue[29],source,source,['lace'],['lace'],[],[],fence=lambda:True)
         self.assertEqual(len(selection(self.db,scope,10)['threshold_met']),10)
+        self.assertEqual(len(selection(self.db,scope,10,save_all=True)['threshold_met']),30)
     def test_visual_observation_rolls_back_when_lease_is_lost_during_write(self):
         freeze_queue(self.db,self.scope,plan_exhausted=True,fence=lambda:True)
         record_detail(self.db,self.scope,0,'MLM0','+500 vendidos',500,fence=lambda:True)

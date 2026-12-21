@@ -1,5 +1,6 @@
 """Read only Chrome's preassigned local file for the next verified gallery original."""
 import hashlib
+import io
 import os
 from contextlib import ExitStack, closing
 from pathlib import Path
@@ -8,7 +9,10 @@ import secrets
 import sqlite3
 import stat
 import tempfile
+import time
 from urllib.parse import urlsplit
+
+import requests
 
 from .candidate_image_upload import send
 from .client import APIError
@@ -56,11 +60,75 @@ def supported_url(url,platform):
         if not isinstance(url,str) or len(url)>2048 or re.search(r'[\x00-\x20\x7f\\]',url):
             return False
         p=urlsplit(url)
+        if platform == 'temu':
+            return bool(re.fullmatch(r'https://img\.kwcdn\.com/product/[a-zA-Z0-9_/-]+\.(?:jpg|jpeg|png|webp)',url))
         return (p.scheme=='https' and p.username is None and p.password is None and p.port in (None,443)
                 and not p.fragment and p.path.strip('/') and p.hostname and
                 any(p.hostname==h or p.hostname.endswith('.'+h) for h in hosts))
     except ValueError:
         return False
+
+
+def _card_avif_to_png(raw, maximum):
+    from PIL import Image
+
+    if Image.registered_extensions().get('.avif') != 'AVIF':
+        import pillow_avif  # Register the decoder on older Pillow versions.
+
+    with Image.open(io.BytesIO(raw), formats=('AVIF', 'JPEG', 'PNG', 'WEBP')) as image:
+        if min(image.size) < 32 or image.width * image.height > 30_000_000:
+            fail('visual_photo_source_invalid', '卡片首图尺寸无效')
+        output = io.BytesIO()
+        image.save(output, format='PNG')
+        if output.tell() > maximum:
+            fail('visual_photo_source_invalid', '转换后的卡片首图超过 8 MiB')
+        return output.getvalue()
+
+
+def fetch_gallery_original(source, platform, renew):
+    """One slow retry of the same verified GET, before any upload intent."""
+    try:
+        return fetch_verified_source(source, platform)
+    except CollectorProgressError as exc:
+        if exc.code not in ('visual_photo_source_timeout', 'visual_photo_source_transport'):
+            raise
+    renew()
+    return fetch_verified_source(source, platform, slow_retry=True)
+
+
+def fetch_verified_source(source, platform, *, card_thumbnail=False, slow_retry=False):
+    """Retrieve the exact recorded CDN URL, with no redirects or ambient credentials."""
+    maximum = 8 * 1024 * 1024
+    if not supported_url(source, platform):
+        fail('visual_photo_source_invalid', '图片凭证中的原图地址不在平台允许范围内')
+    deadline = time.monotonic() + (42 if slow_retry else 8)
+    timeout = (20, 20) if slow_retry else (3, 4)
+    try:
+        with requests.Session() as session:
+            session.trust_env = False
+            with session.get(source, stream=True, timeout=timeout, allow_redirects=False) as response:
+                if response.status_code != 200:
+                    fail('visual_photo_source_http', f'已核验图片地址返回 HTTP {response.status_code}')
+                mime = response.headers.get('Content-Type', '').split(';', 1)[0].strip().lower()
+                length = response.headers.get('Content-Length')
+                card_avif = card_thumbnail and mime == 'image/avif'
+                if (not card_avif and mime not in ('image/jpeg', 'image/png', 'image/webp')) or (
+                        length is not None and (not length.isdecimal() or not 0 < int(length) <= maximum)):
+                    fail('visual_photo_source_invalid', '原图响应的类型或大小不符合要求')
+                raw = bytearray()
+                for chunk in response.iter_content(64 * 1024):
+                    raw.extend(chunk)
+                    if len(raw) > maximum:
+                        fail('visual_photo_source_invalid', '原图响应超过 8 MiB')
+                    if time.monotonic() > deadline:
+                        fail('visual_photo_source_timeout', '宿主读取已核验原图超时')
+                if not raw:
+                    fail('visual_photo_source_invalid', '原图响应为空')
+                return _card_avif_to_png(raw, maximum) if card_avif else bytes(raw)
+    except requests.Timeout as error:
+        raise CollectorProgressError('visual_photo_source_timeout', '宿主读取已核验原图超时') from error
+    except requests.RequestException as error:
+        raise CollectorProgressError('visual_photo_source_transport', '宿主无法连接原图服务器') from error
 
 
 class GalleryDownloads:
@@ -113,6 +181,13 @@ class GalleryDownloads:
                 or u.get('ledger_v1') is not True or not str(u.get('artifact_id','')).isdigit() for u in uploads.values())):
             fail('gallery_download_reconcile','有图片上传结果待核对')
         identity = event['identity']
+        if not saved and pending.get('candidate_import_v1') is True:
+            from .gallery_recovery import ARCHIVE_CONFLICT, recover_candidate
+            recovery = recover_candidate(self.store, c['request_id'], self.claim, identity, self.client, live)
+            if recovery == ARCHIVE_CONFLICT:
+                fail('gallery_archive_unverified', '该候选的历史图库待核对，任务已继续处理其他候选')
+            if recovery:
+                return dict(ok=True, identity=identity, stage='complete')
         images = manifest['images']
         if not saved and all(uploads.get(f'{identity}:{i}',{}).get('source')==source for i,source in enumerate(images)):
             return dict(ok=True,identity=identity,stage='complete')
@@ -123,7 +198,9 @@ class GalleryDownloads:
         if not supported_url(source,c['platform']):
             fail('gallery_image_invalid','图库原图来源未通过平台核验')
         try:
-            if reuse_requested and order == 0 and manifest.get('variant') and self.preview_reader:
+            primary_reuse=(not saved and self.claim.get('shein_collection_policy')=='primary-v1'
+                           and record.get('primary_imports',{}).get(identity,{}).get('state')=='confirmed')
+            if (reuse_requested or primary_reuse) and order==0 and manifest.get('variant') and self.preview_reader:
                 raw = self.preview_reader(identity,source,manifest['variant'])
             else:
                 raw = None
@@ -139,12 +216,14 @@ class GalleryDownloads:
                         or not supported_url(event['final_url'],c['platform'])):
                     fail('gallery_download_mismatch','下载回执与该任务签发的顺序、来源或文件名不符')
                 raw = read_slot(self.root,parts,event['size'])
-            screenshot = Path(manifest['screenshot_path'])
-            if screenshot.parent!=self.store.files or screenshot.stem!=manifest['screenshot_sha256']:
-                raise ValueError('Screenshot receipt changed')
-            screen = read_slot(self.store.files,(screenshot.name,))
-            if hashlib.sha256(screen).hexdigest()!=manifest['screenshot_sha256']:
-                raise ValueError('Screenshot digest changed')
+            screen=None
+            if not manifest.get('gallery_evidence'):
+                screenshot = Path(manifest['screenshot_path'])
+                if screenshot.parent!=self.store.files or screenshot.stem!=manifest['screenshot_sha256']:
+                    raise ValueError('Screenshot receipt changed')
+                screen = read_slot(self.store.files,(screenshot.name,))
+                if hashlib.sha256(screen).hexdigest()!=manifest['screenshot_sha256']:
+                    raise ValueError('Screenshot digest changed')
         except CollectorProgressError:
             raise
         except (OSError,ValueError):
@@ -152,8 +231,10 @@ class GalleryDownloads:
         with tempfile.TemporaryDirectory(prefix='research-gallery-upload-') as folder:
             original = Path(folder)/'original'
             original.write_bytes(raw)
-            screenshot = Path(folder)/'detail'
-            screenshot.write_bytes(screen)
+            screenshot = None
+            if screen is not None:
+                screenshot = Path(folder)/'detail'
+                screenshot.write_bytes(screen)
             if not gallery.ready(broker):
                 fail('gallery_phase_invalid','当前候选的图库授权已失效')
             # After send records its own unknown intent, keep fencing the same live

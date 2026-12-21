@@ -1,10 +1,105 @@
 # Request-bound local research bridge
 
+## Dual-platform card-only-v1 snapshots
+
+Use the task's Chrome tab and the platform popup for the batch protocol.
+This mode requires no legacy window registration or “连接当前任务” action.
+Start with `binding_status`. Resume an existing `binding.gallery_step` first.
+For a gallery manifest open that step’s `detail_url` with the gallery marker.
+If the previous tab is gone or window enumeration fails, try a new Chrome tab
+for this same product and recheck its identity and variant. A browser outage
+pauses the gallery. After Chrome and callback readiness checks pass, the worker
+can reattach to the original receipts once per unchanged gallery step.
+Login and verification waits do not qualify for this browser recovery.
+A frozen ranked gallery reports `ranked_browser_retry` on its first browser
+failure at a manifest or image step. A second interruption at that same step
+reports `ranked_browser_wait`. Resume records operator approval for that wait.
+The worker must verify browser readiness and the original receipts before
+continuing with a rotated lease token. Both paths retain the request, epoch
+and ranking. Neither grants extra time or reruns search.
+
+For SHEIN and Mercado manifest steps with `export_prefix`, use the provided `gallery_url`
+as-is. Click **读取当前图库**. For SHEIN 0.5.1+, check the visible panel
+in a screenshot if the snapshot omits it. Allow 90 seconds for slow
+Chrome calls. If originals are missing, view the indicated thumbnails
+on this variant and read again after each full image loads. Older SHEIN
+panels show a single JSON paragraph. Only submit its complete, copied
+observation for this identity with every original present.
+If the Mercado viewer initially reports
+`gallery_thumbnail_only`, recheck the same product and variation and retry
+once after the viewer loads. Never substitute previews. When the ordered
+originals have been verified, click the first line of **导出图库清单**
+using a screenshot. The center of a wrapped link can miss the text.
+Confirm the download completed before submitting it.
+Match the exact newly downloaded basename against this step's prefix,
+32 lowercase hexadecimal characters and `.json`. Feed that file unchanged
+to the request bridge on stdin. It contains the complete
+`direct_gallery_manifest` message. Do not enumerate downloads or reconstruct
+URLs from clipped accessibility text. After acceptance continue with
+`binding.gallery_step` and the zero-based image order.
+Otherwise follow `binding.next_operation`. A sealed plan resumes at `search_next`.
+
+For a new plan, inspect the source, call `prepare_suggestions` and read
+the actual platform autocomplete. If only suggestions or their screenshot
+are unavailable while search still works, submit
+`{"operation":"suggestions_unavailable","data":{"reason":"suggestions_unavailable"}}`.
+Send the source visual profile as `data.profile` to `seal_suggestions`.
+For `plan`, use the same profile as `data.visual_profile`, include the task
+strategy and design profile, and send all the sealed strings (one to four for V5) from
+`selection.queries[].text` in order as `data.queries`. The bridge retains
+the source labels. On resume at `plan`, read the entries from `binding.queries`.
+If Chrome cannot be operated, send
+`{"operation":"page_blocked","data":{"code":"browser_unavailable"}}`.
+For CAPTCHA or login, use `captcha_required` or `login_required` and stop
+after acknowledgement. Never use suggestion fallback for an access block.
+
+Start on the selected platform's verified search results tab. Use the source reference, real search suggestions and sealed plan as below. Follow the Worker term, URL fragment, protocol-specific popup controls and exact exported packet filename. Reconcile an interrupted export against that term's last confirmed batch. Do not register a dedicated browser window for this mode. Search actions and receipt checks follow the continuous-search section below using the current platform's extension.
+
+For `homepage-continuous-v1`, apply the exact term fragment and click **采集当前首页** once. Stay on page one while the extension scrolls and saves screenshots. Import all exported shards in sequence. On Mercado the Worker also unlocks card visual review for a partial homepage after two attempts without progress at the same checkpoint. Follow its returned stage. On a search retry use the exact new fragment to restore the anchor. A partial homepage is recorded separately from an evidenced end or empty page. Follow round_end and gallery instructions below.
+
+For a Worker step with protocol `homepage-batch-v1`, verify the popup reports the same protocol. Apply the exact fragment on the verified results tab and click **读取本批卡片** once. The extension positions the viewport, saves one screenshot and exports the batch. Submit the exact downloaded packet and acknowledge its terminal receipt as described below. A terminal packet receipt releases only that viewport's cache. Follow the returned stage before moving the page again. Only a new search step authorizes another viewport. Reusing a fragment reuses the same position. Preserve progress and report an interrupted stage. At `round_end` follow the handoff below.
+
+For all homepage modes, acknowledge the terminal batch receipt first when present. At `round_end`, if `step.round_submission` is present the Worker owns submission. Never call `submit_staged`. For `gallery` read `binding_status` and follow `binding.gallery_step`. For `continue` call `search_next` once. For `complete` stop immediately without further calls. For `blocked`, `reconcile` or unknown outcomes stop and report. Check status after a timeout before doing anything else. Never replay a write on timeout. Only for a legacy round without this field call `submit_staged` with the actual UTC observation time and follow its receipt. After `finish`, a prepared request continues at `search_next`. A resolved request is complete.
+
+At the visual step stay on search results. Use visual_candidate_status to inspect the bound card thumbnail and submit_visual_verdict with its receipt. Never open a product page to complete a card. For current homepage rounds compare visible sleeve length on garments with an upper piece and hem length on dresses and skirts. A clear mismatch excludes the candidate. When the reference establishes the length but the card obscures it, record it as unknown. Ignore top body length. On the legacy continuous-v1 protocol follow search_next until finished, then submit_staged. Only the gallery stage opens detail pages. Verify the current product and variant, set #codex-gallery=<product ID>, use the gallery reader; only fully matched ordered originals can go into direct_gallery_manifest. Follow direct_gallery_image and each product import receipt, then finish. A browser-wide outage or verification is a resumable pause.
+
+## SHEIN snapshots with `collection_mode=shein-codex-v1`
+
+The workbench starts a Codex session for the new snapshot. Use these steps for its browser and return operations. The homepage suggestion and design-profile schemas below still apply. The interactive dispatcher supplies the request-scoped socket and private temporary directory.
+
+### Continuous search snapshots (search_mode=continuous-v1)
+
+Use this section in place of legacy step 2 below. The Worker version selects the search mode from the immutable snapshot. Call `search_next`, submit its query in the task tab and apply the exact returned fragment to the observed results URL. Verify step.protocol is continuous-v1 and the popup status reports that same protocol. Open the SHEIN extension and confirm the **开始连续采集** control (extension 0.3.0 or newer). Click **开始连续采集** once for the term; the extension continues when the popup closes. A missing control is a version/activation issue. Recheck the query, fragment and loaded extension before collecting.
+
+The extension records each viewport before scrolling. Wait for its terminal status, or reopen the same popup and use **刷新状态**. When an interrupted run has a durable prefix, use **导出已保存批次**. If the original tab closed or the browser session restarted, open the same validated results URL and term fragment. Use **原标签已关闭，结束并补交** to export an existing durable record, including a known empty prefix. A verification pause must first be resolved. Follow the exact export filenames from the extension or Chrome download history. Normal filename: `shein-term-<term_id>-<first_batch>.json`. Send each file unchanged, in order, by redirecting it into `optimization_worker.research_bridge_socket`. The packet operation is `search_term_save`. On lost response resend the identical file; on a missing shard re-export for the same term. Never list the Downloads directory or synthesize a terminal packet. If the popup shows a verification or login barrier preserve the term and report the actual barrier.
+
+Only acknowledge the extension cache when step.receipt.terminal is true and the Worker has returned a terminal receipt matching the armed term and the extension's exclusive final batch count. Apply `#codex-term-ack=<term_id>~<confirmed>~<encoded query>` on the same results URL and use **确认 Worker 回执**. If the return step is search, use its exact fragment for the next query or continuation. If it is detail, proceed to step 3. If the extension is unreachable after a recovery attempt, call search_term_pending with term_id and confirmed (the Worker’s last exclusive batch_index). Process any authorized detail step. An awaiting_term step means reopen/resume the original durable export and reconcile before advancing; if the window remains inaccessible report the actual browser blocker. An interrupted handoff with unknown extension state is pending recovery, even when the Worker has received zero batches.
+
+### Legacy single-viewport search and common subsequent stages
+
+1. Read the reference, observe the actual search suggestions, seal them and bind the plan. On resume, reuse the signed plan. Use `search_next` with empty data to get the active query and its operation-specific URL fragment.
+2. Search or resume that query in the task tab. Apply the returned fragment to the actual results URL, click the SHEIN collector toolbar icon once to export the current batch. At the end of the term append `~end` to the fragment before clicking. The popup exports a complete `search_save` JSON request, including viewport evidence, for the current operation. Read only the exact file `$HOME/Downloads/shein-search-<operation_id>.json` and send it unchanged to the socket. On a lost response reuse the same file. Use the returned step after every batch. For a tiered SHEIN plan, 30 newly observed distinct products with visible sales, or the end of the homepage, pauses search to process its candidates. Follow the returned stage. Resume search with search_next only when the Worker requests the next tier. Stop at 15 actual visual decisions or exhausted terms.
+3. In detail and visual review, use `detail_next`, the page's **读取当前商品** control, and `detail_save`. Use the product's `#codex-visual=<id>` reader for `direct_visual_photo` (a verified variant thumbnail is sufficient for visual review). Inspect the returned image through `visual_candidate_status` before submitting a visual verdict. At `finished`, send `submit_staged` with the actual UTC observation time. The Worker rebuilds and checks evidence against the frozen queue.
+4. In gallery collection, read `binding_status.gallery_step` after each confirmed step. Use `direct_gallery_manifest` with the observed product, selected variant and ordered photos; use `direct_gallery_image` with the requested identity and zero-based position. Let the Worker perform per-product import and reconcile any unknown receipts. At the final step use `finish`. For a task-wide browser or verification interruption preserve pending products and report the actual block.
+
+
 `{"operation":"binding_status","data":{}}` returns the current request's bound tab and window, plan match, completed query count, ordered queries, and live-guard status. This is a fenced read, not permission to switch tabs; the collector displays its own tab and match state. A tab ID alone does not establish current browser liveness.
 
 ## Homepage research (`card-home-v4`)
 
 This section applies only when the snapshot explicitly selects `card-home-v4`.
+For Mercado México, classify a one-piece dress resembling the user's reference
+as `dress`, with subtype and first search anchor `vestido fiesta`, when its
+visible overall design combines a dressy lace or openwork appearance, a defined
+waist and a flared midi-to-long skirt. A shirt collar, short sleeves, buttons or
+ruffles may provide supporting evidence but are not individually mandatory. Use
+`party` / `fiesta` in the style or occasion when the visual impression supports
+it. Do not use this rule for every lace dress: casual, beach, sleepwear or
+clearly incompatible garments retain their observed category and style. If the
+image is ambiguous, record uncertainty instead of inventing party details. The
+internal category remains `dress`; this is a subtype and search anchor, not a
+Mercado category ID or a claim that suggestions are popular.
+
 Read the task source image first. Before binding the search plan, call
 `prepare_suggestions` with `source_artifact_id`, `viewed_source_sha256`,
 `category`, and `anchor`. Use an accessible Mercado México browser to read the
@@ -22,9 +117,14 @@ an observed empty list. A CAPTCHA is not an unavailable-suggestions report.
 Call `seal_suggestions` with the source `visual_profile`; its response contains
 the initial three query texts and their source labels. Submit `plan` using those
 texts in order, `strategy: "card-home-v4"`, and the `design_profile` schema
-below. For this strategy the second and third actual query texts can differ from
-the source profile's image-derived `query_seeds`. The first query is the same
-category anchor. Platform suggestions are not a claim of search popularity.
+below. For Mercado card-only skirt sets, all three sealed queries may differ
+from the category anchor. Use that anchor to look up suggestions and use the
+sealed texts verbatim for search. After reporting unavailable suggestions,
+continue in the same invocation with the verified source profile and
+`seal_suggestions`. Its fact-derived fallback works without another browser read.
+Keep actual observed suggestions verbatim in the evidence. The worker combines
+eligible suggestions with source facts and reserves the broad category and
+audience for the final tier.
 
 Use `binding_status.card_v3.next_page` and `queries` for the next task-owned
 search. Search and scroll only the first result page. When all selected home
@@ -38,17 +138,103 @@ the user's configured threshold from supplemental candidates.
 For an interactive CAPTCHA, first wait briefly for noninteractive completion.
 Before each permitted interaction, call `reserve_captcha_attempt` with `stage`
 (`suggestions`, `search`, `detail`, `visual`, or `gallery`) and a unique
-`action_id`. A confirmed response returns attempt 1 or 2; repeating an ID is
-idempotent. The task-wide limit is two attempts, including across stages and
-leases. Never submit or log verification content or screenshots. If the
+`action_id`. A confirmed response returns attempt 1, 2 or 3; repeating an ID is
+idempotent. Each verification event has at most three attempts, retained across
+stages, browser reloads and leases. A new budget requires both a consumed verified
+page observation and subsequent durable collection progress. Historical task-wide
+attempts remain recorded as unassigned; their relationship to an event is unknown.
+Never submit or log verification content or screenshots. If the
 challenge requests a message/email code, the browser is unavailable, or the
-attempts are exhausted, call `arm_home_verification` with stage `search` or
-`detail` when the current page is already bound, then click **验证完成后自动恢复任务**
+attempts are exhausted, call `arm_home_verification` with stage `search`,
+`detail`, or `gallery` when the current page is already bound (use `gallery`
+for the pending gallery item), then click **验证完成后自动恢复任务**
 in the collector, call `page_blocked` with `captcha_required`, and stop. If the
 watch cannot be armed, preserve the wait and use the manual recovery entry.
+After a reservation succeeds, report `captcha_attempt_diagnostic` with exactly
+`action_id` and `event`. Use the reserved action ID: report `action_started`
+immediately before the browser interaction, `tool_succeeded` or `tool_failed`
+after it returns, then the observed state `page_blocked`, `page_cleared`,
+`page_changed`, `tab_closed`, `browser_unavailable`, or `page_unknown`. These
+are host reports, not independent proof that the page accepted the action.
+If an attempt was reserved but no interaction will be made, report exactly one
+of `action_not_started_human_required`, `action_not_started_control_unavailable`,
+`action_not_started_browser_unavailable`, or `action_not_started_uncertain` as
+the observed reason, using the same action ID. Do not guess. A missing report
+when the task waits is recorded as `action_not_started_unknown`; this means no
+start was reported, not proof that the browser was never operated. Reservation
+still consumes an attempt. Do not send `attempt_reserved` or the automatic
+unknown marker yourself.
+Never send verification text, images, URLs, coordinates, or raw tool errors.
 If `binding_status.failure_code` is `browser_unavailable`, report that code
 through `page_blocked` and stop. Page identity must be checked after any
 successful verification.
+
+## SHEIN US homepage research (`shein-home-v1`)
+
+This section applies only to snapshots selecting `shein-home-v1`; historical
+SHEIN tasks retain their original protocol. Read the source image, prepare an
+English category anchor with `prepare_suggestions`, observe actual suggestions
+on `us.shein.com`, and record the matching visible input and screenshot with
+`record_suggestions`. Report a real unavailability instead of inventing a list.
+The visual profile always has three query_seeds. For fresh SHEIN US card-only
+homepage rounds, the scoped worker can seal V5 with SHEIN_FOUR_GROUP_SNAPSHOTS=all
+and the server snapshot marker search_group_schema=5. The sealed list then has
+one to four nonempty entries in exact, similar, expand, fallback order. Never
+pad, reorder, append or replace them. Missing evidence may pause the task.
+Resume with its original digest and queries even after the switch is off.
+Other snapshots keep the original three initial queries.
+Use `seal_suggestions` and bind its returned queries with strategy `shein-home-v1`
+and the same design-profile schema below. Use the task's existing minimum sales,
+minimum reviews and result limit.
+
+Only for legacy bound sessions, connect the SHEIN collector and use **恢复本任务采集进度**. Search only the
+current query's homepage, and use **Collect current search query** to save
+visible, product-scoped cards and screenshots. A visible explicit no-results
+message ends the query; its recommendations are not search results. When the
+broker returns `sales_target_reached`, open the next candidate directly, even
+if fewer than three homepages are complete. While search remains open, use
+`home_expansion_options` and `seal_expansion` for additional observed terms.
+Never follow a next-page link. For each queued product, open the next candidate
+and use **Collect current detail** to verify identity and visible review count.
+The task threshold applies to the search-card sales, not a recommended product
+or a fabricated detail-page value. Missing or insufficient reviews exclude the
+candidate; rating is optional.
+
+For a new SHEIN snapshot with `detail_mode=codex-v1`, claim the next detail
+with `{"operation":"detail_next","data":{}}` after the search queue freezes.
+Open the returned URL in the same product tab and click **读取当前商品**.
+Pass its complete JSON as `observation` and the returned `operation_id` in
+`detail_save`. On a lost response resend the identical payload. Continue from
+the returned step. A blocked page or unavailable browser requires waiting.
+If the page positively indicates that this item is unavailable or has redirected
+to another product and the reader is absent, submit an observation containing
+only `read_id=step.navigation_attempt_id` and `status=product_unavailable`
+or `product_redirect`. Reuse that attempt ID on transport retry. Use a new
+navigation attempt only after observing the page again. An inaccessible
+browser, lost connection or verification screen is a task-level wait.
+After a visual decision ask for the next step again.
+
+For a visual candidate, show the product's main gallery and choose **核验并保存当前候选原图**.
+Read the saved photo via `visual_candidate_status`, compare it with the source
+image, then call `submit_visual_verdict` with `submission_id`, `receipts`,
+`candidate_primary`, `secondary`, `styles`, `occasions`, and `features` using
+the existing card-v3 design vocabulary. For SHEIN, a visual-v2 payload containing
+`critical_conflict` returns `visual_unexpected_critical_conflict`. Remove that field
+and resubmit with the same verified photo receipts. A rejected verdict can include a fixed
+`code` such as `visual_decision_conflict`, `visual_photo_unverified`,
+`visual_photo_mismatch`, `visual_detail_changed` or `visual_invalid_input`.
+Report the actual fixed code in the page diagnostic; a rejected verdict or
+`visual_photo_slot_invalid` does not establish that the product page is unreadable.
+For SHEIN, read the returned `visual.decision` when present. On `retry`,
+read `visual_candidate_status` again, compare the verified photo with the
+source and rebuild the verdict using a new submission ID. Retransmit an
+unchanged request with its original ID. On `skipped`, open the next candidate.
+On `wait`, the worker has saved a task-level diagnostic. On
+`visual_page_unverified`, restore the request-owned product tab, verify the
+expected detail and retry the same submission.
+After all candidates are assessed,
+stage and submit the result, and complete the requested galleries. Preserve
+confirmed checkpoints if the page, browser, or verification is unavailable.
 
 ## Mercado Libre candidate photos and visual decisions
 
@@ -83,11 +269,13 @@ The host fences the current lease and verifies the saved image bytes and candida
 
 After connecting the collector, use **恢复本任务采集进度** to load its bound plan and checkpoints. `saved_query_groups` counts durably saved groups. After staging and submitting qualified candidates, read `binding_status.gallery_step` in the same invocation. It provides the next candidate identity, detail URL, and where applicable image source and zero-based order. Submit the requested manifest or image, then read the status again. For `reconcile_image`, send the identity and order with `artifact_id: null` to look up the original scoped receipt. At `finish`, submit the empty finish operation. A resolved request reports `complete`.
 
-For a manifest, open the requested qualified product in the task tab. For Mercado Libre, open the selected variant’s first full-size photo and choose **从第一张放大图逐项核验并回传图库**. The collector advances visible viewer controls and saves each observed photo in order. When the viewer does not expose a reliable count or navigation control, use **记录当前可见原图** for each full-size image of the selected variant in page order. **回传有序图库清单与详情截图** records the ordered links and an actual capture of that tab. **保存此候选全部原图并入库** downloads the confirmed candidate’s original images with Chrome and checks each business receipt before continuing. If this button is unavailable, for each image step use Chrome’s Save Link As on the matching verified link and save it to `gallery_step.save_path`. Call `image_saved` with only the specified identity and zero-based order. The host verifies the file, submits it with the saved screenshot, and checks the business artifact readback before advancing. On restarting the interaction, read the new status to obtain the current save path.
+For a manifest, open the requested qualified product in the task tab. For Mercado Libre, open the selected variant’s first full-size photo and choose **从第一张放大图逐项核验并回传图库**. The collector advances visible viewer controls and saves each observed photo in order. When the viewer does not expose a reliable count or navigation control, use **记录当前可见原图** for each full-size image of the selected variant in page order. **回传有序图库清单** submits versioned structured evidence: the complete visible thumbnail order, corresponding original URLs and selected variant. It does not capture a screenshot. If the complete order cannot be verified, preserve the draft and stop rather than infer missing entries. **保存此候选全部原图并入库** downloads the confirmed candidate’s original images with Chrome and checks each business receipt before continuing. If this button is unavailable, for each image step use Chrome’s Save Link As on the matching verified link and save it to `gallery_step.save_path`. Call `image_saved` with only the specified identity and zero-based order. The host verifies the file and checks the business artifact readback before advancing. On restarting the interaction, read the new status to obtain the current save path. Existing screenshot-based gallery receipts remain valid and are not converted.
 
 When three query groups match the prior verified checkpoint, the service restores the already reviewed candidate prefix for this same Odoo task. The collector may then show one or more saved details without a click in the new session. Read `binding_status.details` for the saved count, restored count, source request and epoch, and last verified identity. When they agree with the collector, click **在任务标签打开下一候选**. The broker selects the next product from the saved candidate order. The collector opens that product on the bound tab and verifies the page identity before bringing it to the foreground. A freshly restored rejection counts as a reviewed candidate.
 
 For `candidate_images_pending`, read `gallery_step` first. Reconcile any uncertain image receipt before restoring the browser binding. With a live matching guard, continue with the indicated manifest, image, or finish. After an extension reload or browser restart, use the dedicated control page to confirm the marked window and create a replacement task tab if the host requests a rebind. In the task-bound collector, choose **打开当前合格商品图库**. The host issues a challenge for the next candidate in the archived result. The extension opens the detail on the bound tab and verifies the active tab, product identity and detail URL. A fresh gallery confirmation establishes the guard. Continue from the original manifest or image receipt. This stage uses the archived evidence directly.
+
+For a directly observed failure specific to the currently verified product, call `candidate_failure` with exactly `identity`, `stage` (`detail`, `gallery`, or `image`), and `code` (`gallery_navigation_failed`, `gallery_not_available`, `product_not_available`, or `gallery_image_failed`). The active gallery guard and original lease must still be valid, and uncertain uploads must first be reconciled. After an accepted report, end this invocation: the host starts a fresh attempt, or moves to the next product after a second distinct failure. Do not report a failure solely because no progress was saved, or because of a browser, extension, login, CAPTCHA, tool, or binding problem. Those conditions must retain the existing waiting/reconciliation behavior.
 
 During initial research, after the collector has complete evidence, connect the task-bound collector and click `回传当前任务证据`. Once it confirms staging, call `{"operation":"submit_staged","data":{"observed_at":"2026-11-20T00:00:00Z"}}`, replacing the example timestamp with the real UTC observation time. The browser extension sends the JSON to the local broker; the worker reads only the exact current request and lease epoch from its private ledger. It requires a live guard and uses the existing evidence validation and submission path. A staging confirmation is not a successful business submission. No Downloads access is required.
 
@@ -105,7 +293,7 @@ For an observed CAPTCHA, expired login, or unreadable page, send `page_blocked` 
 
 When `cua.listTabs` specifically reports that the browser access host is unavailable, use `symptom: computer_browser_enumeration_unavailable` rather than claiming an extension failure. A failed tab enumeration alone does not prove that Chrome or the marketplace page is inaccessible; check the Chrome application directly where possible.
 
-For an extension connection failure, inspect the collector's connection diagnostics for the latest entry from the current attempt. The existing `diagnostic` object may additionally include both `extension_stage` and `extension_code`. Stages: `binding_tab`, `binding_session`, `binding_status`, `binding_anchor`, `binding_select`, `binding_confirm`, `binding_guard`, `binding_wait`, `binding_activate`, `binding_window`, `binding_task_tab`, `query_challenge`, `query_tab_get`, `query_page_extract`, `query_receipt`, `query_submit`, `collector_action`, `unknown`. Codes: `session_timeout`, `status_timeout`, `select_timeout`, `anchor_recovery_timeout`, `anchor_recovery_unavailable`, `anchor_rebind_pending`, `anchor_select_pending`, `broker_identity_unavailable`, `window_timeout`, `tab_timeout`, `session_changed_reopen`, `task_tab_landing_timeout`, `guard_ack_timeout`, `guard_binding_changed`, `receipt_query_mismatch`, `receipt_page_url_mismatch`, `receipt_page_extract_error`, `content_receiver_missing`, `evidence_not_staged`, `error`, `type_error`, `other_error`, `unknown`. Use `unknown` when the current attempt has no unambiguous matching entry; never send raw messages, URLs, credentials, or unrelated older attempts.
+For an extension connection failure, inspect the collector's connection diagnostics for the latest entry from the current attempt. The existing `diagnostic` object may additionally include both `extension_stage` and `extension_code`. Stages: `binding_tab`, `binding_session`, `binding_status`, `binding_anchor`, `binding_select`, `binding_confirm`, `binding_guard`, `binding_wait`, `binding_activate`, `binding_window`, `binding_task_tab`, `query_challenge`, `query_tab_get`, `query_page_extract`, `query_receipt`, `query_submit`, `collector_action`, `unknown`. Codes: `anchor_control_not_ready`, `anchor_control_missing`, `anchor_pinned_missing`, `anchor_both_missing`, `session_timeout`, `status_timeout`, `select_timeout`, `anchor_recovery_timeout`, `anchor_recovery_unavailable`, `anchor_rebind_pending`, `anchor_select_pending`, `broker_identity_unavailable`, `window_timeout`, `tab_timeout`, `session_changed_reopen`, `task_tab_landing_timeout`, `guard_ack_timeout`, `guard_binding_changed`, `receipt_query_mismatch`, `receipt_page_url_mismatch`, `receipt_page_extract_error`, `content_receiver_missing`, `evidence_not_staged`, `error`, `type_error`, `other_error`, `unknown`. For SHEIN search batch errors use the exact collector code: home_batch_unconfirmed,home_receipt_unconfirmed,home_tab_unavailable,home_capture_failed,home_capture_oversize,home_cards_changed,home_batch_submit_unknown,home_batch_rejected,home_page_binding_mismatch,home_content_unavailable,home_end_not_stable,home_finish_submit_unknown,home_finish_rejected. Use `unknown` when the current attempt has no unambiguous matching entry; never send raw messages, URLs, credentials, or unrelated older attempts.
 
 Live probe adapter subprocesses have independent timeout settings: `OPTIMIZATION_PROBE_VISION_TIMEOUT`, `OPTIMIZATION_PROBE_CHROME_TIMEOUT`, and `OPTIMIZATION_PROBE_CALLBACK_TIMEOUT`, in seconds, default 120 and bounded to (0, 300]. `OPTIMIZATION_PROBE_MAX_AGE` controls the maximum allowed evidence age in seconds, default 30 and bounded to (0, 300]. The longest adapter timeout limits any individual probe, while evidence must be produced after its nonce was issued and remain fresh after all three probes complete. Vision runs first so a 90-second visual probe does not immediately stale a previously collected browser result. All probe executables must be trusted real adapters; these parameters do not themselves establish readiness. The separate Worker thread continues handling existing leases while probes run; new claims stay gated.
 
@@ -128,21 +316,21 @@ Each Dispatcher invocation configures a fresh, randomly named Codex permission p
 ```json
 {
   "platform": "mercado-libre-mx",
-  "queries": ["vestido camisero", "vestido camisero encaje botones", "vestido camisero romántico"],
+  "queries": ["vestido fiesta", "vestido fiesta encaje botones", "vestido fiesta romántico"],
   "category": "dress",
   "result_limit": 10,
   "source_artifact_id": "222",
   "viewed_source_sha256": "bc44049920df9d5c511855581c1d59c03a1d7da1fcb3963e8c8389a0dd67ada3",
   "visual_profile": {
-    "category_code": "dress", "category": "vestido", "subtype": "vestido camisero",
+    "category_code": "dress", "category": "vestido", "subtype": "vestido fiesta",
     "silhouette": "falda de corte A", "fit": "entallado en cintura y falda amplia", "color": "rosa",
-    "style_codes": ["romantic", "elegant"], "style": ["romántico", "elegante"],
+    "style_codes": ["party", "romantic"], "style": ["fiesta", "romántico"],
     "selling_point_codes": ["shirt_collar", "short_sleeve", "button_front", "lace", "belted", "a_line"],
     "selling_points": ["cuello camisero", "manga corta", "botones frontales", "encaje", "con cinturón", "corte A"],
     "construction": ["encaje", "manga corta", "botones frontales"],
     "defining_features": ["cuello camisero", "falda amplia", "cinturón"], "exclusions": ["pantalones"],
     "scene_codes": ["semiformal_event"], "use_scene": ["evento semiformal"], "query_language": "es-MX",
-    "query_seeds": ["vestido camisero", "vestido camisero encaje botones", "vestido camisero romántico"]
+    "query_seeds": ["vestido fiesta", "vestido fiesta encaje botones", "vestido fiesta romántico"]
   }
 }
 ```
@@ -154,3 +342,83 @@ Each Dispatcher invocation configures a fresh, randomly named Codex permission p
 Plan 格式或验证失败会返回固定的 `invalid_plan` 指引，不包含服务内部错误或凭证。若原计划尚未绑定，可以根据该提示修正后重新提交；已绑定的计划不可更改。其他类型的回传失败仍仅返回 `accepted: false`，提交结果不确定时必须对账，不能重传。
 
 固定 `invalid_plan` 仅针对提交前可检查的纯输入格式；租约、来源绑定、服务端校验及其他执行异常统一返回 `accepted: false`，不得据此判断是格式错误或重复提交安全。
+
+### SHEIN 衬衫式连衣裙搜索 v4
+
+正式 launchd 研究服务启用 `OPTIMIZATION_RESEARCH_SCOPED=1` 时默认传入
+`SHEIN_DRESS_V4_SNAPSHOTS=all`。仅对新封存的 SHEIN US 完整首页分轮直采、
+原图有衬衫领或前排扣证据的连衣裙生效。直接启动 research_service 时需显式传入该变量。
+在 launchd 的 EnvironmentVariables 中可用逗号分隔的正整数快照 ID 限定范围，
+用 `off` 关闭。空值或格式错误也关闭。修改后在空闲时重新加载服务定义。
+检查 `suggestion_selection.search_term_version` 和 `research_meta` 的输入摘要及拒绝计数。
+过滤规则第 2 版允许已核实的原图长度补充英文描述中遗漏的裙长，遇到矛盾或不确定信息即舍弃。
+花卉图案需要原图事实和英文描述共同支持。组合只使用通过筛选的研究词所覆盖的属性。
+有效研究词不足时 v2 的 research_fallback 为 insufficient_supported_terms。
+
+按现有回执调用 seal_suggestions，plan.queries 保持返回的三个原文和顺序。无下拉联想可记录
+suggestions_unavailable，浏览器失联、验证码和页面故障仍按 page_blocked 协议处理。
+search_next 决定下一词。禁止手工追加属性、跳过首页、复用其他任务的读图证据。
+内层 audit.origin 区分 observed、keyword、combined、relaxed，外层只将实际读取的原文记为
+platform_suggestion。回滚时显式设为 `off`，等待空闲再重载，保留已封存计划及其证据和恢复能力。
+
+### 只读逐词报告与盲评
+
+从项目根目录执行以下命令。未执行的计划词标记为 not_run。每件商品按首次出现归属。
+
+```bash
+TASK_ID=834 .venv/bin/python odoo-bin shell -c .local/odoo.conf -d mercado --no-http < deploy/mercado/scripts/report_home_search_terms.py
+```
+
+同一命令前加 BLIND_EXPORT=1 仅输出打乱词序的匿名样本。每个完成的首页最多 10 件。
+本地保存 JSON 数组，填写每条 label 为 same、different 或 unknown。改用
+BLIND_LABELS=/本地路径/labels.json 读取，输出含初始三词加权同款率、每页同款估计数和标签的内部报告。
+同图同商品可共用判定。结果仅供人工评审。用 REVIEW_REPORTS=/路径/a.json:/路径/b.json
+读取多份已标注的报告，计算可比较扩展位置的建议顺序，首三词与末词保持原位。
+只传同一试验组、同站点、同视觉版本的完整任务报告。缺少证据或样本不够时勿据此推广。
+
+### shein-ranked-v1
+
+若 submit_staged 回执同时包含 accepted=true 和 complete=true，最终轮已完成，立即结束。此时不要再调用 binding_status、finish 或继续搜索。仅有 accepted=true 时继续按图库协议处理。
+
+仅在 SHEIN US 单件连衣裙确认后，在 plan.data 添加 ranked_source，和候选 features 均为同一结构。所有键必填，无法观察填 null，不能从标题补全。category=dress，garment_kind=single_dress（多件填 set）。其余键和允许值如下。
+- category　dress top skirt pants shorts set jumpsuit coat
+- garment_kind　single_dress set multiple
+- silhouette　a_line straight sheath fit_and_flare bodycon mermaid empire wrap shift trapeze
+- fit　regular fitted loose relaxed oversized slim
+- collar　shirt_collar v_neck round_neck square_neck sweetheart halter off_shoulder boat_neck high_neck strapless scoop
+- length　mini knee midi long
+- sleeve_length　sleeveless short half three_quarter long
+- sleeve_shape　none puff bell straight fitted flutter bishop balloon cap batwing
+- closure　button_front zip pullover wrap tie
+- texture　lace smooth ribbed pleated knitted satin textured denim mesh
+- cutout　yes no
+- belt　none tie buckle chain
+- waist　high natural low dropped elastic defined loose empire
+- pattern　solid floral striped polka_dot plaid animal geometric abstract printed
+- decoration　none ruffle bow embroidery sequin button lace fringe bead
+- style　romantic casual formal elegant boho vintage sporty sexy minimalist street preppy
+
+仅当 search_next 或分片保存返回 visual_batch 时，调用 visual_batch_next({})，在同一次判断中查看源图和每个 path，按各自 identity 独立记录。visual_batch_save 提交 batch_id 和 items，保留每件 identity、receipt_id、photo_sha256、submission_id，去掉 path，加入 features 对象和 differences 可见差异字符串数组，禁止填分。按 next_stage 再取批次或 search_next。超时先核对状态。round_end 遵守上方 round_submission 分流规则。不能用旧版逐件回执或提前下载图库。
+
+若返回 sort_code，使用 0.5.0 或更高版本，按 sort_label 通过可见菜单切换，重新核对第一页、实际选中项、原词，再设置完整 fragment。扩展检查刷新，必须保留每个分片的 sort_proof。仅在完整菜单明确缺少该选项且未开始采集时，使用 search_term_save，reason 填 sort_unavailable，menu_labels 填完整可见选项，batches 为空，first_batch 与 final_count 填 0。登录、验证码、超时、扩展旧版不得填缺项。所有排序均缺失则暂停。
+
+#### 试运行与验收
+
+新任务默认关闭评分。三个环境变量仅由 scoped research launchd 传递，生成 plist 时提供，更新服务前检查实际的 EnvironmentVariables。旧任务跟随已绑定策略。仅在测试库按快照名单设置 SHEIN_RANKED_SNAPSHOTS，例如 12,14。首轮 SHEIN_RANKED_BATCH=1、SHEIN_RANKED_SORTS=single。批量独立验收后再设 5，三排序需另行确认 0.5.0 扩展、真实菜单及刷新信号，再设 triple。
+
+在仓库根目录运行以下命令。首条只读打开指定的采集账本，导入 ID 文件是已确认的 SHEIN 商品 ID 字符串数组。没有回执时省略 --imported，结果为 null。各排序按首次有效卡片归因，overlap 按同词已采排序计算，不相加。unavailable 和未执行均不视为零产出。
+
+```bash
+export PYTHONPATH=deploy/mercado
+.venv/bin/python deploy/mercado/scripts/report_ranked_dresses.py --ledger "$LEDGER" --scope "$REQUEST" "$PLAN" "$EPOCH" --imported imported.json
+.venv/bin/python deploy/mercado/scripts/report_ranked_dresses.py --baseline baseline.json --trial trial.json
+```
+
+对照文件均为 JSON 数组。每款一行，style 为匿名款号，input_hash 为同一原图、词表和卡片集的摘要，k 为名额，qualified 为合格数，selected 为入选数，hits 为人工认可数，elapsed 为总秒数。可附 rounds、eligibility（以商品 ID 为键、是否合格为布尔值）、seconds_per_item（耗时数组，批次采用总耗时除以当批件数，每件记一次）。未跑填 {"style":"A","executed":false}。缺标签省略 hits。零入选单列。两组摘要含各自已执行项，仅当 comparable 为真且标注完整时作同输入比较。报告不自动开闸。
+
+至少 5 款、100 件同输入样本，人工盲标，分歧复核。先比旧方案与单件，再比单件与批量。要求按款平均前 K 认可率至少 85% 且不低于基线，每款入选数至少为旧合格数与 K 中的较小者。硬冲突、重复入库、串图或跨任务引用均应为零。批量须实测六图，全部样本可配对，资格一致率至少 95%，每件中位耗时降低至少 25%。三排序另做同词对照，检查分排序边际合格量、端到端时间、每分钟认可数，无收益维持单排序。
+
+#### 暂停与回退
+
+达到时间预算后在安全边界暂停，先查原任务回执，工作台恢复原任务只追加 5 分钟图库预算。结果未知时禁止直接跳过。发生串图、越权、重复导入或恢复异常时将 SHEIN_RANKED_SNAPSHOTS 设为 off，检查 scoped Worker 生效环境。仅性能问题可先改回 1 或 single。保留 V4、在途租约、数据和新旧读取代码，核对未知回执，等待完成或明确暂停后再降级。部署顺序为备份、Odoo 与前端、扩展、空闲 Worker，须单独获准。
+批量缩略图若两次均无法取得，系统仅排除该件。visual_batch_next 返回 items 为空且 next_stage 为 search_next 时，直接回到 search_next，不提交空批次。

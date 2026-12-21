@@ -1,0 +1,10 @@
+<odoo>
+    <record id="cron_title_publish" model="ir.cron">
+        <field name="name">Mercado title publication</field>
+        <field name="model_id" ref="model_meli_optimization_title_publication"/>
+        <field name="state">code</field>
+        <field name="code">model._cron_process()</field>
+        <field name="interval_number">1</field>
+        <field name="interval_type">minutes</field>
+    </record>
+</odoo>

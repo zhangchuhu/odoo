@@ -10,7 +10,22 @@ const NativeGuard = (() => {
     if (observed?.id!==tab || observed?.windowId!==window) throw new Error('Target tab changed');
     const current=chrome.runtime.connectNative('local.odoo.collector_binding'); port=current;
     current.onDisconnect.addListener(()=>reset(current));
-    current.onMessage.addListener(reply=>{if(port!==current) return; if(reply?.ok!==true){active=false;current.disconnect();return;} active=true;});
+    current.onMessage.addListener(async reply=>{
+      if(port!==current) return;
+      if(reply?.ok!==true){active=false;current.disconnect();return;}
+      active=true;
+      const probe=reply.visual_probe;
+      if(!probe) return;
+      let matched=false;
+      try {
+       const detail=await chrome.tabs.sendMessage(tab,{type:'SHEIN_COLLECTOR_EXTRACT_DETAIL',identity:probe.identity});
+       const photo=await globalThis.readCandidatePhoto(chrome,{tab_id:tab,window_id:window},probe.identity);
+       const observed=await chrome.tabs.get(tab);
+       matched=!observed.pendingUrl && photo.variant===probe.variant && Array.isArray(probe.sources) && probe.sources.includes(photo.source) && observed.windowId===window && detail?.identity_matches===true && detail.identity===probe.identity &&
+               detail.page_url===observed.url && !detail.blocked && Boolean(detail.title && detail.visual_bbox);
+      } catch (_) {}
+      if(port===current) current.postMessage({operation:'visual_page_checked',nonce:probe.nonce,matched});
+    });
     current.postMessage({operation:'guard_open',tab_id:tab,window_id:window,session_id:session,...(requestId ? {request_id:requestId} : {})});
     timer=setInterval(async()=>{
      try {

@@ -1,8 +1,34 @@
 """Fail-closed screening. Counts paid gross units; refunds/returns are not deducted."""
+from contextlib import contextmanager
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
 SITE_ZONES = {'MLM': 'America/Mexico_City', 'MLB': 'America/Sao_Paulo', 'MLC': 'America/Santiago', 'MCO': 'America/Bogota', 'MPE': 'America/Lima'}
+
+
+class ScreeningCheckError(ValueError):
+    def __init__(self, stage, code, message, details=None):
+        super().__init__(message)
+        self.stage = stage
+        self.code = code
+        self.details = details or {}
+
+
+@contextmanager
+def screening_check(stage, code, message):
+    try:
+        yield
+    except ScreeningCheckError:
+        raise
+    except (ValueError, TypeError, KeyError, AttributeError) as exc:
+        raise ScreeningCheckError(stage, code, message, {'exception_type': type(exc).__name__}) from exc
+
+
+def normalize_item_tags(item):
+    tags = item.get('tags')
+    if isinstance(tags, list) and all(isinstance(tag, str) for tag in tags):
+        return dict(item, tags=sorted(tags))
+    return item
 
 
 def timestamp(value):
@@ -15,16 +41,25 @@ def timestamp(value):
 
 
 def parse_criteria(data):
-    required = {'site_id', 'timezone', 'start', 'end', 'sales_max', 'stock_min', 'sales_policy'}
-    if not isinstance(data, dict) or not required <= set(data) or set(data) - required - {'require_all_skus_in_stock'}:
-        raise ValueError('Explicit site, timezone, start/end, sales_max, stock_min and sales_policy required')
+    required = {'site_id', 'timezone', 'stock_min'}
+    sales_fields = {'start', 'end', 'sales_max', 'sales_policy'}
+    if not isinstance(data, dict) or not required <= data.keys() or data.keys() - required - sales_fields - {'require_all_skus_in_stock'}:
+        raise ValueError('Explicit site, timezone and stock_min required')
+    sales = sales_fields & data.keys()
+    if sales and sales != sales_fields:
+        raise ValueError('Sales conditions require start, end, sales_max and sales_policy together')
     if 'require_all_skus_in_stock' in data and type(data['require_all_skus_in_stock']) is not bool:
         raise ValueError('require_all_skus_in_stock must be boolean')
-    if data['timezone'] != SITE_ZONES.get(data['site_id']) or data['sales_policy'] != 'paid_gross_units':
-        raise ValueError('Unsupported site timezone or sales policy')
-    for key in ('sales_max', 'stock_min'):
+    if data['site_id'] not in SITE_ZONES or data['timezone'] != SITE_ZONES[data['site_id']]:
+        raise ValueError('Unsupported site timezone')
+    thresholds = ('stock_min', 'sales_max') if sales else ('stock_min',)
+    for key in thresholds:
         if type(data[key]) is not int or data[key] < 0:
             raise ValueError('Thresholds must be explicit nonnegative integers')
+    if not sales:
+        return dict(data)
+    if data['sales_policy'] != 'paid_gross_units':
+        raise ValueError('Unsupported sales policy')
     start, end = timestamp(data['start']), timestamp(data['end'])
     if start >= end or (end - start).days > 366:
         raise ValueError('Window must be positive and at most 366 days')
@@ -92,11 +127,13 @@ def sku_size(sku, one_size=False):
 
 def screen_products(products, orders, criteria, seller_id, orders_complete):
     criteria = parse_criteria(criteria)
-    if orders_complete is not True:
+    filter_sales = 'sales_max' in criteria
+    if filter_sales and orders_complete is not True:
         raise ValueError('Complete sales window unavailable')
     sales, unknown_sales, product_ids, order_ids = {}, set(), set(), set()
-    start, end = timestamp(criteria['start']), timestamp(criteria['end'])
-    for order in orders:
+    if filter_sales:
+        start, end = timestamp(criteria['start']), timestamp(criteria['end'])
+    for order in orders if filter_sales else ():
         if order.get('id') in order_ids or not order.get('id') or str(order.get('seller_id')) != str(seller_id) or order.get('site_id') != criteria['site_id']:
             raise ValueError('Order ownership or identity mismatch')
         order_ids.add(order['id'])
@@ -143,8 +180,10 @@ def screen_products(products, orders, criteria, seller_id, orders_complete):
             if any(q == 0 for q in quantities):
                 continue
         units, stock = sales.get(item, 0), sum(quantities)
-        if units <= criteria['sales_max'] and stock >= criteria['stock_min']:
-            match = dict(product, sales_units=units, available_quantity=stock)
+        if stock >= criteria['stock_min'] and (not filter_sales or units <= criteria['sales_max']):
+            match = dict(product, available_quantity=stock)
+            if filter_sales:
+                match['sales_units'] = units
             if criteria.get('require_all_skus_in_stock'):
                 match['sku_size_evidence'] = size_evidence
             matches.append(match)
@@ -178,8 +217,8 @@ def collect_shop(get, seller_id, criteria):
             return dict(rows=rows, total=total, snapshot=str(total), next=offset + len(rows) if offset + len(rows) < total else None)
         return collect_pages(fetch)
     product_path = '/marketplace/users/' + str(seller_id) + '/items/search'
-    order_query = [('seller.id', str(seller_id)), ('site', criteria['site_id']), ('sort', 'date_asc'), ('date_created.from', criteria['start']), ('date_created.to', criteria['end'])]
     def read_orders():
+        order_query = [('seller.id', str(seller_id)), ('site', criteria['site_id']), ('sort', 'date_asc'), ('date_created.from', criteria['start']), ('date_created.to', criteria['end'])]
         groups = paged('/marketplace/orders/search', order_query)
         orders, ids = [], set()
         for group in groups:
@@ -205,7 +244,8 @@ def collect_shop(get, seller_id, criteria):
                     lines.append(dict(item_id=item['id'], variation_id=item.get('variation_id'), quantity=line.get('quantity')))
                 orders.append(dict(id=oid, seller_id=str(seller_id), site_id=criteria['site_id'], date_created=raw.get('date_created'), status=raw.get('status'), lines_complete=True, lines=lines))
         return orders
-    identities = paged(product_path, [], True)
+    with screening_check('listing_search', 'invalid_listing_search', 'Listing search evidence is incomplete or invalid'):
+        identities = paged(product_path, [], True)
     def read_products():
         products = []
         for ref in identities:
@@ -216,11 +256,35 @@ def collect_shop(get, seller_id, criteria):
             if product.get('id') != item or product.get('site_id') != criteria['site_id'] or str(product.get('seller_id')) != str(seller_id):
                 raise ValueError('Product ownership mismatch')
             # Keep only fields needed by the immutable snapshot; never persist buyer data.
-            products.append({k: product.get(k) for k in ('id', 'seller_id', 'site_id', 'title', 'available_quantity', 'variations', 'attributes', 'thumbnail', 'pictures', 'seller_custom_field', 'cbt_item_id', 'tags', 'catalog_listing', 'user_product_id')})
+            products.append(normalize_item_tags({k: product.get(k) for k in ('id', 'seller_id', 'site_id', 'title', 'available_quantity', 'variations', 'attributes', 'thumbnail', 'pictures', 'seller_custom_field', 'cbt_item_id', 'tags', 'catalog_listing', 'user_product_id')}))
         return products
-    products = read_products()
-    orders = read_orders()
-    if orders != read_orders() or identities != paged(product_path, [], True) or products != read_products():
-        raise ValueError('Shop changed during collection; retry a fresh observation')
-    digest = hashlib.sha256(json.dumps(orders, sort_keys=True).encode()).hexdigest()
-    return products, orders, dict(orders_complete=True, provider='mercadolibre-cbt-v1', order_count=len(orders), orders_digest=digest, pagination='offset-total-two-pass', consistency='two-pass-observation-not-atomic-platform-snapshot')
+    with screening_check('product_details', 'invalid_product_details', 'Product detail or ownership evidence is invalid'):
+        products = read_products()
+    filter_sales = 'sales_max' in criteria
+    orders = []
+    if filter_sales:
+        with screening_check('orders', 'invalid_orders', 'Order details or pagination evidence is incomplete or invalid'):
+            orders = read_orders()
+        with screening_check('verify_orders', 'invalid_order_verification', 'Order evidence could not be verified on the second pass'):
+            confirmed_orders = read_orders()
+            if orders != confirmed_orders:
+                raise ScreeningCheckError('verify_orders', 'orders_changed', 'Order evidence changed between reads',
+                                          {'first_count': len(orders), 'second_count': len(confirmed_orders)})
+    with screening_check('verify_listings', 'invalid_listing_verification', 'Listing search could not be verified on the second pass'):
+        confirmed_identities = paged(product_path, [], True)
+        if identities != confirmed_identities:
+            raise ScreeningCheckError('verify_listings', 'listing_search_changed', 'Listing search changed between reads',
+                                      {'first_count': len(identities), 'second_count': len(confirmed_identities)})
+    with screening_check('verify_products', 'invalid_product_verification', 'Product detail could not be verified on the second pass'):
+        confirmed_products = read_products()
+        changed = [{'item_id': first['id'], 'fields': [key for key in first if first[key] != second[key]]}
+                   for first, second in zip(products, confirmed_products) if first != second]
+        if changed:
+            raise ScreeningCheckError('verify_products', 'product_details_changed', 'Product details changed between reads',
+                                      {'changed_count': len(changed), 'items': changed[:10]})
+    source = dict(orders_complete=filter_sales, provider='mercadolibre-cbt-v1',
+                  pagination='offset-total-two-pass', consistency='two-pass-observation-not-atomic-platform-snapshot')
+    if filter_sales:
+        source.update(order_count=len(orders), orders_digest=hashlib.sha256(
+            json.dumps(orders, sort_keys=True).encode()).hexdigest())
+    return products, orders, source

@@ -14,6 +14,24 @@ from . import test_collection_start_gate
 
 from . import test_callback_probe
 from . import test_scoped_preflight
+from . import test_live_promotions
+
+from . import test_product_prices
+from . import test_title_gateway
+from . import test_title_publish
+from . import test_effect_sync
+from . import test_detail_link
+from . import test_garment_library
+from . import test_garment_upload
+from . import test_garment_finalize
+from . import test_garment_read
+from . import test_garment_selection
+from . import test_garment_generation
+from . import test_garment_flow
+from . import test_mango_video
+from . import test_store_scope, test_screening_run
+from . import test_ranked_gallery
+from . import test_shein_groups
 
 from . import test_shipping_plan
 from . import test_shipping_workbench

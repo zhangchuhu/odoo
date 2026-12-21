@@ -8,6 +8,30 @@ def profile():
 
 
 class ProfileTests(unittest.TestCase):
+    def test_womens_possessive_is_not_letter_size_in_shein_queries(self):
+        from optimization_worker.collector_import import disallowed_term
+        from optimization_worker.query_terms import contains_color_or_size
+        for apostrophe in ("'", "’"):
+            query = f"women{apostrophe}s two piece skirt set"
+            with self.subTest(query=query):
+                self.assertFalse(contains_color_or_size(query, 'en-US'))
+                self.assertTrue(contains_color_or_size(f'{query} S', 'en-US'))
+                self.assertFalse(disallowed_term(query))
+                self.assertTrue(disallowed_term(f'{query} S'))
+
+    def test_mexico_party_lace_dress_profile_keeps_dress_category_and_party_anchor(self):
+        p={'category_code':'dress','category':'vestido','subtype':'vestido fiesta',
+           'silhouette':'falda corte A','fit':'cintura entallada','color':'blanco',
+           'style_codes':['party','romantic'],'style':['fiesta','romántico'],
+           'selling_point_codes':['shirt_collar','short_sleeve','button_front','lace','a_line'],
+           'selling_points':['cuello camisero','manga corta','botones frontales','encaje','corte A'],
+           'construction':['encaje','botones frontales'],'defining_features':['cuello camisero','falda corte A'],
+           'exclusions':['pantalones'],'scene_codes':['party'],'use_scene':['fiesta'],
+           'query_language':'es-MX','query_seeds':['vestido fiesta','vestido fiesta encaje botones','vestido fiesta romántico']}
+        result=validate_profile(p,'mercado-libre-mx')
+        self.assertEqual(result['category_code'],'dress')
+        self.assertEqual(result['query_seeds'][0],'vestido fiesta')
+
     def test_mexico_skirt_set_uses_category_anchor_for_new_v3_plan(self):
         from optimization_worker.collector_cli import validate_new_query_anchor
         validate_new_query_anchor({'platform':'mercado-libre-mx','strategy':'card-visual-v3',

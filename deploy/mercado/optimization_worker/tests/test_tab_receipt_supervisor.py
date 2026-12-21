@@ -10,6 +10,44 @@ class FakeBroker:
     def serve_once(self): self.done=True; time.sleep(.001)
 
 class SupervisorTest(unittest.TestCase):
+    def test_gallery_supervisor_rebinds_without_replaying_search(self):
+        from optimization_worker.tab_receipt_supervisor import GallerySupervisor
+        calls=[];ready=threading.Event()
+        class Lost(FakeBroker):
+            def serve_once(self):self.rebind_requested=True
+        class Watch(FakeBroker):
+            def serve_once(self):ready.set();time.sleep(.001)
+        def factory(index,*,rebind=False,watch_only=False):
+            calls.append((index,rebind,watch_only));return Lost() if len(calls)==1 else Watch()
+        supervisor=GallerySupervisor(factory);supervisor.stop.wait=lambda delay:False
+        supervisor.start();self.assertTrue(ready.wait(2));supervisor.close()
+        self.assertEqual(calls[:2],[(0,False,True),(0,True,True)])
+    def test_gallery_supervisor_retries_transient_broker_socket_failure(self):
+        from optimization_worker.tab_receipt_supervisor import GallerySupervisor
+        ready=threading.Event();calls=[]
+        class Watch(FakeBroker):
+            def serve_once(self):ready.set();time.sleep(.001)
+        def factory(index,*,rebind=False,watch_only=False):
+            calls.append((index,rebind,watch_only))
+            if len(calls)==1:raise OSError('temporary socket error')
+            return Watch()
+        supervisor=GallerySupervisor(factory);supervisor.stop.wait=lambda delay:False
+        supervisor.start();self.assertTrue(ready.wait(2));supervisor.close()
+        self.assertEqual(calls[:2],[(0,False,True),(0,True,True)])
+    def test_gallery_supervisor_resets_retry_budget_after_guard_recovers(self):
+        from optimization_worker.tab_receipt_supervisor import GallerySupervisor
+        delays=[];calls=[];ready=threading.Event()
+        class Broker(FakeBroker):
+            def __init__(self,n):super().__init__();self.n=n;self.calls=0
+            def guard_alive(self):return self.n==2
+            def serve_once(self):
+                self.calls+=1
+                if self.n<3:self.rebind_requested=True
+                else:ready.set();time.sleep(.001)
+        def factory(index,**kw):calls.append(index);return Broker(len(calls))
+        supervisor=GallerySupervisor(factory);supervisor.stop.wait=lambda delay:delays.append(delay) or False
+        supervisor.start();self.assertTrue(ready.wait(2));supervisor.close()
+        self.assertEqual(delays[:2],[2,2])
     def test_home_supervisor_rebinds_current_query_without_replaying_older_queries(self):
         from optimization_worker.tab_receipt_supervisor import CardPageSupervisor
         seen=[];state={'pending':(2,1)}
@@ -240,3 +278,40 @@ class SupervisorTest(unittest.TestCase):
             time.sleep(.01)
         supervisor.close()
         self.assertEqual(seen,[0,1,2,0]); self.assertFalse(supervisor.thread.is_alive())
+
+class ConfirmedTaskTargetTest(unittest.TestCase):
+    def test_direct_read_requires_both_live_guards_and_exact_binding(self):
+        from types import SimpleNamespace
+        from optimization_worker.tab_receipt_supervisor import NativeSupervisor
+        binding=dict(tab_id=17,window_id=8,session_id='s',plan_digest='d')
+        broker=SimpleNamespace(challenge=dict(request_id='r',lease_epoch=2,platform='shein-us',plan_digest='d'),
+                               tab=17,window=8,session='s',fence=lambda:True,conflict=False,rebind_requested=False,
+                               guard_alive=lambda session:session=='s',anchor_guard_alive=lambda:True,
+                               store=SimpleNamespace(current_binding=lambda request:binding))
+        supervisor=NativeSupervisor(None)
+        supervisor.active_broker=broker
+        self.assertEqual(supervisor.confirmed_task_target('r',2),dict(tab_id=17,window_id=8))
+        self.assertIsNone(supervisor.confirmed_task_target('r',1))
+        binding['tab_id']=23
+        self.assertIsNone(supervisor.confirmed_task_target('r',2))
+        binding['tab_id']=17
+        broker.anchor_guard_alive=lambda:False
+        self.assertIsNone(supervisor.confirmed_task_target('r',2))
+
+    def test_stale_search_report_rereads_only_the_current_landing_once(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        import time
+        from optimization_worker.tab_receipt_supervisor import NativeSupervisor
+        supervisor=NativeSupervisor(None)
+        target=dict(tab_id=3,window_id=4)
+        landing=dict(**target,session_id='s',identity='shein-us:565481128',deadline=time.monotonic()+30,action='nonce')
+        broker=SimpleNamespace(last_detail_landing=landing,session='s',peer_origin='peer')
+        supervisor.active_broker=broker
+        with patch.object(supervisor,'confirmed_task_target',return_value=target), \
+             patch('optimization_worker.collector_progress.handle_progress') as current:
+            current.return_value={'candidate':{'identity':'shein-us:other'}}
+            self.assertIsNone(supervisor.reread_landed_product('r',1))
+            current.return_value={'candidate':{'identity':landing['identity']}}
+            self.assertEqual(supervisor.reread_landed_product('r',1),dict(identity=landing['identity'],**target))
+            self.assertIsNone(supervisor.reread_landed_product('r',1))

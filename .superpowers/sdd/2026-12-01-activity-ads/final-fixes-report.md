@@ -1,0 +1,7 @@
+The read path preserves offer and variation identifiers. Listing identity alone leaves participation scope unknown and prevents candidate enrollment. Existing cached rows receive the same treatment. Recognized seller campaign and price discount rows retain observed listing prices and currency. Discount is calculated only from a positive price and original price in the reported currency. Candidate zero prices are treated as unavailable. Field interpretation follows Mercado Libre Global Selling documentation for Seller Campaign and Price Discount.
+
+The workbench validates and displays the actual Product Ads group ID. A failed client refresh keeps the previous observation and its timestamp while displaying the failure. The screening test asserts authorization/seller_mismatch and one call to /users/me.
+
+Verification passed in the isolated environment. The full Odoo HTTP and Chrome suite ran 218 tests with zero failures and zero errors (/tmp/activity-final-verified.log). Both Node workbench suites passed 77/77. The activity domain suite passed 4/4. git diff --check passed. No live shop operations or deployment took place.
+
+The final dialog review removed an out-of-scope offer row reference from promotion confirmation. Chrome now opens this dialog through a fixture candidate and the real preflight RPC with a mock eligible adapter, verifies the currency, suggested price and pricing model, and checks that confirmation becomes available. The isolated Odoo suite passed 218/218 (/tmp/activity-dialog-odoo.log), and the Node suites passed 77/77.

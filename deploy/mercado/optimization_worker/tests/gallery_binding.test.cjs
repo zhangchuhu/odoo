@@ -20,7 +20,9 @@ for (const [extension, platform, search, detail, id, prefix] of [
         query:async()=>[{id:change.switched && locationReads > 0 ? 19 : 74}],
         update:async(target, values)=>{assert.equal(target,74);current=values.url||current;events.push(['navigate',current]);},
         sendMessage:async(target, message)=>{
-          assert.equal(target,74); assert.equal(message.type, prefix+'_COLLECTOR_EXTRACT_DETAIL');
+          assert.equal(target,74);
+          if (message.type==='SHEIN_COLLECTOR_STATUS') return {page_url:current,error:change.wall};
+          assert.equal(message.type, prefix+'_COLLECTOR_EXTRACT_DETAIL');
           locationReads++;
           return {identity, identity_matches:true,page_url:current,title:'Skirt',access_bbox:[0,0,30,10],...change.page};
         },
@@ -36,12 +38,19 @@ for (const [extension, platform, search, detail, id, prefix] of [
         throw Error('unexpected '+data.operation);
       }},
     };
-    const ctx = vm.createContext({chrome:api,URL,Date,setTimeout});
+    const ctx = vm.createContext({chrome:api,URL,Date,setTimeout,clearTimeout});
     for (const file of ['activation.js','candidate_navigation.js','gallery_binding.js']) vm.runInContext(fs.readFileSync(base+extension+'/'+file,'utf8'),ctx);
-    const open = () => ctx.openBoundGallery({requestId:scope.request_id,windowId:32,target:74,session:scope.session_id,platform,
-      extract:prefix+'_COLLECTOR_EXTRACT_DETAIL',restoreGuard:async()=>{events.push(['guard']);}});
+    const open = (background=false) => ctx.openBoundGallery({requestId:scope.request_id,windowId:32,target:74,session:scope.session_id,platform,
+      background,extract:prefix+'_COLLECTOR_EXTRACT_DETAIL',restoreGuard:async()=>{events.push(['guard']);}});
     return {open,events,identity,challenge};
   }
+  if(platform==='shein-us') test('SHEIN background recovery verifies the bound tab while leaving a wall in place',async()=>{
+    const ordinary=setup({switched:true});
+    assert.equal(await ordinary.open(true),ordinary.identity);
+    const blocked=setup({wall:'captcha'});
+    await assert.rejects(blocked.open(true),/gallery_detail_blocked/);
+    assert.ok(!blocked.events.some(([op])=>op==='navigate'||op==='gallery_binding_confirm'));
+  });
   test(extension+' resumes a committed gallery directly and attaches the guard after its own receipt',async()=>{
     const {open, events, identity} = setup();
     assert.equal(await open(),identity);

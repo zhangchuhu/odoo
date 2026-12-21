@@ -1,5 +1,10 @@
 const test=require('node:test');const assert=require('node:assert/strict');
 const {createTaskTab}=require('../chrome_extension/task_tab_create.js');
+test('closed task tab preserves its verified identifier for fenced recovery',async()=>{
+ const {verifyBoundTab}=require('../chrome_extension/task_tab_create.js');
+ try {await verifyBoundTab({tabs:{get:async()=>{throw Error('closed')}}},12,7,'shein-us');assert.fail('expected missing tab');}
+ catch(error){assert.equal(error.message,'task_tab_missing');assert.equal(error.tab_id,12);}
+});
 test('creates task tab only after challenge and confirms exact identity',async()=>{
  let calls=[];const api={runtime:{sendNativeMessage:async(_h,m)=>{calls.push(m);return m.operation==='task_tab_challenge'?{ok:true,token:'t',epoch:4,platform:'mercado-libre-mx'}:{ok:true}}},tabs:{create:async v=>{calls.push(v);return {id:12,windowId:v.windowId}},update:async()=>{}}};
  const r=await createTaskTab(api,'host','request','a'.repeat(32),7);assert.equal(r.tab_id,12);assert.equal(calls[1].windowId,7);assert.equal(calls[2].operation,'task_tab_confirm');assert.equal(calls[2].tab_id,12);
@@ -44,4 +49,15 @@ test('pending task-tab creation polls binding status without opening or requesti
  }};
  const found=await createTaskTab(api,'h','r','a'.repeat(32),7);assert.equal(found.tab_id,14);assert.equal(found.reused,true);
  assert.deepEqual(operations,['task_tab_challenge','binding_status']);
+});
+
+test('SHEIN replacement opens the saved product in background and rejects an unrelated destination',async()=>{
+ let target_url='https://us.shein.com/Skirt-p-123.html',created=[];
+ const api={runtime:{sendNativeMessage:async(_,m)=>m.operation==='task_tab_challenge'?
+   {ok:true,token:'t',epoch:3,platform:'shein-us',target_url}:{ok:true}},tabs:{create:async spec=>{created.push(spec);return {id:8,windowId:7}}}};
+ await createTaskTab(api,'h','r','a'.repeat(32),7);
+ assert.deepEqual(created,[{url:target_url,active:false,windowId:7}]);
+ target_url='https://us.shein.com/verify';
+ await assert.rejects(createTaskTab(api,'h','r','a'.repeat(32),7),/destination_invalid/);
+ assert.equal(created.length,1);
 });

@@ -50,7 +50,18 @@ class EndToEndTest(unittest.TestCase):
             ticket=review.native(broker,dict(event,operation='visual_photo_start',detail=detail,photo=1,source=source,variant='pink'),store,downloads)
             target=downloads/ticket['filename'];target.parent.mkdir(parents=True);target.write_bytes(raw)
             review.native(broker,dict(event,operation='visual_photo_saved',receipt=ticket['receipt'],download_id=1,final_url=source,size=len(raw)),store,downloads)
-            review.submit({'submission_id':'card-v3-test-01','receipts':[ticket['receipt']],'candidate_primary':primary,'secondary':['lace'],'styles':['boho'],'occasions':[],'features':['lace']},store,lambda:None)
+            verdict={'submission_id':'card-v3-test-01','receipts':[ticket['receipt']],'candidate_primary':primary,'secondary':['lace'],'styles':['boho'],'occasions':[],'features':['lace']}
+            previous=review.submit(verdict,store,lambda:None)
+            # A new lease may restore the candidate checkpoint without restoring
+            # its old decision row, then submit the same verified image again.
+            with sqlite3.connect(ledger) as db:db.execute('DELETE FROM card_v3_visual_evidence WHERE request_id=? AND plan_digest=? AND lease_epoch=?',key)
+            changed=dict(primary,category='womens_pants_set')
+            with self.assertRaises(ValueError):
+                review.submit(dict(verdict,submission_id='card-v3-conflict',candidate_primary=changed),store,lambda:None)
+            with sqlite3.connect(ledger) as db:self.assertEqual(db.execute('SELECT count(*) FROM card_v3_visual_evidence WHERE request_id=? AND plan_digest=? AND lease_epoch=?',key).fetchone()[0],0)
+            restored=review.submit(dict(verdict,submission_id='card-v3-test-02'),store,lambda:None)
+            self.assertEqual(restored['identity'],previous['identity'])
+            self.assertEqual(restored['classification'],previous['classification'])
             stamp=datetime.now(timezone.utc).isoformat()
             with sqlite3.connect(ledger) as db:evidence=prepare_stage(db,key,review.scope,plan,config,collector_id(rid),stamp,lambda filename,digest:review.photo(store.files,filename,digest))
             class Client:

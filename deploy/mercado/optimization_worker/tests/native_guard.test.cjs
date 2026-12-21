@@ -58,3 +58,25 @@ for (const platform of ['chrome_extension', 'shein_extension']) test(platform+' 
  await pings();assert.equal(posts[1].operation,'guard_ping');
  assert.equal((await send(message)).ok,true);assert.equal(posts.filter(p=>p.operation==='guard_open').length,1);
 });
+
+test('SHEIN visual probe checks the request tab and requires its readable product',async()=>{
+ let receive;
+ const sent=[], url='https://us.shein.com/Dress-p-123.html', identity='shein-us:123';
+ const port={onMessage:{addListener:f=>receive=f},onDisconnect:{addListener(){}},postMessage:m=>sent.push(m)};
+ const detail={identity,identity_matches:true,page_url:url,title:'Dress',visual_bbox:[1,2,3,4]};
+ const chrome={runtime:{connectNative:()=>port},tabs:{
+   get:async()=>({id:7,windowId:4,url}),sendMessage:async(tab,msg)=>{
+     assert.equal(tab,7);assert.equal(msg.identity,identity);return detail;
+   }}};
+ const photo={variant:'default',source:'photo'};
+ const ctx=vm.createContext({chrome,readCandidatePhoto:async()=>photo,setInterval:()=>1,clearInterval(){}});
+ vm.runInContext(fs.readFileSync('deploy/mercado/optimization_worker/shein_extension/native_guard.js','utf8'),ctx);
+ await vm.runInContext("NativeGuard.create(7,4,'session','request').open()",ctx);
+ const probe={ok:true,visual_probe:{identity,nonce:'a'.repeat(32),variant:'default',sources:['photo','second']}};
+ await receive(probe);assert.equal(sent.at(-1).matched,true);
+ photo.source='second';await receive(probe);assert.equal(sent.at(-1).matched,true);
+ photo.source='unsubmitted';await receive(probe);assert.equal(sent.at(-1).matched,false);photo.source='second';
+ photo.variant='other';await receive(probe);assert.equal(sent.at(-1).matched,false);photo.variant='default';
+ detail.blocked=true;await receive(probe);assert.equal(sent.at(-1).matched,false);
+ detail.blocked=false;detail.identity='shein-us:124';await receive(probe);assert.equal(sent.at(-1).matched,false);
+});

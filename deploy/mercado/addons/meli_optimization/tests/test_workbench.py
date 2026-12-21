@@ -4,6 +4,7 @@ from ..domain import canonical_hash
 import base64
 import io
 from PIL import Image
+from unittest.mock import patch
 
 
 @tagged('post_install', '-at_install')
@@ -14,6 +15,38 @@ class WorkbenchCase(TransactionCase):
 
     def create_case(self, **extra):
         return self.ui.workbench_create(dict({'shop': 'Test shop', 'item_id': 'MLM1', 'title': 'Original'}, **extra))
+
+    def test_overview_and_retry_history_use_bounded_queries(self):
+        sources = []
+        tasks = self.env['meli.optimization.task']
+        events = self.env['meli.optimization.event'].sudo()
+        for i in range(12):
+            detail = self.create_case(shop='Query test', item_id='MLM' + str(i + 1))
+            source = self.ui.workbench_task(detail['id'], 'product.facts', {})
+            successor = self.ui.workbench_task(detail['id'], 'product.facts', {})
+            targets = [source, 2147483647, None]
+            if i % 2:
+                sources.append(source)
+                targets.extend([successor, successor])
+            else:
+                targets.append('invalid')
+            for j, target in enumerate(targets):
+                events._append({'task_id': source, 'company_id': self.env.company.id,
+                    'submission_key': f'fixture-{i}-{j}', 'digest': 'test', 'kind': 'unknown_task_retry',
+                    'payload': {}, 'receipt': {'task_id': target, 'source_task_id': source},
+                    'worker_uid': self.env.uid})
+        company = self.env.company.id
+        self.env.invalidate_all()
+        start = self.env.cr.sql_log_count
+        self.assertEqual(set(tasks._historical_retry_sources([company])), set(sources))
+        self.assertLessEqual(self.env.cr.sql_log_count - start, 6)
+        self.assertEqual(tasks._historical_retry_sources([]), [])
+        self.env.invalidate_all()
+        start = self.env.cr.sql_log_count
+        page = self.ui.workbench_overview(shop='Query test')
+        self.assertEqual(page['total'], 12)
+        self.assertTrue(all(row['tasks'] == 2 for row in page['rows']))
+        self.assertLessEqual(self.env.cr.sql_log_count - start, 60)
 
     def test_create_snapshot_preserves_unknown(self):
         before = self.ui.workbench_overview()['counts']['cases']
@@ -171,16 +204,36 @@ class WorkbenchCase(TransactionCase):
         self.assertEqual(initial['stage'], 'product.facts')
         self.assertEqual(self.ui.workbench_title_flow(case.id)['task_id'], initial['task_id'])
         facts = self.env['meli.optimization.task'].browse(initial['task_id'])
-        evidence = [{'id': 'e', 'source': 'snapshot', 'observed_at': '2026-11-15T00:00:00Z'}]
+        evidence = [{'id': 'image:1', 'source': 'artifact:1:sha256:'+'a'*64, 'observed_at': '2026-11-15T00:00:00Z'}]
         claim = facts.claim(['product.facts'])
-        facts.complete(claim['lease_token'], claim['lease_epoch'], 'flow-facts', {'schema_version':'1','evidence':evidence,'facts':[{'name':'title','value':'Original','evidence_ids':['e']}],'uncertainties':[]})
+        facts.complete(claim['lease_token'], claim['lease_epoch'], 'flow-facts', {'schema_version':'1','evidence':evidence,'facts':[{'category':'visual','name':'服装类别','value':'vestido','evidence_ids':['image:1']}],'uncertainties':[]})
         keywords = self.env['meli.optimization.task'].search([('case_id','=',case.id),('task_type','=','research.keywords')])
         self.assertEqual(len(keywords), 1)
         claim = keywords.claim(['research.keywords'])
-        keywords.complete(claim['lease_token'], claim['lease_epoch'], 'flow-keywords', {'schema_version':'1','evidence':evidence,'status':'complete','keywords':[{'text':'vestido','evidence_ids':['e']}]})
+        with patch.object(type(case), '_mlm_title_limits', side_effect=ValidationError('类目暂不可用')):
+            keywords.complete(claim['lease_token'], claim['lease_epoch'], 'flow-keywords', {'schema_version':'1','evidence':evidence,'status':'complete','keywords':[{'text':'vestido','evidence_ids':['image:1']}], 'visual_facts':[{'id':'fact:1','name':'服装类别','value':'vestido'}], 'observations':[], 'accepted_ids':[], 'fallback_reason':'unavailable'})
+        self.assertEqual(keywords.state, 'succeeded')
+        self.assertEqual(keywords.status_detail['code'], 'title_flow_blocked')
+        with patch.object(type(case), '_mlm_title_limits', return_value={'max_title_length':60}):
+            self.ui.workbench_title_flow(case.id)
+        self.assertFalse(keywords.status_detail)
         titles = self.env['meli.optimization.task'].search([('case_id','=',case.id),('task_type','=','title.generate')])
         self.assertEqual(len(titles), 1)
         self.assertEqual(self.ui.workbench_title_flow(case.id)['task_id'], titles.id)
+        claim = titles.claim(['title.generate'])
+        rows = [dict(text=f'Vestido {i}', fact_refs=['fact:1'], suggestion_refs=[],
+                     evidence_ids=['fact:1']) for i in range(10)]
+        body = dict(schema_version='1', candidates=rows,
+                    evidence=[dict(evidence[0], id='fact:1')], max_title_length=9999)
+        rows[0]['text'] = 'x'*61
+        with self.assertRaises(ValidationError):
+            titles.complete(claim['lease_token'], claim['lease_epoch'], 'invalid-long', body)
+        rows[0]['text'] = 'Vestido'
+        titles.complete(claim['lease_token'], claim['lease_epoch'], 'valid-titles', body)
+        self.assertEqual(titles.result['max_title_length'], 60)
+        self.assertEqual(titles.result['visual_facts'], keywords.result['visual_facts'])
+        self.assertEqual(titles.result['fallback_reason'], 'unavailable')
+
 
     def test_title_flow_does_not_advance_empty_keywords_or_stale_snapshot(self):
         detail = self.create_case()
@@ -243,3 +296,64 @@ class WorkbenchCase(TransactionCase):
         self.assertEqual([r['id'] for r in self.ui.workbench_overview(query='Current Unique')['rows']], [detail['id']])
         self.assertEqual([r['id'] for r in self.ui.workbench_overview(query='CURRENT-ITEM')['rows']], [detail['id']])
         self.assertFalse(self.ui.workbench_overview(query='Obsolete Unique')['rows'])
+
+    def _page_image(self, case_id):
+        data = io.BytesIO()
+        Image.new('RGB', (2, 2), 'green').save(data, 'PNG')
+        return self.ui.workbench_upload_garment(case_id, base64.b64encode(data.getvalue()).decode(), 'image/png')
+
+    def test_page_images_keep_order_and_case_scope(self):
+        first, second = [self.create_case()['id'] for _ in range(2)]
+        a, b, foreign = [self._page_image(cid) for cid in (first, first, second)]
+        artifacts = self.env['meli.optimization.artifact']
+        other = self.env['res.company'].create({'name': 'Different image owner'})
+        wrong_owner = artifacts._append(dict(case_id=first, company_id=other.id, mime_type='image/png', digest='x'))
+        document = artifacts._append(dict(case_id=first, company_id=self.env.company.id,
+                                          mime_type='application/json', digest='y'))
+        refs = [str(b), foreign, None, 'bad', a, wrong_owner.id, document.id, b]
+        payloads = {first: {'source_image_artifact_ids': refs},
+                    second: {}}
+        cases = self.ui.browse([first, second])
+        images = self.ui._page_source_images(cases, payloads)
+        self.assertEqual([r['artifact_id'] for r in images[first]], [b, a, b])
+        self.assertEqual(images[second], [])
+        self.assertEqual(images[first][0]['url'], f'/web/image/meli.optimization.artifact/{b}/data')
+        self.assertEqual(self.ui._page_source_images(self.ui, {}), {})
+
+    def test_full_overview_query_budget(self):
+        from datetime import datetime
+        from ..models.list_metrics import stock_scope
+        shop = self.env['meli.independent.store'].create(dict(name='Budget', marketplace_seller_id='9', site='MLM'))
+        batch = self.env['meli.optimization.batch'].create({'name': 'Full page'})
+        _, days = self.ui._list_window(shop)
+        now = datetime.now()
+        for i in range(21):
+            item = f'MLM{i + 1}'
+            title = ' '.join(key for key, limit in [('all', 21), ('twenty', 20), ('four', 4), ('single', 1)] if i < limit)
+            record = self.create_case(batch_id=batch.id, shop=shop.name, item_id=item, title=title)
+            image = self._page_image(record['id'])
+            payload = dict(record['snapshot']['payload'], source_image_artifact_ids=[image])
+            self.env['meli.optimization.snapshot'].create({'case_id': record['id'], 'payload': payload})
+            self.env['meli.optimization.product.price']._observe(shop, item, 'listing', now, {'amount': i + 1})
+            self.ui._save_list_metric(shop, item, stock_scope(None), 'stock', days[-1], {'stock': i}, now)
+            for day in days:
+                self.ui._save_list_metric(shop, item, 'listing', 'orders', day, {'units': i}, now)
+        self.ui.workbench_overview(batch_id=batch.id)
+        costs = []
+        for query, count in [('single', 1), ('four', 4), ('twenty', 20)]:
+            self.env.invalidate_all()
+            start = self.env.cr.sql_log_count
+            page = self.ui.workbench_overview(query, 0, batch.id)
+            costs.append(self.env.cr.sql_log_count - start)
+            self.assertEqual(len(page['rows']), count)
+            for row in page['rows']:
+                i = int(row['product']['item_id'][3:]) - 1
+                self.assertEqual(row['metrics']['units'], 7 * i)
+                self.assertEqual(row['metrics']['stock'], i)
+                self.assertEqual(row['prices']['listing']['amount'], i + 1)
+                self.assertEqual(len(row['source_images']), 1)
+        self.assertLessEqual(max(costs), 30, costs)
+        self.assertLessEqual(max(costs) - min(costs), 3, costs)
+        last = self.ui.workbench_overview('', 1, batch.id)
+        self.assertEqual((last['total'], len(last['rows'])), (21, 1))
+        self.assertEqual(last['rows'][0]['product']['item_id'], 'MLM1')

@@ -19,6 +19,10 @@ test('image ordering preserves selected identity and rejects bounds', () => {
 
 // A stale completed task must never replace facts for the latest snapshot.
 const helpers = await import('../addons/meli_optimization/static/src/workbench_helpers.js');
+test('new SHEIN collections use the versioned homepage strategy', () => {
+    assert.equal(helpers.collectionSubmission({platform:'shein-us',min_sold:'500',min_reviews:'20',min_rating:'4.1',result_limit:'5'}).strategy, 'shein-home-v1');
+    assert.equal(helpers.collectionSubmission({platform:'mercado-libre-mx',strategy:'shein-home-v1',min_sold:'500',min_reviews:'20',min_rating:'4.1',result_limit:'5'}).strategy, undefined);
+});
 test('image plan counts skipped pictures as finished without counting retry history twice', () => {
     const plan = {operation:'garment_swap',snapshot_id:3,selected_indices:[0,1],target_artifact_ids:['a','b']};
     const base={task_type:'image.generate',generation_plan_id:'8',snapshot_id:3};
@@ -32,6 +36,16 @@ test('image task queue includes the skip count', () => {
                    {id:2,task_type:'image.generate',generation_plan_id:'8',snapshot_id:3,state:'skipped'}];
     const group = helpers.groupImageTasks(tasks)[0];
     assert.equal(group.skipped, 1);
+});
+test('a pending size chart stays in progress until the same slot has a saved image', () => {
+    const plan = {operation:'garment_swap',snapshot_id:3,selected_indices:[0],target_artifact_ids:['a']};
+    const base = {task_type:'image.generate',generation_plan_id:'8',snapshot_id:3,target_artifact_id:'a'};
+    const waiting = {...base,id:1,state:'skipped',status_detail:{code:'size_chart_review_required'}};
+    const getGroup = tasks => helpers.imagePlanGroups(tasks,[{id:8,payload:plan}],3)[0];
+    const pending = getGroup([waiting]);
+    assert.deepEqual([pending.done,pending.skipped,pending.summary],[0,0,'处理中']);
+    const saved = getGroup([waiting,{...base,id:2,state:'succeeded'}]);
+    assert.deepEqual([saved.done,saved.rows[0].task.id,saved.summary],[1,2,'已完成']);
 });
 test('image task queue counts a target once when it has attempts', () => {
     const base={task_type:'image.generate',generation_plan_id:'8',snapshot_id:3};
@@ -155,4 +169,75 @@ test('product images retain snapshot order and handle absent images', () => {
     assert.deepEqual(helpers.productSourceImages({source_images:[{artifact_id:4},{url:'https://example.test/b.jpg'}]}),[{artifact_id:4},{url:'https://example.test/b.jpg'}]);
     assert.deepEqual(helpers.productSourceImages({source_image_artifact_ids:[7,3]}),[{artifact_id:7},{artifact_id:3}]);
     assert.deepEqual(helpers.productSourceImages({}),[]);
+});
+
+test('SHEIN task detail separates confirmed actions from worker heartbeat', () => {
+    const xml = readFileSync(new URL('../addons/meli_optimization/static/src/workbench.xml', import.meta.url), 'utf8');
+    assert.match(xml, /ops\?\.latest\?\.at \|\| '时间未知'/);
+    assert.match(xml, /task\.research_heartbeat_at \|\| '时间未知'/);
+    for (const label of ['重试当前商品','正在找回商品页','等待浏览器连接','等待当前验证码','已完成（含跳过）']) {
+        assert.ok(xml.includes(label));
+    }
+});
+
+test('gallery completeness is explicit regardless of image count', () => {
+    assert.equal(helpers.libraryGalleryLabel('primary_only'), '仅主图');
+    assert.equal(helpers.libraryGalleryLabel('complete'), '完整图库');
+    assert.equal(helpers.libraryGalleryLabel('legacy'), '');
+    assert.equal(helpers.libraryGalleryLabel(null), '');
+});
+
+test('collection and library list thumbnails defer offscreen media requests', () => {
+    const xml = readFileSync(new URL('../addons/meli_optimization/static/src/workbench.xml', import.meta.url), 'utf8');
+    const lists = xml.slice(0, xml.indexOf('<ScreeningRunPanel', xml.indexOf('filteredLibrary.length')));
+    const images = lists.match(/<img [^>]*alt="(?:源商品原图|采集爆款首图)"[^>]*>/g);
+    assert.equal(images.length, 3);
+    for (const image of images) assert.match(image, /loading="lazy"/);
+});
+
+test('company garments have gated navigation, lazy previews, scoped paging and manual controls', () => {
+    const xml = readFileSync(new URL('../addons/meli_optimization/static/src/workbench.xml', import.meta.url), 'utf8');
+    assert.match(xml,/爆款图库<\/button>\s*<button t-if="state.garments.enabled"[^>]*>.*公司图库/);
+    assert.equal(helpers.workbenchLocation({section:'garments'}).section,'garments');
+    assert.equal(xml.match(/t-call="meli_optimization.GarmentPagination"/g)?.length,2);
+    assert.match(xml,/<img [^>]*data-garment[^>]*loading="lazy"/);
+    assert.match(xml,/accept="image\/jpeg,image\/png,image\/webp" multiple=/);
+    for (const label of ['采集首图','服装参考图','人工上传','暂无可用图片','重新采集','查看上版']) assert.ok(xml.includes(label));
+});
+
+test('company garment price preserves zero and existing display currency', () => {
+    assert.equal(helpers.garmentPrice({price:0,currency:'MXN'}),'0 MXN');
+    assert.equal(helpers.garmentPrice({price:'USD 9.90',currency:'USD'}),'USD 9.90');
+    assert.equal(helpers.garmentPrice({price:null,currency:'USD'}),'未知');
+});
+
+test('garment QC separates actual inputs in usage order from excluded frozen candidates', () => {
+    const usage = {generation_plan_id:'23', selected_reference_ids:['8','3'], excluded:{5:'size_chart'},
+        roles:{8:'structure_only',3:'color_anchor'}, anchor_artifact_id:'3', target_color:'black'};
+    const report = {checks:[{name:'color_material', observed_color:'white', status:'failed'}],
+        comparison_report:{critical_defects:['wrong_color']}};
+    const task = {usage,status_detail:{review_evidence:{report}}};
+    const view = helpers.garmentUsage(task);
+    assert.deepEqual(view.used,[{id:'8',role:'仅结构与细节'},{id:'3',role:'同色依据'}]);
+    assert.deepEqual(view.excluded,[{id:'5',reason:'尺码表'}]);
+    assert.equal(view.wrongColor,true);
+    assert.equal(view.observed,'white');
+    const passed = helpers.garmentUsage({usage,result:{visual_qc:{report:{
+        checks:[{name:'color_material',observed_color:'black',status:'passed'}]}}}});
+    assert.equal(passed.wrongColor,false);
+    assert.equal(passed.status,'passed');
+    assert.equal(helpers.garmentUsage({}),null);
+});
+
+test('mixed plans retain confirmed composition order and show all frozen candidates with local IDs', () => {
+    const plan = {operation:'garment_swap',snapshot_id:3,selection_version:2,target_artifact_ids:['9','12'],
+        selected_indices:[3,0],anchor_artifact_id:'8',target_color:'black',
+        source_manifest:[{artifact_id:'8',origins:[{snapshot_id:3},{color_name:'Blue',artifact_id:'812'}]},
+            {artifact_id:'16',origins:[{color_name:'Blue',artifact_id:'817'}]}]};
+    const tasks = [{id:1,task_type:'image.generate',generation_plan_id:'8',snapshot_id:3,target_artifact_id:'12',state:'queued'}];
+    const group = helpers.imagePlanGroups(tasks,[{id:8,payload:plan}],3)[0];
+    assert.deepEqual(group.rows.map(r => r.libraryIndex),[3,0]);
+    assert.deepEqual(group.references,[{id:'8',source:'商品原图 / 公司图 Blue',anchor:true},
+        {id:'16',source:'公司图 Blue',anchor:false}]);
+    assert.equal(group.targetColor,'black');
 });

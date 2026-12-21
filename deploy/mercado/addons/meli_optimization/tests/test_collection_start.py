@@ -59,6 +59,21 @@ class CollectionRetryConcurrencyCase(TransactionCase):
 @tagged('post_install', '-at_install')
 class CollectionStartCase(TransactionCase):
     def test_waiting_gallery_continues_only_with_all_original_receipts(self):
+        self._check_waiting_gallery('page_unreadable')
+
+    def test_browser_gallery_continues_only_with_probe_and_original_receipts(self):
+        self._check_waiting_gallery('browser_unavailable')
+
+    def test_ranked_gallery_browser_resume_preserves_request_and_requires_probe(self):
+        self._check_waiting_gallery('ranked_browser_wait')
+
+    def test_ranked_gallery_first_browser_retry_can_reattach_automatically(self):
+        self._check_waiting_gallery('ranked_browser_retry')
+
+    def test_verified_captcha_gallery_continues_original_request(self):
+        self._check_waiting_gallery('captcha_required')
+
+    def _check_waiting_gallery(self, reason):
         import base64
         import hashlib
         from odoo.exceptions import AccessError
@@ -85,13 +100,27 @@ class CollectionStartCase(TransactionCase):
             return {'artifact_id':str(receipt['artifact_id']), 'digest':receipt['digest']}
         evidence = upload(evidence_key, b'{"candidates":[]}', 'application/json')
         image = upload(image_key, base64.b64decode(IMAGE), 'image/png')
-        task.wait(token, epoch, 'lost-browser', {'code':'page_unreadable','message':'interrupted'})
+        task.wait(token, epoch, 'lost-browser', {'code':reason,'message':'interrupted'})
         self.assertEqual(task._retry_unknown_research(automatic=True)['state'], 'waiting')
         self.assertFalse(task.request_ids.retry_superseded)
         proof = dict(evidence_artifact_id=evidence['artifact_id'], evidence_digest=evidence['digest'], confirmed_images={image_key:image})
         def attach(owner=task, supplied=token, intent='a'*32, **changes):
+            if reason == 'captcha_required': changes.setdefault('captcha_verified',True)
+            if reason in ('browser_unavailable','ranked_browser_wait','ranked_browser_retry'): changes.setdefault('browser_verified',True)
             return owner.continue_registered_research(supplied, epoch, request_id, intent,
                 claim['snapshot_id'], claim['input_hash'], **dict(proof, **changes))
+        if reason == 'ranked_browser_wait':
+            with self.assertRaises(ValidationError): attach()
+            resume = task.sudo().resume()
+            self.assertTrue(resume['gallery_resume'])
+            self.assertEqual(task.sudo().resume(), resume)
+            self.assertFalse(task.request_ids.retry_superseded)
+        if reason == 'captcha_required':
+            with self.assertRaises(ValidationError): attach(captcha_verified=False)
+        if reason in ('browser_unavailable','ranked_browser_wait','ranked_browser_retry'):
+            with self.assertRaises(ValidationError): attach(browser_verified=False)
+            with self.assertRaises(ValidationError): attach(browser_verified='yes')
+            with self.assertRaises(ValidationError): attach(captcha_verified=True)
         with self.assertRaises(ValidationError): attach(supplied='wrong-token')
         with self.assertRaises(ValidationError): attach(confirmed_images={})
         with self.assertRaises(ValidationError): attach(evidence_digest='0'*64)
@@ -296,6 +325,23 @@ class CollectionStartCase(TransactionCase):
         self.assertTrue(claim)
         task.complete(claim['lease_token'], claim['lease_epoch'], 'complete-' + str(task.id), result)
 
+    def test_shein_policy_is_pinned_to_task(self):
+        settings = self.env['ir.config_parameter'].sudo()
+        settings.set_param('meli_optimization.shein_primary_import', '1')
+        detail = self.ui.workbench_collection_create(dict(
+            source_sku='SKU', image_data=IMAGE, image_mime='image/png',
+            platform='shein-us', strategy='shein-home-v1', min_sold=500,
+            min_reviews=20, min_rating=4.1, result_limit=5))
+        self.start(detail)
+        self.succeed(self.task(detail, 'product.facts'))
+        self.start(detail)
+        self.succeed(self.task(detail, 'research.keywords'))
+        self.start(detail)
+        task = self.task(detail, 'research.bestseller')
+        settings.set_param('meli_optimization.shein_primary_import', '0')
+        self.assertEqual(task._envelope()['shein_collection_policy'], 'primary-v1')
+        self.assertNotIn('shein_collection_policy', self.task(detail, 'product.facts')._envelope())
+
     def test_unknown_facts_retry_preserves_history_and_is_idempotent(self):
         detail = self.collection()
         task = self.task(detail, 'product.facts')
@@ -330,13 +376,13 @@ class CollectionStartCase(TransactionCase):
         self.succeed(self.task(detail, 'product.facts'))
         self.start(detail)
         keyword = self.task(detail, 'research.keywords')
-        image = self.tasks.create({'case_id': detail['id'], 'snapshot_id': detail['snapshot']['id'],
-            'task_type': 'image.generate', 'payload': {'schema_version': '1', 'source_artifact_ids': ['1'],
-            'target_artifact_id': '2', 'generation_plan_id': '3'}})
+        from .test_queue import legacy_image_task
+        image = legacy_image_task(keyword.snapshot_id)
         for task in (keyword, image):
             claim = task.claim([task.task_type])
             task.checkpoint(claim['lease_token'], claim['lease_epoch'], 'initial', {'request_id': 'unknown-' + str(task.id), 'state': 'unknown'})
-            task.wait(claim['lease_token'], claim['lease_epoch'], 'wait', {'code': 'external_result_unknown', 'message': 'unknown'})
+            code = 'image_result_unknown' if task == image else 'external_result_unknown'
+            task.wait(claim['lease_token'], claim['lease_epoch'], 'wait', {'code': code, 'message': 'unknown'})
         first = keyword.resume()
         self.assertEqual(keyword.resume(), first)
         self.assertEqual(self.tasks.browse(first['task_id']).task_type, 'research.keywords')
@@ -350,7 +396,17 @@ class CollectionStartCase(TransactionCase):
             'company_id': other_before.id, 'company_ids': [(6, 0, other_before.ids)],
             'group_ids': [(6, 0, [self.env.ref('meli_optimization.group_worker').id])]})
         self.assertEqual(self.tasks.with_user(outside_before).with_context(allowed_company_ids=other_before.ids).retry_unknown_tasks_batch(['image.generate'])['retried'], [])
-        result = api.retry_unknown_tasks_batch(['image.generate'], 20)
+        self.assertEqual(api.retry_unknown_tasks_batch(['image.generate'], 20)['retried'], [])
+        self.assertEqual(image.state, 'waiting')
+        from datetime import timedelta
+        from unittest.mock import patch
+        from odoo import fields
+        with patch.object(fields.Datetime, 'now', return_value=fields.Datetime.now() + timedelta(minutes=2)):
+            result = api.retry_unknown_tasks_batch(['image.generate'], 20)
+        self.assertEqual(image.status_detail['code'], 'image_result_unknown')
+        fresh_image = self.tasks.create({'case_id': detail['id'], 'snapshot_id': detail['snapshot']['id'],
+            'task_type': 'image.generate', 'payload': image.payload})
+        self.assertEqual(api.claim(['image.generate'])['id'], fresh_image.id)
         self.assertEqual(result['retried'][0]['source_task_id'], image.id)
         self.assertEqual(self.tasks.browse(result['retried'][0]['task_id']).payload, image.payload)
         self.assertEqual(result['retried'][0]['task_id'], image.id)
@@ -459,7 +515,10 @@ class CollectionStartCase(TransactionCase):
         event = self.env['meli.optimization.event'].search([('task_id', '=', task.id), ('kind', '=', 'unknown_research_retry')])
         self.assertEqual(event.worker_uid, worker)
 
-    def test_page_blocked_task_only_restarts_on_operator_resume(self, verified=False):
+    def test_missing_search_evidence_waits_for_new_snapshot(self):
+        self.test_page_blocked_task_only_restarts_on_operator_resume(code='missing_search_evidence')
+
+    def test_page_blocked_task_only_restarts_on_operator_resume(self, verified=False, code='captcha_required'):
         detail = self.collection()
         self.succeed(self.task(detail, 'product.facts'))
         self.start(detail)
@@ -474,9 +533,16 @@ class CollectionStartCase(TransactionCase):
         lease = scoped.claim(['research.bestseller'])
         token, epoch = lease['lease_token'], lease['lease_epoch']
         scoped.checkpoint(token, epoch, 'intent', {'request_id': 'paused-original', 'state': 'unknown'})
-        scoped.wait(token, epoch, 'wait', {'code': 'captcha_required', 'message': 'Complete the page challenge'})
-        self.assertEqual(scoped.retry_unknown_research_batch(1)['retried'], [])
-        self.assertEqual(self.start(detail)['code'], 'captcha_required')
+        scoped.wait(token, epoch, 'wait', {'code': code, 'message': 'Complete the page challenge'})
+        # Automatic scans should skip known operator-only waits before locking.
+        from unittest.mock import patch
+        with patch.object(type(task), '_retry_unknown_research', side_effect=AssertionError('blocked task locked')):
+            self.assertEqual(scoped.retry_unknown_research_batch(1)['retried'], [])
+        self.assertEqual(self.start(detail)['code'], code)
+        if code=='missing_search_evidence':
+            self.assertEqual(task.state,'waiting')
+            self.assertFalse(task.request_ids.retry_superseded)
+            return
         self.assertEqual(task.state, 'waiting')
         self.assertFalse(task.request_ids.retry_superseded)
         if verified:
@@ -685,3 +751,19 @@ class CollectionStartCase(TransactionCase):
         self.assertEqual(response['state'], 'waiting')
         self.assertEqual(request.state, 'unknown')
         self.assertEqual(len(self.tasks.search([('case_id', '=', detail['id'])])), 1)
+
+
+@tagged('post_install', '-at_install')
+class SheinGroupCreation(TransactionCase):
+    def test_snapshot_marker_and_audience(self):
+        values = dict(garment='dress', source_sku='SKU', image_data=IMAGE, image_mime='image/png',
+                      platform='shein-us', min_sold=100, min_reviews=0, min_rating=0, result_limit=5,
+                      card_only_acceptance=True, search_audience='women')
+        cases = self.env['meli.optimization.case']
+        detail = cases.workbench_collection_create(values)
+        payload = self.env['meli.optimization.snapshot'].browse(detail['snapshot']['id']).payload
+        self.assertEqual(payload.get('search_group_schema'), 5)
+        self.assertEqual(payload.get('search_audience'), 'women')
+        for invalid in [dict(search_group_schema=5), dict(search_audience='other'), dict(platform='mercado-libre-mx')]:
+            with self.assertRaises(ValidationError):
+                cases.workbench_collection_create(dict(values, **invalid))

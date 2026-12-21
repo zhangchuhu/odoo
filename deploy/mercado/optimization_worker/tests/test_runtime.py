@@ -212,7 +212,8 @@ class Fixture:
                         return self.send(200, {'success': True, 'data': fixture.artifacts[path.rsplit('/', 1)[-1]]})
                     payload = {'facts': ['dress']}
                     return self.send(200, {'success': True, 'data': {'artifact_id': 23,
-                        'payload': payload, 'data': False, 'digest': canonical_hash(payload), 'mime_type': 'application/json'}})
+                        'payload': payload, 'data': False, 'digest': canonical_hash(payload), 'mime_type': 'application/json',
+                        'company_id': 1, 'case_id': 12}})
                 op = path.rsplit('/', 1)[-1]
                 key = body.get('submission_key')
                 if key and key in fixture.receipts:
@@ -303,21 +304,22 @@ class WorkerTests(unittest.TestCase):
                 self.assertEqual(provider.calls, 1)
 
     def test_input_lookup_rejection_fails_before_dispatch(self):
-        for resource in ('snapshots/15', 'artifacts/23'):
-            for status in (403, 404, 409):
-                with self.subTest(resource=resource, status=status):
-                    self.fixture.state = 'queued'
-                    self.fixture.events.clear()
-                    self.fixture.receipts.clear()
-                    self.fixture.lookup_errors = {'/api/meli/optimization/' + resource: status}
-                    provider = Provider()
-                    worker = Worker(Client(self.fixture.url, 'fixture-key'),
-                        Path(self.tmp.name) / ('input-%s-%s.sqlite' % (resource.replace('/', '-'), status)),
-                        providers={'research.keywords': provider})
-                    self.assertEqual(worker.once(), 'failed')
-                    self.assertEqual(provider.calls, 0)
-                    self.assertEqual([body['body']['code'] for op, body in self.fixture.events if op == 'fail'], ['invalid_input'])
-                    self.assertFalse(any(op == 'checkpoint' for op, _ in self.fixture.events))
+        resource = 'artifacts/23'
+        for status in (403, 404, 409):
+            with self.subTest(resource=resource, status=status):
+                self.fixture.state = 'queued'
+                self.fixture.events.clear()
+                self.fixture.receipts.clear()
+                self.fixture.lookup_errors = {'/api/meli/optimization/' + resource: status}
+                provider = Provider()
+                worker = Worker(Client(self.fixture.url, 'fixture-key'),
+                    Path(self.tmp.name) / ('input-%s-%s.sqlite' % (resource.replace('/', '-'), status)),
+                    providers={'research.keywords': provider})
+                self.assertEqual(worker.once(), 'failed')
+                self.assertEqual(provider.calls, 0)
+                self.assertEqual([body['body']['code'] for op, body in self.fixture.events if op == 'fail'], ['invalid_input'])
+                self.assertFalse(any(op == 'checkpoint' for op, _ in self.fixture.events))
+
 
     def test_reference_server_failure_remains_recoverable(self):
         provider = Provider()

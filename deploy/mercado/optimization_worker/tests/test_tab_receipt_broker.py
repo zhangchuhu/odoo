@@ -12,6 +12,134 @@ from optimization_worker.native_collector_host import forward, write_message
 from optimization_worker.tab_receipt_broker import Broker
 
 class BrokerTest(unittest.TestCase):
+    def test_guard_handshake_does_not_wait_for_busy_regular_broker(self):
+        from optimization_worker.native_collector_host import forward_guard,write_message,read_message
+        import io
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp);request=dict(version=1,request_id='guard-fast',nonce='a'*32,lease_epoch=1,plan_digest='b'*64,platform='mercado-libre-mx',query_index=0,query='dress')
+            with Broker(p/'s',p/'ledger',request,123,lambda:True,expected_window_id=1,expected_session='c'*32,watch_only=True):
+                # No regular serve_once runs: a slow normal handler must not delay the guard.
+                out=io.BytesIO();started=time.monotonic()
+                forward_guard(p/'s',dict(operation='guard_open',request_id='guard-fast',tab_id=123,window_id=1,session_id='c'*32),io.BytesIO(),out)
+                out.seek(0);self.assertEqual(read_message(out),{'ok':True})
+                self.assertLess(time.monotonic()-started,1.5)
+
+    def test_guard_channel_rejects_non_guard_requests(self):
+        from optimization_worker.native_collector_host import read_message,write_message
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp);request=dict(version=1,request_id='guard-only',nonce='a'*32,lease_epoch=1,plan_digest='b'*64,platform='mercado-libre-mx',query_index=0,query='dress')
+            with Broker(p/'s',p/'ledger',request,123,lambda:True,expected_window_id=1,expected_session='c'*32):
+                with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as sock:
+                    sock.settimeout(2);sock.connect(str(p/'s.g'))
+                    with sock.makefile('rwb') as stream:
+                        write_message(stream,{'operation':'poll'})
+                        self.assertNotEqual(read_message(stream),{'ok':True})
+
+    def test_unfinished_guard_connection_does_not_block_other_guard(self):
+        from optimization_worker.native_collector_host import forward_guard,read_message
+        import io
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp);request=dict(version=1,request_id='guard-parallel',nonce='a'*32,lease_epoch=1,plan_digest='b'*64,platform='mercado-libre-mx',query_index=0,query='dress')
+            with Broker(p/'s',p/'ledger',request,123,lambda:True,expected_window_id=1,expected_session='c'*32,watch_only=True):
+                slow=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM);slow.connect(str(p/'s.g'))
+                try:
+                    output=io.BytesIO();start=time.monotonic()
+                    forward_guard(p/'s',dict(operation='guard_open',request_id='guard-parallel',tab_id=123,window_id=1,session_id='c'*32),io.BytesIO(),output)
+                    output.seek(0);self.assertEqual(read_message(output),{'ok':True});self.assertLess(time.monotonic()-start,1.5)
+                finally:slow.close()
+
+    def test_priority_guard_still_rejects_wrong_task_and_expired_lease(self):
+        from optimization_worker.native_collector_host import forward_guard,read_message
+        import io
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp);request=dict(version=1,request_id='guard-fenced',nonce='a'*32,lease_epoch=1,plan_digest='b'*64,platform='mercado-libre-mx',query_index=0,query='dress')
+            lease=[True]
+            with Broker(p/'s',p/'ledger',request,123,lambda:lease[0],expected_window_id=1,expected_session='c'*32,watch_only=True):
+                event=dict(operation='guard_open',request_id='other',tab_id=123,window_id=1,session_id='c'*32)
+                output=io.BytesIO();forward_guard(p/'s',event,io.BytesIO(),output);output.seek(0);self.assertFalse(read_message(output)['ok'])
+                lease[0]=False;event['request_id']='guard-fenced'
+                output=io.BytesIO();forward_guard(p/'s',event,io.BytesIO(),output);output.seek(0);self.assertFalse(read_message(output)['ok'])
+
+    def test_slow_guard_lease_check_does_not_hold_guard_lock(self):
+        from optimization_worker.native_collector_host import write_message
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp);request=dict(version=1,request_id='guard-lock',nonce='a'*32,lease_epoch=1,plan_digest='b'*64,platform='mercado-libre-mx',query_index=0,query='dress')
+            entered=threading.Event();release=threading.Event()
+            def fence():entered.set();release.wait(2);return True
+            broker=Broker(p/'s',p/'ledger',request,123,fence,expected_window_id=1,expected_session='c'*32)
+            token=(object(),'c'*32);broker._guard=token;broker._guard_last_seen=time.monotonic()
+            local,remote=socket.socketpair();thread=threading.Thread(target=broker._guard_loop,args=(local,token));thread.start()
+            try:
+                with remote.makefile('rwb') as stream:
+                    write_message(stream,{'operation':'guard_ping'});self.assertTrue(entered.wait(1))
+                    observed=threading.Event();reader=threading.Thread(target=lambda:(broker._tab_guard_connected('c'*32),observed.set()));reader.start()
+                    self.assertTrue(observed.wait(.3),'lease request held guard lock');release.set();reader.join()
+            finally:release.set();remote.close();thread.join(2)
+    def test_visual_page_check_needs_a_nonce_bound_answer_on_the_guard(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from optimization_worker.native_collector_host import read_message
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp)
+            challenge=dict(version=6,request_id='visual',nonce='a'*32,lease_epoch=1,plan_digest='b'*64,
+                           platform='shein-us',query_index=0,query='dress')
+            broker=Broker(p/'s',p/'ledger',challenge,7,lambda:True,expected_window_id=4,
+                          expected_session='d'*32,watch_only=True)
+            token=(object(),broker.session)
+            broker._guard=token
+            broker._guard_last_seen=time.monotonic()
+            local,remote=socket.socketpair()
+            thread=threading.Thread(target=broker._guard_loop,args=(local,token))
+            thread.start()
+            try:
+                with remote.makefile('rwb') as stream, ThreadPoolExecutor(1) as pool:
+                    for matched in (False,True):
+                        result=pool.submit(broker.verify_visual_page,'shein-us:123','default',['photo'])
+                        for _ in range(100):
+                            write_message(stream,{'operation':'guard_ping'})
+                            probe=read_message(stream).get('visual_probe')
+                            if probe:
+                                break
+                            time.sleep(.005)
+                        self.assertEqual(probe['identity'],'shein-us:123')
+                        self.assertFalse(result.done())
+                        write_message(stream,dict(operation='visual_page_checked',nonce=probe['nonce'],matched=matched))
+                        self.assertTrue(read_message(stream)['ok'])
+                        self.assertEqual(result.result(1),matched)
+            finally:
+                remote.close()
+                thread.join(2)
+
+    def test_gallery_missing_tab_accepts_only_fenced_anchor_session(self):
+        anchor='chrome-extension://'+'a'*32+'/';peer='chrome-extension://'+'b'*32+'/'
+        challenge=dict(version=6,request_id='r',nonce='a'*32,lease_epoch=3,plan_digest='b'*64,platform='shein-us',query_index=0,query='dress')
+        with tempfile.TemporaryDirectory() as tmp:
+            broker=Broker(Path(tmp)/'s',Path(tmp)/'ledger',challenge,123,lambda:True,expected_window_id=4,expected_session='d'*32,anchor_origin=anchor,peer_origin=peer,rebind_check=lambda:True,progress_plan=({'strategy':'shein-home-v1'},{}),gallery_binding=object())
+            event=dict(operation='home_tab_missing',request_id='r',tab_id=123,window_id=4,session_id='c'*32,native_origin=anchor)
+            with patch.object(broker,'anchor_guard_alive',return_value=True),patch.object(broker.anchor_registry,'current',return_value=(4,'c'*32,'marker')):
+                self.assertFalse(broker.home_tab_missing(dict(event,tab_id=999)))
+                self.assertFalse(broker.home_tab_missing(dict(event,session_id='e'*32)))
+                self.assertTrue(broker.home_tab_missing(event));self.assertTrue(broker.rebind_requested)
+    def test_shein_search_missing_tab_uses_registered_anchor_and_preserves_verification_event(self):
+        import sqlite3
+        from optimization_worker.home_verification_watch import initialize, arm
+        anchor='chrome-extension://'+'a'*32+'/';peer='chrome-extension://'+'b'*32+'/'
+        challenge=dict(version=6,request_id='r',nonce='a'*32,lease_epoch=3,plan_digest='b'*64,platform='shein-us',query_index=0,query='dress')
+        with tempfile.TemporaryDirectory() as tmp:
+            broker=Broker(Path(tmp)/'s',Path(tmp)/'ledger',challenge,123,lambda:True,expected_window_id=4,
+                          expected_session='d'*32,anchor_origin=anchor,peer_origin=peer,rebind_check=lambda:True,
+                          progress_plan=({'strategy':'shein-home-v1'},{}))
+            event=dict(operation='home_tab_missing',request_id='r',tab_id=123,window_id=4,session_id='c'*32,native_origin=anchor)
+            with patch.object(broker,'anchor_guard_alive',return_value=True),patch.object(broker.anchor_registry,'current',return_value=(4,'c'*32,'marker')):
+                with sqlite3.connect(broker.store.path) as db:
+                    initialize(db)
+                    arm(db,'r',(1,2,3,3),'search',{'query':'dress','platform':'shein-us'},
+                        {'tab_id':123,'window_id':4,'session_id':'d'*32},fence=lambda:True)
+                self.assertFalse(broker.home_tab_missing(event))
+                with sqlite3.connect(broker.store.path) as db:
+                    db.execute("UPDATE home_verification_watch SET status='consumed'")
+                self.assertTrue(broker.home_tab_missing(event))
+                self.assertFalse(broker.home_tab_missing(event))
+
     def test_home_missing_tab_requests_fenced_rebind_only_for_current_tab(self):
         import sqlite3
         anchor='chrome-extension://'+'a'*32+'/'
@@ -60,6 +188,20 @@ class BrokerTest(unittest.TestCase):
             with sqlite3.connect(b.store.path) as db:self.assertEqual(json.loads(db.execute('SELECT body FROM staged_evidence').fetchone()[0]),evidence)
     def test_home_stage_uses_only_backend_rebuilt_evidence(self):
         self.test_card_v3_stage_uses_only_backend_rebuilt_evidence('card-home-v4')
+    def test_stage_reports_safe_failure_reason(self):
+        from unittest.mock import patch
+        rid='12345678-1234-1234-1234-123456789abc'
+        challenge=dict(version=6,request_id=rid,nonce='a'*32,lease_epoch=3,plan_digest='b'*64,platform='shein-us',query_index=0,query='dress')
+        with tempfile.TemporaryDirectory() as tmp:
+            b=Broker(Path(tmp)/'s',Path(tmp)/'db',challenge,123,lambda:True,expected_window_id=4,expected_session='c'*32,watch_only=True,progress_plan=({'strategy':'shein-home-v1'},{'result_limit':5}))
+            b.guard_alive=lambda *args:True;b.visual_v3_scope='scope';b.visual_v3_verify_photo=lambda *_:True
+            event=dict(operation='stage_evidence',request_id=rid,tab_id=123,window_id=4,session_id='c'*32,evidence={'task_record_id':'rec'+rid.replace('-','')})
+            with patch('optimization_worker.visual_v3_finalize.prepare_stage',side_effect=ValueError('Detail evidence mismatch')):
+                self.assertFalse(b.stage_evidence(event));self.assertEqual(b.stage_evidence_failure,'detail_mismatch')
+            with patch('optimization_worker.visual_v3_finalize.prepare_stage',side_effect=ValueError('Detail review incomplete')):
+                self.assertFalse(b.stage_evidence(event));self.assertEqual(b.stage_evidence_failure,'detail_review_incomplete')
+            b.watch_only=False
+            self.assertFalse(b.stage_evidence(event));self.assertEqual(b.stage_evidence_failure,'watch_not_ready')
     def test_card_v3_progress_requires_current_origin_and_lease(self):
         from optimization_worker.card_sales_v3_checkpoints import initialize,seal_query
         import sqlite3
@@ -107,6 +249,33 @@ class BrokerTest(unittest.TestCase):
                 with sqlite3.connect(b.store.path) as db:
                     stored=db.execute('SELECT page_url,receipt_nonce,end_evidence,end_checks FROM card_v3_page_evidence').fetchone()
                 self.assertEqual(stored,(binding['url'],token['nonce'],'empty_results',3))
+
+    def test_shein_home_page_requires_peer_and_bound_homepage(self):
+        import sqlite3,json,io,base64
+        from PIL import Image
+        from optimization_worker.card_sales_v3_checkpoints import initialize,seal_query
+        anchor='chrome-extension://'+'a'*32+'/';peer='chrome-extension://'+'b'*32+'/'
+        challenge=dict(version=6,request_id='r',nonce='a'*32,lease_epoch=3,plan_digest='b'*64,platform='shein-us',query_index=0,query='dress')
+        plan={'platform':'shein-us','strategy':'shein-home-v1'}
+        with tempfile.TemporaryDirectory() as tmp:
+            b=Broker(Path(tmp)/'s',Path(tmp)/'ledger',challenge,123,lambda:True,expected_window_id=4,expected_session='c'*32,anchor_origin=anchor,peer_origin=peer,progress_plan=(plan,{}));b.query_verified=True
+            binding=dict(version=6,platform='shein-us',request_id='r',plan_digest='b'*64,lease_epoch=3,query_index=0,query='dress',tab_id=123,window_id=4,session_id='c'*32,url='https://us.shein.com/pdsearch/dress/')
+            with sqlite3.connect(b.store.path) as db:
+                initialize(db);seal_query(db,('r','b'*64,3),0,'dress',fence=lambda:True)
+                db.execute('INSERT INTO accepted_receipts(request_id,body) VALUES (?,?)',('r',json.dumps(binding)))
+            event=dict(operation='card_v3_page_challenge',request_id='r',tab_id=123,window_id=4,session_id='c'*32,query_index=0,query='dress',page=1,native_origin=peer)
+            with patch.object(b,'anchor_guard_alive',return_value=True):
+                self.assertIsNone(b.issue_card_v3_page(dict(event,native_origin=anchor)))
+                token=b.issue_card_v3_page(event);self.assertEqual(token['platform'],'shein-us')
+                confirm=dict(operation='card_v3_page_confirm',request_id='r',tab_id=123,window_id=4,session_id='c'*32,receipt=dict(token,observed_at=datetime.now(timezone.utc).isoformat()),native_origin=peer)
+                self.assertTrue(b.confirm_card_v3_page(confirm))
+                screenshot=io.BytesIO();Image.new('RGB',(120,120),'white').save(screenshot,format='JPEG')
+                b.card_v3_store_screenshot=lambda _: 'screenshot.jpg'
+                card=dict(query='dress',product_id='123',url='https://us.shein.com/a-p-123.html',rank=1,bbox=[1,1,30,40],sales_text='500+ sold')
+                batch=dict(operation='card_v3_batch',request_id='r',tab_id=123,window_id=4,session_id='c'*32,query_index=0,query='dress',page=1,page_url=binding['url'],batch_index=0,cards=[card],screenshot=base64.b64encode(screenshot.getvalue()).decode(),native_origin=peer)
+                self.assertTrue(b.save_card_v3_batch(batch))
+                finish=dict(operation='card_v3_page_finish',request_id='r',tab_id=123,window_id=4,session_id='c'*32,query_index=0,query='dress',page=1,page_url=binding['url'],status='home_complete',next_url=None,end_checks=3,end_evidence='scroll_end',native_origin=peer)
+                self.assertTrue(b.finish_card_v3_page(finish))
     def test_card_v3_batch_requires_confirmed_page_and_live_anchor(self):
         import sqlite3,io,base64
         from PIL import Image

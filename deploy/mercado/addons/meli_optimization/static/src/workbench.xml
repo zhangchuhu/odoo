@@ -1,4 +1,20 @@
 <templates xml:space="preserve">
+<t t-name="meli_optimization.SearchGroups">
+  <t t-set="groups" t-value="searchGroupRows(task)"/>
+  <details t-if="groups.length" class="mw-note">
+    <summary>搜索词与采集结果</summary>
+    <div style="overflow-x:auto">
+      <table class="table table-sm">
+        <thead><tr><th>分组</th><th>搜索词</th><th>选词分</th><th>状态</th><th>完成排序</th><th>新增</th><th>通过</th><th>入选</th><th>入库</th></tr></thead>
+        <tbody><tr t-foreach="groups" t-as="row" t-key="row.group">
+          <td t-esc="row.name"/><td t-esc="row.text ?? '—'"/><td t-esc="row.score ?? '—'"/>
+          <td t-esc="row.label"/><td t-esc="row.sorts ?? '—'"/><td t-esc="row.new_items ?? '—'"/>
+          <td t-esc="row.passed ?? '—'"/><td t-esc="row.selected ?? '—'"/><td t-esc="row.imported ?? '—'"/>
+        </tr></tbody>
+      </table>
+    </div>
+  </details>
+</t>
 <t t-name="meli_optimization.Workbench">
 <div class="meli-workbench" t-att-aria-busy="state.loading">
   <aside class="mw-sidebar" aria-label="运营导航">
@@ -7,18 +23,23 @@
     <button t-att-class="state.section === 'cases' ? 'active' : ''" t-on-click="() => this.navigate('cases')"><i class="fa fa-th-large"/>商品优化</button>
     <button t-att-class="state.section === 'batches' ? 'active' : ''" t-on-click="() => this.navigate('batches')"><i class="fa fa-folder-open-o"/>优化批次</button>
     <button t-att-class="state.section === 'collections' ? 'active' : ''" t-on-click="() => this.navigate('collections')"><i class="fa fa-search"/>独立爆款采集</button>
-    <button t-att-class="state.section === 'library' ? 'active' : ''" t-on-click="() => this.navigate('library')"><i class="fa fa-picture-o"/>公司图片库</button>
+    <button t-att-class="state.section === 'detailLinks' ? 'active' : ''" t-on-click="() => this.navigate('detailLinks')"><i class="fa fa-link"/>从商品链接采集</button>
+    <button t-att-class="state.section === 'library' ? 'active' : ''" t-on-click="() => this.navigate('library')"><i class="fa fa-picture-o"/>爆款图库</button>
+    <button t-if="state.garments.enabled" t-att-class="state.section === 'garments' ? 'active' : ''" t-on-click="() => this.navigate('garments')"><i class="fa fa-folder-o"/>公司图库</button>
     <button t-att-class="state.section === 'shipping' ? 'active' : ''" t-on-click="() => this.navigate('shipping')"><i class="fa fa-truck"/>发货计划管理</button>
+    <button t-if="state.data?.can_manage_tokens" t-att-class="state.section === 'tokens' ? 'active' : ''" t-on-click="() => this.navigate('tokens')"><i class="fa fa-key"/>店铺授权管理</button>
     <div class="mw-sidebar-note"><i class="fa fa-shield"/>公司范围内的真实业务记录<br/>确认方案后另行接入平台执行</div>
   </aside>
   <div class="mw-shell">
-    <header class="mw-topbar"><strong>链接优化工作台</strong><div class="mw-scope"><span><i class="fa fa-building-o"/> <t t-esc="state.data?.company || '公司'"/></span><span>Mercado Libre</span><span>站点范围由下方筛选</span></div><button class="mw-button" t-on-click="refresh" t-att-disabled="state.loading"><i class="fa fa-refresh"/> 刷新</button></header>
+    <header class="mw-topbar"><strong>链接优化工作台</strong><div class="mw-scope"><span><i class="fa fa-building-o"/> <t t-esc="state.data?.company || user.activeCompany?.name || '公司'"/></span><span>Mercado Libre</span><span t-if="state.scope?.enabled" t-esc="scopeLabel"/><span t-else="">站点范围由下方筛选</span></div><button class="mw-button" t-on-click="refresh" t-att-disabled="state.loading"><i class="fa fa-refresh"/> 刷新</button></header>
     <main class="mw-main">
       <div t-if="state.error" class="mw-error" role="alert"><strong>操作未完成</strong> <t t-esc="state.error"/><button t-on-click="refresh">重试</button></div>
       <div t-if="state.loading" class="mw-loading" role="status">正在加载业务数据…</div>
-      <t t-if="state.data">
-      <div class="mw-heading"><div><div class="mw-eyebrow">运营管理 / <t t-esc="state.detail ? (state.detail.collection ? '独立采集详情' : '商品详情') : ({collections:'独立爆款采集',library:'公司图片库',shipping:'发货计划管理'})[state.section] || labels[state.section]"/></div><h1 t-esc="state.detail ? state.detail.name : ({collections:'独立爆款采集',library:'公司图片库',shipping:'发货计划管理'})[state.section] || '商品链接优化'"/><p>以商品快照为依据，研究、选择并确认每一次变更。</p></div><div class="mw-actions"><button t-if="state.detail" class="mw-button" t-on-click="back">返回列表</button><button t-if="state.data.can_edit and !['collections','library','shipping'].includes(state.section)" class="mw-button primary" t-on-click="createForm" t-att-disabled="state.loading">＋ 新建优化</button></div></div>
-      <div t-if="!state.detail and ['cases','batches'].includes(state.section)" class="mw-stats"><t t-foreach="Object.keys(labels)" t-as="key" t-key="key"><div class="mw-card mw-stat"><span t-esc="labels[key]"/><strong t-esc="state.data.counts[key]"/><small>当前授权公司范围</small></div></t></div>
+      <t t-if="state.section === 'garments' and state.garments.enabled" t-call="meli_optimization.GarmentPage"/>
+      <t t-elif="state.section === 'tokens' and state.data?.can_manage_tokens" t-call="meli_optimization.TokenPage"/>
+      <t t-elif="state.data">
+      <div class="mw-heading"><div><div class="mw-eyebrow">运营管理 / <t t-esc="state.detail ? (state.detail.collection ? '独立采集详情' : '商品详情') : ({collections:'独立爆款采集',detailLinks:'从商品链接采集',library:'爆款图库',shipping:'发货计划管理'})[state.section] || labels[state.section]"/></div><h1 t-esc="state.detail ? state.detail.name : ({collections:'独立爆款采集',detailLinks:'从商品链接采集',library:'爆款图库',shipping:'发货计划管理'})[state.section] || '商品链接优化'"/><p t-if="state.section === 'detailLinks'">粘贴 SHEIN 美国站、美客多墨西哥站或 Temu的商品详情链接，采集原图到爆款图库。</p><p t-else="">以商品快照为依据，研究、选择并确认每一次变更。</p></div><div class="mw-actions"><button t-if="state.detail" class="mw-button" t-on-click="backToList">返回列表</button><button t-if="state.data.can_edit and (!state.scope?.enabled or typeof state.selection === 'number') and !['collections','detailLinks','library','shipping'].includes(state.section)" class="mw-button primary" t-on-click="createForm" t-att-disabled="state.loading">＋ 新建优化</button></div></div>
+      <div t-if="!state.detail and ['cases','batches'].includes(state.section)" class="mw-stats"><t t-foreach="Object.keys(labels)" t-as="key" t-key="key"><div class="mw-card mw-stat"><span t-esc="labels[key]"/><strong t-esc="state.data.counts[key]"/><small t-if="state.scope?.enabled" t-esc="scopeLabel"/><small t-else="">当前授权公司范围</small></div></t></div>
       <section t-if="!state.detail and state.section === 'collections'" class="mw-card mw-collections">
         <div class="mw-card-heading"><div><h2>独立采集任务</h2><span>按源商品查找采集记录</span></div><button t-if="state.data.can_edit" class="mw-button primary" t-on-click="collectionForm">＋ 新建独立采集</button></div>
         <form class="mw-collection-filters" t-on-submit.prevent="applyCollectionFilters">
@@ -28,25 +49,62 @@
         </form>
         <div class="mw-collection-caption"><strong>采集记录</strong><span>仅筛选当前加载的最近 200 条记录（已加载 <t t-esc="state.collections.length"/> 条）；匹配 <t t-esc="collectionGroups.reduce((n, g) => n + g.records.length, 0)"/> 条</span></div>
         <div t-if="!collectionGroups.length" class="mw-empty"><t t-esc="state.collections.length ? '没有符合条件的采集记录，请调整筛选条件。' : '暂无采集任务，点击新建开始。'"/></div>
-        <details class="mw-collection-group" t-foreach="collectionGroups" t-as="group" t-key="group.key" open="open"><summary><span><strong>源商品 ID：<t t-esc="group.source"/></strong><small t-esc="group.company"/></span><span><t t-esc="group.records.length"/> 条记录</span></summary><div class="mw-collection-table-scroll"><table class="mw-collection-table"><thead><tr><th scope="col">原图</th><th scope="col">任务名称 / 记录</th><th scope="col">平台</th><th scope="col">来源</th><th scope="col">操作</th></tr></thead><tbody><tr t-foreach="group.records" t-as="row" t-key="row.id"><td><img t-if="collectionSourceImage(row)" t-att-src="collectionSourceImage(row)" alt="源商品原图"/><span t-else="" class="mw-collection-image-empty">暂无原图</span></td><td><strong t-esc="row.name"/><small>采集记录 #<t t-esc="row.id"/></small></td><td t-esc="collectionPlatform(row)"/><td t-esc="row.snapshot?.source || '未记录'"/><td><button class="mw-button" t-on-click="() => this.open(row.id)">打开采集任务 →</button></td></tr></tbody></table></div></details>
+        <details class="mw-collection-group" t-foreach="collectionGroups" t-as="group" t-key="group.key" open="open"><summary><span><strong>源商品 ID：<t t-esc="group.source"/></strong><small t-esc="group.company"/></span><span><t t-esc="group.records.length"/> 条记录</span></summary><div class="mw-collection-table-scroll"><table class="mw-collection-table"><thead><tr><th scope="col">原图</th><th scope="col">任务名称 / 记录</th><th scope="col">平台</th><th scope="col">来源</th><th scope="col">操作</th></tr></thead><tbody><tr t-foreach="group.records" t-as="row" t-key="row.id"><td><img t-if="collectionSourceImage(row)" t-att-src="collectionSourceImage(row)" alt="源商品原图" loading="lazy" decoding="async"/><span t-else="" class="mw-collection-image-empty">暂无原图</span></td><td><strong t-esc="row.name"/><small>采集记录 #<t t-esc="row.id"/></small></td><td t-esc="collectionPlatform(row)"/><td t-esc="row.snapshot?.source || '未记录'"/><td><button class="mw-button" t-on-click="() => this.open(row.id)">打开采集任务 →</button></td></tr></tbody></table></div></details>
+      </section>
+      <section t-if="!state.detail and state.section === 'detailLinks'" class="mw-card mw-collections mw-detail-links">
+        <form t-if="state.data.can_edit" class="mw-library-filters" t-on-submit.prevent="submitDetailLink">
+          <label>商品详情链接
+            <input type="url" required="required" maxlength="2048" t-model="state.detailLinkUrl" t-on-blur="previewDetailLink" t-on-input="() => {state.detailLinkPreview='';}" placeholder="粘贴商品详情页网址" t-att-disabled="state.loading"/>
+          </label>
+          <button type="submit" class="mw-button primary" t-att-disabled="state.loading || !state.detailLinkUrl.trim()">开始采集</button>
+          <small role="status" class="w-100" t-if="state.detailLinkPreview" t-esc="state.detailLinkPreview"/>
+        </form>
+        <div class="mw-collection-caption"><strong>链接采集任务</strong><span>最近 50 条 · 每 5 秒刷新</span></div>
+        <div t-if="state.detailLinkError" class="mw-error" role="status">
+          <span t-esc="state.detailLinkError"/>
+          <button t-on-click="refreshDetailLinkJobs" t-att-disabled="state.loading">刷新列表</button>
+        </div>
+        <div t-if="!state.detailLinkError and !state.detailLinkJobs.length and !state.loading" class="mw-empty">暂无链接采集任务</div>
+        <div t-if="state.detailLinkJobs.length" class="mw-collection-table-scroll">
+          <table class="mw-collection-table">
+            <thead><tr><th>任务</th><th>平台</th><th>商品 ID</th><th>状态</th><th>采集进度</th><th>操作</th></tr></thead>
+            <tbody>
+              <tr t-foreach="state.detailLinkJobs" t-as="job" t-key="job.id">
+                <td>#<t t-esc="job.id"/></td>
+                <td t-esc="job.target.platform === 'temu' ? 'Temu' : job.target.platform === 'shein-us' ? 'SHEIN US' : 'Mercado Libre México'"/>
+                <td><t t-esc="job.target.item"/><small t-if="job.target.listing and job.target.listing !== job.target.item">刊登 <t t-esc="job.target.listing"/></small></td>
+                <td><span t-att-class="'mw-badge ' + (job.state === 'done' ? 'succeeded' : job.state)" t-esc="job.state === 'waiting' ? '等待验证' : label(job.state === 'done' ? 'succeeded' : job.state)"/></td>
+                <td t-esc="job.message"/>
+                <td>
+                  <div class="mw-actions"><button t-if="job.library_id" class="mw-button" t-on-click="() => this.viewImportedCandidate({identity:job.target.platform+':'+job.target.item,library_id:job.library_id})">查看图库记录</button>
+                    <button t-if="state.data.can_edit and job.state === 'waiting'" class="mw-button" t-on-click="() => this.detailLinkAction(job,'focus')">打开验证页</button>
+                    <button t-if="state.data.can_edit and ['failed','waiting'].includes(job.state)" class="mw-button" t-on-click="() => this.detailLinkAction(job,'retry')"><t t-esc="job.state === 'waiting' ? '验证后继续' : '重试'"/></button>
+                    <button t-if="state.data.can_edit and ['running','queued','waiting'].includes(job.state)" class="mw-button" t-on-click="() => this.detailLinkAction(job,'cancel')">取消</button>
+                  </div>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
       </section>
       <section t-if="!state.detail and state.section === 'library'" class="mw-card mw-library-page">
-        <div class="mw-card-heading"><h2>公司图片库</h2><span>共 <t t-esc="state.libraryTotal"/> 条结果</span></div>
+        <div class="mw-card-heading"><h2>爆款图库</h2><span>共 <t t-esc="state.libraryTotal"/> 条结果</span></div>
         <form class="mw-library-filters" t-on-submit.prevent="applyLibraryFilters"><fieldset t-att-disabled="state.loading" class="mw-library-fieldset">
           <label>商品搜索<input aria-label="商品搜索" placeholder="源商品 SKU、标题、链接或视觉特征" t-model="state.libraryFilters.query"/></label>
-          <label>平台<select aria-label="平台" t-model="state.libraryFilters.platform"><option value="">全部平台</option><option value="SHEIN US">SHEIN US</option><option value="Mercado Libre México">Mercado Libre México</option></select></label>
+          <label>平台<select aria-label="平台" t-model="state.libraryFilters.platform"><option value="">全部平台</option><option value="Temu">Temu</option><option value="SHEIN US">SHEIN US</option><option value="Mercado Libre México">Mercado Libre México</option></select></label>
           <label>上架日期从<input aria-label="上架日期从" type="date" t-model="state.libraryFilters.dateFrom"/></label><label>至<input aria-label="上架日期至" type="date" t-model="state.libraryFilters.dateTo"/></label>
           <div class="mw-actions"><button type="button" class="mw-button" t-on-click="resetLibraryFilters">重置</button><button type="submit" class="mw-button primary">查询</button></div>
         </fieldset></form>
+        <t t-call="meli_optimization.LibraryPagination"/>
         <div class="mw-library-table-wrap"><table class="mw-library-table"><thead><tr><th>源商品 ID / SKU</th><th>原图</th><th>爆款图</th><th>价格</th><th>上架日期</th><th>平台</th><th>标题</th><th>爆款链接</th><th>销量</th><th>评价数</th><th>评分</th><th>视觉特征</th><th>操作</th></tr></thead>
         <tbody><tr t-foreach="filteredLibrary" t-as="entry" t-key="entry.id">
-          <td t-esc="entry.source_sku || '未知'"/><td><img t-if="entry.source_image_artifact_ids and entry.source_image_artifact_ids.length" t-att-src="libraryImage({artifact_id:entry.source_image_artifact_ids[0]})" alt="源商品原图"/><span t-else="">未知</span></td>
-          <td><t t-if="entry.payload.images and entry.payload.images.length"><img t-att-src="libraryImage(entry.payload.images[0])" alt="采集爆款首图"/><div class="mw-note">共 <t t-esc="entry.payload.images.length"/> 张</div></t><span t-else="">未知</span></td>
+          <td t-esc="entry.source_sku || '未知'"/><td><img t-if="entry.source_image_artifact_ids and entry.source_image_artifact_ids.length" t-att-src="libraryImage({artifact_id:entry.source_image_artifact_ids[0]})" alt="源商品原图" loading="lazy" decoding="async"/><span t-else="">未知</span></td>
+          <td><t t-if="entry.payload.images and entry.payload.images.length"><img t-att-src="libraryImage(entry.payload.images[0])" alt="采集爆款首图" loading="lazy" decoding="async"/><div class="mw-note">共 <t t-esc="entry.payload.images.length"/> 张<t t-if="libraryGalleryLabel(entry.gallery_state)"> · <t t-esc="libraryGalleryLabel(entry.gallery_state)"/></t></div></t><span t-else="">未知</span></td>
           <td t-att-title="entry.price_observed_at ? '采集时间：' + entry.price_observed_at : '未能确认商品当前售价'" t-esc="entry.price === false || entry.price == null || entry.price === '' ? '未知' : entry.price"/><td t-att-title="entry.listed_at ? '已记录的日期' : '未取得可确认的上架日期'" t-esc="entry.listed_at || '未知'"/><td t-esc="entry.platform || '未知'"/><td t-esc="entry.title || '未知'"/>
           <td><a t-if="safeUrl(entry.url)" t-att-href="safeUrl(entry.url)" target="_blank" rel="noopener noreferrer">查看商品 ↗</a><span t-else="">未知</span></td>
-          <td t-esc="entry.sales_text === false || entry.sales_text == null || entry.sales_text === '' ? '未知' : entry.sales_text"/><td t-esc="entry.reviews_text === false || entry.reviews_text == null || entry.reviews_text === '' ? '未知' : entry.reviews_text"/><td t-att-title="entry.rating_observed_at ? '采集时间：' + entry.rating_observed_at : '未能确认商品评分'" t-esc="entry.rating_text === false || entry.rating_text == null || entry.rating_text === '' ? '未知' : entry.rating_text"/><td t-esc="entry.visual_features || '未知'"/>
+          <td t-esc="entry.sales_text === false || entry.sales_text == null || entry.sales_text === '' ? '未知' : entry.sales_text"/><td t-esc="entry.reviews_text === false || entry.reviews_text == null || entry.reviews_text === '' ? '未知' : entry.reviews_text"/><td t-att-title="entry.rating_observed_at ? '采集时间：' + entry.rating_observed_at : '未能确认商品评分'" t-esc="entry.rating_text === false || entry.rating_text == null || entry.rating_text === '' ? '未知' : entry.rating_text"/><td t-att-title="entry.feature_source === 'title' ? '根据商品标题提取' : entry.feature_source === 'image' ? '根据商品图片核对' : ''" t-esc="entry.visual_features || '未知'"/>
           <td><button class="mw-button" t-on-click="() => {state.librarySelection=entry;state.modal='library-detail';}">查看图片与来源</button><button t-if="state.data.can_edit and entry.url" class="mw-button" t-att-disabled="state.loading" t-on-click="() => this.recollectLibrary(entry)">创建人工图片补采任务</button></td>
-        </tr></tbody></table></div><div class="mw-actions mw-library-pages"><button class="mw-button" t-on-click="() => this.libraryPageBy(-1)" t-att-disabled="state.loading || state.libraryPage === 0">上一页</button><span>第 <t t-esc="state.libraryPage + 1"/> 页</span><button class="mw-button" t-on-click="() => this.libraryPageBy(1)" t-att-disabled="state.loading || (state.libraryPage + 1) * state.libraryPageSize >= state.libraryTotal">下一页</button></div><div t-if="!filteredLibrary.length" class="mw-empty">暂无符合条件的图库记录。</div>
+        </tr></tbody></table></div><t t-call="meli_optimization.LibraryPagination"/><div t-if="!filteredLibrary.length" class="mw-empty">暂无符合条件的图库记录。</div>
       </section>
       <section t-if="!state.detail and state.section === 'shipping'" class="mw-card mw-shipping-page">
         <t t-if="!state.shippingPlan">
@@ -95,19 +153,99 @@
         </t>
       </section>
       <t t-if="!state.detail and ['cases','batches'].includes(state.section)">
-        <section class="mw-card"><div class="mw-card-heading"><h2 t-esc="state.section === 'batches' ? '优化批次' : '商品流程'"/><span>共 <t t-esc="state.section === 'batches' ? state.data.batches.length : state.data.total"/> 条</span></div>
+        <ScreeningRunPanel t-if="state.section === 'batches' and state.bulkOpen" currentShopId="state.selection" stores="state.scope.stores" enabled="state.scope.can_screen" runId="state.bulkRunId" onOpenBatch.bind="openRunBatch" onClose.bind="closeRuns" onActivity.bind="bulkActivity"/>
+        <section t-else="" class="mw-card">
+        <div class="mw-card-heading">
+          <button t-if="state.section === 'batches' and state.scope?.enabled and state.data.can_edit" class="mw-button primary" t-att-disabled="state.loading" t-on-click="() => this.showRuns()">我的批量筛选</button>
+          <h2 t-esc="state.section === 'batches' ? '优化批次' : screeningResult &amp;&amp; !state.screeningShowCases ? '筛选结果' : '商品流程'"/>
+          <span t-if="!screeningResult || state.screeningShowCases">共 <t t-esc="state.section === 'batches' ? state.data.batches.length : state.data.total"/> 条</span>
+        </div>
+        <div t-if="state.section === 'cases' &amp;&amp; screeningResult" class="mw-actions">
+          <button class="mw-button" t-on-click="() => this.navigate('batches')">返回优化批次</button>
+          <button t-if="state.returnRun" class="mw-button" t-on-click="() => this.showRuns(state.returnRun)">返回总任务</button>
+          <button class="mw-button" t-att-disabled="state.loading" t-att-aria-pressed="!state.screeningShowCases" t-on-click="() => state.screeningShowCases = false">筛选结果</button>
+          <button class="mw-button" t-att-disabled="state.loading" t-att-aria-pressed="state.screeningShowCases" t-on-click="() => state.screeningShowCases = true">本批新建记录</button>
+        </div>
         <t t-if="state.section === 'batches'"><div t-if="!state.data.batches.length" class="mw-empty">暂无批次。新建优化时可创建首个批次。</div><button class="mw-batch" t-foreach="state.data.batches" t-as="batch" t-key="batch.id" t-on-click="() => this.openBatch(batch.id)"><i class="fa fa-folder-open-o"/><strong t-esc="batch.name"/><span>查看商品 →</span></button></t>
+        <t t-elif="screeningResult &amp;&amp; !state.screeningShowCases">
+          <t t-set="screen" t-value="screeningResult"/>
+          <div class="mw-screening-results">
+            <h3>批次 #<t t-esc="screen.batch_id"/> · 店铺 <t t-esc="screen.shop_id"/> · <t t-esc="screen.criteria.site_id"/></h3>
+            <p class="mw-note">库存至少 <t t-esc="screen.criteria.stock_min"/> 件 · 销量 <t t-esc="screen.criteria.sales_max === undefined ? '不限' : '最多 ' + screen.criteria.sales_max + ' 件'"/> · 观测于 <t t-esc="screeningTime(screen.observed_at)"/>（北京时间）</p>
+            <p t-if="screen.criteria.start" class="mw-note">订单统计 <t t-esc="screen.criteria.start"/> 至 <t t-esc="screen.criteria.end"/>（结束时间不含）</p>
+            <p t-if="screen.criteria.require_all_skus_in_stock" class="mw-note">要求每个已列出的尺码 SKU 有库存</p>
+            <p t-if="!screen.available" class="mw-note">此历史批次尚无筛选清单。可查看本批新建记录。</p>
+            <t t-else="">
+              <p class="mw-note">命中 <t t-esc="screen.counts.matched"/> 个 · 本批新建 <t t-esc="screen.counts.created"/> 条 · 已有优化记录 <t t-esc="screen.counts.existing - screen.counts.unresolved"/> 个<t t-if="screen.counts.unresolved"> · <t t-esc="screen.counts.unresolved"/> 个归属待核对</t></p>
+              <form class="mw-filters" t-on-submit.prevent="filterScreening">
+                <input aria-label="搜索筛选结果商品 ID" placeholder="搜索商品 ID" t-model="state.screeningQuery"/>
+                <select aria-label="筛选结果处理状态" t-model="state.screeningDisposition">
+                  <option value="">全部命中</option><option value="created">本批新建</option><option value="exact">已有优化记录</option><option value="unresolved">归属待核对</option>
+                </select>
+                <button class="mw-button primary" t-att-disabled="state.loading">查询</button>
+              </form>
+              <div t-if="state.data.can_edit &amp;&amp; screeningCaseIds.length" class="mw-actions">
+                <button class="mw-button" t-att-disabled="state.loading || state.priceBusy || state.metricBusy" t-on-click="syncPrices" t-esc="state.priceBusy ? state.priceProgress : '同步本页价格'"/>
+                <button class="mw-button" t-att-disabled="state.loading || state.priceBusy || state.metricBusy" t-on-click="syncListMetrics" t-esc="state.metricBusy ? state.metricProgress : '同步本页近7天销量'"/>
+              </div>
+              <div t-if="screen.rows.length" class="mw-table-scroll"><table class="mw-table">
+                <thead><tr><th>商品 ID</th><th>首图</th><th>图片变体</th><th>美客多商品页</th><th>刊登价格（MXN）</th><th>近7天销量</th><th>筛选时可售库存</th><th>当次处理结果</th><th>优化记录</th></tr></thead>
+                <tbody><tr t-foreach="screen.rows" t-as="row" t-key="row.id">
+                  <td t-esc="row.item_id"/>
+                  <td><img t-if="productImage(row.first_image)" class="mw-list-image" t-att-src="productImage(row.first_image)" alt="变体首图" loading="lazy" referrerpolicy="no-referrer"/><span t-else="">—</span></td>
+                  <td t-esc="row.variant || '整条商品'"/>
+                  <td><a t-if="row.storefront_url" class="mw-button" t-att-href="row.storefront_url" target="_blank" rel="noopener noreferrer">打开商品页</a><span t-else="">—</span></td>
+                  <td t-att-title="row.listing_price.success_at ? '最近成功同步（UTC） ' + row.listing_price.success_at : ''">
+                    <t t-esc="screeningPrice(row.listing_price)"/>
+                    <small t-if="row.listing_price.reason &amp;&amp; row.listing_price.mxn !== undefined">上次成功价</small>
+                  </td>
+                  <td class="mw-list-metrics" t-att-title="row.weekly_sales.start ? row.weekly_sales.start + ' 至 ' + row.weekly_sales.end + ' · 站点时间，已付款件数' : ''">
+                    <b t-esc="row.weekly_sales.units ?? (row.weekly_sales.days_read ? '数据不全' : '未同步')"/>
+                    <small t-if="row.weekly_sales.units !== null &amp;&amp; row.weekly_sales.units !== undefined" t-esc="row.weekly_sales.sales_scope === 'variant' ? '变体' : '整条商品'"/>
+                    <small t-if="row.weekly_sales.unassigned">商品另有 <t t-esc="row.weekly_sales.unassigned"/> 件待归属</small>
+                  </td>
+                  <td t-esc="row.stock === null ? '当次未保存' : row.stock + ' 件'"/>
+                  <td t-esc="({created:'本批新建', existing:'已有优化记录', unresolved:'已有记录，归属待核对'})[row.disposition]"/>
+                  <td><button t-if="row.case_id" class="mw-button" t-on-click="() => this.open(row.case_id)">打开优化记录 #<t t-esc="row.case_id"/></button><span t-else="">—</span></td>
+                </tr></tbody>
+              </table></div>
+              <div t-else="" class="mw-empty">没有符合当前筛选条件的记录。</div>
+              <div t-if="screen.page || screen.total > screen.page_size" class="mw-actions">
+                <button class="mw-button" t-att-disabled="state.loading || !screen.page" t-on-click="() => this.pageScreening(-1)">上一页</button>
+                <span>第 <t t-esc="screen.page + 1"/> 页 · 共 <t t-esc="screen.total"/> 条</span>
+                <button class="mw-button" t-att-disabled="state.loading || (screen.page + 1) * screen.page_size >= screen.total" t-on-click="() => this.pageScreening(1)">下一页</button>
+              </div>
+            </t>
+            <details t-if="screen.diagnostics.length" class="mw-screening-diagnostics">
+              <summary>筛选诊断（<t t-esc="screen.counts.diagnostics"/>）</summary>
+              <ul><li t-foreach="screen.diagnostics" t-as="entry" t-key="entry_index">
+                <strong t-esc="entry.item_id"/> · <t t-esc="screeningDiagnosticLabel(entry.reason)"/><t t-if="entry.detail"> · <t t-esc="entry.detail"/></t>
+              </li></ul>
+            </details>
+          </div>
+        </t>
         <t t-else="">
-        <form class="mw-filters" t-on-submit.prevent="filter"><input aria-label="搜索商品 ID 或原标题" placeholder="搜索商品 ID / 原标题" t-model="state.query"/><select aria-label="批次筛选" t-model.number="state.batch"><option value="">全部批次</option><option t-foreach="state.data.batches" t-as="batch" t-key="batch.id" t-att-value="batch.id" t-esc="batch.name"/></select><input aria-label="店铺筛选" placeholder="店铺名称（精确）" t-model="state.shop"/><input aria-label="站点筛选" placeholder="站点，如 MLM" t-model="state.site"/><select aria-label="任务状态筛选" t-model="state.status"><option value="">全部任务状态</option><option t-foreach="['queued','running','waiting','failed','succeeded','cancelled']" t-as="status" t-key="status" t-att-value="status" t-esc="label(status)"/></select><button class="mw-button primary" t-att-disabled="state.loading">查询</button></form>
-        <div class="mw-table-scroll"><table class="mw-table"><thead><tr><th>商品信息</th><th>首图 / 图片数量</th><th>店铺 / 站点</th><th>批次</th><th>快照版本</th><th>任务进度</th><th>操作</th></tr></thead><tbody><tr t-foreach="state.data.rows" t-as="row" t-key="row.id"><td><div class="mw-product"><div><strong t-esc="row.product.title || row.name"/><small t-esc="row.product.item_id || '商品身份未知'"/><small t-if="row.product.variant_scope">变体：<t t-esc="row.product.variant_scope.label"/> · 规格：<t t-esc="row.product.variant_scope.sizes.join('、') || '未知'"/></small></div></div></td><td><t t-if="productImages(row).length"><img class="mw-list-image" t-att-src="productImage(productImages(row)[0])" alt="商品首图"/><small>共 <t t-esc="productImages(row).length"/> 张</small></t><t t-else=""><img t-if="safeUrl(row.product.thumbnail || row.product.image_url)" class="mw-list-image" t-att-src="safeUrl(row.product.thumbnail || row.product.image_url)" alt="商品缩略图" referrerpolicy="no-referrer"/><small>图片未同步</small></t></td><td><t t-esc="row.product.shop || '未知'"/><small t-esc="row.product.site_id || '未知'"/></td><td t-esc="row.batch"/><td>v<t t-esc="row.revision"/></td><td><span class="mw-badge"><t t-esc="row.tasks"/> 任务</span><small>等待 <t t-esc="row.waiting"/> · 失败 <t t-esc="row.failed"/></small></td><td><button class="mw-link" t-on-click="() => this.open(row.id)">查看详情 →</button></td></tr></tbody></table></div>
+        <form class="mw-filters" t-on-submit.prevent="filter"><input aria-label="搜索商品 ID 或原标题" placeholder="搜索商品 ID / 原标题" t-model="state.query"/><select aria-label="批次筛选" t-model.number="state.batch"><option value="">全部批次</option><option t-foreach="state.data.batches" t-as="batch" t-key="batch.id" t-att-value="batch.id" t-esc="batch.name"/></select><input t-if="!state.scope?.enabled" aria-label="店铺筛选" placeholder="店铺名称（精确）" t-model="state.shop"/><input aria-label="站点筛选" placeholder="站点，如 MLM" t-model="state.site"/><select aria-label="任务状态筛选" t-model="state.status"><option value="">全部任务状态</option><option t-foreach="['queued','running','waiting','failed','succeeded','cancelled']" t-as="status" t-key="status" t-att-value="status" t-esc="label(status)"/></select><button class="mw-button primary" t-att-disabled="state.loading">查询</button></form>
+        <button t-if="state.data.can_edit" class="mw-button" t-att-disabled="state.loading || state.priceBusy || !state.data.rows.length" t-on-click="syncPrices"><t t-esc="state.priceBusy ? state.priceProgress : '同步本页价格'"/></button>
+        <button t-if="state.data.can_edit" class="mw-button" t-att-disabled="state.loading || state.metricBusy || !state.data.rows.length" t-on-click="syncListMetrics"><t t-esc="state.metricBusy ? state.metricProgress : '同步本页销量和库存'"/></button>
+        <div class="mw-table-scroll"><table class="mw-table"><thead><tr><th>商品信息</th><th>首图 / 图片数量</th><th>美客多商品链接</th><th>价格</th><th>近7天销量 / 可售库存</th><th>批次</th><th>快照版本</th><th>任务进度</th><th>操作</th></tr></thead><tbody><tr t-foreach="state.data.rows" t-as="row" t-key="row.id"><td><div class="mw-product"><div><strong t-esc="row.product.title || row.name"/><small t-esc="row.product.item_id || '商品身份未知'"/><small t-if="row.product.variant_scope">变体：<t t-esc="row.product.variant_scope.label"/> · 规格：<t t-esc="row.product.variant_scope.sizes.join('、') || '未知'"/></small></div></div></td><td><t t-if="productImages(row).length"><img class="mw-list-image" t-att-src="productImage(productImages(row)[0])" alt="商品首图"/><small>共 <t t-esc="productImages(row).length"/> 张</small></t><t t-else=""><img t-if="safeUrl(row.product.thumbnail || row.product.image_url)" class="mw-list-image" t-att-src="safeUrl(row.product.thumbnail || row.product.image_url)" alt="商品缩略图" referrerpolicy="no-referrer"/><small>图片未同步</small></t></td><td><a t-if="row.storefront_url" class="mw-button" t-att-href="row.storefront_url" target="_blank" rel="noopener noreferrer">打开商品页</a><span t-else="">—</span></td><td><t t-set="prices" t-value="row.prices"/><t t-set="expanded" t-value="false"/><t t-call="meli_optimization.PriceLines"/></td><td class="mw-list-metrics"><div t-att-title="row.metrics?.start ? row.metrics.start + ' 至 ' + row.metrics.end + ' · 站点时间，已付款件数' : ''"><t t-esc="row.metrics?.sales_scope === 'variant' ? '变体销量' : '商品销量'"/> <t t-if="row.metrics?.unassigned">已确认 </t><b t-esc="row.metrics?.units ?? (row.metrics?.days_read ? '数据不全' : '未同步')"/><small t-if="row.metrics?.unassigned">商品另有 <t t-esc="row.metrics.unassigned"/> 件待归属</small></div><small t-att-title="row.metrics?.stock_at ? '库存观察时间（UTC）' + row.metrics.stock_at : ''"><t t-esc="row.product.variant_scope ? '变体库存' : '商品库存'"/> <b t-esc="row.metrics?.stock ?? '未同步'"/><t t-if="row.metrics?.stock_snapshot">（快照）</t></small></td><td t-esc="row.batch"/><td>v<t t-esc="row.revision"/></td><td><span class="mw-badge"><t t-esc="row.tasks"/> 任务</span><small>等待 <t t-esc="row.waiting"/> · 失败 <t t-esc="row.failed"/></small></td><td><button class="mw-link" t-on-click="() => this.open(row.id)">查看详情 →</button></td></tr></tbody></table></div>
         <div t-if="!state.data.rows.length" class="mw-empty"><i class="fa fa-inbox"/><h3>暂无匹配商品</h3><p>调整筛选条件，或新建商品优化并保存输入快照。</p></div>
         <div class="mw-pagination"><span>每页 20 条 · 共 <t t-esc="state.data.total"/> 条</span><button class="mw-button" t-on-click="() => this.page(-1)" t-att-disabled="state.page === 0 || state.loading">上一页</button><span t-esc="state.page + 1"/><button class="mw-button" t-on-click="() => this.page(1)" t-att-disabled="(state.page + 1) * 20 >= state.data.total || state.loading">下一页</button></div>
         </t></section>
       </t>
       <t t-if="state.detail">
         <section t-if="state.detail.collection" class="mw-card mw-collection-source"><div class="mw-card-heading"><h2>源服装与采集范围</h2><span t-esc="state.detail.snapshot.payload.site_id"/></div><p t-if="state.detail.snapshot?.payload?.garment" t-esc="state.detail.snapshot.payload.garment"/><p t-if="!state.detail.snapshot?.payload?.collection_config" class="mw-note">当前快照缺少采集配置，无法直接启动；请检查导入记录。</p><a t-if="safeUrl(state.detail.snapshot.payload.source_url)" t-att-href="safeUrl(state.detail.snapshot.payload.source_url)" target="_blank" rel="noopener noreferrer">查看源服装链接 ↗</a><div class="mw-actions"><img t-foreach="state.detail.snapshot.payload.source_image_artifact_ids || []" t-as="ref" t-key="ref" t-att-src="libraryImage({artifact_id:ref})" alt="源服装参考图" style="width:100px;height:120px;object-fit:contain"/></div></section>
+        <div t-if="state.detail.cos_pending" class="mw-note" role="status">
+          有 <t t-esc="state.detail.cos_pending"/> 张图片等待 COS 校验，完成后可发布。
+          <span t-if="state.detail.cos_retry">其中 <t t-esc="state.detail.cos_retry"/> 张上传异常，系统将自动重试。</span>
+          <span t-if="state.detail.cos_attention">多次重试未成功，请联系管理员检查图片服务。</span>
+        </div>
         <nav class="mw-tabs" aria-label="商品详情"><button t-foreach="state.detail.collection ? tabs.filter(t => ['tasks','research','gallery','audit'].includes(t[0])) : tabs" t-as="tab" t-key="tab[0]" t-att-class="state.tab === tab[0] ? 'active' : ''" t-on-click="() => {state.tab=tab[0];}" t-esc="tab[1]"/></nav>
-        <section t-if="state.tab === 'snapshot'" class="mw-card"><div class="mw-card-heading"><h2>不可覆盖的商品快照 · v<t t-esc="state.detail.revision"/></h2><div class="mw-actions"><button t-if="state.data.can_edit and !state.detail.collection" class="mw-button" t-on-click="syncSnapshotGallery" t-att-disabled="state.loading"><t t-if="state.loading">同步中…</t><t t-else="">同步平台商品原图</t></button><button t-if="state.data.can_edit and !state.detail.collection and !state.detail.variant_scoped" class="mw-button" t-on-click="snapshotImageForm">上传源图并创建新快照</button><button t-if="state.data.can_edit and !state.detail.variant_scoped" class="mw-button" t-on-click="snapshotForm">新增快照版本</button><button t-if="state.data.can_edit and !state.detail.collection and !state.detail.variant_scoped and state.detail.snapshot?.payload?.item_id" class="mw-button" t-on-click="splitVariantForm" t-att-disabled="state.loading">识别并拆分变体</button></div></div><t t-if="state.detail.snapshot"><div class="mw-snapshot"><img t-if="safeUrl(state.detail.snapshot.payload.image_url)" t-att-src="safeUrl(state.detail.snapshot.payload.image_url)" alt="商品快照图片" referrerpolicy="no-referrer"/><dl><t t-foreach="['shop','site_id','item_id','title','seller_sku','available_quantity','value_status','source']" t-as="field" t-key="field"><dt t-esc="({shop:'店铺',site_id:'站点',item_id:'商品 ID',title:'原标题',seller_sku:'SKU',available_quantity:'库存',value_status:'数据状态',source:'来源'})[field]"/><dd t-esc="value(state.detail.snapshot.payload[field])"/></t></dl></div><p t-if="!state.detail.collection" class="mw-note">同步平台商品原图会创建新的快照版本，历史任务和确认方案不再适用于新快照。</p><div class="mw-source-gallery"><h3>商品原图 · 共 <t t-esc="productImages(state.detail.snapshot).length"/> 张</h3><div class="mw-source-images"><figure t-foreach="productImages(state.detail.snapshot)" t-as="img" t-key="img_index"><img t-att-src="productImage(img)" t-att-alt="'商品原图 '+(img_index+1)"/><figcaption>第 <t t-esc="img_index+1"/> 张</figcaption></figure></div><p t-if="!productImages(state.detail.snapshot).length" class="mw-note">当前商品尚无已归档原图，无法创建换装任务。</p></div><p class="mw-note">手动录入为运营观察，未经平台回读验证；缺失库存保留未知。新增版本会使旧方案确认失效。</p><details><summary>快照审计证据</summary><pre t-esc="json(state.detail.snapshot)"/></details></t><div t-else="" class="mw-empty">此流程尚无快照</div></section>
+        <section t-if="state.tab === 'snapshot'" class="mw-card"><div class="mw-card-heading"><h2>不可覆盖的商品快照 · v<t t-esc="state.detail.revision"/></h2><div class="mw-actions"><button t-if="state.data.can_edit and !state.detail.collection" class="mw-button" t-on-click="syncSnapshotGallery" t-att-disabled="state.loading"><t t-if="state.loading">同步中…</t><t t-else="">同步平台商品原图</t></button><button t-if="state.data.can_edit and !state.detail.collection and !state.detail.variant_scoped" class="mw-button" t-on-click="snapshotImageForm">上传源图并创建新快照</button><button t-if="state.data.can_edit and !state.detail.variant_scoped" class="mw-button" t-on-click="snapshotForm">新增快照版本</button><button t-if="state.data.can_edit and !state.detail.collection and !state.detail.variant_scoped and state.detail.snapshot?.payload?.item_id" class="mw-button" t-on-click="splitVariantForm" t-att-disabled="state.loading">识别并拆分变体</button></div></div><t t-if="state.detail.snapshot"><div class="mw-snapshot"><img t-if="safeUrl(state.detail.snapshot.payload.image_url)" t-att-src="safeUrl(state.detail.snapshot.payload.image_url)" alt="商品快照图片" referrerpolicy="no-referrer"/><dl><t t-foreach="['shop','site_id','item_id','title','seller_sku','available_quantity','value_status','source']" t-as="field" t-key="field"><dt t-esc="({shop:'店铺',site_id:'站点',item_id:'商品 ID',title:'快照原标题',seller_sku:'SKU',available_quantity:'库存',value_status:'数据状态',source:'来源'})[field]"/><dd t-esc="value(state.detail.snapshot.payload[field])"/></t><t t-if="state.detail.latest_title_readback"><dt>最近回读的平台标题</dt><dd><t t-esc="state.detail.latest_title_readback.readback_title"/> · <t t-esc="state.detail.latest_title_readback.readback_at"/> UTC</dd></t></dl></div><p t-if="!state.detail.collection" class="mw-note">同步平台商品原图会创建新的快照版本，历史任务和确认方案不再适用于新快照。</p><div class="mw-source-gallery"><h3>商品原图 · 共 <t t-esc="productImages(state.detail.snapshot).length"/> 张</h3><div class="mw-source-images"><figure t-foreach="productImages(state.detail.snapshot)" t-as="img" t-key="img_index"><img t-att-src="productImage(img)" t-att-alt="'商品原图 '+(img_index+1)"/><figcaption>第 <t t-esc="img_index+1"/> 张</figcaption></figure></div><p t-if="!productImages(state.detail.snapshot).length" class="mw-note">当前商品尚无已归档原图，无法创建换装任务。</p></div><p class="mw-note">手动录入为运营观察，未经平台回读验证；缺失库存保留未知。新增版本会使旧方案确认失效。</p><details><summary>快照审计证据</summary><pre t-esc="json(state.detail.snapshot)"/></details></t><div t-else="" class="mw-empty">此流程尚无快照</div></section>
+        <section t-if="!state.detail.collection and state.tab === 'snapshot'" class="mw-card">
+          <div class="mw-card-heading"><h2>商品价格</h2><button t-if="state.data.can_edit" class="mw-button" t-att-disabled="state.loading || state.priceBusy" t-on-click="syncPrices"><t t-esc="state.priceBusy ? state.priceProgress : '同步价格'"/></button></div>
+          <t t-set="prices" t-value="state.detail.prices"/><t t-set="expanded" t-value="true"/><t t-call="meli_optimization.PriceLines"/>
+        </section>
         <section t-elif="state.tab === 'facts'" class="mw-card mw-facts">
           <div class="mw-card-heading"><h2>商品事实</h2><span>当前快照 #<t t-esc="state.detail.snapshot?.id || '未知'"/></span></div>
           <p class="mw-note">已知事实来自商品快照；视觉判断来自商品图片，需结合证据核对。待确认信息保留未知，库存不是实时数据。</p>
@@ -123,21 +261,32 @@
             <t t-set="factsResult" t-value="history"/><t t-call="meli_optimization.FactsResult"/>
           </details>
         </section>
-        <section t-elif="state.tab === 'tasks'" class="mw-card"><div class="mw-card-heading"><h2>任务队列</h2><div class="mw-actions"><button t-if="state.data.can_edit and !state.detail.collection" class="mw-button primary" t-on-click="startTitleFlow" t-att-disabled="state.loading">一键标题优化</button><button t-if="state.data.can_edit and state.detail.collection" class="mw-button primary" t-on-click="startCollection" t-att-disabled="state.loading">一键开始采集</button><button t-if="state.data.can_edit and !state.detail.collection" class="mw-button primary" t-on-click="taskForm">＋ 创建任务</button></div></div><p t-if="state.detail.collection and state.collectionStartStatus?.case_id === state.detail.id and state.collectionStartStatus?.snapshot_id === state.detail.snapshot?.id and state.collectionStartStatus.message" class="mw-note" role="status" t-esc="state.collectionStartStatus.message"/><p class="mw-note">耗时任务由独立 Worker 执行。外部能力缺失时保留等待状态；未知外部请求需先核实。</p><p class="mw-note" t-if="state.detail.host_status">Codex 宿主心跳：<t t-esc="state.detail.host_status.online ? '在线' : '离线'"/> · 最近心跳：<t t-esc="state.detail.host_status.last_seen_at || '未知'"/></p><p class="mw-note" t-else="">Codex 宿主状态暂不可见。</p><p class="mw-note" t-if="hostOfflineHint">宿主心跳离线，任务可能正在等待宿主；请检查宿主服务。</p><p t-if="state.detail.collection and state.detail.collection_started === false" class="mw-note" role="status">尚未开始采集。点击「一键开始采集」后，系统才会创建并推进商品事实、关键词研究和爆款研究任务。</p><div t-if="!groupedTasks.length" class="mw-empty"><t t-if="state.detail.collection">暂无任务，请点击「一键开始采集」。</t><t t-else="">暂无任务。先创建「整理商品事实」任务。</t></div><div t-foreach="taskQueueGroups" t-as="group" t-key="group.key"><details t-if="group.isImage" class="mw-image-task-group"><summary><strong>换装任务</strong> · 已完成 <t t-esc="group.completed"/> 张 · 已跳过 <t t-esc="group.skipped"/> 张 · 共 <t t-esc="group.total"/> 张</summary><article class="mw-task" t-foreach="group.tasks" t-as="task" t-key="task.id"><div><img t-if="task.target_artifact_id" t-att-src="libraryImage({artifact_id:task.target_artifact_id})" alt="换装目标图" class="mw-image-task-thumbnail"/><strong>第 <t t-esc="task_index + 1"/> 张 · 逐图生成</strong><small>#<t t-esc="task.id"/> · 快照 #<t t-esc="task.snapshot_id"/></small><p t-if="task.status_detail" t-esc="task.status_detail.message"/></div><span t-att-class="'mw-badge ' + taskStatusClass(task)" t-esc="taskStatusLabel(task)"/><div t-if="state.data.can_edit" class="mw-actions"><button t-if="state.data.can_edit and expiredImageAvailable(task)" class="mw-button" t-on-click="() => this.openExpiredImage(task)" t-att-disabled="state.loading">重新生成</button><span t-if="state.data.can_edit and imageDecisionAvailable(task)" class="mw-actions"><button class="mw-button" t-on-click="() => this.openImageDecision(task,'regenerate')" t-att-disabled="state.loading">重新生成</button><button class="mw-button" t-on-click="() => this.openImageDecision(task,'manual_accept')" t-att-disabled="state.loading">人工确认使用</button></span><p t-elif="state.data.can_edit and task.status_detail?.code === 'host_review_required'" class="mw-note">正在核对候选图片和质检报告，证据完整后可处理。</p><button t-if="['waiting','failed'].includes(task.state) and task.status_detail?.code !== 'host_review_required'" class="mw-button" t-on-click="() => this.control(task,'resume')" t-att-disabled="state.loading">恢复</button><button t-if="['queued','running','waiting','failed'].includes(task.state)" class="mw-button" t-on-click="() => this.control(task,'cancel')" t-att-disabled="state.loading">取消</button></div></article></details><article t-else="" class="mw-task" t-foreach="group.tasks" t-as="task" t-key="task.id"><div><strong t-esc="taskLabels[task.task_type] || task.task_type"/><small>#<t t-esc="task.id"/> · 快照 #<t t-esc="task.snapshot_id"/></small><p t-if="task.status_detail" t-esc="task.status_detail.message"/><details t-if="task.attempt_history?.length"><summary>领取记录（<t t-esc="task.attempt_history.length"/> 次）</summary><div t-foreach="task.attempt_history" t-as="attempt" t-key="attempt.task_id + &quot;:&quot; + attempt.epoch">任务 #<t t-esc="attempt.task_id"/> · 第 <t t-esc="attempt.epoch"/> 次领取 · <t t-esc="attempt.created_at"/><small t-if="attempt.failure"><t t-esc="attempt.failure.at"/> · <t t-esc="attempt.failure.code"/> · <t t-esc="attempt.failure.message"/></small></div></details><details t-if="task.retry_history"><summary>执行历史（<t t-esc="task.retry_history.length"/> 次）</summary><div t-foreach="task.retry_history" t-as="attempt" t-key="attempt.id">#<t t-esc="attempt.id"/> · <t t-esc="taskStatusLabel(attempt)"/><span t-if="attempt.status_detail?.message"> · <t t-esc="attempt.status_detail.message"/></span></div></details><div t-if="task.status_detail?.review_kind === 'best_of_budget'"><img t-if="validImageArtifactId(task.status_detail.candidate_artifact_id)" t-att-src="libraryImage({artifact_id: task.status_detail.candidate_artifact_id})" alt="待复核最佳候选图" style="width:100px;height:120px;object-fit:contain"/><p class="mw-note">此候选图尚未通过质检，不代表可以发布。</p></div></div><span t-att-class="'mw-badge ' + taskStatusClass(task)" t-esc="taskStatusLabel(task)"/><div t-if="state.data.can_edit" class="mw-actions"><button t-if="task.status_detail?.code === 'derived_action_failed'" class="mw-button" t-on-click="() => this.retryDerived(task)" t-att-disabled="state.loading">重试后续操作</button><button t-if="task.state === 'succeeded' and task.snapshot_id === state.detail.snapshot.id and ['product.facts','research.keywords'].includes(task.task_type)" class="mw-button primary" t-on-click="() => this.archive(task)" t-att-disabled="state.loading">归档结果供后续任务使用</button><button t-if="state.data.can_edit and expiredImageAvailable(task)" class="mw-button" t-on-click="() => this.openExpiredImage(task)" t-att-disabled="state.loading">重新生成</button><span t-if="state.data.can_edit and imageDecisionAvailable(task)" class="mw-actions"><button class="mw-button" t-on-click="() => this.openImageDecision(task,'regenerate')" t-att-disabled="state.loading">重新生成</button><button class="mw-button" t-on-click="() => this.openImageDecision(task,'manual_accept')" t-att-disabled="state.loading">人工确认使用</button></span><p t-elif="state.data.can_edit and task.status_detail?.code === 'host_review_required'" class="mw-note">正在核对候选图片和质检报告，证据完整后可处理。</p><button t-if="['waiting','failed'].includes(task.state) and task.status_detail?.code !== 'host_review_required'" class="mw-button" t-on-click="() => this.control(task,'resume')" t-att-disabled="state.loading">恢复</button><button t-if="['queued','running','waiting','failed'].includes(task.state)" class="mw-button" t-on-click="() => this.control(task,'cancel')" t-att-disabled="state.loading">取消</button></div></article></div></section>
-        <section t-elif="['titles','research','gallery','images'].includes(state.tab)" class="mw-card"><div class="mw-card-heading"><h2 t-esc="tabs.find(t => t[0] === state.tab)[1]"/><div class="mw-actions"><button t-if="state.data.can_edit and state.tab === 'images'" class="mw-button primary" t-on-click="selectLibrary">从公司图库选择换装目标</button><button t-if="state.data.can_edit and state.detail.collection and state.tab === 'research'" class="mw-button primary" t-on-click="startCollection" t-att-disabled="state.loading">一键开始采集</button><button t-if="state.data.can_edit and !state.detail.collection" class="mw-button" t-on-click="taskForm">创建研究 / 生成任务</button></div></div><p t-if="state.tab === 'images'" class="mw-note">图片生成和质检需要支持图片工具的 Codex 宿主；文本宿主心跳不代表图片能力可用。</p><div t-if="!visibleTasks.length" class="mw-empty">暂无该分支任务或结果。创建对应任务后刷新查看。</div><section t-if="state.tab === 'images'" t-foreach="imagePlans" t-as="plan" t-key="plan.key" class="mw-image-plan">
+        <section t-elif="state.tab === 'tasks'" class="mw-card"><div class="mw-card-heading"><h2>任务队列</h2><div class="mw-actions"><button t-if="state.data.can_edit and !state.detail.collection" class="mw-button primary" t-on-click="startTitleFlow" t-att-disabled="state.loading">一键标题优化</button><button t-if="state.data.can_edit and state.detail.collection" class="mw-button primary" t-on-click="startCollection" t-att-disabled="state.loading">一键开始采集</button><button t-if="state.data.can_edit and !state.detail.collection" class="mw-button primary" t-on-click="taskForm">＋ 创建任务</button></div></div><p t-if="state.detail.collection and state.collectionStartStatus?.case_id === state.detail.id and state.collectionStartStatus?.snapshot_id === state.detail.snapshot?.id and state.collectionStartStatus.message" class="mw-note" role="status" t-esc="state.collectionStartStatus.message"/><p class="mw-note">耗时任务由独立 Worker 执行。外部能力缺失时保留等待状态；未知外部请求需先核实。</p><p class="mw-note" t-if="state.detail.host_status">Codex 宿主心跳：<t t-esc="state.detail.host_status.online ? '在线' : '离线'"/> · 最近心跳：<t t-esc="state.detail.host_status.last_seen_at || '未知'"/></p><p class="mw-note" t-else="">Codex 宿主状态暂不可见。</p><p class="mw-note" t-if="hostOfflineHint">宿主心跳离线，任务可能正在等待宿主；请检查宿主服务。</p><p t-if="state.detail.collection and state.detail.collection_started === false" class="mw-note" role="status">尚未开始采集。点击「一键开始采集」后，系统才会创建并推进商品事实、关键词研究和爆款研究任务。</p><div t-if="!groupedTasks.length" class="mw-empty"><t t-if="state.detail.collection">暂无任务，请点击「一键开始采集」。</t><t t-else="">暂无任务。先创建「整理商品事实」任务。</t></div><div t-foreach="taskQueueGroups" t-as="group" t-key="group.key"><details t-if="group.isImage" class="mw-image-task-group"><summary><strong>换装任务</strong> · 已完成 <t t-esc="group.completed"/> 张 · 已跳过 <t t-esc="group.skipped"/> 张 · 共 <t t-esc="group.total"/> 张</summary><article class="mw-task" t-foreach="group.tasks" t-as="task" t-key="task.id"><div><img t-if="task.target_artifact_id" t-att-src="libraryImage({artifact_id:task.target_artifact_id})" alt="换装目标图" class="mw-image-task-thumbnail"/><strong>第 <t t-esc="task_index + 1"/> 张 · 逐图生成</strong><small>#<t t-esc="task.id"/> · 快照 #<t t-esc="task.snapshot_id"/></small><t t-call="meli_optimization.SearchGroups"/><p t-if="task.status_detail" t-esc="task.status_detail.message"/><t t-if="task.task_type === 'image.generate'" t-call="meli_optimization.GarmentUsage"><t t-set="job" t-value="task"/></t></div><span t-att-class="'mw-badge ' + taskStatusClass(task)" t-esc="taskStatusLabel(task)"/><div t-if="state.data.can_edit" class="mw-actions"><button t-if="state.data.can_edit and expiredImageAvailable(task)" class="mw-button" t-on-click="() => this.openExpiredImage(task)" t-att-disabled="state.loading">重新生成</button><span t-if="state.data.can_edit and imageDecisionAvailable(task)" class="mw-actions"><button class="mw-button" t-on-click="() => this.openImageDecision(task,'regenerate')" t-att-disabled="state.loading">重新生成</button><button class="mw-button" t-on-click="() => this.openImageDecision(task,'manual_accept')" t-att-disabled="state.loading || garmentUsage(task)?.wrongColor">人工确认使用</button></span><p t-elif="state.data.can_edit and task.status_detail?.code === 'host_review_required'" class="mw-note">正在核对候选图片和质检报告，证据完整后可处理。</p><button t-if="['waiting','failed'].includes(task.state) and task.status_detail?.code !== 'host_review_required'" class="mw-button" t-on-click="() => this.control(task,'resume')" t-att-disabled="state.loading">恢复</button><button t-if="['queued','running','waiting','failed'].includes(task.state)" class="mw-button" t-on-click="() => this.control(task,'cancel')" t-att-disabled="state.loading">取消</button></div></article></details><article t-else="" class="mw-task" t-foreach="group.tasks" t-as="task" t-key="task.id"><div><strong t-esc="taskLabels[task.task_type] || task.task_type"/><small>#<t t-esc="task.id"/> · 快照 #<t t-esc="task.snapshot_id"/></small><t t-call="meli_optimization.SearchGroups"/><p t-if="task.status_detail" t-esc="task.status_detail.message"/><t t-if="task.task_type === 'image.generate'" t-call="meli_optimization.GarmentUsage"><t t-set="job" t-value="task"/></t><details t-if="task.attempt_history?.length"><summary>领取记录（<t t-esc="task.attempt_history.length"/> 次）</summary><div t-foreach="task.attempt_history" t-as="attempt" t-key="attempt.task_id + &quot;:&quot; + attempt.epoch">任务 #<t t-esc="attempt.task_id"/> · 第 <t t-esc="attempt.epoch"/> 次领取 · <t t-esc="attempt.created_at"/><small t-if="attempt.failure"><t t-esc="attempt.failure.at"/> · <t t-esc="attempt.failure.code"/> · <t t-esc="attempt.failure.message"/></small></div></details><details t-if="task.retry_history"><summary>执行历史（<t t-esc="task.retry_history.length"/> 次）</summary><div t-foreach="task.retry_history" t-as="attempt" t-key="attempt.id">#<t t-esc="attempt.id"/> · <t t-esc="taskStatusLabel(attempt)"/><span t-if="attempt.status_detail?.message"> · <t t-esc="attempt.status_detail.message"/></span></div></details><div t-if="task.status_detail?.review_kind === 'best_of_budget'"><img t-if="validImageArtifactId(task.status_detail.candidate_artifact_id)" t-att-src="libraryImage({artifact_id: task.status_detail.candidate_artifact_id})" alt="待复核最佳候选图" style="width:100px;height:120px;object-fit:contain"/><p class="mw-note">此候选图尚未通过质检，不代表可以发布。</p></div></div><span t-att-class="'mw-badge ' + taskStatusClass(task)" t-esc="taskStatusLabel(task)"/><div t-if="state.data.can_edit" class="mw-actions"><button t-if="task.status_detail?.code === 'derived_action_failed'" class="mw-button" t-on-click="() => this.retryDerived(task)" t-att-disabled="state.loading">重试后续操作</button><button t-if="task.state === 'succeeded' and task.snapshot_id === state.detail.snapshot.id and ['product.facts','research.keywords'].includes(task.task_type)" class="mw-button primary" t-on-click="() => this.archive(task)" t-att-disabled="state.loading">归档结果供后续任务使用</button><button t-if="state.data.can_edit and expiredImageAvailable(task)" class="mw-button" t-on-click="() => this.openExpiredImage(task)" t-att-disabled="state.loading">重新生成</button><span t-if="state.data.can_edit and imageDecisionAvailable(task)" class="mw-actions"><button class="mw-button" t-on-click="() => this.openImageDecision(task,'regenerate')" t-att-disabled="state.loading">重新生成</button><button class="mw-button" t-on-click="() => this.openImageDecision(task,'manual_accept')" t-att-disabled="state.loading || garmentUsage(task)?.wrongColor">人工确认使用</button></span><p t-elif="state.data.can_edit and task.status_detail?.code === 'host_review_required'" class="mw-note">正在核对候选图片和质检报告，证据完整后可处理。</p><button t-if="['waiting','failed'].includes(task.state) and task.status_detail?.code !== 'host_review_required'" class="mw-button" t-on-click="() => this.control(task,'resume')" t-att-disabled="state.loading">恢复</button><button t-if="['queued','running','waiting','failed'].includes(task.state)" class="mw-button" t-on-click="() => this.control(task,'cancel')" t-att-disabled="state.loading">取消</button></div></article></div></section>
+        <section t-elif="['titles','research','gallery','images'].includes(state.tab)" class="mw-card"><div class="mw-card-heading"><h2 t-esc="tabs.find(t => t[0] === state.tab)[1]"/><div class="mw-actions"><button t-if="state.data.can_edit and state.tab === 'images'" class="mw-button primary" t-on-click="selectLibrary">从爆款图库选择换装目标</button><button t-if="state.data.can_edit and state.detail.collection and state.tab === 'research'" class="mw-button primary" t-on-click="startCollection" t-att-disabled="state.loading">一键开始采集</button><button t-if="state.data.can_edit and !state.detail.collection and state.tab === 'titles'" class="mw-button primary" t-on-click="startTitleFlow" t-att-disabled="state.loading">一键标题优化</button><button t-if="state.data.can_edit and !state.detail.collection" class="mw-button" t-on-click="taskForm">创建研究 / 生成任务</button></div></div><p t-if="state.tab === 'images'" class="mw-note">图片生成和质检需要支持图片工具的 Codex 宿主；文本宿主心跳不代表图片能力可用。</p><p t-if="state.tab === 'titles' and titleFlowNotice" class="mw-note" t-esc="titleFlowNotice"/><div t-elif="!visibleTasks.length" class="mw-empty">暂无该分支任务或结果。创建对应任务后刷新查看。</div><section t-if="state.tab === 'images'" t-foreach="imagePlans" t-as="plan" t-key="plan.key" class="mw-image-plan">
           <strong>目标构图和生成图汇总 · 计划 #<t t-esc="plan.planId"/></strong>
           <p class="mw-note">目标构图顺序 · <t t-esc="plan.summary"/> · 成功 <t t-esc="plan.completed"/> 张，跳过 <t t-esc="plan.skipped"/> 张，失败 <t t-esc="plan.failed"/> 张，共 <t t-esc="plan.total"/> 张</p>
+          <details t-if="plan.references.length" class="mw-frozen-references">
+            <summary>完整选图 · <t t-esc="plan.references.length"/> 张 · 目标色 <t t-esc="plan.targetColor"/></summary>
+            <div class="mw-reference-strip">
+              <figure t-foreach="plan.references" t-as="ref" t-key="ref.id">
+                <t t-call="meli_optimization.GarmentThumbnail"><t t-set="thumb" t-value="+ref.id"/></t>
+                <figcaption><t t-esc="ref.source"/><strong t-if="ref.anchor"> · 同色依据</strong></figcaption>
+              </figure>
+            </div>
+          </details>
           <p t-if="!plan.rows" class="mw-note">顺序待确认：此计划缺少可靠的目标图顺序信息。</p>
           <div t-else="" class="mw-candidates"><article t-foreach="plan.rows" t-as="item" t-key="item.targetId" class="mw-candidate">
             <strong>第 <t t-esc="item_index + 1"/> 张 · 目标图第 <t t-esc="item.libraryIndex + 1"/> 张</strong>
             <div class="mw-actions"><div><span>目标构图</span><img t-att-src="libraryImage({artifact_id:item.targetId})" alt="目标构图" style="display:block;width:100px;height:120px;object-fit:contain"/></div><div t-if="item.task?.result?.image and imageUrl(item.task.result.image)"><span>生成图</span><img t-att-src="imageUrl(item.task.result.image)" alt="生成图" style="display:block;width:100px;height:120px;object-fit:contain"/></div></div>
             <t t-if="item.task"><p>任务 #<t t-esc="item.task.id"/> · <span t-att-class="'mw-badge ' + taskStatusClass(item.task)" t-esc="taskStatusLabel(item.task)"/></p>
+              <t t-call="meli_optimization.GarmentUsage"><t t-set="job" t-value="item.task"/></t>
               <p t-if="item.task.status_detail?.message" class="mw-note" t-esc="item.task.status_detail.message"/>
               <div t-if="item.task.status_detail?.code === 'host_review_required' and validImageArtifactId(item.task.status_detail?.review_evidence?.candidate_artifact_id)" class="mw-review-candidate"><span>待人工确认的候选图</span><img t-att-src="libraryImage({artifact_id:item.task.status_detail.review_evidence.candidate_artifact_id})" alt="待人工确认的候选图" style="display:block;width:100px;height:120px;object-fit:contain"/><p class="mw-note">候选图尚未通过质检。</p></div>
               <div t-elif="item.task.status_detail?.review_kind === 'best_of_budget' and validImageArtifactId(item.task.status_detail?.candidate_artifact_id)" class="mw-review-candidate"><span>待复核最佳候选图</span><img t-att-src="libraryImage({artifact_id:item.task.status_detail.candidate_artifact_id})" alt="待复核最佳候选图" style="display:block;width:100px;height:120px;object-fit:contain"/></div>
               <details t-if="item.task.attempts?.length"><summary>领取记录（<t t-esc="item.task.attempts.length"/> 次）</summary><div t-foreach="item.task.attempts" t-as="attempt" t-key="attempt.epoch">第 <t t-esc="attempt.epoch"/> 次领取 · <t t-esc="attempt.created_at"/></div></details>
               <details t-if="item.task.result"><summary>展开结果与审计证据</summary><pre t-esc="json(item.task.result)"/></details>
-              <div t-if="state.data.can_edit" class="mw-actions"><button t-if="expiredImageAvailable(item.task)" class="mw-button" t-on-click="() => this.openExpiredImage(item.task)" t-att-disabled="state.loading">重新生成</button><t t-if="imageDecisionAvailable(item.task)"><button class="mw-button" t-on-click="() => this.openImageDecision(item.task,'regenerate')" t-att-disabled="state.loading">重新生成</button><button class="mw-button" t-on-click="() => this.openImageDecision(item.task,'manual_accept')" t-att-disabled="state.loading">人工确认使用</button></t><button t-if="item.task.status_detail?.code === 'derived_action_failed'" class="mw-button" t-on-click="() => this.retryDerived(item.task)" t-att-disabled="state.loading">重试后续操作</button></div>
+              <div t-if="state.data.can_edit" class="mw-actions"><button t-if="expiredImageAvailable(item.task)" class="mw-button" t-on-click="() => this.openExpiredImage(item.task)" t-att-disabled="state.loading">重新生成</button><t t-if="imageDecisionAvailable(item.task)"><button class="mw-button" t-on-click="() => this.openImageDecision(item.task,'regenerate')" t-att-disabled="state.loading">重新生成</button><button class="mw-button" t-on-click="() => this.openImageDecision(item.task,'manual_accept')" t-att-disabled="state.loading || garmentUsage(item.task)?.wrongColor">人工确认使用</button></t><button t-if="item.task.status_detail?.code === 'derived_action_failed'" class="mw-button" t-on-click="() => this.retryDerived(item.task)" t-att-disabled="state.loading">重试后续操作</button></div>
+              <button t-if="state.data.can_edit and sizeChartAvailable(item.task)" class="mw-button" t-on-click="() => this.openSizeChart(item.task)" t-att-disabled="state.loading">补做尺码表</button>
             </t><p t-else="">未找到对应任务</p>
             <label t-if="item.task?.state === 'succeeded' and state.data.can_edit" class="mw-choice"><input type="checkbox" t-att-checked="imagePlanSelection(plan).includes(item.task.id)" t-on-change="() => this.toggleImagePlan(plan,item.task.id)"/>加入图片方案</label>
           </article></div>
@@ -147,21 +296,289 @@
             <p t-if="plan.done &lt; plan.total" class="mw-note">部分图片尚未完成，预览仅包含已选图片。</p>
             <button class="mw-button" t-on-click="() => this.resetImagePlan(plan)">恢复目标图顺序</button><button class="mw-button primary" t-on-click="() => this.proposeImagePlan(plan)" t-att-disabled="state.loading || !imagePlanSelection(plan).length">预览统一图片方案</button>
           </div><p class="mw-note">确认后保存当前所选图片和顺序；发布需另行核验并确认。</p>
-        </section><article class="mw-result" t-foreach="unmappedResultTasks" t-as="task" t-key="task.id"><div class="mw-card-heading"><strong><t t-esc="taskLabels[task.task_type]"/> #<t t-esc="task.id"/></strong><span t-att-class="'mw-badge ' + taskStatusClass(task)" t-esc="taskStatusLabel(task)"/></div><p t-if="task.snapshot_id !== state.detail.snapshot.id" class="mw-note">历史快照结果，仅供审计。创建当前快照任务以选择候选。</p><p t-if="task.status_detail" t-esc="task.status_detail.message"/><details t-if="task.attempt_history?.length"><summary>领取记录（<t t-esc="task.attempt_history.length"/> 次）</summary><div t-foreach="task.attempt_history" t-as="attempt" t-key="attempt.task_id + &quot;:&quot; + attempt.epoch">任务 #<t t-esc="attempt.task_id"/> · 第 <t t-esc="attempt.epoch"/> 次领取 · <t t-esc="attempt.created_at"/><small t-if="attempt.failure"><t t-esc="attempt.failure.at"/> · <t t-esc="attempt.failure.code"/> · <t t-esc="attempt.failure.message"/></small></div></details><details t-if="task.retry_history"><summary>执行历史（<t t-esc="task.retry_history.length"/> 次）</summary><div t-foreach="task.retry_history" t-as="attempt" t-key="attempt.id">#<t t-esc="attempt.id"/> · <t t-esc="taskStatusLabel(attempt)"/><span t-if="attempt.status_detail?.message"> · <t t-esc="attempt.status_detail.message"/></span></div></details><div t-if="task.task_type === 'image.generate' and task.status_detail?.code === 'host_review_required' and task.status_detail?.review_kind !== 'best_of_budget' and validImageArtifactId(task.status_detail?.review_evidence?.candidate_artifact_id)" class="mw-review-candidate"><img t-att-src="libraryImage({artifact_id:task.status_detail.review_evidence.candidate_artifact_id})" alt="待人工确认的候选图" style="width:180px;height:240px;object-fit:contain"/><p class="mw-note">此候选图尚未通过质检，等待人工处理。</p></div><div t-if="task.status_detail?.review_kind === 'best_of_budget'"><img t-if="validImageArtifactId(task.status_detail.candidate_artifact_id)" t-att-src="libraryImage({artifact_id: task.status_detail.candidate_artifact_id})" alt="待复核最佳候选图" style="width:100px;height:120px;object-fit:contain"/><p class="mw-note">此候选图尚未通过质检，不代表可以发布。</p></div><button t-if="state.data.can_edit and expiredImageAvailable(task)" class="mw-button" t-on-click="() => this.openExpiredImage(task)" t-att-disabled="state.loading">重新生成</button><span t-if="state.data.can_edit and imageDecisionAvailable(task)" class="mw-actions"><button class="mw-button" t-on-click="() => this.openImageDecision(task,'regenerate')" t-att-disabled="state.loading">重新生成</button><button class="mw-button" t-on-click="() => this.openImageDecision(task,'manual_accept')" t-att-disabled="state.loading">人工确认使用</button></span><p t-elif="state.data.can_edit and task.status_detail?.code === 'host_review_required'" class="mw-note">正在核对候选图片和质检报告，证据完整后可处理。</p><p t-if="task.result?.reason" t-esc="researchReason(task.result.reason)"/><p t-if="task.result?.visual_pending?.length" class="mw-note">待核对 <t t-esc="task.result.visual_pending.length"/> 条，不计入合格结果。</p><div t-if="task.result?.visual_pending?.length"><p t-foreach="task.result.visual_pending" t-as="pending" t-key="pending.item_id" class="mw-note">待核对商品：<t t-esc="pending.item_id"/> · <t t-esc="designComparison({design_comparison:pending.comparison})"/></p></div><p t-if="task.result?.uncertainties" t-esc="task.result.uncertainties.join('；')"/>
-          <div t-if="task.status_detail?.card_v3" class="mw-note"><p>搜索进度：销量明确 <t t-esc="task.status_detail.card_v3.known_products"/> / 100；销量达标 <t t-esc="task.status_detail.card_v3.threshold_met"/>，补充 <t t-esc="task.status_detail.card_v3.supplemental"/>，排除 <t t-esc="task.status_detail.card_v3.excluded"/>。</p><p t-foreach="task.status_detail.card_v3.completed_pages" t-as="pageCount" t-key="pageCount_index">搜索词 <t t-esc="pageCount_index + 1"/><t t-if="task.status_detail.strategy === 'card-home-v4'">：<t t-esc="task.status_detail.search_terms[pageCount_index].text"/>（<t t-esc="({category_anchor: '品类核心词', platform_suggestion: '平台联想词', image_fallback: '图片回退词'})[task.status_detail.search_terms[pageCount_index].source]"/>）</t>：已完成 <t t-esc="pageCount"/> / <t t-esc="task.status_detail.strategy === 'card-home-v4' ? 1 : 3"/> 页；入选 <t t-esc="task.status_detail.card_v3.selected_per_query[pageCount_index] ?? '待整词完成'"/> / 30</p></div>
-          <p t-if="task.status_detail?.strategy === 'card-home-v4' and task.status_detail?.end_reason" class="mw-note">搜索结束：<t t-esc="({sales_target_reached: '销量明确的商品已达到 100 个', query_limit: '已完成最多 9 组搜索词', terms_exhausted: '相关搜索词已用完'})[task.status_detail.end_reason]"/>。</p>
-          <div class="mw-candidates"><article class="mw-candidate" t-foreach="rows(task.result)" t-as="row" t-key="row_index"><div t-if="imageUrl(row)" class="mw-candidate-image"><img t-att-src="imageUrl(row)" alt="候选商品或图片" referrerpolicy="no-referrer"/></div><strong t-esc="row.text || row.name || row.item_id || row.image_id"/><p t-if="'value' in row" t-esc="value(row.value)"/><t t-if="row.platform"><p><t t-esc="row.platform"/> · <t t-esc="row.item_id"/></p><p>销量展示：<t t-esc="value(row.sold_display)"/> · 评分：<t t-esc="value(row.rating)"/> · 广告：<t t-esc="value(row.is_ad)"/></p><p t-esc="similarityLabel(row.selection_reason)"/><p t-if="designComparison(row)" class="mw-note" t-esc="designComparison(row)"/><p t-if="row.search_sources?.length" class="mw-note">搜索来源：<t t-esc="row.search_sources.join('；')"/></p><a t-if="safeUrl(row.url)" t-att-href="safeUrl(row.url)" target="_blank" rel="noopener noreferrer">查看来源 ↗</a></t><p t-if="row.role"><t t-esc="row.role"/> · <t t-esc="row.width"/> × <t t-esc="row.height"/></p><p t-if="row.status" t-esc="row.status"/><label t-if="state.data.can_edit and selectable(task)" class="mw-choice"><input type="checkbox" t-att-checked="selected(task,row_index)" t-on-change="() => this.toggle(task,row_index)"/>选择此候选</label></article></div>
+        </section><article class="mw-result" t-foreach="unmappedResultTasks" t-as="task" t-key="task.id"><div class="mw-card-heading"><strong><t t-esc="taskLabels[task.task_type]"/> #<t t-esc="task.id"/></strong><span t-att-class="'mw-badge ' + taskStatusClass(task)" t-esc="taskStatusLabel(task)"/></div><p t-if="task.snapshot_id !== state.detail.snapshot.id" class="mw-note">历史快照结果，仅供审计。创建当前快照任务以选择候选。</p><p t-if="task.status_detail" t-esc="task.status_detail.message"/><t t-if="task.task_type === 'image.generate'" t-call="meli_optimization.GarmentUsage"><t t-set="job" t-value="task"/></t><details t-if="task.attempt_history?.length"><summary>领取记录（<t t-esc="task.attempt_history.length"/> 次）</summary><div t-foreach="task.attempt_history" t-as="attempt" t-key="attempt.task_id + &quot;:&quot; + attempt.epoch">任务 #<t t-esc="attempt.task_id"/> · 第 <t t-esc="attempt.epoch"/> 次领取 · <t t-esc="attempt.created_at"/><small t-if="attempt.failure"><t t-esc="attempt.failure.at"/> · <t t-esc="attempt.failure.code"/> · <t t-esc="attempt.failure.message"/></small></div></details><details t-if="task.retry_history"><summary>执行历史（<t t-esc="task.retry_history.length"/> 次）</summary><div t-foreach="task.retry_history" t-as="attempt" t-key="attempt.id">#<t t-esc="attempt.id"/> · <t t-esc="taskStatusLabel(attempt)"/><span t-if="attempt.status_detail?.message"> · <t t-esc="attempt.status_detail.message"/></span></div></details><div t-if="task.task_type === 'image.generate' and task.status_detail?.code === 'host_review_required' and task.status_detail?.review_kind !== 'best_of_budget' and validImageArtifactId(task.status_detail?.review_evidence?.candidate_artifact_id)" class="mw-review-candidate"><img t-att-src="libraryImage({artifact_id:task.status_detail.review_evidence.candidate_artifact_id})" alt="待人工确认的候选图" style="width:180px;height:240px;object-fit:contain"/><p class="mw-note">此候选图尚未通过质检，等待人工处理。</p></div><div t-if="task.status_detail?.review_kind === 'best_of_budget'"><img t-if="validImageArtifactId(task.status_detail.candidate_artifact_id)" t-att-src="libraryImage({artifact_id: task.status_detail.candidate_artifact_id})" alt="待复核最佳候选图" style="width:100px;height:120px;object-fit:contain"/><p class="mw-note">此候选图尚未通过质检，不代表可以发布。</p></div><button t-if="state.data.can_edit and expiredImageAvailable(task)" class="mw-button" t-on-click="() => this.openExpiredImage(task)" t-att-disabled="state.loading">重新生成</button><span t-if="state.data.can_edit and imageDecisionAvailable(task)" class="mw-actions"><button class="mw-button" t-on-click="() => this.openImageDecision(task,'regenerate')" t-att-disabled="state.loading">重新生成</button><button class="mw-button" t-on-click="() => this.openImageDecision(task,'manual_accept')" t-att-disabled="state.loading || garmentUsage(task)?.wrongColor">人工确认使用</button></span><p t-elif="state.data.can_edit and task.status_detail?.code === 'host_review_required'" class="mw-note">正在核对候选图片和质检报告，证据完整后可处理。</p><p t-if="task.result?.reason" t-esc="researchReason(task.result.reason)"/><p t-if="task.result?.visual_pending?.length" class="mw-note">待核对 <t t-esc="task.result.visual_pending.length"/> 条，不计入合格结果。</p><div t-if="task.result?.visual_pending?.length"><p t-foreach="task.result.visual_pending" t-as="pending" t-key="pending.item_id" class="mw-note">待核对商品：<t t-esc="pending.item_id"/> · <t t-esc="designComparison({design_comparison:pending.comparison})"/></p></div><p t-if="task.result?.uncertainties" t-esc="task.result.uncertainties.join('；')"/>
+          <t t-call="meli_optimization.SearchGroups"/>
+          <t t-set="cardFilter" t-value="task.status_detail?.card_filter || task.research_operator_progress?.card_filter"/>
+          <t t-set="rounds" t-value="task.status_detail?.homepage_rounds || task.research_operator_progress?.homepage_rounds"/>
+          <t t-set="roundTarget" t-value="task.status_detail?.target ?? task.research_operator_progress?.target"/>
+          <t t-set="roundCounts" t-value="task.result?.homepage_gallery_counts"/>
+          <p t-if="task.status_detail?.ranking_progress and !task.result?.ranked" class="mw-note" t-esc="rankingProgressText(task.status_detail.ranking_progress)"/>
+          <p t-elif="task.result?.ranked" class="mw-note">最终入选 <t t-esc="task.result.candidates.length"/> 件 · 已入库 <t t-esc="roundCounts?.imported ?? '未提供'"/> · 跳过 <t t-esc="roundCounts?.failed ?? 0"/> · 待核对 <t t-esc="roundCounts?.pending ?? 0"/></p>
+          <p t-elif="roundCounts" class="mw-note">已入选 <t t-esc="roundCounts.selected"/> / <t t-esc="roundTarget ?? task.payload?.collection_config?.result_limit ?? '—'"/> · 已入库 <t t-esc="roundCounts.imported"/> · 失败 <t t-esc="roundCounts.failed"/> · 待核对 <t t-esc="roundCounts.pending"/></p>
+          <p t-elif="rounds and cardFilter" class="mw-note">已入选 <t t-esc="cardFilter.visual_passed"/> / <t t-esc="roundTarget"/> · 已入库 <t t-esc="task.research_gallery_progress?.completed ?? 0"/> · 失败 <t t-esc="task.research_gallery_progress?.skipped ?? 0"/> · 待处理 <t t-esc="Math.max(0, cardFilter.visual_passed - (task.research_gallery_progress?.completed ?? 0) - (task.research_gallery_progress?.skipped ?? 0))"/><t t-if="cardFilter.visual_passed === roundTarget and task.state === 'running'"> · 筛选已完成</t></p>
+          <p t-elif="cardFilter" class="mw-note">已读取卡片 <t t-esc="cardFilter.seen"/> · 数值达标 <t t-esc="cardFilter.numeric_passed"/> · 已视觉核验 <t t-esc="cardFilter.visual_reviewed"/> · 视觉通过 <t t-esc="cardFilter.visual_passed"/> · 已入库 <t t-esc="task.research_gallery_progress?.completed ?? 0"/></p>
+          <div t-if="task.status_detail?.card_v3 and !rounds" class="mw-note"><p>搜索进度：销量明确 <t t-esc="task.status_detail.card_v3.known_products"/> / <t t-esc="task.status_detail.sales_known_target ?? 100"/>；销量达标 <t t-esc="task.status_detail.card_v3.threshold_met"/>，补充 <t t-esc="task.status_detail.card_v3.supplemental"/>，排除 <t t-esc="task.status_detail.card_v3.excluded"/>。</p><p t-if="task.status_detail.strategy === 'shein-home-v1'">评论数达标 <t t-esc="task.status_detail.card_v3.reviews_met"/>，不足 <t t-esc="task.status_detail.card_v3.reviews_below"/>，未知 <t t-esc="task.status_detail.card_v3.reviews_unknown"/>。</p><p t-foreach="task.status_detail.card_v3.completed_pages" t-as="pageCount" t-key="pageCount_index">搜索词 <t t-esc="pageCount_index + 1"/><t t-if="['card-home-v4', 'shein-home-v1'].includes(task.status_detail.strategy)">：<t t-esc="task.status_detail.search_terms[pageCount_index].text"/>（<t t-esc="({category_anchor: '品类核心词', platform_suggestion: '平台联想词', image_fallback: '图片回退词'})[task.status_detail.search_terms[pageCount_index].source]"/>）</t>：已完成 <t t-esc="pageCount"/> / <t t-esc="['card-home-v4', 'shein-home-v1'].includes(task.status_detail.strategy) ? 1 : 3"/> 页；入选 <t t-esc="task.status_detail.card_v3.selected_per_query[pageCount_index] ?? '待整词完成'"/> / 30</p></div>
+          <p t-if="['card-home-v4', 'shein-home-v1'].includes(task.status_detail?.strategy) and task.status_detail?.end_reason" class="mw-note">搜索结束：<t t-esc="({ranked_high:'入选商品全部达到高分',ranked_stable:'连续两词未改善',ranked_budget:'已到搜索时间上限',result_limit_reached:'已达到筛选名额',visual_limit_reached: '已达到视觉判断数量上限', sales_target_reached: '已达到销量明确的商品数目标', query_limit: '已完成最多 9 组搜索词', terms_exhausted: '相关搜索词已用完'})[task.status_detail.end_reason]"/>。</p>
+          <t t-set="galleryProgress" t-value="task.research_gallery_progress || task.status_detail?.gallery"/>
+          <t t-set="ops" t-value="task.research_operator_progress"/>
+          <section t-if="task.shein_home or ops?.counts or task.status_detail?.strategy === 'shein-home-v1'" class="mw-note">
+            <strong t-if="task.state === 'succeeded' and task.result?.gallery_deferred?.length">已完成（含待核对商品）</strong>
+            <strong t-elif="task.state === 'succeeded'" t-esc="(ops?.counts?.skipped || galleryProgress?.skipped) ? '已完成（含跳过）' : '已完成'"/>
+            <strong t-elif="task.status_detail?.code === 'captcha_required'">等待当前验证码</strong>
+            <strong t-elif="task.status_detail?.code === 'browser_unavailable'">等待浏览器连接</strong>
+            <strong t-elif="task.state === 'waiting' or task.state === 'failed' or task.state === 'cancelled' or task.state === 'skipped'" t-esc="task.status_detail?.message || taskStatusLabel(task)"/>
+            <strong t-elif="ops?.connection === 'browser'">等待浏览器连接</strong>
+            <strong t-elif="ops?.connection === 'recovering'">正在找回商品页</strong>
+            <strong t-elif="ops?.retry">重试当前商品</strong>
+            <strong t-else="" t-esc="task.state === 'running' ? '正在采集' : taskStatusLabel(task)"/>
+            <p t-if="ops?.stage">阶段 · <t t-esc="({search:'搜索',detail:'详情',visual:'视觉核验',finished:'筛选结束',manifest:'读取图库',image:'采集图片',reconcile_image:'核对图片',import:'入库',reconcile_import:'核对入库',finish:'图库完成'})[ops.stage]"/><t t-if="ops.current"> · 当前商品 <t t-esc="ops.current"/></t></p>
+            <p>详情 <t t-esc="ops?.counts?.detail ?? task.status_detail?.reviewed ?? '未知'"/> · 视觉 <t t-esc="ops?.counts?.visual ?? task.status_detail?.card_v3?.visual_done ?? '未知'"/> · 视觉合格 <t t-esc="ops?.counts?.qualified ?? '未知'"/> · 入库 <t t-esc="task.gallery_counts ? task.gallery_counts.primary_only + task.gallery_counts.complete : (ops?.counts?.imported ?? '未知')"/><t t-if="task.gallery_counts">（仅主图 <t t-esc="task.gallery_counts.primary_only"/>，完整图库 <t t-esc="task.gallery_counts.complete"/>）</t> · 跳过 <t t-esc="ops?.counts?.skipped ?? galleryProgress?.skipped ?? '未知'"/></p>
+            <p>最近有效动作 · <t t-if="ops?.latest"><t t-esc="({search:'完成搜索组',detail:'确认详情',visual:'完成视觉核验',imported:'商品入库',skipped:'跳过商品'})[ops.latest.action]"/> · <t t-esc="ops.latest.identity"/> · </t><t t-esc="ops?.latest?.at || '时间未知'"/></p>
+            <p>最近工作器心跳（UTC） · <t t-esc="task.research_heartbeat_at || '时间未知'"/></p>
+          </section>
+          <p t-if="task.state === 'waiting' and task.status_detail?.code === 'captcha_required' and galleryProgress?.current" class="mw-note">等待验证 · 图库采集 · 当前商品 <t t-esc="galleryProgress.current"/>。验证完成后，在采集器核对当前商品并恢复原任务。</p>
+          <div t-if="galleryProgress" class="mw-note"><p>图库进度：已完成 <t t-esc="galleryProgress.completed"/> / <t t-esc="galleryProgress.total"/> 件，已跳过 <t t-esc="galleryProgress.skipped"/> 件<t t-if="galleryProgress.current">；当前商品 <t t-esc="galleryProgress.current"/><t t-if="galleryProgress.retry">（重试中）</t></t>。</p><details t-if="galleryProgress.items?.length"><summary>查看逐件状态</summary><p t-foreach="galleryProgress.items" t-as="item" t-key="item.identity"><t t-esc="item.identity"/> · <t t-esc="({pending:'待处理',processing:'采集中',reconciling:'核对入库中',deferred:'待核对',imported:'已入库',skipped:'已跳过'})[item.state]"/><t t-if="item.reason"> · <t t-esc="galleryItemReason(item.reason)"/></t> <button t-if="item.state === 'imported'" class="mw-button" t-on-click="() => this.viewImportedCandidate(item)">查看图库</button></p></details></div>
+          <p t-if="task.task_type === 'title.generate' and task.result?.fallback_reason" class="mw-note" t-esc="titleFallback(task.result.fallback_reason)"/><div class="mw-candidates"><article class="mw-candidate" t-foreach="rows(task.result)" t-as="row" t-key="row_index"><div t-if="imageUrl(row)" class="mw-candidate-image"><img t-att-src="imageUrl(row)" alt="候选商品或图片" referrerpolicy="no-referrer"/></div><strong t-esc="row.text || row.name || row.item_id || row.image_id"/>
+            <t t-if="task.task_type === 'title.generate' and row.text"><t t-set="info" t-value="titleEvidence(task.result,row)"/>
+              <p><span t-esc="info.length"/><t t-if="info.limit"> / <span t-esc="info.limit"/></t> 字符 · <span t-esc="info.source"/></p>
+              <details t-if="info.facts.length or info.suggestions.length"><summary>查看用词依据</summary>
+                <p t-if="info.suggestions.length">平台联想：<span t-esc="info.suggestions.join('、')"/></p>
+                <p t-if="info.facts.length">商品事实：<span t-esc="info.facts.join('；')"/></p>
+              </details></t><p t-if="'value' in row" t-esc="value(row.value)"/><t t-if="row.platform"><p><t t-esc="row.platform"/> · <t t-esc="row.item_id"/></p><p>销量展示：<t t-esc="value(row.sold_display)"/> · 评分：<t t-esc="value(row.rating)"/> · 广告：<t t-esc="value(row.is_ad)"/></p><t t-if="task.task_type === 'research.bestseller'">
+                  <t t-set="scoreInfo" t-value="rankingDetails(row)"/>
+                  <strong t-esc="scoreInfo.summary"/>
+                  <details t-if="scoreInfo.details"><summary>查看评分依据</summary><p class="mw-note" t-esc="scoreInfo.details"/></details>
+                </t><p t-esc="similarityLabel(row.selection_reason)"/><p t-if="designComparison(row)" class="mw-note" t-esc="designComparison(row)"/><p t-if="row.search_sources?.length" class="mw-note">搜索来源：<t t-esc="row.search_sources.join('；')"/></p><a t-if="safeUrl(row.url)" t-att-href="safeUrl(row.url)" target="_blank" rel="noopener noreferrer">查看来源 ↗</a></t><p t-if="row.role"><t t-esc="row.role"/> · <t t-esc="row.width"/> × <t t-esc="row.height"/></p><p t-if="row.status" t-esc="row.status"/><label t-if="state.data.can_edit and selectable(task)" class="mw-choice"><input type="checkbox" t-att-checked="selected(task,row_index)" t-on-change="() => this.toggle(task,row_index)"/>选择此候选</label></article></div>
+          <div t-if="task.result?.gallery_deferred?.length" class="mw-note">
+            <strong>入库待核对（<t t-esc="task.result.gallery_deferred.length"/> 件）</strong>
+            <p t-foreach="task.result.gallery_deferred" t-as="item" t-key="item.identity">
+              <t t-esc="item.identity"/> · <t t-esc="galleryItemReason(item.reason)"/>
+            </p>
+          </div>
+          <div t-if="task.result?.gallery_skips?.length" class="mw-note"><strong>部分商品已跳过（<t t-esc="task.result.gallery_skips.length"/> 件）</strong><p t-foreach="task.result.gallery_skips" t-as="skip" t-key="skip.identity"><t t-esc="skip.identity"/> · <t t-esc="galleryItemReason(skip.reason)"/><t t-if="skip.failures?.length"> · <t t-esc="({gallery_navigation_failed:'图库图片无法切换',gallery_not_available:'商品图库不可用',product_not_available:'商品不可用',gallery_image_failed:'商品图片采集失败'})[skip.failures[skip.failures.length - 1].code] || '商品采集失败'"/></t></p></div>
           <div t-if="task.result?.supplemental_candidates?.length"><h3>补充候选（未达到本任务销量门槛）</h3><div class="mw-candidates"><article class="mw-candidate" t-foreach="task.result.supplemental_candidates" t-as="row" t-key="row.item_id"><div t-if="imageUrl(row)" class="mw-candidate-image"><img t-att-src="imageUrl(row)" alt="补充候选商品" referrerpolicy="no-referrer"/></div><strong t-esc="row.title || row.item_id"/><p><t t-esc="row.item_id"/> · 销量：<t t-esc="value(row.sold_display)"/></p><p t-if="designComparison(row)" class="mw-note" t-esc="designComparison(row)"/><a t-if="safeUrl(row.url)" t-att-href="safeUrl(row.url)" target="_blank" rel="noopener noreferrer">查看来源 ↗</a></article></div></div>
           <div t-if="state.selections[task.id]?.length" class="mw-selection"><strong>已选顺序</strong><div t-foreach="state.selections[task.id]" t-as="index" t-key="index"><span><t t-esc="index_index + 1"/>. <t t-esc="rows(task.result)[index].text || rows(task.result)[index].image_id || rows(task.result)[index].item_id"/></span><button class="mw-button" t-on-click="() => this.move(task,index_index,-1)" t-att-disabled="index_index === 0" aria-label="向前移动">↑</button><button class="mw-button" t-on-click="() => this.move(task,index_index,1)" t-att-disabled="index_last" aria-label="向后移动">↓</button></div><button class="mw-button primary" t-on-click="() => this.propose(task)" t-att-disabled="state.loading">生成确切方案预览</button></div>
-          <button t-if="state.data.can_edit and task.status_detail?.code === 'derived_action_failed'" class="mw-button" t-on-click="() => this.retryDerived(task)" t-att-disabled="state.loading">重试后续操作</button><button t-if="state.data.can_edit and task.task_type === 'gallery.collect' and selectable(task)" class="mw-button primary" t-on-click="() => this.importGallery(task)" t-att-disabled="state.loading">保存已验证图片到公司图库</button><details t-if="task.result"><summary>展开结果与审计证据</summary><pre t-esc="json(task.result)"/></details></article></section>
-        <section t-elif="state.tab === 'proposals'" class="mw-card"><div class="mw-card-heading"><h2>变更方案与运营确认</h2></div><p class="mw-note">确认保存方案和输入版本，不会自动发布；图片发布需另行核验并确认。</p><div t-if="!state.detail.proposals.length" class="mw-empty">先在标题、爆款或图片结果中选择候选并生成预览。</div><article class="mw-task" t-foreach="state.detail.proposals" t-as="proposal" t-key="proposal.id"><div><strong>#<t t-esc="proposal.id"/> · <t t-esc="proposal.payload.action"/></strong><small t-esc="proposal.payload.scope"/></div><span class="mw-badge" t-esc="!proposal.current ? '输入已失效' : proposal.confirmed ? '已确认 · 未执行' : '待确认'"/><button class="mw-button" t-on-click="() => this.preview(proposal)">查看确切变更</button><button t-if="state.data.can_edit and proposal.current and proposal.confirmed and proposal.payload.action === 'images' and proposal.payload.task_ids" class="mw-button" t-on-click="() => this.previewImagePublish(proposal)" t-att-disabled="state.loading">核验平台发布范围</button></article><h3 t-if="state.detail.image_publications?.length">图片发布记录</h3><article class="mw-task" t-foreach="state.detail.image_publications || []" t-as="job" t-key="job.id"><div><strong>图片发布 #<t t-esc="job.id"/></strong><small>方案 #<t t-esc="job.proposal_id"/> · 图片已上传 <t t-esc="job.uploaded"/> / <t t-esc="job.total"/></small><p t-if="job.code" t-esc="job.code"/><details t-if="job.diagnostics?.length"><summary>执行诊断（<t t-esc="job.diagnostics.length"/> 条）</summary><pre t-esc="json(job.diagnostics)"/></details></div><span class="mw-badge" t-esc="({queued:'排队中',uploading:'上传中',linking:'绑定图片中',updating:'更新中',published:'已发布并核验',failed:'失败',reconciliation_required:'待核对'})[job.state] || job.state"/><button t-if="job.can_resume and state.data.can_edit" class="mw-button" t-on-click="() => this.resumeImagePublication(job)" t-att-disabled="state.loading">继续发布</button><button t-if="job.can_reconcile and state.data.can_edit" class="mw-button" t-on-click="() => this.reconcileImagePublication(job)" t-att-disabled="state.loading">核对平台结果</button><button t-if="job.can_abandon and state.data.can_edit" class="mw-button" t-on-click="() => this.abandonImagePublication(job)" t-att-disabled="state.loading">放弃本次未知上传</button></article></section>
-        <section t-elif="state.tab === 'activity' || state.tab === 'effects'" class="mw-card mw-empty"><i class="fa fa-plug"/><h2 t-esc="state.tab === 'activity' ? '活动与广告接口尚未接入' : '效果指标尚不可获取'"/><p t-esc="state.tab === 'activity' ? '当前没有已验证的活动资格、价格或广告资源接口，无法创建或执行此类操作。' : '当前没有平台生效记录及统计窗口数据。销量、访问、广告指标保持未知，不推断因果。'"/></section>
+          <button t-if="state.data.can_edit and task.status_detail?.code === 'derived_action_failed'" class="mw-button" t-on-click="() => this.retryDerived(task)" t-att-disabled="state.loading">重试后续操作</button><button t-if="state.data.can_edit and task.task_type === 'gallery.collect' and selectable(task)" class="mw-button primary" t-on-click="() => this.importGallery(task)" t-att-disabled="state.loading">保存已验证图片到爆款图库</button><details t-if="task.result"><summary>展开结果与审计证据</summary><pre t-esc="json(task.result)"/></details></article></section>
+        <section t-elif="state.tab === 'proposals'" class="mw-card"><div class="mw-card-heading"><h2>变更方案与运营确认</h2></div><p class="mw-note">确认保存方案和输入版本，不会自动发布；标题和图片发布需另行核验并确认。</p><div t-if="!state.detail.proposals.length" class="mw-empty">先在标题、爆款或图片结果中选择候选并生成预览。</div><article class="mw-task" t-foreach="state.detail.proposals" t-as="proposal" t-key="proposal.id"><div><strong>#<t t-esc="proposal.id"/> · <t t-esc="proposal.payload.action"/></strong><small t-esc="proposal.payload.scope"/></div><span class="mw-badge" t-esc="proposalStatus(proposal)"/><button class="mw-button" t-on-click="() => this.preview(proposal)">查看确切变更</button><button t-if="state.data.can_edit and proposal.current and proposal.confirmed and proposal.payload.action === 'title'" class="mw-button" t-on-click="() => this.previewTitlePublish(proposal)" t-att-disabled="state.loading">核验并发布标题</button><t t-set="pendingPublication" t-value="pendingImagePublication(proposal.id)"/><span t-if="pendingPublication" class="mw-note">请查看下方图片发布记录 #<t t-esc="pendingPublication.id"/></span><button t-elif="state.data.can_edit and proposal.current and proposal.confirmed and proposal.payload.action === 'images' and proposal.payload.task_ids" class="mw-button" t-on-click="() => this.previewImagePublish(proposal)" t-att-disabled="state.loading">核验平台发布范围</button><button t-if="state.data.can_edit and state.detail.variant_scoped and !proposal.current and proposal.payload.action === 'images' and proposal.payload.task_ids and proposal.payload.snapshot_id !== state.detail.snapshot?.id" class="mw-button" t-on-click="() => this.refreshImageProposal(proposal)" t-att-disabled="state.loading">基于同步图库重新核对</button></article>
+          <h3 t-if="state.detail.title_publications?.length">标题发布记录</h3>
+          <article class="mw-task" t-foreach="state.detail.title_publications || []" t-as="job" t-key="job.id">
+            <div><strong>标题发布 #<t t-esc="job.id"/> · 方案 #<t t-esc="job.proposal_id"/></strong>
+              <small><t t-esc="job.operator_name || job.operator"/> · <t t-esc="job.create_date || job.created_at"/></small>
+              <p>核验时标题：<t t-esc="job.current_title"/></p><p>目标标题：<t t-esc="job.desired_title"/></p>
+              <p t-if="job.readback_title">回读标题：<t t-esc="job.readback_title"/></p><small t-if="job.reason" t-esc="job.reason"/>
+            </div><span class="mw-badge" t-esc="titlePublicationLabel(job.state)"/>
+            <button t-if="state.data.can_edit and ['sending','pending'].includes(job.state)" class="mw-button" t-on-click="() => this.reconcileTitlePublication(job)" t-att-disabled="state.loading">回读平台标题</button>
+          </article>
+          <h3 t-if="state.detail.image_publications?.length">图片发布记录</h3><article class="mw-task" t-foreach="state.detail.image_publications || []" t-as="job" t-key="job.id"><div><strong>图片发布 #<t t-esc="job.id"/></strong><small>方案 #<t t-esc="job.proposal_id"/> · 图片已上传 <t t-esc="job.uploaded"/> / <t t-esc="job.total"/></small><p t-if="job.code" t-esc="job.code"/><details t-if="job.diagnostics?.length"><summary>执行诊断（<t t-esc="job.diagnostics.length"/> 条）</summary><pre t-esc="json(job.diagnostics)"/></details></div><span class="mw-badge" t-esc="({queued:'排队中',uploading:'上传中',linking:'绑定图片中',updating:'更新中',published:'已发布并核验',failed:'失败',reconciliation_required:'待核对'})[job.state] || job.state"/><button t-if="job.can_resume and state.data.can_edit" class="mw-button" t-on-click="() => this.resumeImagePublication(job)" t-att-disabled="state.loading">继续发布</button><button t-if="job.can_reconcile and state.data.can_edit" class="mw-button" t-on-click="() => this.reconcileImagePublication(job)" t-att-disabled="state.loading">核对平台结果</button><button t-if="job.can_abandon and state.data.can_edit" class="mw-button" t-on-click="() => this.abandonImagePublication(job)" t-att-disabled="state.loading">放弃本次未知上传</button></article></section>
+        <section t-elif="state.tab === 'activity'" class="mw-card mw-activity">
+          <h2>活动与广告</h2>
+          <t t-set="a" t-value="state.activity"/>
+          <t t-if="a">
+            <nav aria-label="活动与广告">
+              <button t-foreach="[['ads','商品广告'],['promotions','营销活动']]" t-as="tab" t-key="tab[0]" t-att-aria-pressed="a.section === tab[0]" t-on-click="() =&gt; this.openActivity(tab[0])" t-esc="tab[1]"/>
+            </nav>
+            <t t-set="s" t-value="a.snapshot || {}"/>
+            <t t-set="data" t-value="s.data || {}"/>
+            <header>
+              <h3 t-esc="a.section === 'ads' ? '近七日广告表现' : '营销活动'"/>
+              <button t-att-disabled="a.busy" t-on-click="() =&gt; this.readActivity(true)">刷新当前数据</button>
+            </header>
+            <p role="status">
+              <t t-if="a.busy">正在读取… </t>
+              <t t-esc="({never_loaded:'尚未刷新',partial:'部分结果',empty:'暂无已核实记录',ok:'已更新',error:'刷新失败'})[s.status]"/>
+              <t t-esc="activityReasons[s.reason] || s.reason || ''"/>
+              <t t-if="s.status === 'error' and s.observed_at"> · 显示上次取得的数据</t>
+              <t t-if="s.observed_at"> · 数据时间（UTC）<t t-esc="s.observed_at"/>
+              </t>
+            </p>
+            <p role="alert" t-if="a.error" t-esc="a.error"/>
+            <t t-if="a.section === 'ads'">
+              <p>统计范围：<t t-esc="s.scope === 'item' ? '整条商品链接，包含其他变体' : '待核验'"/>
+              </p>
+              <p>
+                <t t-esc="data.date_from || '—'"/> 至 <t t-esc="data.date_to || '—'"/> · <t t-esc="data.timezone || '时区未知'"/> · <t t-esc="data.summary?.currency || '币种未知'"/>
+              </p>
+              <dl>
+                <div t-foreach="Object.entries(activityMetrics)" t-as="metric" t-key="metric[0]">
+                  <dt t-esc="metric[1]"/>
+                  <dd t-esc="activityMetric(metric[0])"/>
+                </div>
+              </dl>
+              <header>
+                <h3>所属广告组</h3>
+                <button t-if="state.data.can_edit" t-att-disabled="a.busy || s.reason === 'ownership_denied'" t-on-click="activityOptions">迁移广告</button>
+              </header>
+              <p t-foreach="data.groups || []" t-as="g" t-key="g_index">
+                <t t-esc="g.name || '名称未知'"/> · 广告组 ID <t t-esc="activityGroupId(g)"/> · 广告计划 ID <t t-esc="g.campaign_id || '未知'"/> · <t t-esc="g.status || '状态未知'"/>
+              </p>
+            </t>
+            <t t-else="">
+              <label>活动资格 <select t-model="a.filter">
+                  <option value="">全部</option>
+                  <option t-foreach="Object.entries(activityGroups)" t-as="g" t-key="g[0]" t-att-value="g[0]" t-esc="g[1]"/>
+                </select>
+              </label>
+              <t t-foreach="Object.entries(activityGroups)" t-as="g" t-key="g[0]">
+                <article t-if="!a.filter || a.filter === g[0]">
+                  <h3 t-esc="g[1]"/>
+                  <div t-foreach="data[g[0]] || []" t-as="row" t-key="row_index">
+                    <strong t-esc="row.name || row.promotion_id || row.id"/> · <t t-esc="row.type || '类型未知'"/> · <t t-esc="row.status?.id || row.status || '状态未知'"/>
+                    <p>有效期 <t t-esc="row.start_date || '—'"/> 至 <t t-esc="row.finish_date || '—'"/> · 报名截止 <t t-esc="row.deadline_date || '—'"/>
+                    </p>
+                    <p t-if="row.offer_id">Offer ID <t t-esc="row.offer_id"/></p>
+                    <p>活动价 <t t-esc="row.price ?? '未知'"/> · 原价 <t t-esc="row.original_price ?? '未知'"/> · 建议折后价 <t t-esc="row.suggested_discounted_price ?? '未知'"/> · 按原价计算的折扣（%） <t t-esc="row.discount_percentage ?? '未知'"/> · <t t-esc="row.currency_id || '币种未知'"/></p>
+                    <p t-esc="row.scope === 'item' ? '整条商品链接，包含其他变体' : '商品范围待核验'"/>
+                    <button t-if="g[0] === 'eligible' and row.scope === 'item' and (row.actionable === true || (row.actionable === undefined and !row.offer_id and row.promotion_id)) and state.data.can_edit" t-att-disabled="a.busy" t-on-click="() =&gt; this.activityCheck(row)">核验报名条件</button>
+                    <p t-if="g[0] === 'unknown'">尚未取得商品资格凭据。<button t-att-disabled="a.busy" t-on-click="() =&gt; this.readActivity(true)">重新核验资格</button>
+                    </p>
+                  </div>
+                </article>
+              </t>
+            </t>
+            <div t-foreach="a.operations" t-as="op" t-key="op.operation_id">
+              <span>目标 <t t-esc="op.target"/> · <t t-esc="activityState(op.state)"/>
+              </span>
+              <button t-if="op.state === 'pending_reconcile'" t-att-disabled="a.busy" t-on-click="() =&gt; this.reconcileActivity(op)">核对平台状态</button>
+            </div>
+            <p t-if="a.operation">操作状态：<t t-esc="activityState(a.operation.state)"/>
+              <t t-esc="a.operation.reason"/>
+            </p>
+            <div t-if="a.dialog" class="mw-activity-dialog" role="dialog" aria-label="确认操作">
+              <t t-set="d" t-value="a.dialog"/>
+              <h3 t-esc="d.kind === 'promotion' ? '确认活动报名' : '确认迁移广告'"/>
+              <label t-if="d.kind === 'ad_group'">目标广告计划 <select t-model="d.target" t-att-disabled="a.busy" t-on-change="() =&gt; { d.check = null; d.valid = false; }">
+                  <option value="">请选择</option>
+                  <option t-foreach="d.options" t-as="o" t-key="o.id" t-att-value="o.id" t-esc="(o.name || '未命名') + ' · ' + o.id + (o.status ? ' · ' + o.status : '')"/>
+                </select>
+              </label>
+              <p t-if="d.kind === 'ad_group'">当前广告计划 <t t-esc="d.check ? (d.check.source_campaign_id || '尚未核验') : (d.currentCampaign || '尚未核验')"/></p>
+              <p t-if="d.kind === 'ad_group' and d.check?.target_campaign_id">迁移路径 <t t-esc="d.check.source_campaign_id"/> → <t t-esc="d.check.target_campaign_id"/> · 当前投放状态 <t t-esc="d.check.ad_status || '未知'"/></p>
+              <p>商品 <t t-esc="state.detail.snapshot?.payload?.item_id || state.detail.name"/> · <t t-esc="d.name || d.target || '尚未选择'"/>
+              </p>
+              <t t-if="d.check">
+                <p t-esc="d.check.scope_label || (d.check.scope === 'item' ? '影响该商品全部变体' : '范围待核验')"/>
+                <t t-if="d.kind === 'promotion'">
+                  <p>活动类型 <t t-esc="d.check.type || '未知'"/> · 开始 <t t-esc="d.check.starts_at || '—'"/> · 报名截止 <t t-esc="d.check.deadline || '—'"/>
+                  </p>
+                  <p>报价口径：<t t-esc="activityPricingModel(d.check.pricing_model)"/></p>
+                  <p>当前价 <t t-esc="d.check.current_price ?? '—'"/> · 建议值 <t t-esc="d.check.suggestion ?? '—'"/> · <t t-esc="d.check.currency || '币种未知'"/>
+                  </p>
+                  <p t-if="d.valid and d.check.offer and d.check.field === 'price'">本次提交金额 <strong t-esc="d.check.offer.price"/> <t t-esc="d.check.currency"/></p>
+                  <p>平台补贴 <t t-esc="d.check.platform_share ?? '未知'"/> · 卖家承担 <t t-esc="d.check.seller_share ?? '未知'"/>
+                  </p>
+                  <div t-if="d.check.type === 'PRICE_DISCOUNT'">
+                    <label>开始日期（站点当地日期）<input type="date" t-model="d.startDate" t-att-disabled="a.busy" t-on-input="() =&gt; { d.valid = false; }"/></label>
+                    <label>结束日期（含首尾最多 14 天）<input type="date" t-model="d.finishDate" t-att-disabled="a.busy" t-on-input="() =&gt; { d.valid = false; }"/></label>
+                  </div>
+                  <label t-if="d.check.field === 'price' and d.check.pricing_model === 'listing_price'">报价方式
+                    <select t-att-value="d.mode" t-att-disabled="a.busy" t-on-change="changeActivityPricingMode"><option value="price">填写活动售价（<t t-esc="d.check.currency"/>）</option><option t-if="d.check.currency === 'USD' and state.detail.snapshot?.payload?.site_id === 'MLM'" value="mxn">填写活动售价（MXN）</option><option t-if="d.check.reference_price" value="discount">按折扣计算售价</option></select>
+                  </label>
+                  <label t-if="d.mode === 'discount'">降价比例（%）<input t-model="d.discount" inputmode="decimal" t-att-disabled="a.busy" t-on-input="() =&gt; { d.valid = false; }"/>
+                    折扣参考价 <t t-esc="d.check.reference_price"/> · 折后售价 <t t-esc="discountedActivityPrice(d) ?? '—'"/> <t t-esc="d.check.currency"/>
+                  </label>
+                  <label t-elif="d.mode === 'mxn'">活动售价（MXN）
+                    <input t-model="d.mxn" inputmode="decimal" t-att-disabled="a.busy" t-on-input="() =&gt; { d.valid = false; }"/>
+                    <t t-if="d.check.fx">参考范围 MXN <t t-esc="d.check.fx.minimum"/> 至 <t t-esc="d.check.fx.maximum"/> · 1 USD ≈ <t t-esc="d.check.fx.rate"/> MXN</t>
+                  </label>
+                  <label t-elif="d.check.field">
+                    <t t-esc="d.check.field === 'price' ? (d.check.pricing_model === 'net_proceeds' ? '活动后卖家净收入' : '活动售价') : '降价比例（%）'"/>
+                    <input t-model="d.amount" t-att-disabled="a.busy" t-on-input="() =&gt; { d.valid = false; }"/>（<t t-esc="d.check.minimum ?? '—'"/> 至 <t t-esc="d.check.maximum ?? '—'"/>）</label>
+                </t>
+              </t>
+              <p t-if="d.reason" t-esc="d.reason"/>
+              <button t-att-disabled="a.busy || !d.target" t-on-click="() =&gt; this.activityCheck()">核验</button>
+              <button t-att-disabled="a.busy || !d.valid" t-on-click="activitySubmit">确认提交</button>
+              <button t-att-disabled="a.busy" t-on-click="() =&gt; { a.dialog = null; }">关闭</button>
+            </div>
+          </t>
+        </section>
+        <section t-elif="state.tab === 'effects'" class="mw-card mw-effects">
+          <div class="mw-card-heading"><h2>效果观察</h2>
+            <div class="mw-actions">
+              <label t-if="state.data.can_edit and state.effects" class="mw-note">
+                <input type="checkbox" role="switch" t-att-checked="state.effects.identity.can_sync"
+                       t-att-disabled="state.loading or state.effectsLoading" t-on-change="toggleEffectSync"/>
+                整条链接自动同步
+              </label>
+              <button class="mw-button" t-att-disabled="state.effectsLoading" t-on-click="() => this.loadEffects(state.effects?.observation?.id, true)"><t t-esc="state.effectsLoading ? '正在读取…' : '刷新显示'"/></button>
+              <button t-if="state.data.can_edit and state.effects?.identity.can_sync" class="mw-button primary" t-on-click="syncEffects" t-att-disabled="state.loading">同步数据</button>
+            </div>
+          </div>
+          <p t-if="state.effectError" role="alert" t-esc="state.effectError"/>
+          <p t-elif="!state.effects">正在读取效果数据…</p>
+          <t t-else="">
+            <t t-set="effect" t-value="state.effects"/>
+            <p class="mw-note"><t t-esc="effect.identity.item_id"/> · <t t-esc="effect.identity.variant || '整条链接'"/> · <t t-esc="effect.identity.timezone"/></p>
+            <div class="mw-actions">
+              <label>统计范围 <select t-model="state.effectScope"><option value="listing">整条链接</option><option value="variant">当前变体</option><option value="ads">商品广告</option></select></label>
+              <label t-if="effect.versions.length">发布版本
+                <select t-on-change="(ev) => this.loadEffects(Number(ev.target.value))">
+                  <option t-foreach="effect.versions" t-as="version" t-key="version.id" t-att-value="version.id" t-att-selected="effect.observation?.id === version.id">
+                    #<t t-esc="version.id"/> · <t t-esc="version.date"/>
+                  </option>
+                </select>
+              </label>
+            </div>
+            <t t-set="report" t-value="effect.windows[state.effectScope]"/>
+            <p t-if="state.effectScope === 'ads'" class="mw-note">商品链接广告 · 直接归因按售出件数统计</p>
+            <p t-if="state.effectScope === 'listing' and effect.source_status.visits.state === 'done'" class="mw-note">访问与订单日桶口径未对齐时，链接下单转化率待核验。</p>
+            <p t-if="effect.hint" class="mw-note" t-esc="effect.hint"/>
+            <p t-if="state.effectScope === 'variant' and effect.latest_stock" class="mw-note">最近采样库存 <t t-esc="effect.latest_stock.stock"/> 件 · <t t-esc="Object.entries(effect.latest_stock.sizes).map(pair => pair.join(' ')).join(' · ')"/></p>
+            <h3>最近 7 天</h3>
+            <p t-if="report.recent.some(row => row.mixed)" class="mw-note">对比窗口跨越图片变更，供经营复盘。</p>
+            <div class="mw-library-select-table-wrap"><table class="mw-library-select-table">
+              <thead><tr><th>指标</th><th t-esc="effectRange(report.recent[0])"/><th t-esc="effectRange(report.recent[1])"/><th>变化</th></tr></thead>
+              <tbody><tr t-foreach="effectFields(state.effectScope)" t-as="metric" t-key="metric[0]">
+                <th t-esc="metric[1]"/><td t-esc="effectValue(report.recent[0], metric[0])"/><td t-esc="effectValue(report.recent[1], metric[0])"/><td t-esc="effectDelta(report.recent[0], report.recent[1], metric[0])"/>
+              </tr></tbody>
+            </table></div>
+            <h3>换图后逐周</h3>
+            <p t-if="!effect.observation">等待平台确认生效</p>
+            <t t-else="">
+              <p>平台核验日期 <t t-esc="effect.observation.date"/> · 发布 #<t t-esc="effect.observation.id"/> · <t t-esc="({main_image:'首图',detail_images:'详情图',mixed:'整套图片'})[effect.observation.kind]"/></p>
+              <p t-if="!report.weeks.length">暂无完整的新版本自然日。</p>
+              <div t-if="report.baseline or report.weeks.length" class="mw-library-select-table-wrap"><table class="mw-library-select-table">
+                <thead><tr><th>指标</th><th>换图前基线 <small t-esc="effectRange(report.baseline)"/></th>
+                  <th t-foreach="report.weeks" t-as="week" t-key="week_index">第 <t t-esc="week_index + 1"/> 周 · <t t-esc="week.days"/>/7 天 <small t-esc="effectRange(week)"/></th>
+                </tr></thead>
+                <tbody><tr t-foreach="effectFields(state.effectScope)" t-as="metric" t-key="metric[0]">
+                  <th t-esc="metric[1]"/>
+                  <td t-esc="effectValue(report.baseline, metric[0])"/>
+                  <td t-foreach="report.weeks" t-as="week" t-key="week_index">
+                    <t t-esc="effectValue(week, metric[0])"/>
+                    <small t-if="week.days === 7" t-esc="effectDelta(week, report.baseline, metric[0])"/>
+                    <small t-if="week.ended">观察提前结束</small>
+                  </td>
+                </tr></tbody>
+              </table></div>
+            </t>
+            <details class="mw-effect-detail"><summary>逐日趋势与同期变动</summary>
+              <div class="mw-library-select-table-wrap"><table class="mw-library-select-table">
+                <thead><tr><th>日期</th><th>来源</th><th>指标</th></tr></thead>
+                <tbody><tr t-foreach="effect.daily.filter(d => d.scope === state.effectScope)" t-as="day" t-key="day.day + day.source">
+                  <td t-esc="day.day"/><td t-esc="({visits:'访问',orders:'订单',stock:'库存',ads:'广告'})[day.source]"/>
+                  <td><span t-if="day.state !== 'ok'">范围不完整 · </span><t t-foreach="effectFields(state.effectScope)" t-as="field" t-key="field[0]">
+                    <span t-if="day.values[field[0]] != null" class="mw-effect-cell"><t t-esc="field[1]"/> <t t-esc="day.values[field[0]]"/></span>
+                  </t><span t-if="day.values.sizes" t-esc="Object.entries(day.values.sizes).map(pair => pair.join(' ')).join(' · ')"/></td>
+                </tr></tbody>
+              </table></div>
+              <ul><li t-foreach="effect.events" t-as="event" t-key="event_index"><t t-esc="event.date"/> · <t t-esc="event.note"/></li></ul>
+              <form t-if="state.data.can_edit and effect.identity.pilot" class="mw-actions" t-on-submit.prevent="saveEffectEvent">
+                <label>日期 <input type="date" required="required" t-model="state.effectDraft.date"/></label>
+                <label>类型 <select t-model="state.effectDraft.type"><option value="price">价格</option><option value="promotion">促销</option><option value="stock">库存</option><option value="ads_enabled">广告启停</option><option value="budget">预算</option><option value="target_roas">目标 ROAS</option></select></label>
+                <label>说明 <input required="required" maxlength="500" t-model="state.effectDraft.note"/></label>
+                <button class="mw-button" t-att-disabled="state.loading">登记同期变动</button>
+              </form>
+            </details>
+            <details class="mw-effect-detail"><summary>数据同步状态</summary>
+              <p t-foreach="Object.entries(effect.source_status)" t-as="entry" t-key="entry[0]">
+                <t t-esc="({visits:'访问',orders:'订单',stock:'库存',ads:'广告'})[entry[0]]"/> ·
+                <t t-esc="({missing:'暂无数据',queued:'排队中',running:'同步中',done:'已读回',waiting:'等待核对'})[entry[1].state]"/>
+                <t t-if="entry[1].pending"> · 待处理 <t t-esc="entry[1].pending"/> 天</t>
+                <t t-if="entry[1].code"> · <t t-esc="({authorization_required:'待授权',shared_or_ambiguous_ads:'仅有多商品或归属不明的广告组',ad_day_missing:'广告当日数据缺失',visit_day_missing:'访问当日数据缺失'})[entry[1].code] || entry[1].code"/></t>
+              </p>
+            </details>
+          </t>
+        </section>
         <section t-elif="state.tab === 'audit'" class="mw-card"><div class="mw-card-heading"><h2>任务审计时间线</h2></div><div t-if="!state.detail.events.length" class="mw-empty">暂无审计事件</div><details class="mw-audit" t-foreach="state.detail.events" t-as="event" t-key="event.id"><summary><t t-esc="event.create_date"/> · <t t-esc="event.kind"/> · 任务 <t t-esc="event.task_id[0]"/></summary><pre t-esc="json(event.receipt)"/></details></section>
       </t>
       </t>
     </main>
   </div>
-  <div t-if="state.modal" class="mw-modal-backdrop" t-on-keydown="modalKeydown"><section t-att-class="'mw-modal mw-card' + (state.modal === 'library-select' ? ' mw-library-select-modal' : '')" role="dialog" aria-modal="true" aria-labelledby="mw-dialog-title"><div class="mw-card-heading"><h2 id="mw-dialog-title" t-esc="state.modal === 'shipping-create' ? '新建发货计划' : state.modal === 'shipping-push' ? '推送确认' : state.modal === 'shipping-delete' ? '删除发货计划' : state.modal === 'variant-create' ? '新建商品优化' :state.modal === 'expired-image' ? '重新生成图片' : state.modal === 'image-publish-preview' ? '平台发布范围核验' : state.modal === 'image-decision' ? (state.imageDecision?.action === 'regenerate' ? '重新生成候选图' : '人工确认使用候选图') : state.modal === 'snapshot-image' ? '上传源图并创建新快照' : state.modal === 'collection' ? '新建独立采集' : state.modal === 'library-select' ? '选择换装目标与源服装' : state.modal === 'library-detail' ? '图库来源与图片' : state.modal === 'task' ? '创建执行任务' : state.modal === 'preview' ? '确切变更预览' : state.modal === 'create' ? '新建商品优化' : '新增快照版本'"/><button class="mw-button" t-on-click="() => {state.modal='';}" aria-label="关闭对话框">×</button></div>
+  <div t-if="state.modal" class="mw-modal-backdrop" t-on-keydown="modalKeydown"><section t-att-class="'mw-modal mw-card' + (['library-select','garment-detail','garment-picker'].includes(state.modal) ? ' mw-library-select-modal' : '')" role="dialog" aria-modal="true" aria-labelledby="mw-dialog-title"><div class="mw-card-heading"><h2 id="mw-dialog-title" t-esc="state.modal === 'garment-picker' ? '从公司图库选择' : state.modal === 'garment-link' ? '重新采集' : state.modal === 'garment-detail' ? '服装参考图' : state.modal === 'shipping-create' ? '新建发货计划' : state.modal === 'shipping-push' ? '推送确认' : state.modal === 'shipping-delete' ? '删除发货计划' : state.modal === 'variant-create' ? '新建商品优化' : state.modal === 'expired-image' ? '重新生成图片' : state.modal === 'title-publish-preview' ? '核验并发布标题' : state.modal === 'image-publish-preview' ? '平台发布范围核验' : state.modal === 'size-chart' ? '补做尺码表' : state.modal === 'image-decision' ? (state.imageDecision?.action === 'regenerate' ? '重新生成候选图' : '人工确认使用候选图') : state.modal === 'snapshot-image' ? '上传源图并创建新快照' : state.modal === 'collection' ? '新建独立采集' : state.modal === 'library-select' ? '选择换装目标与源服装' : state.modal === 'library-detail' ? '图库来源与图片' : state.modal === 'task' ? '创建执行任务' : state.modal === 'preview' ? '确切变更预览' : state.modal === 'create' ? '新建商品优化' : '新增快照版本'"/><button class="mw-button" t-on-click="closeWorkbenchDialog" t-att-disabled="state.garments.uploading || (state.modal === 'library-select' and state.loading)" aria-label="关闭对话框">×</button></div>
+    <t t-if="state.modal === 'garment-link'" t-call="meli_optimization.GarmentLink"/>
+    <t t-elif="state.modal === 'garment-picker'" t-call="meli_optimization.GarmentPicker"/>
+    <t t-elif="state.modal === 'garment-detail'" t-call="meli_optimization.GarmentDetail"/>
     <div t-if="state.modal === 'shipping-push'" class="mw-shipping-confirm">
       <p>确认推送美客多创建发货计划吗？推送后将无法修改明细。</p>
       <div class="mw-actions"><button class="mw-button" t-on-click="() => {state.modal='';}">取消</button><button class="mw-button primary" t-on-click="confirmPushShippingPlan" t-att-disabled="state.loading">确认推送</button></div>
@@ -188,6 +605,48 @@
       <p class="mw-note">原请求可能已经产生图片或费用；旧请求的结果不会作为本次结果。请确认后继续。</p>
       <button class="mw-button primary" t-att-disabled="state.loading">确认重新生成</button>
     </form>
+    <form t-elif="state.modal === 'size-chart'" class="mw-form" t-on-submit.prevent="previewSizeChart">
+      <t t-set="chart" t-value="state.sizeChart"/>
+      <p t-if="chart.issue" class="mw-note" t-esc="({reference_missing:'未找到当前商品的尺码参考图',reference_conflict:'参考尺码表数据有冲突，请核对来源',size_labels_unclear:'尺码标签无法确认，请核对原图',no_complete_columns:'未找到完整的测量列'})[chart.issue]"/>
+      <label>尺码参考图
+        <select t-model="chart.reference" required="required" t-on-change="() => {chart.preview=null;}" t-att-disabled="state.loading">
+          <option value="">选择原商品尺码图</option>
+          <option t-foreach="chart.task.status_detail.evidence.source_artifact_ids" t-as="ref" t-key="ref" t-att-value="ref">参考图 #<t t-esc="ref"/></option>
+        </select>
+      </label>
+      <label>模特参考图（可选）
+        <select t-model="chart.model" t-on-change="() => {chart.preview=null;}" t-att-disabled="state.loading">
+          <option value="">不添加模特图</option>
+          <option t-foreach="chart.task.status_detail.evidence.source_artifact_ids" t-as="ref" t-key="ref" t-att-value="ref">参考图 #<t t-esc="ref"/></option>
+        </select>
+      </label>
+      <img t-if="chart.reference" t-att-src="libraryImage({artifact_id:chart.reference})" alt="尺码参考原图" style="width:100%;max-height:380px;object-fit:contain"/>
+      <img t-if="chart.model" t-att-src="libraryImage({artifact_id:chart.model})" alt="模特参考原图" style="width:100%;max-height:220px;object-fit:contain"/>
+      <label>原表单位
+        <select t-model="chart.unit" t-on-change="() => {chart.preview=null;}" t-att-disabled="state.loading">
+          <option value="">原表未标明</option><option value="cm">厘米</option><option value="in">英寸</option>
+        </select>
+      </label>
+      <div style="grid-column:1/-1">
+        <strong>按原图顺序勾选测量列</strong>
+        <div class="mw-actions" style="flex-wrap:wrap">
+          <label class="mw-choice" t-foreach="chart.labels" t-as="field" t-key="field">
+            <input type="checkbox" t-att-checked="chart.fields.includes(field)" t-att-disabled="state.loading or chart.rows.trim()" t-on-change="() => this.toggleChartField(field)"/>
+            <t t-esc="chart.labels[field]"/>
+          </label>
+        </div>
+        <p class="mw-note" t-if="chart.rows.trim()">清空下方内容后可更改测量列。</p>
+      </div>
+      <label style="grid-column:1/-1">每行依次填写尺码<t t-foreach="chart.fields" t-as="key" t-key="key">、<t t-esc="chart.labels[key]"/></t>
+        <textarea t-model="chart.rows" t-att-disabled="state.loading or !chart.fields.length" rows="6" maxlength="1200" required="required" t-on-input="() => {chart.preview=null;}"/>
+      </label>
+      <p class="mw-note">用空格分隔各项。缺失填「-」，看不清填「?」，系统会删除对应整列和表头。</p>
+      <button class="mw-button" t-att-disabled="state.loading">生成预览</button>
+      <t t-if="chart.preview">
+        <img t-att-src="'data:image/png;base64,' + chart.preview.preview" alt="尺码表成图预览" style="width:100%;max-width:520px"/>
+        <button type="button" class="mw-button primary" t-on-click="saveSizeChart" t-att-disabled="state.loading">核对并保存到原计划</button>
+      </t>
+    </form>
     <form t-elif="state.modal === 'image-decision' and state.imageDecision" class="mw-form" t-on-submit.prevent="submitImageDecision">
       <t t-set="decisionTask" t-value="state.imageDecision.task"/><t t-set="decisionEvidence" t-value="decisionTask.status_detail.review_evidence"/>
       <p>逐图任务 #<t t-esc="decisionTask.id"/> · 第 <t t-esc="decisionEvidence.candidate_attempt_number"/> 张候选</p>
@@ -203,31 +662,94 @@
       <div t-if="state.form.source_mode === 'existing' and state.collectionResults" class="mw-collection-full"><p t-if="!state.collectionResults.total" class="mw-note">未找到该商品，可切换到手动填写并上传原图。</p><div t-foreach="state.collectionResults.rows" t-as="row" t-key="row.case_id" class="mw-source-choice"><label class="mw-choice"><input type="radio" name="collection-product" t-att-checked="state.collectionSelected?.case_id === row.case_id" t-on-change="() => this.selectCollectionSource(row)"/><img t-if="row.images.length" t-att-src="row.images[0].url" alt="商品原图"/><span><strong t-esc="row.title"/><small><t t-esc="row.item_id"/> · <t t-esc="row.variant"/> · <t t-esc="row.shop || '店铺未记录'"/> · <t t-esc="row.images.length"/> 张原图</small></span></label></div><div t-if="state.collectionResults.total > 20" class="mw-actions"><button type="button" class="mw-button" t-att-disabled="state.loading || state.collectionResults.page === 0" t-on-click="() => this.searchCollectionSource(state.collectionResults.page-1)">上一页</button><span>第 <t t-esc="state.collectionResults.page+1"/> 页</span><button type="button" class="mw-button" t-att-disabled="state.loading || (state.collectionResults.page+1)*20 >= state.collectionResults.total" t-on-click="() => this.searchCollectionSource(state.collectionResults.page+1)">下一页</button></div></div>
       <div t-if="state.form.source_mode === 'existing' and state.collectionSelected" class="mw-collection-full"><strong>② 选择参考原图</strong><p t-if="!state.collectionSelected.images.length" class="mw-note">该商品没有已归档原图，请切换到手动填写并上传。</p><div class="mw-source-images"><label t-foreach="state.collectionSelected.images" t-as="image" t-key="image.artifact_id"><input type="radio" name="collection-image" t-att-checked="state.form.source_artifact_id === image.artifact_id" t-on-change="() => this.selectCollectionImage(image.artifact_id)"/><img t-att-src="image.url" alt="源商品原图"/></label></div></div>
       <label t-if="state.form.source_mode === 'manual'">② 源商品原图 *<input type="file" required="required" accept="image/png,image/jpeg,image/webp" t-on-change="readGarment"/><small>支持 PNG、JPEG、WebP，最大 8 MiB。</small><img t-if="state.form.image_data" t-att-src="'data:' + state.form.image_mime + ';base64,' + state.form.image_data" alt="已选择的源商品原图" style="display:block;max-width:110px;max-height:130px;object-fit:contain"/></label>
-      <div class="mw-collection-full"><strong>③ 设置采集条件</strong></div><label>目标平台<select t-model="state.form.platform"><option value="mercado-libre-mx">Mercado Libre México</option><option value="shein-us">SHEIN US</option></select></label><label>期望结果数<input type="number" min="1" step="1" required="required" t-model="state.form.result_limit"/><small>实际合格结果可能少于期望数。</small></label><label t-if="state.form.platform === 'mercado-libre-mx'">最低销量<input type="number" min="0" step="1" required="required" t-model="state.form.min_sold"/></label><t t-else=""><label>最低评价数<input type="number" min="0" step="1" required="required" t-model="state.form.min_reviews"/></label><label>最低评分<input type="number" min="0" max="5" step="0.1" required="required" t-model="state.form.min_rating"/></label></t><label>采集名称（可选）<input t-model="state.form.name" placeholder="默认使用源商品 ID"/></label><p class="mw-note mw-collection-full" t-if="state.form.platform === 'mercado-libre-mx'">评价数和评分按页面可见数据记录。</p><p class="mw-note mw-collection-full" t-else="">销量按页面可见数据记录。</p><div class="mw-actions mw-collection-full"><button type="button" class="mw-button" t-on-click="() => {state.modal='';}">取消</button><button type="button" class="mw-button" t-on-click="() => this.saveCollection(false)" t-att-disabled="state.loading || !state.form.source_sku || (state.form.source_mode === 'existing' ? !state.form.source_artifact_id : !state.form.image_data)">保存</button><button type="submit" class="mw-button primary" t-att-disabled="state.loading || !state.form.source_sku || (state.form.source_mode === 'existing' ? !state.form.source_artifact_id : !state.form.image_data)">创建并开始采集</button></div>
+      <div class="mw-collection-full"><strong>③ 设置采集条件</strong></div><label>目标平台<select t-model="state.form.platform"><option value="mercado-libre-mx">Mercado Libre México</option><option value="shein-us">SHEIN US</option></select></label>
+      <label t-if="state.form.platform === 'shein-us'">商品特征（可选）<input maxlength="200" t-model="state.form.garment" placeholder="填写已确认的品类和风格，例如休闲衬衫裙"/></label>
+      <label t-if="state.form.platform === 'shein-us'">适用人群（可选）<select t-model="state.form.search_audience">
+        <option value="">按商品信息识别</option><option value="women">女士</option><option value="men">男士</option>
+        <option value="girls">女童</option><option value="boys">男童</option><option value="baby">婴儿</option>
+      </select></label><label>期望结果数<input type="number" min="1" step="1" required="required" t-model="state.form.result_limit"/><small t-if="!state.data.homepage_rounds and !state.form.card_only_acceptance and state.form.platform === 'shein-us'">期望数为采集目标；所有符合条件的结果都会保存，实际数量可能不足。</small><small t-else="">筛选通过一件占一个名额，搜索词用尽时可能少于目标。</small></label><label>最低销量<input type="number" min="0" step="1" required="required" t-model="state.form.min_sold"/></label><label t-if="!state.data.homepage_rounds and !state.form.card_only_acceptance and state.form.platform === 'mercado-libre-mx'">最低评分<input type="number" min="0" max="5" step="0.1" required="required" t-model="state.form.min_rating"/></label><label t-if="!state.data.homepage_rounds and !state.form.card_only_acceptance and state.form.platform === 'shein-us'">最低评价数<input type="number" min="0" step="1" required="required" t-model="state.form.min_reviews"/></label><label t-if="!state.data.homepage_rounds"><input type="checkbox" t-model="state.form.card_only_acceptance"/>本次使用首页分轮筛选</label><label>采集名称（可选）<input t-model="state.form.name" placeholder="默认使用源商品 ID"/></label><p class="mw-note mw-collection-full" t-if="!state.data.homepage_rounds and !state.form.card_only_acceptance and state.form.platform === 'mercado-libre-mx'">卡片筛选按销量和评分核验；评价数按页面可见数据记录。</p><p class="mw-note mw-collection-full" t-elif="state.data.homepage_rounds || state.form.card_only_acceptance">销量达标后使用卡片首图筛选，评论数和评分仅供参考。</p><p class="mw-note mw-collection-full" t-else="">销量取商品搜索卡片显示值；评论数必须达到最低要求。价格、上架日期和评分按页面可见数据记录。</p><div class="mw-actions mw-collection-full"><button type="button" class="mw-button" t-on-click="() => {state.modal='';}">取消</button><button type="button" class="mw-button" t-on-click="() => this.saveCollection(false)" t-att-disabled="state.loading || !state.form.source_sku || (state.form.source_mode === 'existing' ? !state.form.source_artifact_id : !state.form.image_data)">保存</button><button type="submit" class="mw-button primary" t-att-disabled="state.loading || !state.form.source_sku || (state.form.source_mode === 'existing' ? !state.form.source_artifact_id : !state.form.image_data)">创建并开始采集</button></div>
     </form>
     <div t-elif="['library-select','library-detail'].includes(state.modal)" class="mw-library-dialog">
-      <t t-if="state.modal === 'library-select'"><label>搜索参考商品<input t-model="state.libraryQuery"/></label><button class="mw-button" t-on-click="filterLibrary">筛选图库</button><div class="mw-library-select-table-wrap"><table class="mw-library-select-table"><thead><tr><th scope="col">源商品 ID / SKU</th><th scope="col">原图</th><th scope="col">爆款首图</th><th scope="col">销量</th><th scope="col">评价数</th><th scope="col">评分</th><th scope="col">价格</th><th scope="col">操作</th></tr></thead><tbody><tr t-foreach="state.library" t-as="entry" t-key="entry.id"><td t-esc="entry.source_sku || '未知'"/><td><img t-if="entry.source_image_artifact_ids and entry.source_image_artifact_ids.length" t-att-src="libraryImage({artifact_id:entry.source_image_artifact_ids[0]})" alt="源商品原图"/><span t-else="">未知</span></td><td><t t-if="entry.payload.images and entry.payload.images.length"><img t-att-src="libraryImage(entry.payload.images[0])" alt="采集爆款首图"/><small>共 <t t-esc="entry.payload.images.length"/> 张</small></t><span t-else="">未知</span></td><td t-esc="entry.sales_text === false || entry.sales_text == null || entry.sales_text === '' ? '未知' : entry.sales_text"/><td t-esc="entry.reviews_text === false || entry.reviews_text == null || entry.reviews_text === '' ? '未知' : entry.reviews_text"/><td t-esc="entry.rating_text === false || entry.rating_text == null || entry.rating_text === '' ? '未知' : entry.rating_text"/><td t-esc="entry.price === false || entry.price == null || entry.price === '' ? '未知' : entry.price"/><td><button class="mw-button" t-on-click="() => this.chooseLibrary(entry)" t-att-aria-pressed="state.librarySelection?.id === entry.id ? 'true' : 'false'"><t t-esc="state.librarySelection?.id === entry.id ? '已选择' : '选择图库'"/></button></td></tr></tbody></table></div><div t-if="!state.library.length" class="mw-empty">暂无符合条件的图库记录。</div></t>
-      <t t-if="state.librarySelection"><h3 t-esc="state.librarySelection.name"/><p>商品资料来源：<t t-esc="libraryMetadataOrigin(state.librarySelection.research_metadata_origin)"/></p><p>SKU：<t t-esc="json(state.librarySelection.payload.selected_variant)"/> · 采集时间 <t t-esc="state.librarySelection.payload.observed_at"/></p><p>完整性：<t t-esc="state.librarySelection.payload.completeness_status"/> <t t-esc="state.librarySelection.payload.reason || ''"/></p><h4>爆款图片（共 <t t-esc="state.librarySelection.payload.images.length"/> 张）</h4><div class="mw-candidates"><article class="mw-candidate" t-foreach="state.librarySelection.payload.images" t-as="image" t-key="image_index"><div class="mw-candidate-image"><img t-att-src="libraryImage(image)" alt="图库目标图"/></div><strong>第 <t t-esc="image_index + 1"/> 张</strong><p><t t-esc="image.role"/> · <t t-esc="image.width"/> × <t t-esc="image.height"/></p><a t-if="safeUrl(image.source)" t-att-href="safeUrl(image.source)" target="_blank" rel="noopener noreferrer">原始来源 ↗</a><small t-esc="image.sha256"/><label t-if="state.modal === 'library-select'" class="mw-choice"><input type="checkbox" t-att-checked="state.libraryIndices.includes(image_index)" t-on-change="() => this.toggleLibrary(image_index)"/>选择为换装目标</label></article></div>
-      <t t-if="state.modal === 'library-select'"><p class="mw-note">服装参考图自动使用当前商品快照的全部原图（<t t-esc="productImages(state.detail.snapshot).length"/> 张）；目标构图从公司图库选择。</p><p t-if="!productImages(state.detail.snapshot).length" class="mw-note">当前商品没有已归档原图，请先在商品快照中补充。</p><p class="mw-note">已选择 <strong t-esc="state.libraryIndices.length"/> 张目标图，将创建相同数量的逐图任务。</p><button class="mw-button primary" t-on-click="saveLibrarySelection" t-att-disabled="state.loading || !state.libraryIndices.length || !productImages(state.detail.snapshot).length">冻结计划并创建换装任务</button></t>
+      <t t-if="state.modal === 'library-select' and state.garments.enabled" t-call="meli_optimization.GarmentSources"/>
+      <t t-if="state.modal === 'library-select'"><label>搜索参考商品<input t-model="state.libraryQuery"/></label><button class="mw-button" t-on-click="filterLibrary">筛选图库</button><div class="mw-library-select-table-wrap"><table class="mw-library-select-table"><thead><tr><th scope="col">源商品 ID / SKU</th><th scope="col">原图</th><th scope="col">爆款首图</th><th scope="col">销量</th><th scope="col">评价数</th><th scope="col">评分</th><th scope="col">价格</th><th scope="col">操作</th></tr></thead><tbody><tr t-foreach="state.library" t-as="entry" t-key="entry.id"><td t-esc="entry.source_sku || '未知'"/><td><img t-if="entry.source_image_artifact_ids and entry.source_image_artifact_ids.length" t-att-src="libraryImage({artifact_id:entry.source_image_artifact_ids[0]})" alt="源商品原图"/><span t-else="">未知</span></td><td><t t-if="entry.payload.images and entry.payload.images.length"><img t-att-src="libraryImage(entry.payload.images[0])" alt="采集爆款首图"/><small>共 <t t-esc="entry.payload.images.length"/> 张<t t-if="libraryGalleryLabel(entry.gallery_state)"> · <t t-esc="libraryGalleryLabel(entry.gallery_state)"/></t></small></t><span t-else="">未知</span></td><td t-esc="entry.sales_text === false || entry.sales_text == null || entry.sales_text === '' ? '未知' : entry.sales_text"/><td t-esc="entry.reviews_text === false || entry.reviews_text == null || entry.reviews_text === '' ? '未知' : entry.reviews_text"/><td t-esc="entry.rating_text === false || entry.rating_text == null || entry.rating_text === '' ? '未知' : entry.rating_text"/><td t-esc="entry.price === false || entry.price == null || entry.price === '' ? '未知' : entry.price"/><td><button class="mw-button" t-att-disabled="state.loading" t-on-click="() => this.chooseLibrary(entry)" t-att-aria-pressed="state.librarySelection?.id === entry.id ? 'true' : 'false'"><t t-esc="state.librarySelection?.id === entry.id ? '已选择' : '选择图库'"/></button></td></tr></tbody></table></div><div t-if="!state.library.length" class="mw-empty">暂无符合条件的图库记录。</div></t>
+      <t t-if="state.librarySelection"><h3 t-esc="state.librarySelection.name"/><p>商品资料来源：<t t-esc="libraryMetadataOrigin(state.librarySelection.research_metadata_origin)"/></p><p>SKU：<t t-esc="json(state.librarySelection.payload.selected_variant)"/> · 采集时间 <t t-esc="state.librarySelection.payload.observed_at"/></p><p>完整性：<t t-esc="libraryGalleryLabel(state.librarySelection.gallery_state) || state.librarySelection.payload.completeness_status"/> <t t-esc="state.librarySelection.payload.reason || ''"/></p><h4>爆款图片（共 <t t-esc="state.librarySelection.payload.images.length"/> 张）</h4><div class="mw-candidates"><article class="mw-candidate" t-foreach="state.librarySelection.payload.images" t-as="image" t-key="image_index"><div class="mw-candidate-image"><img t-att-src="libraryImage(image)" alt="图库目标图"/></div><strong>第 <t t-esc="image_index + 1"/> 张</strong><p><t t-esc="image.role"/> · <t t-esc="image.width"/> × <t t-esc="image.height"/></p><a t-if="safeUrl(image.source)" t-att-href="safeUrl(image.source)" target="_blank" rel="noopener noreferrer">原始来源 ↗</a><small t-esc="image.sha256"/><label t-if="state.modal === 'library-select'" class="mw-choice"><input type="checkbox" t-att-disabled="state.loading" t-att-checked="state.libraryIndices.includes(image_index)" t-on-change="() => this.toggleLibrary(image_index)"/>选择为换装目标</label></article></div>
+      <t t-if="state.modal === 'library-select' and state.garments.enabled" t-call="meli_optimization.GarmentReview"/>
+      <t t-elif="state.modal === 'library-select'"><p class="mw-note">服装参考图自动使用当前商品快照的全部原图（<t t-esc="productImages(state.detail.snapshot).length"/> 张）；目标构图从爆款图库选择。</p><p t-if="!productImages(state.detail.snapshot).length" class="mw-note">当前商品没有已归档原图，请先在商品快照中补充。</p><p class="mw-note">已选择 <strong t-esc="state.libraryIndices.length"/> 张目标图，将创建相同数量的逐图任务。</p><button class="mw-button primary" t-on-click="saveLibrarySelection" t-att-disabled="state.loading || !state.libraryIndices.length || !productImages(state.detail.snapshot).length">冻结计划并创建换装任务</button></t>
       <details><summary>不可变来源与采集证据</summary><pre t-esc="json(state.librarySelection)"/></details></t>
     </div>
-    <form t-elif="['create','snapshot'].includes(state.modal)" t-on-submit.prevent="saveProduct" class="mw-form"><label t-foreach="['shop','item_id','title','site_id','seller_sku','available_quantity','image_url']" t-as="field" t-key="field"><span t-esc="({shop:'店铺名称 *',item_id:'商品 ID *',title:'原标题 *',site_id:'站点',seller_sku:'SKU',available_quantity:'库存（留空代表未知）',image_url:'商品图片 URL'})[field]"/><input t-model="state.form[field]" t-att-required="['shop','item_id','title'].includes(field)" t-att-type="field === 'available_quantity' ? 'number' : field === 'image_url' ? 'url' : 'text'" min="0" step="1"/></label><label t-if="state.modal === 'create'"><span>批次名称</span><input t-model="state.form.batch_name" placeholder="手动优化批次"/></label><p class="mw-note">手动快照不调用平台接口。请核实店铺、商品身份和 SKU。</p><button class="mw-button primary" t-att-disabled="state.loading">保存快照</button></form>
+    <form t-elif="['create','snapshot'].includes(state.modal)" t-on-submit.prevent="saveProduct" class="mw-form"><label t-foreach="['shop','item_id','title','site_id','seller_sku','available_quantity','image_url']" t-as="field" t-key="field"><span t-esc="({shop:'店铺名称 *',item_id:'商品 ID *',title:'原标题 *',site_id:'站点',seller_sku:'SKU',available_quantity:'库存（留空代表未知）',image_url:'商品图片 URL'})[field]"/><input t-model="state.form[field]" t-att-readonly="state.scope?.enabled and ['shop','site_id'].includes(field)" t-att-required="['shop','item_id','title'].includes(field)" t-att-type="field === 'available_quantity' ? 'number' : field === 'image_url' ? 'url' : 'text'" min="0" step="1"/></label><label t-if="state.modal === 'create'"><span>批次名称</span><input t-model="state.form.batch_name" placeholder="手动优化批次"/></label><p class="mw-note">手动快照不调用平台接口。请核实店铺、商品身份和 SKU。</p><button class="mw-button primary" t-att-disabled="state.loading">保存快照</button></form>
     <form t-elif="state.modal === 'task'" class="mw-form" t-on-submit.prevent="saveTask"><label>任务类型<select t-model="state.taskType"><option t-foreach="Object.keys(taskLabels).filter(kind => kind !== 'image.qc')" t-as="kind" t-key="kind" t-att-value="kind" t-esc="taskLabels[kind]"/></select></label><label t-foreach="taskFields" t-as="field" t-key="field"><span t-esc="fieldLabel(field)"/><select t-if="isArtifact(field)" t-model="state.taskValues[field]" required="required"><option value="">选择当前商品已归档的产物</option><option t-foreach="artifactsFor(field)" t-as="artifact" t-key="artifact.id" t-att-value="artifact.id">#<t t-esc="artifact.id"/> · <t t-esc="artifact.mime_type || 'JSON'"/> · <t t-esc="artifact.digest.slice(0,12)"/><t t-if="artifact.result_task_id"> · 来源任务 #<t t-esc="artifact.result_task_id[0]"/></t></option></select><input t-else="" t-model="state.taskValues[field]" required="required" t-att-placeholder="field === 'selected_variant' ? '准确的 seller SKU' : ''"/></label><p class="mw-note">引用产物必须属于当前商品。外部研究 / 生成需要配置相应 Worker 能力；此界面不调用付费服务。</p><button class="mw-button primary" t-att-disabled="state.loading">加入执行队列</button></form>
+    <div t-elif="state.modal === 'title-publish-preview' and state.titlePublishPreview" class="mw-preview">
+      <t t-set="p" t-value="state.titlePublishPreview"/>
+      <p>店铺：<t t-esc="p.shop_name"/> · 商品：<t t-esc="p.item_id"/> · 站点：<t t-esc="p.site_id"/></p>
+      <p>销量：<t t-esc="p.sold_quantity ?? '未知'"/> · 规格数：<t t-esc="p.variation_count ?? '未知'"/> · 颜色：<t t-esc="(p.colors || []).join('、') || '未记录'"/> · 标题长度上限：<t t-esc="p.max_title_length || '未知'"/></p>
+      <div class="mw-diff"><div><small>平台当前标题</small><p t-esc="p.current_title"/></div><div><small>拟发布标题</small><p t-esc="p.desired_title"/></div></div>
+      <p><strong t-esc="titlePublicationLabel(p.status)"/> <span t-if="p.reason" t-esc="p.reason"/></p>
+      <button t-if="p.status === 'already_current'" class="mw-button" t-on-click="recordMatchingTitle" t-att-disabled="state.loading">记录标题已一致</button>
+      <t t-if="p.status === 'ready'"><label class="mw-choice"><input type="checkbox" t-model="state.titlePublishConfirmed"/>我已核对商品及标题，确认更新整个刊登的标题。</label>
+        <button class="mw-button primary" t-on-click="startTitlePublish" t-att-disabled="state.loading || !state.titlePublishConfirmed">确认发布标题</button></t>
+    </div>
     <div t-elif="state.modal === 'image-publish-preview' and state.imagePublishPreview" class="mw-preview">
       <p>店铺：<t t-esc="state.imagePublishPreview.shop_name"/> · 商品：<t t-esc="state.imagePublishPreview.target.item_id"/></p>
       <p>参考商品 SKU：<t t-esc="state.imagePublishPreview.source_sku || '未记录'"/></p>
       <p>平台模型：<t t-esc="state.imagePublishPreview.target.model === 'user_product' ? 'User Product' : '传统刊登'"/> · 修改目标：<t t-esc="state.imagePublishPreview.target.target_id"/></p>
+      <p class="mw-note">平台数据核验时间：<t t-esc="state.imagePublishPreview.observed_at"/> UTC</p>
       <div t-if="state.imagePublishPreview.target.picture_groups?.length"><label>选择需要更新图片的变体<select t-model="state.imagePublishVariant"><option value="">请选择图片变体</option><option t-foreach="state.imagePublishPreview.target.picture_groups.filter(g => !state.imagePublishPreview.target.allowed_variant_ids || g.variant_ids.every(id => state.imagePublishPreview.target.allowed_variant_ids.includes(id)))" t-as="group" t-key="group.variant_ids[0]" t-att-value="group.variant_ids[0]"><t t-esc="group.labels.join('，') + ' · ' + group.variant_ids.length + ' 个规格'"/></option></select></label><button class="mw-button" t-on-click="() => this.previewImagePublish({id:state.imagePublishPreview.proposal_id,digest:state.imagePublishPreview.proposal_digest},state.imagePublishVariant)" t-att-disabled="state.loading || !state.imagePublishVariant">核验所选变体</button><p class="mw-note">同一变体的所有尺码共用图片；其他变体的图片保持不变。</p><p t-if="state.imagePublishPreview.target.selected_group_variant_ids">影响规格：<t t-esc="state.imagePublishPreview.target.selected_group_variant_ids.join('、')"/> · 图片发布步骤 <t t-esc="state.imagePublishPreview.target.batch_steps"/> 步</p></div>
       <label t-if="state.imagePublishPreview.target.selected_variant_id" class="mw-choice"><input type="checkbox" t-model="state.imagePublishSkuConfirmed"/>我已核对服装参考图适用于所选图片变体。</label>
       <p t-if="state.imagePublishPreview.target.model === 'traditional'" class="mw-note">传统刊登会分步更新图片；替换完成前，平台可能暂时显示新旧图片。</p>
-      <p><t t-esc="state.imagePublishPreview.target.variants?.length ? '所选变体替换' : '完整替换'"/>：当前平台 <t t-esc="state.imagePublishPreview.target.picture_ids.length"/> 张，新方案 <t t-esc="state.imagePublishPreview.desired_value.length"/> 张。</p>
+      <p>商品图库：<t t-esc="state.imagePublishPreview.target.picture_ids.length"/> 张；本次选择：<t t-esc="state.imagePublishSelection.length"/> 张。</p>
+      <div t-if="state.imagePublishPreview.capacity" class="mw-note"><p>所选变体当前 <t t-esc="state.imagePublishPreview.capacity.target_count"/> 张；需保留 <t t-esc="state.imagePublishPreview.capacity.retained_count"/> 张；上次核验预计最终 <t t-esc="state.imagePublishPreview.capacity.final_count"/> 张。</p><p><t t-if="!state.imagePublishPreview.capacity.variant_only">商品图库上限 <t t-esc="state.imagePublishPreview.capacity.root_limit"/> 张，</t>规格上限 <t t-esc="state.imagePublishPreview.capacity.variant_limit"/> 张；本次最多选择 <t t-esc="state.imagePublishPreview.capacity.max_new"/> 张。平台可能另有校验，实际结果以平台回读为准。</p></div>
+      <p t-if="state.imagePublishPreview.capacity?.existing_exceeds_limit and state.imagePublishPreview.capacity.reduction_candidate_count != null" class="mw-note">模拟收缩需移除 <t t-esc="state.imagePublishPreview.capacity.reduction_candidate_count"/> 张所选变体独占旧图；这只是计算结果，平台支持情况尚未确认，不会自动执行。</p>
       <p>关联站点：<t t-foreach="state.imagePublishPreview.target.affected_sites" t-as="site" t-key="site.item_id"><t t-esc="site.site_id"/>（<t t-esc="site.item_id"/>） </t></p>
       <strong>当前平台图片</strong><div class="mw-candidates"><article class="mw-candidate" t-foreach="state.imagePublishPreview.target.pictures" t-as="picture" t-key="picture.id"><img t-if="picture.url" t-att-src="picture.url" alt="当前平台图片" referrerpolicy="no-referrer" style="display:block;width:100px;height:120px;object-fit:contain"/><span t-esc="picture.id"/></article></div><strong>发布后图片顺序</strong>
-      <div class="mw-candidates"><article class="mw-candidate" t-foreach="state.imagePublishPreview.desired_value" t-as="image" t-key="image_index"><strong>第 <t t-esc="image_index + 1"/> 张</strong><img t-if="imageUrl(image)" t-att-src="imageUrl(image)" alt="拟发布图片" style="display:block;width:100px;height:120px;object-fit:contain"/></article></div>
-      <p class="mw-note">确认后将更新所选范围的图片，并影响上述关联站点。系统会在更新后回读核验。</p><p t-if="!state.imagePublishPreview.execution_available" class="mw-note" t-esc="state.imagePublishPreview.unavailable_code === 'variant_selection_required' ? '请先选择需要更新的变体并重新核验。' : state.imagePublishPreview.unavailable_code === 'temporary_picture_limit' ? '新旧图片总数超过类别限制，无法安全绑定，请减少图片。' : '当前用户没有平台写入权限。'"/><button t-if="state.imagePublishPreview.execution_available" class="mw-button primary" t-on-click="startImagePublish" t-att-disabled="state.loading or (state.imagePublishPreview.target.selected_variant_id and !state.imagePublishSkuConfirmed)">确认替换并发布</button>
+      <div class="mw-candidates"><article class="mw-candidate" t-foreach="state.imagePublishPreview.all_desired_value" t-as="image" t-key="image_index"><label><input type="checkbox" t-att-checked="state.imagePublishSelection.includes(image_index)" t-on-change="() => this.togglePublishImage(image_index)"/>选择图片 <t t-esc="image_index + 1"/></label><img t-if="imageUrl(image)" t-att-src="imageUrl(image)" alt="拟发布图片" style="display:block;width:100px;height:120px;object-fit:contain"/><div t-if="state.imagePublishSelection.includes(image_index)">发布顺序 <t t-esc="state.imagePublishSelection.indexOf(image_index) + 1"/><button class="mw-button" t-on-click="() => this.movePublishImage(image_index,-1)">前移</button><button class="mw-button" t-on-click="() => this.movePublishImage(image_index,1)">后移</button></div></article></div>
+      <button class="mw-button" t-on-click="() => this.previewImagePublish({id:state.imagePublishPreview.proposal_id,digest:state.imagePublishPreview.proposal_digest},state.imagePublishVariant || null,state.imagePublishSelection)" t-att-disabled="state.loading || !state.imagePublishSelection.length || (state.imagePublishPreview.capacity and state.imagePublishSelection.length > state.imagePublishPreview.capacity.max_new)">核验所选图片</button>
+      <p class="mw-note">确认后将更新所选范围的图片，并影响上述关联站点。系统会在更新后回读核验。</p><p t-if="!state.imagePublishPreview.execution_available" class="mw-note" t-esc="state.imagePublishPreview.unavailable_code === 'variant_selection_required' ? '请先选择需要更新的变体并重新核验。' : state.imagePublishPreview.unavailable_code === 'final_picture_limit' ? '最终图片数量超过限制，请减少图片并重新核验。' : state.imagePublishPreview.unavailable_code === 'existing_picture_limit' ? '现有商品图库已超过平台类别上限，需确认平台支持安全调整后才能发布。' : state.imagePublishPreview.unavailable_code === 'temporary_picture_limit' ? '新旧图片总数超过类别限制，无法安全绑定，请减少图片。' : '当前用户没有平台写入权限。'"/><button t-if="state.imagePublishPreview.execution_available" class="mw-button primary" t-on-click="startImagePublish" t-att-disabled="state.loading or !this.imagePublishSelectionMatches() or (state.imagePublishPreview.target.selected_variant_id and !state.imagePublishSkuConfirmed)">确认替换并发布</button>
     </div><div t-elif="state.modal === 'preview' and state.preview" class="mw-preview"><p>商品：<strong t-esc="state.preview.payload.scope"/> · 操作：<t t-esc="state.preview.payload.action"/></p><div class="mw-diff"><div><small>变更前</small><p t-esc="value(state.preview.payload.before_value)"/></div><div><small>确切目标值 / 顺序</small><p t-if="state.preview.payload.action === 'title'" t-esc="state.preview.payload.desired_value"/><div t-elif="state.preview.payload.action === 'reference'"><strong t-esc="state.preview.payload.desired_value.item_id"/><p t-esc="state.preview.payload.desired_value.selection_reason"/></div><ol t-else=""><li t-foreach="state.preview.payload.desired_value" t-as="image" t-key="image_index"><img t-if="imageUrl(image)" t-att-src="imageUrl(image)" alt="待确认图片" style="width:70px;height:80px;object-fit:contain"/><span t-esc="image.image_id"/> · <span t-esc="image.role"/><span t-if="state.preview.payload.quality_resolutions?.[image_index] === 'manual_accepted'"> · 人工确认使用</span></li></ol></div></div><details><summary>展开方案版本与审计证据</summary><pre t-esc="json(state.preview.payload)"/></details><p t-if="state.preview.payload.action === 'images' and state.preview.payload.quality_resolution === 'manual_accepted'" class="mw-note">该图片由人工确认使用，原质检未通过。</p><p class="mw-note">确认摘要：<code t-esc="state.preview.digest"/></p><p class="mw-note">确认保存当前方案及输入版本；发布需要另行核验并确认。</p><button t-if="state.data.can_edit and state.preview.current !== false and !state.preview.confirmed" class="mw-button primary" t-on-click="confirm" t-att-disabled="state.loading">确认以上确切方案</button></div>
   </section></div>
 </div>
+</t>
+<t t-name="meli_optimization.TokenPage">
+  <div class="mw-heading">
+    <div><div class="mw-eyebrow">运营管理 / 授权</div><h1>店铺授权管理</h1>
+      <p>线上每 3 小时刷新授权，Mac 每 5 分钟检查更新。暂停仅影响该店铺在本机的同步，现有访问令牌仍可用至到期前。</p>
+    </div>
+    <div class="mw-actions">
+      <button class="mw-button" t-on-click="() => this.tokenAction('check')" t-att-disabled="state.loading || !state.tokenRows.length">核对线上映射</button>
+      <button class="mw-button primary" t-on-click="() => this.tokenAction('sync')" t-att-disabled="state.loading || !state.tokenRows.some(r => r.enabled)">同步全部已启用店铺</button>
+    </div>
+  </div>
+  <section class="mw-card mw-token-page">
+    <div class="mw-card-heading"><h2>店铺授权 · <t t-esc="state.tokenRows.length"/> 家</h2><span>北京时间 · 核对映射只读取线上状态</span></div>
+    <div class="mw-table-scroll">
+      <table class="mw-table">
+        <thead><tr><th>本机店铺 / 线上编号</th><th>卖家身份</th><th>本机状态 / 版本</th><th>最近检查与同步</th><th>访问令牌到期时间</th><th>操作</th></tr></thead>
+        <tbody>
+          <tr t-foreach="state.tokenRows" t-as="shop" t-key="shop.id">
+            <td><strong>#<t t-esc="shop.id"/> · <t t-esc="shop.name"/></strong><small>对应线上 #<t t-esc="shop.remote"/></small></td>
+            <td>主账号 <t t-esc="shop.seller"/><small><t t-esc="shop.site"/> · <t t-esc="shop.child"/></small></td>
+            <td>
+              <span t-att-class="'mw-badge ' + tokenBadge(shop.status)" t-esc="tokenLabel(shop.status)"/> v<t t-esc="shop.version"/>
+              <small t-if="shop.comparison"><span t-att-class="'mw-badge ' + tokenBadge(shop.comparison)" t-esc="tokenLabel(shop.comparison)"/> 线上 v<t t-esc="shop.remote_version || '—'"/></small>
+              <small t-if="shop.error">连续失败 <t t-esc="shop.failures"/> 次 · <t t-esc="tokenLabel(shop.error)"/></small>
+              <details t-if="shop.history.length"><summary>最近记录</summary>
+                <small t-foreach="shop.history" t-as="event" t-key="event_index"><t t-esc="tokenTime(event.at)"/> · v<t t-esc="event.version"/> · <t t-esc="tokenLabel(event.error || event.status)"/></small>
+              </details>
+            </td>
+            <td>检查 <t t-esc="tokenTime(shop.checked)"/><small>同步 <t t-esc="tokenTime(shop.synced)"/></small><small>核验 <t t-esc="tokenTime(shop.verified)"/></small></td>
+            <td t-esc="tokenTime(shop.expires)"/>
+            <td><div class="mw-actions">
+              <button class="mw-button" t-att-disabled="state.loading || !shop.enabled" t-on-click="() => this.tokenAction('sync', shop.id)">立即同步</button>
+              <button class="mw-button" t-att-disabled="state.loading" t-on-click="() => this.tokenAction(shop.enabled ? 'disable' : 'enable', shop.id)" t-esc="shop.enabled ? '暂停同步' : '启用同步'"/>
+              <a t-if="shop.remote" t-att-href="'https://erp.yingshi.dev/meli/stores/' + shop.remote + '/authorize'" target="_blank" rel="noopener noreferrer">线上重新授权 ↗</a>
+            </div></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="mw-note" t-if="!state.loading and !state.tokenRows.length">当前公司尚未绑定线上店铺。</p>
+    <p class="mw-note">最近同步记录凭据写入时间。版本未变化时只更新检查时间。如需重新授权，请先确认线上店铺编号和登录账号。</p>
+  </section>
 </t>
 <t t-name="meli_optimization.FactsResult">
   <t t-foreach="[{name:'已知事实',items:factsResult.knownFacts},{name:'视觉判断',items:factsResult.visualFacts}]" t-as="group" t-key="group.name">
@@ -248,5 +770,346 @@
   </div>
   </t>
   <div class="mw-facts-uncertainties"><h3>待确认信息</h3><ul t-if="factsResult.uncertainties.length"><li t-foreach="factsResult.uncertainties" t-as="uncertainty" t-key="uncertainty_index" t-esc="uncertainty"/></ul><p t-else="">结果未列出额外不确定项；不代表字段已获外部验证。</p></div>
+</t>
+<t t-name="meli_optimization.PriceLines">
+  <div class="mw-price-line" t-foreach="priceLines(prices)" t-as="line" t-key="line.key">
+    <strong t-esc="line.label"/> <span t-esc="line.amount"/>
+    <small t-if="line.value.reason and line.value.success_at">上次成功 <t t-esc="line.value.success_at"/> UTC</small>
+    <t t-if="expanded">
+      <small t-if="line.value.source">来源 · <t t-esc="line.value.source"/></small>
+      <small t-if="line.value.scope">范围 · <t t-esc="line.value.scope === 'item' ? '整条商品' : line.value.scope"/></small>
+      <small t-if="line.value.success_at and !line.value.reason">最近成功 · <t t-esc="line.value.success_at"/> UTC</small>
+      <small t-if="line.value.attempt_at">最近尝试 · <t t-esc="line.value.attempt_at"/> UTC</small>
+      <small t-if="line.value.fx_rate">汇率 · <t t-esc="line.value.currency"/> → MXN <t t-esc="line.value.fx_rate"/><t t-if="line.value.fx_at"> · <t t-esc="line.value.fx_at"/> UTC</t></small>
+      <small t-if="line.value.reason"><t t-esc="line.status"/> · <t t-esc="line.value.reason"/></small>
+    </t>
+  </div>
+</t>
+<t t-name="meli_optimization.LibraryPagination">
+  <nav t-if="state.libraryTotal" class="mw-actions mw-library-pages" aria-label="爆款图库分页">
+    <span aria-live="polite">第 <t t-esc="state.libraryPage + 1"/> / <t t-esc="libraryPageCount"/> 页 · 每页 <t t-esc="state.libraryPageSize"/> 条</span>
+    <button t-if="libraryPageNumbers[0] > 0" type="button" class="mw-button" t-att-disabled="state.loading" t-on-click="() => this.goToLibraryPage(0)">首页</button>
+    <button type="button" class="mw-button" t-att-disabled="state.loading || state.libraryPage === 0" t-on-click="() => this.goToLibraryPage(state.libraryPage - 1)">上一页</button>
+    <button t-foreach="libraryPageNumbers" t-as="page" t-key="page" type="button" class="mw-button"
+      t-att-class="{'primary': page === state.libraryPage}" t-att-aria-current="page === state.libraryPage ? 'page' : undefined"
+      t-att-disabled="state.loading || page === state.libraryPage" t-on-click="() => this.goToLibraryPage(page)" t-esc="page + 1"/>
+    <button type="button" class="mw-button" t-att-disabled="state.loading || state.libraryPage + 1 >= libraryPageCount" t-on-click="() => this.goToLibraryPage(state.libraryPage + 1)">下一页</button>
+    <button t-if="libraryPageNumbers[libraryPageNumbers.length - 1] + 1 &lt; libraryPageCount" type="button" class="mw-button"
+      t-att-disabled="state.loading" t-on-click="() => this.goToLibraryPage(libraryPageCount - 1)">末页</button>
+  </nav>
+</t>
+<t t-name="meli_optimization.GarmentThumbnail">
+  <span class="mw-garment-thumb" t-key="thumb">
+    <img t-if="garmentThumb(thumb)" data-garment="" t-att-src="garmentThumb(thumb)" alt="服装缩略图" loading="lazy" decoding="async"/>
+    <span t-att-hidden="!!garmentThumb(thumb)">暂无缩略图</span>
+  </span>
+</t>
+<t t-name="meli_optimization.GarmentFilters">
+  <form class="mw-library-filters" t-on-submit.prevent="() => this.filterGarments(scope)">
+    <label>商品搜索<input aria-label="公司图库搜索" placeholder="商品 ID、SKU、标题、链接、颜色或视觉特征" t-model="list.filters.query"/></label>
+    <label>平台<select t-model="list.filters.platform"><option value="">全部平台</option><option value="temu">Temu</option><option value="shein-us">SHEIN US</option><option value="mercado-libre-mx">Mercado Libre México</option></select></label>
+    <label>上架日期从<input type="date" t-model="list.filters.dateFrom"/></label>
+    <label>至<input aria-label="上架日期至" type="date" t-model="list.filters.dateTo"/></label>
+    <div class="mw-actions"><button type="button" class="mw-button" t-on-click="() => this.filterGarments(scope,true)">重置</button><button type="submit" class="mw-button primary">查询</button></div>
+  </form>
+</t>
+<t t-name="meli_optimization.GarmentPagination">
+  <nav t-if="list.total" class="mw-actions mw-library-pages" aria-label="公司图库分页">
+    <t t-set="pages" t-value="garmentPages(list)"/>
+    <span aria-live="polite">共 <t t-esc="list.total"/> 条 · 第 <t t-esc="list.page + 1"/> / <t t-esc="pages.count"/> 页</span>
+    <button t-if="pages.numbers[0] > 0" class="mw-button" t-on-click="() => this.goToGarmentPage(scope,0)">首页</button>
+    <button class="mw-button" t-att-disabled="!list.page" t-on-click="() => this.goToGarmentPage(scope,list.page-1)">上一页</button>
+    <button t-foreach="pages.numbers" t-as="num" t-key="num" class="mw-button" t-att-class="{primary:num === list.page}"
+      t-att-aria-current="num === list.page ? 'page' : undefined" t-on-click="() => this.goToGarmentPage(scope,num)" t-esc="num+1"/>
+    <button class="mw-button" t-att-disabled="list.page+1 >= pages.count" t-on-click="() => this.goToGarmentPage(scope,list.page+1)">下一页</button>
+    <button t-if="pages.numbers[pages.numbers.length-1]+1 &lt; pages.count" class="mw-button" t-on-click="() => this.goToGarmentPage(scope,pages.count-1)">末页</button>
+  </nav>
+</t>
+<t t-name="meli_optimization.GarmentTable">
+  <t t-call="meli_optimization.GarmentFilters"/>
+  <t t-call="meli_optimization.GarmentPagination"/>
+  <div t-if="list.rows.length" class="mw-library-table-wrap"><table class="mw-library-table mw-garment-table">
+    <thead><tr>
+      <th>源商品 ID / SKU</th><th>颜色</th><th>采集首图</th><th>服装参考图</th><th>平台 / 商品链接</th>
+      <t t-if="scope === 'page'"><th>价格 / 上架日期</th><th>标题</th><th>销量</th><th>评价数</th><th>评分</th><th>视觉特征</th><th>状态 / 更新时间</th></t>
+      <th>操作</th>
+    </tr></thead>
+    <tbody><tr t-foreach="list.rows" t-as="row" t-key="row.id">
+      <td><strong t-esc="row.item_key || '未知'"/><small t-esc="row.sku || '未知'"/><small>记录 #<t t-esc="row.id"/></small></td>
+      <td t-esc="row.color_name || '未知'"/>
+      <td><t t-call="meli_optimization.GarmentThumbnail"><t t-set="thumb" t-value="row.collect_cover_id"/></t></td>
+      <td><button class="mw-link" t-on-click="() => this.openGarment(row.id,scope)">
+        <t t-call="meli_optimization.GarmentThumbnail"><t t-set="thumb" t-value="row.cover_id"/></t>
+        <small>共 <t t-esc="row.count"/> 张 · 人工 <t t-esc="row.manual_count"/> 张</small>
+        <span t-if="scope === 'page' and row.video_count"><i class="fa fa-film"/> 视频 <t t-esc="row.video_count"/> 条</span>
+      </button></td>
+      <td><t t-esc="garmentPlatform(row.platform)"/><small><a t-if="safeUrl(row.url)" t-att-href="safeUrl(row.url)" target="_blank" rel="noopener noreferrer">查看商品 ↗</a><t t-else="">未知</t></small></td>
+      <t t-if="scope === 'page'">
+        <td><t t-esc="garmentPrice(row)"/><small t-esc="row.listed_on || '未知'"/></td>
+        <td t-esc="row.title || '未知'"/><td t-esc="value(row.sales)"/><td t-esc="value(row.reviews)"/><td t-esc="value(row.rating)"/>
+        <td t-esc="value(row.visual_features)"/>
+        <td><span t-att-class="'mw-badge ' + (row.state === 'done' ? 'succeeded' : row.state)" t-esc="garmentStatus(row.state)"/>
+          <small t-esc="row.changed_at ? screeningTime(row.changed_at.replace(' ', 'T') + 'Z') : '未知'"/></td>
+      </t>
+      <td><button class="mw-button" t-on-click="() => this.openGarment(row.id,scope)" t-esc="scope === 'picker' ? '选择图片' : state.garments.can_edit ? '管理图片' : '查看图片'"/>
+        <button t-if="scope === 'page' and state.garments.can_edit and row.url" class="mw-link" t-on-click="() => this.garmentLinkForm(row)">重新采集</button>
+      </td>
+    </tr></tbody>
+  </table></div>
+  <div t-elif="!state.loading" class="mw-empty">暂无符合条件的公司图库记录。</div>
+  <t t-call="meli_optimization.GarmentPagination"/>
+</t>
+<t t-name="meli_optimization.GarmentPage">
+  <t t-set="g" t-value="state.garments"/>
+  <div class="mw-heading">
+    <div><div class="mw-eyebrow">运营管理 / 公司图库</div><h1>公司图库</h1><p>每次提交都会新建一条记录。需要更新原记录时，请点击对应行的「重新采集」。</p></div>
+  </div>
+  <section t-if="g.can_edit || g.jobs.length" class="mw-card mw-garment-jobs">
+    <form t-if="g.can_edit" class="mw-library-filters" t-on-submit.prevent="submitGarmentLink">
+      <label>商品详情链接
+        <input type="url" required="required" maxlength="2048" t-model="g.draft.url" placeholder="粘贴 Temu、SHEIN 美国站或美客多墨西哥站的商品链接" t-att-disabled="state.loading"/>
+      </label>
+      <button type="submit" class="mw-button primary" t-att-disabled="state.loading || !g.draft.url.trim()">开始采集</button>
+    </form>
+    <details t-if="g.jobs.length" t-att-open="garmentPolling || g.jobs[0].state === 'failed' || g.jobs.some(j => j.state === 'waiting_color')">
+      <summary>采集进度 · 待处理及最近记录共 <t t-esc="g.jobs.length"/> 条 <span t-if="garmentPolling"> · 每 5 秒刷新</span></summary>
+      <div class="mw-library-table-wrap"><table class="mw-library-table">
+        <thead><tr><th>任务</th><th>平台 / 商品 ID</th><th>首图</th><th>页面颜色</th><th>状态</th><th>进度</th><th>操作</th></tr></thead>
+        <tbody><tr t-foreach="g.jobs" t-as="job" t-key="job.id">
+          <td>#<t t-esc="job.id"/></td><td><t t-esc="garmentPlatform(job.target.platform)"/><small t-esc="job.target.item"/></td>
+          <td><t t-if="job.thumb_id" t-call="meli_optimization.GarmentThumbnail"><t t-set="thumb" t-value="job.thumb_id"/></t></td>
+          <td t-esc="job.color_name || '未知'"/><td><span t-att-class="'mw-badge ' + (job.state === 'done' ? 'succeeded' : job.state)" t-esc="garmentStatus(job.state)"/></td>
+          <td t-esc="job.message || '未知'"/>
+          <td><div class="mw-actions">
+            <button t-if="job.garment_id" class="mw-button" t-on-click="() => this.openGarment(job.garment_id)" t-esc="job.state === 'done' ? '查看图片' : '查看上版'"/>
+            <t t-if="g.can_edit">
+              <button t-if="job.state === 'waiting'" class="mw-button" t-on-click="() => this.garmentAction(job.id,'focus')">打开验证页</button>
+              <button t-if="['waiting','waiting_color','failed'].includes(job.state)" class="mw-button" t-on-click="() => this.garmentAction(job.id,'retry')" t-esc="job.state === 'waiting' ? '验证后继续' : '重试'"/>
+              <button t-if="canCancelGarmentJob(job.state)" class="mw-link" t-on-click="() => this.garmentAction(job.id,'cancel')">取消</button>
+            </t>
+          </div></td>
+        </tr></tbody>
+      </table></div>
+    </details>
+  </section>
+  <section class="mw-card mw-garment-page">
+    <t t-call="meli_optimization.GarmentTable"><t t-set="scope" t-value="'page'"/><t t-set="list" t-value="g.page"/></t>
+  </section>
+</t>
+<t t-name="meli_optimization.GarmentLink">
+  <t t-set="link" t-value="state.garments.link"/>
+  <form class="mw-preview" t-on-submit.prevent="submitGarmentLink">
+    <p>重新采集记录 #<t t-esc="link.row.id"/>（<strong t-esc="link.row.item_key"/>），仅替换本条记录的采集图，保留人工上传图。</p>
+    <p class="mw-note" t-esc="link.url"/>
+    <button type="submit" class="mw-button primary" t-att-disabled="state.loading || !link.url.trim()">开始采集</button>
+  </form>
+</t>
+<t t-name="meli_optimization.GarmentPicker">
+  <t t-set="scope" t-value="'picker'"/>
+  <t t-set="list" t-value="state.garments.picker"/>
+  <div class="mw-garment-picker">
+    <div class="mw-actions mw-picker-controls">
+      <button class="mw-button" t-on-click="cancelGarmentPicker">取消选图</button>
+      <button t-if="list.detail" class="mw-link" t-on-click="() => list.browsing = !list.browsing"
+        t-esc="list.browsing ? '返回当前选图' : '切换图库记录'"/>
+      <span t-if="list.reading" role="status">正在读取图片…</span>
+      <t t-if="list.detail">
+        <strong>当前记录 · <t t-esc="list.detail.color_name"/> · 已选 <t t-esc="list.selected.length"/> 张</strong>
+        <button class="mw-button primary" t-on-click="confirmGarmentPicker"
+          t-att-disabled="list.reading || !garmentContextCurrent" t-esc="list.selected.length ? '确认选图' : '确认清空公司图'"/>
+      </t>
+    </div>
+    <p t-if="!garmentContextCurrent" class="mw-error">商品、快照或公司已变化，请重新打开选图窗口。</p>
+    <t t-if="!list.detail || list.browsing" t-call="meli_optimization.GarmentTable"/>
+    <div t-else="" class="mw-preview">
+      <p t-if="list.changed" class="mw-error">公司图库版本已变化，请核对新图片并重新勾选。</p>
+      <t t-call="meli_optimization.GarmentLines"/>
+    </div>
+  </div>
+</t>
+<t t-name="meli_optimization.GarmentZoom">
+  <div t-if="list.zoom" class="mw-garment-zoom" t-on-click="() => list.zoom = null">
+    <button class="mw-button" type="button">关闭预览</button>
+    <img data-garment="" alt="服装大图" t-att-src="garmentZoom(list.zoom)"/><span hidden="hidden">图片暂不可用</span>
+  </div>
+</t>
+<t t-name="meli_optimization.GarmentSources">
+  <t t-set="mix" t-value="state.garments.mix"/>
+  <section class="mw-originals">
+    <div class="mw-actions">
+      <strong>商品原图 · <t t-esc="mix.preview?.target_color || '目标色待核对'"/> · 已选 <t t-esc="mix.selected.length"/> / <t t-esc="mix.originals.length"/> 张</strong>
+      <t t-if="mix.originals.length">
+        <button class="mw-button" t-on-click="() => this.selectOriginals(mix.originals)" t-att-disabled="state.loading">全选原图</button>
+        <button class="mw-button" t-on-click="() => this.selectOriginals([])" t-att-disabled="state.loading">清空原图</button>
+      </t>
+    </div>
+    <div t-if="mix.originals.length" class="mw-garment-grid">
+      <div t-foreach="mix.originals" t-as="id" t-key="id">
+        <button class="mw-link" t-att-aria-label="'预览商品原图 ' + (id_index+1)" t-on-click="() => mix.zoom = {artifact_id:id}">
+          <t t-call="meli_optimization.GarmentThumbnail"><t t-set="thumb" t-value="id"/></t>
+        </button>
+        <label><input type="checkbox" t-att-disabled="state.loading" t-att-checked="mix.selected.includes(id)"
+          t-on-change="() => this.toggleOriginal(id)"/> 原图 <t t-esc="id_index+1"/></label>
+      </div>
+    </div>
+    <p t-else="" class="mw-note">当前商品没有已归档原图，可直接选择公司图库中的服装图。</p>
+    <div class="mw-actions">
+      <strong>公司图库 · <t t-if="mix.company"><t t-esc="mix.company.color_name"/> · </t>已选 <t t-esc="mix.company?.lines.length || 0"/> 张</strong>
+      <button class="mw-button" t-on-click="openGarmentPicker" t-att-disabled="state.loading || !garmentContextCurrent">从公司图库选择</button>
+      <button t-if="mix.company" class="mw-button" t-on-click="clearCompanyImages" t-att-disabled="state.loading">清空公司图</button>
+    </div>
+    <div t-if="mix.company" class="mw-reference-strip">
+      <button class="mw-link" t-foreach="mix.company.lines" t-as="line" t-key="line.id"
+        t-att-aria-label="'预览公司图 ' + (line_index+1)" t-on-click="() => mix.zoom = line">
+        <t t-call="meli_optimization.GarmentThumbnail"><t t-set="thumb" t-value="line.thumb_id"/></t>
+      </button>
+    </div>
+    <t t-call="meli_optimization.GarmentZoom"><t t-set="list" t-value="mix"/></t>
+    <p t-if="!state.librarySelection" class="mw-note">请选择一条爆款图库记录，再勾选目标构图。</p>
+  </section>
+</t>
+<t t-name="meli_optimization.GarmentReview">
+  <t t-set="mix" t-value="state.garments.mix"/>
+  <t t-set="preview" t-value="mix.preview"/>
+  <section class="mw-mixed-preview">
+    <t t-if="preview and garmentContextCurrent">
+      <h3>去重后参考图 · <t t-esc="preview.sources.length"/> 张</h3>
+      <p>目标色为 <strong t-esc="preview.target_color || '未知'"/>。每张构图最多 <t t-esc="preview.max_per_target"/> 张参考图，含同色依据。</p>
+      <p t-if="preview.target_color and !preview.needs_anchor and preview.sources.length" class="mw-note">
+        同色依据可选。若参考图中有其他颜色，请指定一张与目标商品同色的图，异色图仅用于结构与细节。
+        <button t-if="preview.anchor_ref" class="mw-link" t-att-disabled="state.loading" t-on-click="() => this.setGarmentAnchor(null)">取消同色依据</button>
+      </p>
+      <p t-if="preview.needs_anchor" class="mw-color-warning">参考图颜色可能不同。请核对服装本身，选择一张与目标商品同色的图。异色图仅用于结构与细节。</p>
+      <div class="mw-garment-grid">
+        <div t-foreach="preview.sources" t-as="source" t-key="source.ref">
+          <t t-set="origin" t-value="source.origins[0]"/>
+          <button class="mw-link" t-att-aria-label="'预览参考图 ' + (source_index+1)" t-on-click="() => mix.zoom = {artifact_id:+origin.artifact_id}">
+            <t t-call="meli_optimization.GarmentThumbnail">
+              <t t-set="thumb" t-value="origin.line_id ? mix.company.lines.find(line => line.id === origin.line_id)?.thumb_id : +origin.artifact_id"/>
+            </t>
+          </button>
+          <div t-foreach="source.origins" t-as="from" t-key="from.ref"
+            t-esc="from.snapshot_id ? '商品原图' : from.color_name + (from.origin === 'upload' ? ' · 人工上传' : ' · 链接采集')"/>
+          <label t-if="preview.target_color">
+            <input type="radio" name="garment-anchor" t-att-checked="preview.anchor_ref === source.ref" t-att-disabled="state.loading"
+              t-on-change="() => this.setGarmentAnchor(source.ref)"/>
+            <t t-esc="preview.anchor_ref === source.ref ? '已确认同色' : '设为同色依据'"/>
+          </label>
+        </div>
+      </div>
+      <h3>构图顺序 · <t t-esc="preview.task_count"/> 个任务</h3>
+      <div class="mw-reference-strip">
+        <figure t-foreach="preview.targets" t-as="target" t-key="target.index">
+          <t t-call="meli_optimization.GarmentThumbnail"><t t-set="thumb" t-value="+target.artifact_id"/></t>
+          <figcaption><t t-esc="target_index+1"/> · 图 <t t-esc="target.index+1"/></figcaption>
+        </figure>
+      </div>
+    </t>
+    <div role="status">
+      <p class="mw-color-warning" t-foreach="garmentBlockers" t-as="reason" t-key="reason_index" t-esc="reason"/>
+      <p t-if="mix.retry" class="mw-color-warning" t-esc="mix.retry"/>
+    </div>
+    <div class="mw-actions">
+      <button class="mw-button" t-on-click="previewGarmentSelection" t-att-disabled="state.loading || mix.busy || !garmentContextCurrent">重新预览</button>
+      <button class="mw-button primary mw-generate" t-on-click="submitGarmentGeneration"
+        t-att-disabled="state.loading || garmentBlockers.length > 0">冻结计划并创建换装任务</button>
+    </div>
+  </section>
+</t>
+<t t-name="meli_optimization.GarmentUsage">
+  <t t-set="qc" t-value="garmentUsage(job)"/>
+  <p t-if="job.status_detail?.code === 'host_color_required'" class="mw-color-warning">无法确认商品颜色，请重新选择服装参考图并核对同色依据。</p>
+  <div t-if="qc" class="mw-garment-usage">
+    <strong>实际用图 · <t t-esc="qc.used.length"/> 张</strong>
+    <div class="mw-reference-strip">
+      <figure t-foreach="qc.used" t-as="ref" t-key="ref.id">
+        <t t-call="meli_optimization.GarmentThumbnail"><t t-set="thumb" t-value="+ref.id"/></t>
+        <figcaption><t t-esc="ref_index === 0 ? '主图' : ref_index+1"/> · <t t-esc="ref.role"/></figcaption>
+      </figure>
+    </div>
+    <div>目标色 <t t-esc="qc.target"/> · 观察色 <t t-esc="qc.observed || '未知'"/></div>
+    <div t-att-class="{'mw-color-warning':qc.wrongColor}">颜色与材质核对 · <t t-esc="qc.wrongColor ? '颜色不符，请重新生成' : reviewCheckStatus(qc.status)"/></div>
+    <details t-if="qc.excluded.length"><summary>排除原因（<t t-esc="qc.excluded.length"/> 张）</summary>
+      <div class="mw-reference-strip">
+        <figure t-foreach="qc.excluded" t-as="ref" t-key="ref.id">
+          <t t-call="meli_optimization.GarmentThumbnail"><t t-set="thumb" t-value="+ref.id"/></t>
+          <figcaption t-esc="ref.reason"/>
+        </figure>
+      </div>
+    </details>
+  </div>
+</t>
+<t t-name="meli_optimization.GarmentLines">
+  <t t-foreach="['collect','upload']" t-as="origin" t-key="origin">
+    <t t-set="lines" t-value="list.detail.lines.filter(line => line.origin === origin)"/>
+    <h3><t t-esc="origin === 'collect' ? '链接采集' : '人工上传'"/> · <t t-esc="lines.length"/> 张</h3>
+    <div class="mw-garment-grid">
+      <div t-foreach="lines" t-as="line" t-key="line.id">
+        <button type="button" class="mw-link" t-att-aria-label="'预览第 ' + (line_index + 1) + ' 张'" t-on-click="() => list.zoom = line">
+          <t t-call="meli_optimization.GarmentThumbnail"><t t-set="thumb" t-value="line.thumb_id"/></t>
+        </button>
+        <label t-if="scope === 'picker' or state.garments.can_edit">
+          <input type="checkbox" t-att-checked="list.selected.includes(line.id)" t-on-change="() => this.toggleGarmentLine(scope,line.id)"/> 第 <t t-esc="line_index+1"/> 张
+        </label>
+      </div>
+    </div>
+  </t>
+  <div t-if="!list.detail.lines.length" class="mw-empty">暂无可用图片</div>
+  <t t-call="meli_optimization.GarmentZoom"/>
+</t>
+<t t-name="meli_optimization.GarmentDetail">
+  <t t-set="g" t-value="state.garments"/><t t-set="list" t-value="g.page"/><t t-set="scope" t-value="'page'"/>
+  <div class="mw-preview mw-garment-detail" t-if="list.detail">
+    <div class="mw-actions">
+      <strong>颜色 · <t t-esc="list.detail.color_name || '未知'"/></strong>
+      <span>共 <t t-esc="list.detail.lines.length"/> 张</span>
+      <button t-if="g.can_edit" class="mw-button" t-att-disabled="state.loading || g.uploading || !list.selected.length" t-on-click="() => this.removeGarments(list.selected)">删除所选（<t t-esc="list.selected.length"/>）</button>
+    </div>
+    <section t-if="list.detail.videos?.length" class="mw-garment-videos">
+      <h3>商品视频 · <t t-esc="list.detail.videos.length"/> 条</h3>
+      <div t-foreach="list.detail.videos" t-as="clip" t-key="clip.id">
+        <div class="mw-actions">
+          <strong t-if="clip.is_default" class="mw-badge succeeded">默认</strong>
+          <span t-else="">历史</span>
+          <span>#<t t-esc="clip.id"/> · <t t-esc="clip.source === 'manual' ? '手动同步' : '自动生成'"/></span>
+          <span>原图版本 #<t t-esc="clip.version_id"/></span>
+          <span><t t-esc="clip.width"/> × <t t-esc="clip.height"/> · <t t-esc="clip.duration"/> 秒</span>
+          <span t-esc="screeningTime(clip.generated_at)"/>
+          <button class="mw-button" t-on-click="() => this.openGarmentVideo(clip.id)">预览</button>
+          <button class="mw-link" t-on-click="() => this.openGarmentVideo(clip.id,true)">下载</button>
+        </div>
+        <t t-if="list.video?.id === clip.id">
+          <p t-if="list.video.loading" role="status">正在获取视频…</p>
+          <p t-elif="list.video.error" class="mw-error">视频暂不可用或链接已过期，请重新点击预览。</p>
+          <video t-else="" controls="controls" playsinline="playsinline" preload="metadata"
+                 t-att-src="list.video.url" t-att-poster="list.video.cover || undefined"
+                 t-on-error="() => list.video.error = true"/>
+        </t>
+      </div>
+    </section>
+    <t t-if="g.can_edit">
+      <label class="mw-garment-upload">人工上传 <input type="file" accept="image/jpeg,image/png,image/webp" multiple="multiple" t-att-disabled="g.uploading || state.loading"
+        t-on-change="ev => {this.uploadGarments([...ev.target.files]); ev.target.value = '';}"/></label>
+      <small>可多选 JPEG、PNG、WebP，单张不超过 8 MiB。核验完成后可用。</small>
+      <div t-foreach="g.files.filter(row => !row.id)" t-as="file" t-key="file.key" class="mw-actions">
+        <span t-esc="file.name"/><span t-esc="garmentStatus(file.state)"/>
+        <t t-if="file.state === 'failed'">
+          <span t-esc="file.message"/><button class="mw-link" t-att-disabled="g.uploading" t-on-click="() => this.uploadGarments([],file)">重试</button>
+          <button class="mw-link" t-att-disabled="g.uploading" t-on-click="() => g.files = g.files.filter(row => row.key !== file.key)">移除</button>
+        </t>
+      </div>
+    </t>
+    <div t-foreach="list.detail.uploads" t-as="upload" t-key="upload.id" class="mw-actions">
+      <t t-call="meli_optimization.GarmentThumbnail"><t t-set="thumb" t-value="upload.thumb_id"/></t>
+      <span>上传 #<t t-esc="upload.id"/> <t t-esc="g.files.find(row => row.id === upload.id)?.name"/></span>
+      <span t-esc="garmentStatus(upload.state)"/><span t-if="upload.error_code" t-esc="upload.error_code"/>
+      <t t-if="g.can_edit">
+        <button t-if="upload.state === 'failed'" class="mw-button" t-on-click="() => this.garmentAction(upload.id,'retry',true)">重试</button>
+        <button class="mw-link" t-on-click="() => this.garmentAction(upload.id,'cancel',true)">取消</button>
+      </t>
+    </div>
+    <t t-call="meli_optimization.GarmentLines"/>
+  </div>
+  <div t-else="" class="mw-empty">正在加载图片…</div>
 </t>
 </templates>

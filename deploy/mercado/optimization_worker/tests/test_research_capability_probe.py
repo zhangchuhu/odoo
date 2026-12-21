@@ -3,6 +3,10 @@ from optimization_worker.research_capability_probe import check_research_capabil
 
 
 class ResearchCapabilityProbeTest(unittest.TestCase):
+    def test_gallery_checks_only_live_browser_and_callback(self):
+        good=lambda nonce:{'nonce':nonce,'observed_at':100.0,'ok':True}
+        self.assertTrue(check_research_capabilities({'chrome':good,'callback':good},now=lambda:100.0,required=('chrome','callback')).ready)
+        self.assertFalse(check_research_capabilities({'chrome':good},now=lambda:100.0,required=('chrome','callback')).ready)
     def test_only_fresh_bound_results_from_every_probe_are_ready(self):
         now = lambda: 100.0
         probes = {key: (lambda nonce: {'nonce': nonce, 'observed_at': 100.0, 'ok': True}) for key in ('chrome', 'vision', 'callback')}

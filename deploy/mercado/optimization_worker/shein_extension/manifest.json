@@ -1,19 +1,21 @@
 {
   "manifest_version": 3,
   "name": "SHEIN 运营中心绑定版采集器",
-  "version": "0.1.0",
+  "version": "0.5.1",
   "permissions": [
     "activeTab",
+    "alarms",
     "downloads",
     "nativeMessaging",
-    "storage"
+    "storage",
+    "tabs"
   ],
   "host_permissions": [
     "https://us.shein.com/*"
   ],
   "action": {
     "default_title": "SHEIN 运营中心绑定版",
-    "default_popup": "collector.html"
+    "default_popup": "popup_entry.html"
   },
   "content_scripts": [
     {
@@ -23,6 +25,12 @@
       "js": [
         "visible_search.js",
         "gallery_visible.js",
+        "home_sales.js",
+        "direct_detail.js",
+        "direct_gallery.js",
+        "detail_link_read.js",
+        "detail_link_panel.js",
+        "sort_guard.js",
         "content.js"
       ],
       "run_at": "document_idle"

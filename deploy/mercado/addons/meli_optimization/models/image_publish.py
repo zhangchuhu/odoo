@@ -2,18 +2,21 @@
 import base64
 import hashlib
 import json
+import logging
+import time
 import uuid
 from datetime import timedelta
 from odoo import api, fields, models
 from odoo.exceptions import AccessError, ValidationError
 from odoo.addons.meli_platform_adapter import transport
 
-from .optimization import PREFIX, ExactJson
+from .optimization import PREFIX, ExactJson, _image_mode, media_store
 from ..domain import canonical_hash
 from ..domain.image_publish import collect_preflight, reserve_step, mark_dispatched, finish_step, image_upload_form, picture_update_payload, user_product_picture_ids, legacy_scope_matches, legacy_update_payload, legacy_update_matches, safe_publish_diagnostic, group_scope_matches, ready_publication_state
 from ..domain.variant_groups import publishable_variants
-from ..domain.image_batch_plan import plan_global_batches, start_plan, batch_update_payload, reconcile_batch_step, finish_batch_step, retry_batch_step
+from ..domain.image_batch_plan import plan_global_batches, start_plan, batch_update_payload, reconcile_batch_step, finish_batch_step, retry_batch_step, group_picture_capacity, select_publish_images, propose_limit_reduction
 
+_logger = logging.getLogger(__name__)
 
 class ImagePublication(models.Model):
     _name = PREFIX + 'image.publication'
@@ -32,6 +35,15 @@ class ImagePublication(models.Model):
     progress = ExactJson()
     _unique_preview = models.Constraint('UNIQUE(case_id, proposal_id, preview_digest, attempt)', 'Image publication attempt already exists')
 
+    def _set(self, vals):
+        result = super()._set(vals)
+        if vals.get('state') == 'published':
+            for row in self:
+                progress = row.progress or {}
+                row.case_id._effect_record_publication(
+                    row, progress.get('reconciled_at') or progress.get('last_completed_at') or fields.Datetime.now())
+        return result
+
 
 class ImagePublicationTargetFence(models.Model):
     _name = PREFIX + 'image.publication.target.fence'
@@ -49,6 +61,9 @@ class ImagePublishingWorkbench(models.Model):
         artifact = self.env[PREFIX + 'artifact'].browse(int(ref)).exists() if ref.isdigit() else self.env[PREFIX + 'artifact']
         if not artifact or artifact.case_id != case or artifact.company_id != case.company_id or not artifact.data:
             raise ValidationError('生成图片归档不存在')
+        if (_image_mode(self.env.cr) in ('cos_direct', 'cos_only') and artifact.company_id.id == 1
+                and not media_store.linked(self.env.cr, artifact.id, 1, artifact.digest)):
+            raise ValidationError('图片正在等待 COS 上传或校验，完成后再发布')
         try:
             raw = base64.b64decode(artifact.data, validate=True)
             if hashlib.sha256(raw).hexdigest() != image.get('sha256') or artifact.digest != image.get('sha256') or artifact.mime_type != image.get('mime_type'):
@@ -62,6 +77,13 @@ class ImagePublishingWorkbench(models.Model):
     @api.model
     def workbench_detail(self, case_id):
         detail = super().workbench_detail(case_id)
+        if _image_mode(self.env.cr) != 'database':
+            self.env.cr.execute("""SELECT count(*), count(*) FILTER (WHERE attempts>0),
+                count(*) FILTER (WHERE attempts>=6) FROM mercado_cos_queue q
+                JOIN meli_optimization_artifact a ON a.id=q.artifact_id
+                WHERE a.case_id=%s AND a.company_id=%s""", (detail['id'], self.env.company.id))
+            detail['cos_pending'], detail['cos_retry'], detail['cos_attention'] = self.env.cr.fetchone()
+
         rows = self.env[PREFIX + 'image.publication'].search([('case_id', '=', detail['id'])], order='id desc')
         detail['image_publications'] = [{'id':row.id, 'proposal_id':row.proposal_id.id, 'state':row.state,
             'phase':(row.progress or {}).get('phase'), 'uploaded':len((row.progress or {}).get('uploaded', [])),
@@ -99,7 +121,7 @@ class ImagePublishingWorkbench(models.Model):
         return {'root':current['picture_ids'], 'variants':{v['id']:v['picture_ids'] for v in current['variants']}}
 
     @api.model
-    def workbench_image_publish_preview(self, case_id, proposal_id, digest, variant_id=None):
+    def workbench_image_publish_preview(self, case_id, proposal_id, digest, variant_id=None, image_indices=None):
         case = self._wb_case(case_id, True)
         if type(proposal_id) is not int or proposal_id <= 0:
             raise ValidationError('图片方案无效')
@@ -115,17 +137,25 @@ class ImagePublishingWorkbench(models.Model):
         if not confirmation or not confirmation.is_valid():
             raise ValidationError('请先确认图片方案')
         case._validate_image_plan_proposal(proposal.payload)
+        try:
+            desired = select_publish_images(proposal.payload['desired_value'], image_indices)
+        except (ValueError, TypeError) as exc:
+            raise ValidationError('图片选择无效') from exc
         for image in proposal.payload['desired_value']:
             self._image_publish_prepare_image(case, image)
         snapshot = case._wb_snapshot(case)
         shop = case._gallery_shop(case, snapshot.payload)
         if shop.company_id != case.company_id:
             raise ValidationError('商品和店铺公司不一致')
+        started = time.monotonic()
         try:
             target = collect_preflight(lambda path: self._image_publish_read(shop, path),
                 snapshot.payload.get('item_id'), shop.site, shop.seller_id, shop.marketplace_seller_id, shop.logistic_type, variant_id)
         except ValueError as exc:
             raise ValidationError(str(exc)) from exc
+        finally:
+            _logger.info('image publish preflight case=%s proposal=%s duration_ms=%s',
+                         case.id, proposal.id, round((time.monotonic()-started)*1000))
         if case.variant_identity:
             scope = snapshot.payload.get('variant_scope')
             if (not isinstance(scope,dict) or scope.get('model') != target['model'] or scope.get('parent_id') != target['parent_id']
@@ -136,22 +166,45 @@ class ImagePublishingWorkbench(models.Model):
             if target.get('selected_group_variant_ids') and set(target['selected_group_variant_ids']) != set(scope['variant_ids']):
                 raise ValidationError('平台图片变体与当前商品快照的规格范围不一致')
             current = self._variant_read_product(shop, snapshot.payload.get('item_id'))
-            try:allowed=publishable_variants(scope,current,target)
+            try:allowed=publishable_variants(scope,current,target,snapshot.payload.get('site_gallery'))
             except ValueError as exc:raise ValidationError(str(exc)) from exc
             if target.get('variants'):target['allowed_variant_ids']=allowed
-        desired_count = len(proposal.payload['desired_value'])
-        if desired_count > min(50, target['picture_limit']):
-            raise ValidationError('图片数量超过平台类别限制')
-        if target.get('variants') and desired_count > target['variant_picture_limit']:
-            raise ValidationError('图片数量超过平台规格图片限制')
+        desired_count = len(desired)
+        capacity = None
+        limit_code = None
         if target.get('selected_group_variant_ids'):
+            variant_only = target['model'] == 'traditional'
+            if variant_only:
+                target['picture_limit_policy'] = 'variant_only_v1'
+            capacity = group_picture_capacity(target['picture_ids'], target['variants'], target['selected_group_variant_ids'],
+                                              min(50, target['picture_limit']), target['variant_picture_limit'], desired_count,
+                                              variant_only=variant_only)
+            capacity['variant_only'] = variant_only
+            if capacity['existing_exceeds_limit'] and not variant_only:
+                try:
+                    reduction = propose_limit_reduction(target['picture_ids'], target['variants'], target['selected_group_variant_ids'],
+                                                        min(50, target['picture_limit']), target['variant_picture_limit'])
+                    capacity['reduction_candidate_count'] = len(reduction['removed'])
+                except ValueError:
+                    capacity['reduction_candidate_count'] = None
+            _logger.info('image publish capacity case=%s proposal=%s category=%s root=%s target=%s retained=%s desired=%s final=%s root_limit=%s variant_limit=%s',
+                         case.id, proposal.id, target.get('category_id'), capacity['root_count'], capacity['target_count'],
+                         capacity['retained_count'], desired_count, capacity['final_count'], capacity['root_limit'], capacity['variant_limit'])
             placeholders = ['PREVIEW_IMAGE_' + str(i) for i in range(desired_count)]
-            try:
-                plan = plan_global_batches(target['picture_ids'], target['variants'], target['selected_group_variant_ids'],
-                                    placeholders, min(50, target['picture_limit']), target['variant_picture_limit'])
-            except ValueError as exc:
-                raise ValidationError('无法安全规划图片发布：%s' % exc) from exc
-            target['batch_steps'] = len(plan)
+            if desired_count > capacity['max_new']:
+                limit_code = 'final_picture_limit'
+            elif capacity['existing_exceeds_limit']:
+                limit_code = 'existing_picture_limit'
+            else:
+                try:
+                    plan = plan_global_batches(target['picture_ids'], target['variants'], target['selected_group_variant_ids'],
+                                               placeholders, min(50, target['picture_limit']), target['variant_picture_limit'],
+                                               enforce_root_limit=not variant_only)
+                except ValueError as exc:
+                    raise ValidationError('无法安全规划图片发布：%s' % exc) from exc
+                target['batch_steps'] = len(plan)
+        elif desired_count > min(50, target['picture_limit']) or (target.get('variants') and desired_count > target['variant_picture_limit']):
+            limit_code = 'final_picture_limit'
         case._lock()
         case.invalidate_recordset(['revision'])
         if case.revision != proposal.input_revision or case._wb_snapshot(case) != snapshot:
@@ -161,19 +214,25 @@ class ImagePublishingWorkbench(models.Model):
                    'proposal_digest':proposal.digest, 'shop_id':shop.id, 'shop_name':shop.name,
                    'seller_id':shop.seller_id,
                    'source_sku':str(snapshot.payload.get('seller_sku') or snapshot.payload.get('seller_custom_field') or '')[:200],
-                   'target':target, 'desired_value':proposal.payload['desired_value'], 'mode':'replace_variant' if target.get('variants') else 'replace'}
+                   'target':target, 'desired_value':desired, 'image_indices':image_indices,
+                   'all_desired_value':proposal.payload['desired_value'], 'capacity':capacity,
+                   'mode':'replace_variant' if target.get('variants') else 'replace'}
         can_write = self.env.su or self.env.user.has_group('meli_bff.group_writer')
         too_full = target['model'] == 'traditional' and not target.get('selected_group_variant_ids') and len(target['picture_ids']) + desired_count > min(50, target['picture_limit'])
         selection_needed = bool(target.get('variants') and not target.get('selected_variant_id'))
-        unavailable_code = 'variant_selection_required' if selection_needed else 'temporary_picture_limit' if too_full else 'write_permission_required' if not can_write else None
-        return dict(payload, digest=canonical_hash(payload), execution_available=bool(can_write and not too_full and not selection_needed), unavailable_code=unavailable_code)
+        unavailable_code = 'variant_selection_required' if selection_needed else limit_code or ('temporary_picture_limit' if too_full else 'write_permission_required' if not can_write else None)
+        return dict(payload, digest=canonical_hash(payload), observed_at=fields.Datetime.to_string(fields.Datetime.now()),
+                    execution_available=bool(can_write and not too_full and not selection_needed and not limit_code), unavailable_code=unavailable_code)
 
     @api.model
-    def workbench_image_publish_start(self, case_id, proposal_id, proposal_digest, preview_digest, variant_id=None, confirm_variant=False):
+    def workbench_image_publish_start(self, case_id, proposal_id, proposal_digest, preview_digest, variant_id=None, confirm_variant=False, image_indices=None):
         case = self._wb_case(case_id, True)
         if not self.env.su and not self.env.user.has_group('meli_bff.group_writer'):
             raise AccessError('发布需要店铺平台写入权限')
-        preview = self.workbench_image_publish_preview(case_id, proposal_id, proposal_digest, variant_id)
+        if image_indices is None:
+            preview = self.workbench_image_publish_preview(case_id, proposal_id, proposal_digest, variant_id)
+        else:
+            preview = self.workbench_image_publish_preview(case_id, proposal_id, proposal_digest, variant_id, image_indices)
         if (preview['target']['model'] == 'traditional'
                 and not preview['target'].get('selected_group_variant_ids')
                 and len(preview['target']['picture_ids']) + len(preview['desired_value']) > min(50, preview['target']['picture_limit'])):
@@ -238,7 +297,8 @@ class ImagePublishingWorkbench(models.Model):
             raise ValidationError('平台状态已变化，不能切换发布方式')
         target=progress['target']
         plan=plan_global_batches(current['root'], [{'id':key,'picture_ids':value} for key,value in current['variants'].items()],
-            target['selected_group_variant_ids'], progress['uploaded'], min(50,target['picture_limit']), target['variant_picture_limit'])
+            target['selected_group_variant_ids'], progress['uploaded'], min(50,target['picture_limit']), target['variant_picture_limit'],
+            enforce_root_limit=target.get('picture_limit_policy') != 'variant_only_v1')
         batch=start_plan(plan,current)
         case._lock()
         row._lock()

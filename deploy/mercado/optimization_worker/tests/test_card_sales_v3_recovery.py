@@ -19,6 +19,42 @@ class RecoveryTest(unittest.TestCase):
         self.assertEqual(self.db.execute('SELECT count(*) FROM card_v3_batches WHERE request_id=?',('new',)).fetchone()[0],1)
         self.assertEqual(self.db.execute('SELECT end_evidence FROM card_v3_page_evidence WHERE request_id=?',('new',)).fetchone(),('disabled_next',))
         self.assertEqual(restore_scope(self.db,self.old,self.new,'hash','hash',authorize=lambda:True,fence=lambda:True),result)
+    def test_lost_lease_before_committing_bulk_restore_leaves_no_partial_progress(self):
+        calls = []
+        def fence():
+            calls.append(1)
+            return len(calls) == 1
+        with self.assertRaisesRegex(ValueError, 'Active lease required'):
+            restore_scope(self.db,self.old,self.new,'hash','hash',authorize=lambda:True,fence=fence)
+        for table in ('card_v3_queries','card_v3_batches','card_v3_lineage'):
+            self.assertEqual(self.db.execute(f'SELECT COUNT(*) FROM {table} WHERE request_id=?',
+                             (self.new[0],)).fetchone()[0], 0)
+        calls.clear()
+        def active():
+            calls.append(1)
+            return True
+        restore_scope(self.db,self.old,self.new,'hash','hash',authorize=lambda:True,fence=active)
+        self.assertEqual(len(calls), 2)
+    def test_restores_search_confirmation_before_first_progress_report(self):
+        from optimization_worker.collector_progress import record_shein_confirmation,shein_operator_progress
+        from optimization_worker.home_collection_checkpoint import finish_homepage
+
+        source=('shein-source','f'*64,1)
+        seal_query(self.db,source,0,'dress',fence=lambda:True)
+        finish_homepage(self.db,source,0,dict(url='https://us.shein.com/pdsearch/dress/',
+            receipt_nonce='a'*32,end_checks=3,no_results=True),platform='shein-us',verify=lambda _:True,fence=lambda:True)
+        def items(scope):
+            return shein_operator_progress(self.db,scope,'visual',{},'search','','active')['items']
+        original=items(source)
+        self.assertTrue(original['search']['1'])
+        self.db.commit()
+        # No heartbeat or progress RPC occurred between page commit and reclaim.
+        restore_scope(self.db,source,self.new,'hash','hash',authorize=lambda:True,fence=lambda:True)
+        self.assertEqual(items(self.new),original)
+        record_shein_confirmation(self.db,source,'search','2')
+        with self.assertRaisesRegex(ValueError,'Invalid SHEIN confirmation'):
+            restore_scope(self.db,source,('other','f'*64,3),'hash','hash',authorize=lambda:True,fence=lambda:True)
+
     def test_denied_or_incompatible_recovery_has_no_writes(self):
         with self.assertRaises(ValueError):restore_scope(self.db,self.old,self.new,'hash','other',authorize=lambda:True,fence=lambda:True)
         with self.assertRaises(ValueError):restore_scope(self.db,self.old,self.new,'hash','hash',authorize=lambda:False,fence=lambda:True)
@@ -63,6 +99,22 @@ class RecoveryTest(unittest.TestCase):
         self.assertTrue(validate_source_receipts(self.db,self.old,verify_photo=lambda *_:True,homepage_only=True))
         self.db.execute('INSERT INTO card_v3_pages VALUES (?,?,?,?,?,?)',(*self.old,0,2,'end_of_results'))
         with self.assertRaises(ValueError):validate_source_receipts(self.db,self.old,verify_photo=lambda *_:True,homepage_only=True)
+
+    def test_shein_home_recovery_requires_shein_receipts(self):
+        from optimization_worker.card_sales_v3_recovery import validate_source_receipts
+        from datetime import datetime,timezone
+        import json
+        scope=('shein','f'*64,1);stamp=datetime.now(timezone.utc).isoformat();url='https://us.shein.com/pdsearch/dress/'
+        seal_query(self.db,scope,0,'dress',fence=lambda:True)
+        self.db.execute('insert into card_v3_pages values (?,?,?,?,?,?)',(*scope,0,1,'home_complete'))
+        self.db.execute('insert into card_v3_page_evidence values (?,?,?,?,?,?,?,?,?)',(*scope,0,1,url,'c'*32,'empty',3))
+        self.db.execute('CREATE TABLE accepted_receipts (request_id TEXT,body TEXT)')
+        self.db.execute('CREATE TABLE card_v3_receipt_challenges (nonce TEXT,body TEXT,issued_at TEXT,used INTEGER)')
+        base=dict(request_id='shein',plan_digest='f'*64,lease_epoch=1,query_index=0,query='dress',session_id='d'*32,tab_id=1,window_id=2)
+        self.db.execute('insert into accepted_receipts values (?,?)',('shein',json.dumps(dict(base,version=6,platform='shein-us',observed_at=stamp))))
+        self.db.execute('insert into card_v3_receipt_challenges values (?,?,?,1)',('c'*32,json.dumps(dict(base,page=1,page_url=url)),stamp))
+        self.assertTrue(validate_source_receipts(self.db,scope,verify_photo=lambda *_:True,homepage_only=True,platform='shein-us'))
+        with self.assertRaises(ValueError):validate_source_receipts(self.db,scope,verify_photo=lambda *_:True,homepage_only=True)
 
     def test_home_recovery_preserves_verified_pages_across_multiple_leases(self):
         from optimization_worker.card_sales_v3_recovery import validate_source_receipts

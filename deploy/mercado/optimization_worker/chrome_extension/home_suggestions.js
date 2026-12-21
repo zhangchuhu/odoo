@@ -1,6 +1,6 @@
 "use strict";
 
-function extractSuggestions(root,input,prefix,isVisible) {
+function extractSuggestions(root,input,prefix,isVisible,matchesPrefix) {
   if (!root || !input || typeof prefix!=='string' || !prefix.trim() || typeof isVisible!=='function' ||
       root.activeElement!==input || !isVisible(input) || typeof input.value!=='string' ||
       input.value.trim().toLocaleLowerCase()!==prefix.trim().toLocaleLowerCase())
@@ -13,7 +13,7 @@ function extractSuggestions(root,input,prefix,isVisible) {
   const suggestions=[];
   for (const [index,option] of options.entries()) {
     const text=String(option.innerText||'').replace(/\s+/g,' ').trim();
-    if (!text || text.length>120 || !text.toLocaleLowerCase().startsWith(prefix.trim().toLocaleLowerCase())) continue;
+    if (!text || text.length>120 || !(matchesPrefix ? matchesPrefix(text,prefix) : text.toLocaleLowerCase().startsWith(prefix.trim().toLocaleLowerCase()))) continue;
     suggestions.push({text,position:index+1});
   }
   return suggestions.length ? {state:'observed',suggestions} : {state:'unavailable',suggestions:[]};

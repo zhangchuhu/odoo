@@ -6,6 +6,196 @@ from odoo.exceptions import AccessError, ValidationError
 
 @tagged('post_install', '-at_install')
 class ScreeningCase(TransactionCase):
+    def test_result_list_reuses_exact_variant_and_freezes_each_observation(self):
+        criteria = dict(site_id='MLM', timezone='America/Mexico_City', stock_min=36)
+        products, _, source = self.collected()
+        groups = [
+            dict(key='pink', label='Pink', variant_ids=['11'], site_variant_ids=['101'], stock=36,
+                 picture_ids=['p1'], picture_urls=['https://http2.mlstatic.com/a.jpg'], sizes=['S']),
+            dict(key='black', label='Black', variant_ids=['12'], site_variant_ids=['102'], stock=41,
+                 picture_ids=['p2'], picture_urls=['https://http2.mlstatic.com/b.jpg'], sizes=['S']),
+            dict(key='blue', label='Blue', variant_ids=['13'], site_variant_ids=['103'], stock=35,
+                 picture_ids=['p3'], picture_urls=['https://http2.mlstatic.com/c.jpg'], sizes=['S']),
+        ]
+        products[0].update(available_quantity=112,
+                           variations=[{'id': 101, 'available_quantity': 36}, {'id': 102, 'available_quantity': 41},
+                                       {'id': 103, 'available_quantity': 35}],
+                           _verified_parent_id='CBT1', _verified_variant_groups=groups)
+        source.update(orders_complete=False, variant_groups_checked=True)
+        first, second = [self.ui.screening_preview(self.shop.id, key, criteria)
+                         for key in ('first-list', 'second-list')]
+        with patch.object(type(self.ui), '_screen_collect', return_value=(products, [], source)):
+            one = self.ui.screening_execute(first['id'], first['digest'])
+            groups[0]['stock'] = 45
+            groups[1]['variant_ids'] = ['12', '14']
+            two = self.ui.screening_execute(second['id'], second['digest'])
+            self.assertEqual(two, self.ui.screening_execute(second['id'], second['digest']))
+        self.assertEqual(one['matched'], 2)
+        self.assertEqual(two['matched'], 0)
+        self.assertEqual(two['unknown'], [])
+        now = datetime.now()
+        self.env['meli.optimization.product.price']._observe(
+            self.shop, 'MLM1', 'listing', now, {'amount': 399.5, 'mxn': 399.5})
+        for day in self.ui._list_window(self.shop)[1]:
+            self.ui._save_list_metric(self.shop, 'MLM1', 'listing', 'orders', day, {'units': 0}, now)
+        a = self.ui.workbench_screening_results(one['batch_id'])
+        b = self.ui.workbench_screening_results(two['batch_id'], query='mlm1', disposition='existing')
+        self.assertEqual(b['rows'][0]['first_image']['url'], 'https://http2.mlstatic.com/a.jpg')
+        self.assertEqual(b['rows'][0]['listing_price']['mxn'], 399.5)
+        self.assertEqual(b['rows'][0]['weekly_sales']['units'], 0)
+        self.assertFalse(b['rows'][1]['first_image'])
+        self.assertEqual(b['rows'][1]['weekly_sales'], {})
+        self.assertEqual(a['counts']['matched'], 2)
+        self.assertEqual(b['counts']['existing'], 2)
+        self.assertEqual(b['counts']['unresolved'], 1)
+        for choice, expected in [('exact','existing'), ('unresolved','unresolved')]:
+            filtered = self.ui.workbench_screening_results(two['batch_id'], disposition=choice)
+            self.assertEqual([line['disposition'] for line in filtered['rows']], [expected])
+        self.assertEqual(len(b['rows']), 2)
+        self.assertFalse(b['rows'][1]['case_id'])
+        self.assertEqual(b['rows'][0]['case_id'], one['case_ids'][0])
+        self.assertEqual(b['rows'][0]['stock'], 45)
+        self.assertEqual(a['rows'][0]['stock'], 36)
+        original = self.ui.browse(one['case_ids'][0])
+        self.assertEqual(original.batch_id.id, one['batch_id'])
+        self.assertFalse(self.ui.bestseller_batch_details(two['batch_id'])['items'])
+
+    def test_screening_page_query_budget_and_mismatch(self):
+        preview = self.preview()
+        items, orders, source = self.collected()
+        products = [dict(items[0], id=f'MLM{i:03d}') for i in range(21)]
+        with patch.object(type(self.ui), '_screen_collect', return_value=(products, orders, source)):
+            result = self.ui.screening_execute(preview['id'], preview['digest'])
+        batch = result['batch_id']
+        load = self.ui.workbench_screening_results
+        rows = load(batch)['rows']
+        self.assertEqual(len(rows), 20)
+        first, second = rows[:2]
+        for row in (first, second):
+            self.env['meli.optimization.product.price']._observe(
+                self.shop, row['item_id'], 'listing', datetime.now(), {'amount': 19})
+        case = self.ui.browse(first['case_id'])
+        payload = dict(self.ui._wb_snapshot(case).payload, variant_scope={'variant_ids': ['changed']},
+                       thumbnail='https://example.org/other.png')
+        self.env['meli.optimization.snapshot'].create({'case_id': case.id, 'payload': payload})
+        self.env['meli.optimization.snapshot'].create({
+            'case_id': second['case_id'], 'payload': dict(payload, item_id='MLM999', id='MLM999')})
+        costs = []
+        for query, expected in [(first['item_id'].lower(), 1), ('', 20)]:
+            self.env.invalidate_all()
+            start = self.env.cr.sql_log_count
+            page = load(batch, query=query, disposition='created')
+            costs.append(self.env.cr.sql_log_count - start)
+            self.assertEqual(len(page['rows']), expected)
+            changed = page['rows'][0]
+            self.assertEqual(changed['listing_price']['amount'], 19)
+            self.assertFalse(changed['first_image'])
+            self.assertEqual(changed['weekly_sales'], {})
+            self.assertEqual(changed['stock'], 20)
+        self.assertEqual(page['rows'][1]['listing_price'], {})
+        self.assertEqual(len(load(batch, page=1)['rows']), 1)
+        self.assertEqual(load(batch, disposition='existing')['rows'], [])
+        self.assertLessEqual(max(costs), 30, costs)
+        self.assertLessEqual(max(costs) - min(costs), 3, costs)
+
+    def test_same_screening_case_matches_each_line_separately(self):
+        from ..models.screening import result_line
+        preview = self.preview()
+        with patch.object(type(self.ui), '_screen_collect', self.collected):
+            result = self.ui.screening_execute(preview['id'], preview['digest'])
+        screen = self.env['meli.optimization.screening'].browse(preview['id'])
+        screen._save_result_list([result_line('MLM1', {'label': 'Other', 'variant_ids': ['x']},
+                                             8, 'existing', result['case_ids'][0])], 'saved')
+        first, other = self.ui.workbench_screening_results(result['batch_id'])['rows']
+        self.assertEqual(first['case_id'], other['case_id'])
+        self.assertEqual(first['weekly_sales']['days_read'], 0)
+        self.assertEqual(other['weekly_sales'], {})
+        self.assertEqual(other['stock'], 8)
+
+    def test_screening_skips_malformed_legacy_item(self):
+        preview = self.preview()
+        with patch.object(type(self.ui), '_screen_collect', self.collected):
+            result = self.ui.screening_execute(preview['id'], preview['digest'])
+        for item in (['MLM1'], {'id': 'MLM1'}):
+            self.env['meli.optimization.snapshot'].create({
+                'case_id': result['case_ids'][0], 'payload': {'item_id': item}})
+            row = self.ui.workbench_screening_results(result['batch_id'])['rows'][0]
+            self.assertEqual(row['item_id'], 'MLM1')
+            self.assertFalse(row['first_image'])
+            self.assertEqual(row['weekly_sales'], {})
+            self.assertEqual(row['listing_price'], {})
+
+    def test_legacy_result_list_backfill_preserves_missing_evidence_and_is_idempotent(self):
+        preview = self.preview()
+        with patch.object(type(self.ui), '_screen_collect', self.collected):
+            result = self.ui.screening_execute(preview['id'], preview['digest'])
+        screen = self.env['meli.optimization.screening'].browse(preview['id'])
+        self.env.cr.execute('DELETE FROM meli_optimization_screening_line WHERE screening_id=%s', [screen.id])
+        self.env.invalidate_all()
+        screen._set({'result_list_state': False, 'outcome': dict(result, unknown=[
+            {'item_id': 'MLM2', 'reason': 'variant_already_exists', 'detail': 'Pink'},
+            {'item_id': 'MLM3', 'reason': 'variant_identity_unverified', 'detail': 'No evidence'},
+        ])})
+        count = self.ui.search_count([])
+        model = self.env['meli.optimization.case'].sudo()
+        dry = model._backfill_screening_results(result['batch_id'])
+        self.assertEqual(dry['matched'], 2)
+        self.assertFalse(self.ui.workbench_screening_results(result['batch_id'])['available'])
+        model._backfill_screening_results(result['batch_id'], apply=True)
+        model._backfill_screening_results(result['batch_id'], apply=True)
+        data = self.ui.workbench_screening_results(result['batch_id'])
+        self.assertEqual(data['counts'], dict(matched=2, created=1, existing=1, unresolved=1, diagnostics=1))
+        self.assertEqual(data['rows'][0]['stock'], 20)
+        self.assertIsNone(data['rows'][1]['stock'])
+        self.assertFalse(data['rows'][1]['case_id'])
+        self.assertEqual(self.ui.search_count([]), count)
+
+    def test_result_list_respects_company_scope_and_keeps_manual_batches(self):
+        manual = self.env['meli.optimization.batch'].create({'name': 'Manual batch'})
+        self.assertFalse(self.ui.workbench_screening_results(manual.id))
+        preview = self.preview()
+        with patch.object(type(self.ui), '_screen_collect', self.collected):
+            result = self.ui.screening_execute(preview['id'], preview['digest'])
+        with self.assertRaises(AccessError):
+            self.ui._backfill_screening_results(result['batch_id'], apply=True)
+        worker = self.env['res.users'].create({
+            'name': 'Screening workbench reader', 'login': 'screening-workbench-reader',
+            'group_ids': [(6, 0, [self.env.ref('meli_optimization.group_worker').id])],
+        })
+        reader = self.ui.with_user(worker)
+        overview = reader.workbench_overview(batch_id=result['batch_id'])
+        self.assertEqual(overview['total'], 1)
+        self.assertNotIn(result['batch_id'], overview['screening_batch_ids'])
+        other = self.env['res.company'].create({'name': 'Other screening company'})
+        self.ui.env.user.sudo().write({'company_ids': [(4, other.id)]})
+        with self.assertRaises(AccessError):
+            self.ui.with_company(other).workbench_screening_results(result['batch_id'])
+
+    def test_inventory_only_applies_threshold_to_each_variant_group(self):
+        criteria = dict(site_id='MLM', timezone='America/Mexico_City', stock_min=51)
+        preview = self.ui.screening_preview(self.shop.id, 'stock-only', criteria)
+        products, _, source = self.collected()
+        products[0].update(
+            variations=[{'id': 101, 'available_quantity': 51}, {'id': 102, 'available_quantity': 50}],
+            _verified_parent_id='CBT1',
+            _verified_variant_groups=[
+                dict(key='v', label='Violeta', variant_ids=['11'], site_variant_ids=['101'], stock=51,
+                     picture_ids=['p1'], picture_urls=['https://http2.mlstatic.com/a.jpg'], sizes=['S']),
+                dict(key='g', label='Gray', variant_ids=['12'], site_variant_ids=['102'], stock=50,
+                     picture_ids=['p2'], picture_urls=['https://http2.mlstatic.com/b.jpg'], sizes=['S']),
+            ])
+        source.update(orders_complete=False, variant_groups_checked=True)
+        with patch.object(type(self.ui), '_screen_collect', return_value=(products, [], source)):
+            result = self.ui.screening_execute(preview['id'], preview['digest'])
+            self.assertEqual(self.ui.screening_execute(preview['id'], preview['digest']), result)
+        self.assertEqual(len(result['case_ids']), 1)
+        case = self.ui.browse(result['case_ids'][0])
+        snapshot = self.ui._wb_snapshot(case).payload
+        self.assertEqual(snapshot['variant_scope']['label'], 'Violeta')
+        self.assertEqual(snapshot['available_quantity'], 51)
+        self.assertNotIn('sales_units', snapshot)
+        self.assertEqual(case.batch_id.id, result['batch_id'])
+
     def test_screening_applies_inventory_threshold_to_each_variant_group(self):
         preview=self.preview()
         products,orders,source=self.collected()
@@ -92,7 +282,7 @@ class ScreeningCase(TransactionCase):
         with patch.object(type(self.ui),'_screen_shop',return_value=self.shop),patch.object(type(self.ui),'_variant_read_product',side_effect=product):
             preview=self.ui.workbench_variant_preview(self.shop.id,'MLM1')
             row=self.ui.workbench_variant_create(self.shop.id,'MLM1',preview['digest'],[preview['item']['groups'][0]['key']])[0]
-        item={'id':'MLM1','site_id':'MLM','seller_id':'9','cbt_item_id':'CBT1','tags':[],'variations':site_vars}
+        item={'id':'MLM1','site_id':'MLM','seller_id':'9','cbt_item_id':'CBT1','tags':[],'variations':site_vars,'pictures':list(pics)}
         values={'/users/me':{'id':'8'},'/marketplace/users/8':{'user_id':'8','marketplaces':[{'user_id':'9','site_id':'MLM','logistic_type':self.shop.logistic_type}]},'/marketplace/items/MLM1':item,'/marketplace/items/CBT1':parent}
         class Response:
             status=200
@@ -105,12 +295,11 @@ class ScreeningCase(TransactionCase):
             result=self.ui.workbench_archive_snapshot_gallery(row['case_id'],row['revision'])
             unchanged=self.ui.workbench_archive_snapshot_gallery(row['case_id'],result['revision'])
             self.assertEqual(unchanged['snapshot']['id'],result['snapshot']['id'])
-            parent['pictures'].append({'id':'p3','secure_url':'https://http2.mlstatic.com/c.jpg'})
-            parent['variations'][0]['picture_ids']=['p3']
+            item['pictures'].append({'id':'p3','secure_url':'https://http2.mlstatic.com/c.jpg'})
             site_vars[0]['picture_ids']=['p3']
             changed=self.ui.workbench_archive_snapshot_gallery(row['case_id'],result['revision'])
             self.assertNotEqual(changed['snapshot']['id'],result['snapshot']['id'])
-            self.assertEqual(changed['snapshot']['payload']['variant_scope']['picture_ids'],['p3'])
+            self.assertEqual(changed['snapshot']['payload']['variant_scope']['picture_ids'],['p1'])
             parent['variations'][0]['attribute_combinations'][0]['value_name']='Other color'
             with self.assertRaises(ValidationError):self.ui.workbench_archive_snapshot_gallery(row['case_id'],changed['revision'])
         self.assertEqual([c.args[0] for c in download.call_args_list],['https://http2.mlstatic.com/a.jpg','https://http2.mlstatic.com/a.jpg','https://http2.mlstatic.com/c.jpg'])
@@ -140,7 +329,7 @@ class ScreeningCase(TransactionCase):
         target = self.ui.workbench_detail(first['items'][0]['collection_id'])
         self.assertEqual(target['snapshot']['payload']['collection_config'], dict(
             config, strategy='card-home-v4', initial_query_count=3,
-            max_expansion_queries=6, max_pages_per_query=1, sales_known_target=100, top_per_query=30, visual_limit=30))
+            max_expansion_queries=6, max_pages_per_query=1, sales_known_target=30, top_per_query=30, visual_limit=15))
         self.assertEqual(target['snapshot']['payload']['source_sku'],'MLM1')
         with self.assertRaises(ValidationError):
             self.ui.import_bestseller_batch(result['batch_id'], 'import-test', dict(config, min_sold=500))
@@ -264,6 +453,457 @@ class ScreeningCase(TransactionCase):
 
     def collected(self, *args):
         return ([dict(id='MLM1', seller_id='9', site_id='MLM', title='Dress', available_quantity=20, variations=[])], [], dict(orders_complete=True, provider='isolated-test'))
+
+    def test_activity_ads_shared_group_has_no_metrics(self):
+        with patch('odoo.addons.meli_optimization.models.activity_ads.read_item_ad_groups',
+                   return_value=[{'id': 1, 'ad_group_type': 'FAMILY'}]):
+            result = self.ui._activity_ads_fetch(self.shop, 'MLM1', 'ads')
+        self.assertEqual(result['reason'], 'shared_or_ambiguous_ads')
+        self.assertEqual(result['scope'], 'scope_unknown')
+        self.assertIsNone(result['data']['summary']['impressions'])
+
+    def test_activity_promotion_unfinished_and_foreign_rows(self):
+        pages = [([dict(item_id='MLM2', promotion_id='other', status='candidate')], False),
+                 ([dict(id='shop', status='started')], True)]
+        with patch.object(type(self.ui), '_activity_promotion_page', side_effect=pages):
+            result = self.ui._activity_ads_fetch(self.shop, 'MLM1', 'promotions')
+        self.assertEqual(result['status'], 'partial')
+        self.assertEqual(result['data']['eligible'], [])
+        self.assertEqual([r['id'] for r in result['data']['unknown']], ['shop'])
+
+    def test_v2_item_promotions_and_seller_catalog(self):
+        import io
+        import json
+        from unittest.mock import Mock
+        from odoo.addons.meli_bff import service
+
+        def response(payload):
+            return Mock(status=200, stream=io.BytesIO(json.dumps(payload).encode()))
+
+        candidate = dict(id='p', type='PRICE_DISCOUNT', status='candidate',
+                         price=0, original_price=10, currency_id='MXN')
+        seller = dict(results=[dict(candidate, price=9)], paging=dict(offset=0, total=1))
+        with patch.object(service, 'read_item_resource', return_value=response([candidate])), \
+                patch.object(service, 'read_seller_promotions', return_value=response(seller)):
+            result = self.ui._activity_promotions(self.shop, 'MLM1')
+        self.assertEqual(result['status'], 'ok')
+        self.assertFalse(result['data']['unknown'])
+        item, = result['data']['eligible']
+        self.assertEqual((item['promotion_id'], item['scope'], item['item_id']),
+                         ('p', 'item', 'MLM1'))
+        self.assertEqual(item['original_price'], 10)
+        self.assertNotIn('price', item)
+        self.assertEqual(item['action_target'], 'PRICE_DISCOUNT')
+
+    def test_promotion_offer_scope_and_observed_prices(self):
+        common = dict(item_id='MLM1', promotion_id='p', type='SELLER_CAMPAIGN', status='candidate')
+        rows = [dict(common, offer_id='A', variation_id=7, price=12.5, original_price=25,
+                     suggested_discounted_price=10, currency_id='MXN'),
+                dict(common, offer_id='B', variation_ids=[8], price=False, currency_id=None)]
+        with patch.object(type(self.ui), '_activity_promotion_page', side_effect=[(rows, True), ([], True)]):
+            data = self.ui._activity_promotions(self.shop, 'MLM1')['data']
+        self.assertFalse(data['eligible'])
+        first, second = data['unknown']
+        self.assertEqual((first['scope'], first['offer_id'], first['variation_id']),
+                         ('scope_unknown', 'A', 7))
+        self.assertEqual((first['price'], first['discount_percentage'], first['suggested_discounted_price'],
+                          first['currency_id']), (12.5, 50, 10, 'MXN'))
+        self.assertEqual((second['offer_id'], second['variation_ids']), ('B', [8]))
+        self.assertNotIn('price', second)
+        self.assertNotIn('currency_id', second)
+
+    def test_promotion_confirmation_and_recovery(self):
+        from unittest.mock import Mock
+        case = self.ui.workbench_create(dict(shop=self.shop.name, site_id='MLM', item_id='MLM1', title='Dress'))['id']
+        preflight = self.ui.workbench_promotion_preflight
+        submit = self.ui.workbench_promotion_submit
+        self.assertFalse(preflight(case, 'promo', {})['enabled'])
+        adapter = Mock()
+        row = dict(id='promo', seller_id='9', site_id='MLM', item_id='MLM1', scope='item',
+                   status='eligible', revision='1', type='DEAL', field='price', minimum='12',
+                   maximum='19', suggestion='15.5', precision=2, currency='MXN', current_price='20',
+                   stock=5, deadline='2099-01-01 00:00:00', pricing_model='listing_price')
+        adapter.candidate.return_value = row
+        offer = {'price': '14.50'}
+        with patch.object(type(self.ui), '_promotion_adapter', return_value=adapter), patch.object(
+                type(self.ui), '_ad_group_schedule'):
+            for status in ('joined', 'unknown'):
+                row['status'] = status
+                self.assertFalse(preflight(case, 'promo', offer)['enabled'])
+            row['status'] = 'eligible'
+            for invalid in ({'price': '14.501'}, {'price': '20'}, {'discount': '12'}):
+                self.assertFalse(preflight(case, 'promo', invalid)['enabled'])
+            result = preflight(case, 'promo', offer)
+            self.assertTrue(result['enabled'])
+            self.assertIn('全部变体', result['scope_label'])
+            for key, changed in (('status', 'unknown'), ('stock', 0), ('current_price', '19'),
+                                 ('scope', 'unknown'), ('deadline', '2001-01-01 00:00:00')):
+                before = row[key]
+                row[key] = changed
+                self.assertEqual(submit(case, 'promo', offer, result['preflight_version'])['state'], 'reconfirm')
+                row[key] = before
+            row['suggestion'] = '16'
+            self.assertEqual(submit(case, 'promo', offer, result['preflight_version'])['state'], 'reconfirm')
+            version = preflight(case, 'promo', offer)['preflight_version']
+            op = submit(case, 'promo', offer, version)
+            self.assertEqual(op, submit(case, 'promo', offer, version))
+            adapter.submit.side_effect = TimeoutError
+            adapter.readback.return_value = 'unknown'
+            self.assertTrue(self.ui._ad_group_claim(op['operation_id']))
+            self.ui._ad_group_dispatch(op['operation_id'])
+            reconcile = self.ui.workbench_activity_operation_reconcile
+            self.assertEqual(reconcile(op['operation_id'])['state'], 'pending_reconcile')
+            adapter.candidate.side_effect = TimeoutError
+            self.assertEqual(submit(case, 'promo', offer, version), op)
+            adapter.candidate.side_effect = None
+            adapter.readback.return_value = 'confirmed'
+            self.assertEqual(reconcile(op['operation_id'])['state'], 'confirmed')
+            row['status'] = 'joined'
+            self.assertEqual(submit(case, 'promo', offer, version)['operation_id'], op['operation_id'])
+            adapter.candidate.side_effect = TimeoutError
+            self.assertEqual(submit(case, 'promo', offer, version)['state'], 'confirmed')
+            adapter.candidate.side_effect = None
+            row['status'] = 'eligible'
+            other = {'price': '16'}
+            different_version = preflight(case, 'promo', other)['preflight_version']
+            for requested, token in ((other, different_version), (other, version), ({}, version)):
+                conflict = submit(case, 'promo', requested, token)
+                self.assertEqual(conflict['state'], 'blocked')
+                self.assertNotIn('operation_id', conflict)
+                self.assertNotIn('receipt', conflict)
+            adapter.submit.assert_called_once()
+
+    def test_ad_migration_preserves_status_and_fences_item_across_campaigns(self):
+        from unittest.mock import Mock
+        from ..models import ad_migration
+        import json
+        case = self.ui.workbench_create(dict(shop=self.shop.name, site_id='MLM', item_id='MLM1', title='test'))['id']
+        state = dict(ad_group_id='30', advertiser_id='14', source_campaign_id='11', ad_status='paused')
+        campaigns = [dict(id=i, name=str(i), advertiser_id=14, status='active') for i in (11, 12, 13)]
+        page = dict(results=campaigns, paging=dict(offset=0, total=3))
+        calls = []
+        def put(method, path, **kwargs):
+            calls.append((method, path, json.loads(kwargs['body'])))
+            state['source_campaign_id'] = '12'
+            return Mock(status=200)
+        with patch.object(ad_migration.AdMigration, 'group', side_effect=lambda *args: dict(state)), patch.object(
+                ad_migration, '_get', return_value=page), patch.object(ad_migration.transport, 'send', side_effect=put), patch.object(
+                type(self.shop), '_token', return_value='test'), patch.object(type(self.ui), '_ad_group_schedule'):
+            pre = self.ui.workbench_ad_group_preflight
+            submit = self.ui.workbench_ad_group_submit
+            a, b = pre(case, '12'), pre(case, '13')
+            self.assertTrue(a['enabled'])
+            self.assertEqual(a['source_campaign_id'], '11')
+            op = submit(case, '12', a['preflight_version'])
+            with self.assertRaises(ValidationError):
+                submit(case, '13', b['preflight_version'])
+            self.assertTrue(self.ui._ad_group_claim(op['operation_id']))
+            self.ui._ad_group_dispatch(op['operation_id'])
+            self.assertEqual(calls, [('PUT','/marketplace/advertising/MLM/product_ads/ad_groups/30',
+                                      {'campaign_id':12,'status':'paused'})])
+            self.assertEqual(submit(case,'12',a['preflight_version'])['state'], 'confirmed')
+            self.assertTrue(pre(case, '13')['enabled'])
+
+    def test_ad_group_disabled_submit_is_audited_once(self):
+        preview = self.preview()
+        with patch.object(type(self.ui), '_screen_collect', return_value=self.collected()):
+            case_id = self.ui.screening_execute(preview['id'], preview['digest'])['case_ids'][0]
+        self.assertFalse(self.ui.workbench_ad_group_options(case_id)['options'])
+        preflight = self.ui.workbench_ad_group_preflight(case_id, 123)
+        self.assertFalse(preflight['enabled'])
+        submit = self.ui.workbench_ad_group_submit
+        with self.assertRaises(ValidationError):
+            submit(case_id, 123, 'stale')
+        first = submit(case_id, 123, preflight['preflight_version'])
+        self.assertEqual(first, submit(case_id, 123, preflight['preflight_version']))
+        receipt = self.ui.workbench_activity_operation_reconcile(first['operation_id'])
+        self.assertEqual(receipt['state'], 'blocked')
+        self.assertFalse(receipt['receipt'])
+
+    def test_ad_group_verified_adapter_outcomes(self):
+        from unittest.mock import Mock
+        case_id = self.ui.workbench_create(dict(shop=self.shop.name, site_id='MLM', item_id='MLM1', title='Dress'))['id']
+        adapter = Mock()
+        candidate = dict(id='1', seller_id='9', site_id='MLM', item_id='MLM1',
+                         scope='item', status='eligible', revision='1')
+        scheduled = []
+        with patch.object(type(self.ui), '_ad_group_adapter', return_value=adapter), patch.object(
+                type(self.ui), '_ad_group_schedule', side_effect=lambda op: scheduled.append(op.id)):
+            preflight = self.ui.workbench_ad_group_preflight
+            submit = self.ui.workbench_ad_group_submit
+            for bad in ({'seller_id': '8'}, {'site_id': 'MLA'}, {'status': 'joined'}, {'scope': 'family'}):
+                adapter.options.return_value = [dict(candidate, **bad)]
+                self.assertFalse(preflight(case_id, '1')['enabled'])
+                self.assertFalse(self.ui.workbench_ad_group_options(case_id)['options'])
+            for target, outcome, readback, state in [
+                    ('2', 'accepted', 'confirmed', 'confirmed'),
+                    ('3', 'rejected', 'unknown', 'rejected'),
+                    ('4', 'timeout', 'confirmed', 'confirmed'),
+                    ('5', 'timeout', 'not_applied', 'not_applied'),
+                    ('6', 'timeout', 'unknown', 'pending_reconcile')]:
+                adapter.options.return_value = [dict(candidate, id=target)]
+                version = preflight(case_id, target)['preflight_version']
+                adapter.options.return_value[0]['revision'] = '2'
+                with self.assertRaises(ValidationError):
+                    submit(case_id, target, version)
+                version = preflight(case_id, target)['preflight_version']
+                adapter.submit.reset_mock()
+                adapter.submit.return_value = (outcome, 'receipt-123')
+                adapter.submit.side_effect = TimeoutError if outcome == 'timeout' else None
+                adapter.readback.return_value = readback
+                first = submit(case_id, target, version)
+                self.assertEqual(first, submit(case_id, target, version))
+                self.assertEqual(scheduled, [first['operation_id']])
+                self.assertTrue(self.ui._ad_group_claim(first['operation_id']))
+                self.assertFalse(self.ui._ad_group_claim(first['operation_id']))
+                self.ui._ad_group_dispatch(scheduled.pop())
+                result = self.ui.workbench_activity_operation_reconcile(first['operation_id'])
+                self.assertEqual(result['state'], state)
+                if outcome != 'timeout':
+                    self.assertEqual(result['receipt'], 'receipt-123')
+                if state == 'pending_reconcile':
+                    self.assertEqual(submit(case_id, target, version), result)
+                    self.assertFalse(scheduled)
+                    adapter.readback.return_value = 'confirmed'
+                    self.assertEqual(self.ui.workbench_activity_operation_reconcile(first['operation_id'])['state'], 'confirmed')
+                adapter.submit.assert_called_once()
+                if state in ('rejected', 'not_applied'):
+                    with self.assertRaises(ValidationError):
+                        submit(case_id, target, version)
+                    fresh = preflight(case_id, target)['preflight_version']
+                    retry = submit(case_id, target, fresh)
+                    self.assertNotEqual(first['operation_id'], retry['operation_id'])
+                    self.assertEqual(scheduled.pop(), retry['operation_id'])
+                else:
+                    self.assertEqual(submit(case_id, target, version)['operation_id'], first['operation_id'])
+            adapter.options.return_value = [dict(candidate, id='8')]
+            stale = preflight(case_id, '8')['preflight_version']
+            first = submit(case_id, '8', stale)
+            self.ui._ad_group_claim(first['operation_id'])
+            adapter.options.return_value[0]['revision'] = '2'
+            self.ui._ad_group_dispatch(scheduled.pop())
+            self.assertEqual(self.ui.workbench_activity_operation_reconcile(first['operation_id'])['state'], 'blocked')
+            adapter.options.return_value[0]['revision'] = '1'
+            with self.assertRaises(ValidationError):
+                submit(case_id, '8', stale)
+            retry = submit(case_id, '8', preflight(case_id, '8')['preflight_version'])
+            self.assertNotEqual(first['operation_id'], retry['operation_id'])
+            other = self.env['res.users'].create(dict(name='Other editor', login='other-ad-editor',
+                group_ids=[(6, 0, self.ui.env.user.group_ids.ids)]))
+            other_ui = self.ui.with_user(other)
+            second = other_ui.workbench_create(dict(shop=self.shop.name, site_id='MLM', item_id='MLM1', title='Other'))['id']
+            self.env['ir.rule'].create(dict(name='Isolate original case for second editor',
+                model_id=self.env['ir.model']._get_id('meli.optimization.case'),
+                domain_force=f"[('id','!=',{case_id})] if user.id == {other.id} else []"))
+            restored = self.ui.workbench_activity_ads_get(case_id, 'ads')['operations']
+            self.assertGreaterEqual(len([row for row in restored if row['state'] == 'pending_reconcile']), 2)
+            self.assertFalse(self.ui.workbench_activity_ads_get(case_id, 'promotions')['operations'])
+            self.assertFalse(other_ui.workbench_activity_ads_get(second, 'ads')['operations'])
+            with self.assertRaises(AccessError):
+                other_ui.workbench_activity_ads_get(case_id, 'ads')
+            other_version = other_ui.workbench_ad_group_preflight(second, '8')['preflight_version']
+            with self.assertRaises(AccessError):
+                other_ui.workbench_ad_group_submit(second, '8', other_version)
+            user = self.env['res.users'].create(dict(name='No ad access', login='no-group-access'))
+            with self.assertRaises(AccessError):
+                self.ui.with_user(user).workbench_activity_operation_reconcile(first['operation_id'])
+
+    def test_ad_group_concurrent_fence(self):
+        for _ in range(2):
+            self._run_ad_group_fence_race()
+
+    def test_promotion_concurrent_fence(self):
+        self._run_ad_group_fence_race(promotion=True)
+
+    def _run_ad_group_fence_race(self, promotion=False):
+        from odoo import api, SUPERUSER_ID
+        from psycopg2.errors import SerializationFailure
+        from unittest.mock import Mock
+        from uuid import uuid4
+        identity = str(uuid4().int)
+        name = 'ad-fence-' + identity
+        item = 'MLM' + identity[-15:]
+        adapter = Mock()
+        adapter.options.return_value = [dict(id='7', seller_id=identity, site_id='MLM', item_id=item,
+                                             scope='item', status='eligible', revision='1')]
+        adapter.candidate.return_value = dict(id='7', seller_id=identity, site_id='MLM', item_id=item,
+            scope='item', status='eligible', revision='1', type='DEAL', field='discount',
+            minimum='5', maximum='25', suggestion='10', precision=1, currency='MXN',
+            current_price='25', stock=10, deadline='2099-01-01 00:00:00', pricing_model='listing_price')
+        adapter.submit.return_value = ('accepted', 'receipt-7')
+        adapter.readback.return_value = 'confirmed'
+        with self.env.registry.cursor() as setup:
+            env = api.Environment(setup, SUPERUSER_ID, {})
+            shop = env['meli.independent.store'].create(dict(name=name, seller_id=identity, marketplace_seller_id=identity, site='MLM'))
+            vals = dict(shop=name, site_id='MLM', item_id=item, title='test')
+            cases = [env['meli.optimization.case'].workbench_create(vals)['id'] for _ in range(2)]
+            batches = env['meli.optimization.case'].browse(cases).batch_id.ids
+            shop_id = shop.id
+            setup.commit()
+
+        def clean():
+            with self.env.registry.cursor() as cleanup:
+                cleanup.execute('DELETE FROM meli_optimization_activity_operation WHERE case_id = ANY(%s)', (cases,))
+                cleanup.execute('DELETE FROM meli_optimization_snapshot WHERE case_id = ANY(%s)', (cases,))
+                cleanup.execute('DELETE FROM meli_optimization_case WHERE id = ANY(%s)', (cases,))
+                cleanup.execute('DELETE FROM meli_optimization_batch WHERE id = ANY(%s)', (batches,))
+                cleanup.execute('DELETE FROM meli_independent_store WHERE id = %s', (shop_id,))
+                cleanup.commit()
+
+        self.addCleanup(clean)
+        def race_shop(ui, shop_id):
+            return ui.env['meli.independent.store'].browse(shop_id)
+
+        with patch.object(type(self.ui), '_screen_shop', race_shop), patch.object(
+                type(self.ui), '_promotion_adapter' if promotion else '_ad_group_adapter', return_value=adapter), self.env.registry.cursor() as first, self.env.registry.cursor() as stale:
+            one = api.Environment(first, SUPERUSER_ID, {})['meli.optimization.case']
+            two = api.Environment(stale, SUPERUSER_ID, {})['meli.optimization.case']
+            def preflight(ui, case):
+                if promotion:
+                    return ui.workbench_promotion_preflight(case, '7', {})
+                return ui.workbench_ad_group_preflight(case, '7')
+
+            def submit(ui, case, version):
+                if promotion:
+                    return ui.workbench_promotion_submit(case, '7', {}, version)
+                return ui.workbench_ad_group_submit(case, '7', version)
+
+            v1 = preflight(one, cases[0])['preflight_version']
+            v2 = preflight(two, cases[1])['preflight_version']
+            operation = submit(one, cases[0], v1)
+            first.commit()
+            with self.assertRaises(SerializationFailure):
+                submit(two, cases[1], v2)
+            stale.rollback()
+            result = submit(two, cases[1], v2)
+            if promotion:
+                self.assertEqual(result['state'], 'blocked')
+                self.assertNotIn('operation_id', result)
+                self.assertNotIn('receipt', result)
+                retry = submit(one, cases[0], v1)
+                self.assertEqual(retry['operation_id'], operation['operation_id'])
+                self.assertEqual(retry['state'], 'confirmed')
+            else:
+                self.assertEqual(result['operation_id'], operation['operation_id'])
+                self.assertEqual(result['state'], 'confirmed')
+            adapter.submit.assert_called_once()
+
+    def test_activity_ads_cache_lifecycle(self):
+        preview = self.preview()
+        with patch.object(type(self.ui), '_screen_collect', return_value=self.collected()):
+            case_id = self.ui.screening_execute(preview['id'], preview['digest'])['case_ids'][0]
+        read = self.ui.workbench_activity_ads_get
+        refresh = self.ui.workbench_activity_ads_refresh
+        self.assertEqual(read(case_id, 'ads')['status'], 'never_loaded')
+        with patch.object(type(self.ui), '_activity_verify_item'), patch.object(
+                type(self.ui), '_activity_ads_fetch', return_value=dict(status='partial', data={'days': []}, reason='pagination_incomplete', scope='item')):
+            result = refresh(case_id, 'ads')
+        self.assertEqual(result['status'], 'partial')
+        self.assertEqual(read(case_id, 'promotions')['status'], 'never_loaded')
+        with patch.object(type(self.ui), '_activity_verify_item', side_effect=TimeoutError):
+            failed = refresh(case_id, 'ads')
+        self.assertEqual(failed['status'], 'error')
+        self.assertEqual(failed['data'], result['data'])
+        self.assertEqual(failed['observed_at'], result['observed_at'])
+
+    def test_activity_ads_interrupted_refresh_preserves_success(self):
+        from odoo.addons.meli_optimization.models import activity_ads
+        case = self.ui.workbench_create(dict(shop=self.shop.name, site_id='MLM', item_id='MLM1', title='Dress'))
+        refresh = self.ui.workbench_activity_ads_refresh
+        with patch.object(type(self.ui), '_activity_verify_item'), patch.object(
+                type(self.ui), '_activity_ads_fetch', return_value=dict(status='ok', data={'cost': 10},
+                                                                        scope='item', reason=False)):
+            previous = refresh(case['id'], 'ads')
+        for code in ('http_503', 'http_429', 'authorization_required'):
+            with patch.object(type(self.ui), '_activity_verify_item'), patch.object(
+                    activity_ads, 'read_item_ad_groups', return_value=[{'id': 1}]), patch.object(
+                    activity_ads, 'read_item_daily_ads', side_effect=[('ok', {'group_id': '1'}),
+                                                                       activity_ads.SourceIssue(code)]) as read:
+                result = refresh(case['id'], 'ads')
+            self.assertEqual(read.call_count, 2)
+            self.assertEqual(result['status'], 'error')
+            for key in ('data', 'observed_at', 'updated_at', 'scope'):
+                self.assertEqual(result[key], previous[key])
+            diagnostics = result['diagnostics']['days']
+            self.assertEqual(len({day['date'] for day in diagnostics}), 7)
+            self.assertEqual([day.get('reason') for day in diagnostics],
+                             [None, code] + ['not_fetched'] * 5)
+            self.assertEqual(self.ui.workbench_activity_ads_get(case['id'], 'ads'), dict(result, operations=[]))
+
+    def test_activity_wrong_owner_hides_seeded_snapshot(self):
+        from odoo.addons.meli_bff import service
+        case = self.ui.workbench_create(dict(shop=self.shop.name, site_id='MLM', item_id='MLM1', title='Dress'))
+        refresh = self.ui.workbench_activity_ads_refresh
+        with patch.object(type(self.ui), '_activity_verify_item'), patch.object(
+                type(self.ui), '_activity_ads_fetch', return_value=dict(status='ok', data={'cost': 10}, scope='item', reason=False)):
+            refresh(case['id'], 'ads')
+            refresh(case['id'], 'promotions')
+        with patch.object(type(self.ui), '_activity_verify_item'), patch.object(
+                type(self.ui), '_activity_ads_fetch', side_effect=service.BffError(403, 'resource denied')):
+            section_error = refresh(case['id'], 'ads')
+        self.assertEqual(section_error['reason'], 'authorization_unavailable')
+        self.assertEqual(self.ui.workbench_activity_ads_get(case['id'], 'promotions')['status'], 'ok')
+        with patch.object(service.client, 'send') as send, patch.object(type(self.shop), '_token', return_value='test'):
+            send.return_value.status = 200
+            send.return_value.peek_json.return_value = dict(id='MLM1', site_id='MLM', seller_id='888')
+            denied = refresh(case['id'], 'ads')
+        self.assertEqual(denied['reason'], 'ownership_denied')
+        self.assertEqual(denied['data'], {})
+        for section in ('ads', 'promotions'):
+            self.assertEqual(self.ui.workbench_activity_ads_get(case['id'], section), denied)
+
+    def test_activity_same_company_user_without_shop_read(self):
+        from odoo.addons.meli_bff.service import BffError
+        preview = self.preview()
+        with patch.object(type(self.ui), '_screen_collect', return_value=self.collected()):
+            case_id = self.ui.screening_execute(preview['id'], preview['digest'])['case_ids'][0]
+        user = self.env['res.users'].create(dict(name='Case editor', login='case-editor-only',
+            group_ids=[(6, 0, [self.env.ref('meli_optimization.group_editor').id])]))
+        ui = self.ui.with_user(user)
+        self.assertEqual(ui._wb_case(case_id).company_id, self.shop.company_id)
+        for rpc in (ui.workbench_activity_ads_get, ui.workbench_activity_ads_refresh):
+            with self.assertRaises(BffError) as denied:
+                rpc(case_id, 'ads')
+            self.assertEqual(denied.exception.status, 403)
+
+    def test_activity_foreign_company_denies_both_rpcs(self):
+        company = self.env['res.company'].create({'name': 'Foreign activity company'})
+        shop = self.env['meli.independent.store'].with_company(company).create(dict(
+            name='Foreign activity shop', seller_id='8', marketplace_seller_id='9', site='MLM'))
+        foreign = self.env['meli.optimization.case'].with_company(company)
+        batch = self.env['meli.optimization.batch'].with_company(company).create({'name': 'Foreign activity'})
+        case = foreign.create(dict(name='Foreign listing', shop_id=shop.id, batch_id=batch.id))
+        for rpc in (self.ui.workbench_activity_ads_get, self.ui.workbench_activity_ads_refresh):
+            with self.assertRaises(AccessError):
+                rpc(case.id, 'ads')
+
+    def test_concurrent_first_activity_snapshot_retries(self):
+        from uuid import uuid4
+        from psycopg2.errors import SerializationFailure
+        from odoo import api, SUPERUSER_ID
+        key = 'race/' + uuid4().hex
+        with self.env.registry.cursor() as stale, self.env.registry.cursor() as first:
+            old = api.Environment(stale, SUPERUSER_ID, {})['meli.optimization.case']
+            new = api.Environment(first, SUPERUSER_ID, {})['meli.optimization.case']
+            self.assertFalse(old._activity_previous(key))
+            row = new._activity_lock_snapshot(key)
+            first.commit()
+            with self.assertRaises(SerializationFailure):
+                old._activity_lock_snapshot(key)
+            stale.rollback()
+            self.assertEqual(old._activity_lock_snapshot(key).id, row.id)
+            old._activity_previous(key).unlink()
+            stale.commit()
+
+    def test_activity_ads_rejects_mismatched_binding(self):
+        case = self.ui.workbench_create(dict(shop=self.shop.name, site_id='MLM', item_id='MLM1', title='Dress'))
+        record = self.ui.browse(case['id'])
+        snapshot = self.ui._wb_snapshot(record)
+        for mismatch in ({'shop_id': self.shop.id + 1}, {'company_id': -1}, {'seller_id': '404'}):
+            with self.subTest(mismatch=mismatch), patch.object(type(self.ui), '_wb_snapshot') as lookup:
+                lookup.return_value.payload = dict(snapshot.payload, **mismatch)
+                with self.assertRaises(ValidationError):
+                    self.ui.workbench_activity_ads_get(record.id, 'ads')
 
     def test_historical_gallery_shop_resolution_is_exact_and_authorized(self):
         detail = self.ui.workbench_create({'shop': self.shop.name, 'site_id': 'MLM', 'item_id': 'MLM1', 'title': 'Dress'})
@@ -456,6 +1096,10 @@ class ScreeningCase(TransactionCase):
             self.assertEqual(running['job_state'], 'running')
             self.assertNotIn('job_checkpoint', running)
             self.assertNotIn('job_checkpoint', self.ui.screening_history()[0]['outcome'])
+            public = self.ui.env['meli.optimization.screening'].browse(preview['id'])
+            self.assertNotIn('job_checkpoint', public.read(['outcome'])[0]['outcome'])
+            with self.assertRaises(AccessError):
+                public.read(['private_checkpoint'])
             result = self.ui.screening_execute(preview['id'], preview['digest'])
             self.assertEqual(result['matched'], 1)
             self.assertEqual(self.ui.screening_execute(preview['id'], preview['digest']), result)
@@ -472,17 +1116,23 @@ class ScreeningCase(TransactionCase):
             self.assertEqual(self.ui.screening_execute(preview['id'], preview['digest'])['matched'], 1)
 
     def test_failed_collection_retries_fresh_without_duplicate_batch(self):
+        from ..domain.screening import ScreeningCheckError
         preview = self.preview()
         checkpoints = []
         def collect(model, shop, criteria, checkpoint):
             checkpoints.append(dict(checkpoint))
             if len(checkpoints) == 1:
                 checkpoint['responses'] = [{'unverified': True}]
-                raise ValueError('source changed')
+                raise ScreeningCheckError('verify_products', 'product_details_changed', 'Product details changed between reads')
             return self.collected()
         with patch.object(type(self.ui), '_screen_collect', collect):
             failed = self.ui.screening_execute(preview['id'], preview['digest'])
             self.assertEqual(failed['job_state'], 'failed')
+            self.assertEqual(failed['completed_reads'], 1)
+            self.assertEqual(failed['diagnostic']['stage'], 'verify_products')
+            self.assertEqual(failed['diagnostic']['code'], 'product_details_changed')
+            self.assertTrue(failed['diagnostic']['at'])
+            self.assertEqual(self.ui.screening_history()[0]['outcome'], failed)
             result = self.ui.screening_execute(preview['id'], preview['digest'])
         self.assertEqual(checkpoints[1], {'variant_schema':1})
         self.assertEqual(result['matched'], 1)
@@ -528,10 +1178,13 @@ class ScreeningCase(TransactionCase):
 
     def test_live_provider_rejects_wrong_parent_token_before_search(self):
         from types import SimpleNamespace
+        from ..domain.screening import ScreeningCheckError
         from ..models import screening
         with patch.object(type(self.shop), '_token', return_value='isolated-token'), patch.object(screening.transport, 'send', return_value=SimpleNamespace(status=200, json=lambda: {'id': 'wrong'})) as send:
-            with self.assertRaises(ValidationError):
+            with self.assertRaises(ScreeningCheckError) as error:
                 self.ui._screen_collect(self.shop, self.criteria)
+            self.assertEqual((error.exception.stage, error.exception.code), ('authorization', 'seller_mismatch'))
+            send.assert_called_once()
             self.assertEqual(send.call_args.args[1], '/users/me')
 
     def test_case_shop_link_cannot_cross_company(self):

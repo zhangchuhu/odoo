@@ -24,6 +24,49 @@ def evidence():
     return [{'id': 'source:any-id', 'source': 'https://example.test/item',
              'observed_at': '2026-11-15T00:00:00Z'}]
 
+class TitleSuggestions(unittest.TestCase):
+    def test_only_current_request_observations_can_supply_keywords(self):
+        module = importlib.import_module('optimization_unit.domain.title_suggestions')
+        scope = ['request-a',1,2,3,4,'input-hash']
+        obs = dict(prefix='conjunto mujer',text='conjunto mujer falda',position=1,
+                   observed_at='2026-12-01T00:00:00Z')
+        digest = module.observation_digest(scope, obs)
+        obs.update(id='suggestion:' + digest[:24], evidence_sha256=digest)
+        body = dict(status='empty', observations=[obs], accepted_ids=[obs['id']],
+                    keywords=[{'text':obs['text'],'evidence_ids':[obs['id']]}])
+        module.validate_keywords(body, {}, observation_identity=scope)
+        with self.assertRaises(ValueError):
+            module.validate_keywords(dict(body,rejected_suggestions=[dict(id=obs['id'],reason='冲突')]), {})
+        module.validate_keywords(dict(body,accepted_ids=[],keywords=[],
+                                      rejected_suggestions=[dict(id=obs['id'],reason='缺少套装证据')]), {})
+        for index in range(len(scope)):
+            changed = list(scope)
+            changed[index] = 'other'
+            with self.assertRaises(ValueError):
+                module.validate_keywords(body, {}, observation_identity=changed)
+        with self.assertRaises(ValueError):
+            module.validate_keywords(dict(body, accepted_ids=[]), {}, observation_identity=scope)
+
+    def test_title_must_use_distinguishing_part_of_suggestion(self):
+        kw = dict(visual_facts=[{'id':'f'}], accepted_ids=['s'],
+                  observations=[dict(id='s',prefix='conjunto mujer',text='conjunto mujer falda larga')])
+        row = dict(text='Conjuntos mujer faldas largas', fact_refs=['f'], suggestion_refs=['s'],
+                   evidence_ids=['f','s'])
+        domain.validate_candidate(row, kw, 60)
+        with self.assertRaises(ValueError):
+            domain.validate_candidate(dict(row, text='Conjunto mujer con blusa'), kw, 60)
+
+    def test_title_length_and_source_verification(self):
+        kw = {'visual_facts': [{'id':'fact:1'}], 'accepted_ids':['suggest:1'],
+              'observations':[{'id':'suggest:1','text':'falda larga'}]}
+        row = {'text':'Falda larga ' + 'x'*48,'fact_refs':['fact:1'],
+               'suggestion_refs':['suggest:1'],'evidence_ids':['fact:1','suggest:1']}
+        self.assertEqual(len(domain.validate_candidate(row, kw, 60)['text']), 60)
+        for changes in ({'text':row['text']+'x'}, {'suggestion_refs':['other']},
+                        {'fact_refs':[]}, {'text':'Camisa rockera'}, {'evidence_ids':['forged']}):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                domain.validate_candidate(dict(row, **changes), kw, 60)
+
 class VariantPictureGroups(unittest.TestCase):
     def test_skipped_is_a_terminal_task_state(self):
         domain.validate_transition('running', 'skipped')
@@ -39,6 +82,39 @@ class VariantPictureGroups(unittest.TestCase):
         with self.assertRaises(ValueError):m.publishable_variants(scope,dict(current,site_variation_ids=['101']),target)
         changed=dict(current,groups=[dict(current['groups'][0],attribute_signature='other')])
         with self.assertRaises(ValueError):m.publishable_variants(scope,changed,target)
+    def test_image_plan_refresh_requires_an_unchanged_original_gallery_prefix(self):
+        m = importlib.import_module('optimization_unit.domain.variant_groups')
+        gallery = dict(source='site_variations', item_id='MLM1', site_variant_ids=['101'], picture_ids=['a','b'])
+        old = dict(variant_scope=dict(model='traditional', site_variant_ids=['101']), site_gallery=gallery,
+                   pictures=[], source_image_artifact_ids=['1','2'], title='Pink', item_id='MLM1')
+        new = dict(old, site_gallery=dict(gallery, picture_ids=['a','b','c']), source_image_artifact_ids=['3','4','5'])
+        self.assertTrue(m.gallery_append_preserves_inputs(old, new, ['one','two'], ['one','two','three']))
+        for bad, digests in (
+            (new, ['one','changed','three']),
+            (dict(new, title='New'), ['one','two','three']),
+            (dict(new, site_gallery=dict(gallery, picture_ids=['b','a','c'])), ['one','two','three']),
+            (dict(new, site_gallery=dict(gallery, site_variant_ids=['102'], picture_ids=['a','b','c'])), ['one','two','three']),
+        ):
+            self.assertFalse(m.gallery_append_preserves_inputs(old, bad, ['one','two'], digests))
+
+    def test_publish_uses_archived_site_gallery_of_the_exact_group(self):
+        m = importlib.import_module('optimization_unit.domain.variant_groups')
+        scope = dict(key='blue', variant_ids=['11','12'], site_variant_ids=['101','102'],
+                     attribute_signature='color', picture_ids=['old'])
+        pics = ['a','b']
+        current = dict(item_id='MLM1', groups=[dict(scope, picture_ids=pics, selectable=True)],
+                       site_variation_ids=['101','102','103'])
+        gallery = dict(source='site_variations', item_id='MLM1', site_variant_ids=['101','102'], picture_ids=pics)
+        target = dict(variants=[dict(id=k, picture_ids=pics) for k in scope['variant_ids']])
+        self.assertEqual(m.publishable_variants(scope,current,target,gallery), ['11','12'])
+        for bad in (dict(gallery,item_id='MLM2'), dict(gallery,site_variant_ids=['101','103']),
+                    dict(gallery,picture_ids=list(reversed(pics))), {}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                m.publishable_variants(scope,current,target,bad)
+        target['variants'][1] = dict(id='12',picture_ids=['replaced'])
+        with self.assertRaises(ValueError):
+            m.publishable_variants(scope,current,target,gallery)
+
     def test_screen_checkpoint_retains_variant_picture_identity_without_secrets(self):
         m=importlib.import_module('optimization_unit.domain.screening_resume')
         item={'id':'CBT1','site_id':'CBT','seller_id':'8','access_token':'secret',
@@ -58,6 +134,69 @@ class VariantPictureGroups(unittest.TestCase):
         self.assertEqual(result[0]['stock'],5)
         with self.assertRaises(ValueError):m.bind_site_variations([groups[0],groups[0]],site)
         with self.assertRaises(ValueError):m.bind_site_variations(groups,site[:-1])
+    def test_site_gallery_uses_saved_beige_members_and_site_order(self):
+        m = importlib.import_module('optimization_unit.domain.variant_groups')
+
+        def listing(first_id, sizes, count):
+            ids = [f'p{i}' for i in range(count)]
+            return {
+                'pictures': [{'id': pid, 'secure_url': f'https://http2.mlstatic.com/{pid}.jpg'} for pid in ids],
+                'variations': [
+                    {'id': first_id + i, 'picture_ids': ids[::-1],
+                     'attribute_combinations': [{'id': 'COLOR', 'value_id': '52001', 'value_name': 'Beige'},
+                                                {'id': 'SIZE', 'value_name': size}]}
+                    for i, size in enumerate(sizes)
+                ],
+            }
+
+        parent = listing(10, ['S', 'M', 'L', 'XL'], 6)
+        site = listing(20, ['S', 'M', 'G', 'XL'], 10)
+        scope = dict(m.traditional_groups(parent)[0], site_variant_ids=['20', '21', '22', '23'])
+        other = copy.deepcopy(site['variations'][0])
+        other['id'] = 24
+        other['attribute_combinations'][0].update(value_id='other', value_name='Black')
+        site['variations'].append(other)
+        group = m.site_gallery_group(scope, parent, site)
+        self.assertEqual(group['picture_ids'], [f'p{i}' for i in reversed(range(10))])
+        self.assertEqual(group['variant_ids'], scope['site_variant_ids'])
+        for change in ('member_added', 'member_missing', 'order', 'picture_missing', 'legacy_ambiguous'):
+            altered = copy.deepcopy(site)
+            saved = dict(scope)
+            if change == 'member_added':
+                altered['variations'][-1]['attribute_combinations'][0] = site['variations'][0]['attribute_combinations'][0]
+            elif change == 'member_missing':
+                altered['variations'].pop(0)
+            elif change == 'order':
+                altered['variations'][0]['picture_ids'].reverse()
+            elif change == 'picture_missing':
+                altered['pictures'].pop()
+            else:
+                saved.pop('site_variant_ids')
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                m.site_gallery_group(saved, parent, altered)
+        legacy_site = listing(20, ['S', 'M', 'G', 'XL'], 6)
+        self.assertEqual(m.site_gallery_group(dict(scope, site_variant_ids=[]), parent, legacy_site)['variant_ids'],
+                         scope['site_variant_ids'])
+
+    def test_site_color_name_when_only_one_catalog_supplies_color_id(self):
+        m = importlib.import_module('optimization_unit.domain.variant_groups')
+        def listing(vid, color_id, color_name, extra='plain'):
+            return dict(pictures=[dict(id='p',secure_url='https://http2.mlstatic.com/p.jpg')],
+                        variations=[dict(id=vid,picture_ids=['p'],attribute_combinations=[
+                            dict(id='COLOR',value_id=color_id,value_name=color_name),
+                            dict(id='PATTERN',value_name=extra)])])
+        parent = listing(1,'','Violeta')
+        def select(parent,site):
+            scope=dict(m.traditional_groups(parent)[0],site_variant_ids=['2'])
+            return m.site_gallery_group(scope,parent,site)
+        self.assertEqual(select(parent,listing(2,'52035','Violeta'))['variant_ids'],['2'])
+        for p,site in [(parent,listing(2,'52035','Gris')),
+                       (parent,listing(2,'52035','Violeta','striped')),
+                       (listing(1,'999','Violeta'),listing(2,'52035','Violeta')),
+                       (parent,listing(3,'52035','Violeta'))]:
+            with self.assertRaises(ValueError):
+                select(p,site)
+
     def test_groups_color_sizes_without_mixing_images(self):
         m=importlib.import_module('optimization_unit.domain.variant_groups')
         def v(i,color,code,size,imgs):

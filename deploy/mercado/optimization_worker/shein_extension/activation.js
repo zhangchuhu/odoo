@@ -1,6 +1,6 @@
 'use strict';
 // Only a fresh broker challenge and a fresh extraction may activate the bound tab.
-globalThis.activateCollectorTarget=async ({requestId,target,windowId,session,extract,expectedIdentity})=>{
+globalThis.activateCollectorTarget=async ({requestId,target,windowId,session,extract,expectedIdentity,background=false})=>{
  const host='local.odoo.collector_binding';
  const base={request_id:requestId,tab_id:target,window_id:windowId,session_id:session};
  const response=await chrome.runtime.sendNativeMessage(host,{operation:'activation_challenge',...base});
@@ -27,6 +27,7 @@ globalThis.activateCollectorTarget=async ({requestId,target,windowId,session,ext
      nonce:proof.nonce, url:tab.url, query:proof.detail_identity, observed_at:new Date().toISOString()});
    if (confirmed?.ok !== true) throw Error('detail_activation_rejected');
    await verify();
+   if (background) return true;
    await chrome.tabs.update(target,{active:true});
    await chrome.windows.update(windowId,{focused:true});
    await verify();

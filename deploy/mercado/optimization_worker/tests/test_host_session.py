@@ -68,6 +68,48 @@ class HostSessionTests(unittest.TestCase):
         self.store.plan('request-1', plan)
         return self.store.next()
 
+    def test_dispatched_image_wait_signals_unknown_to_release_queue(self):
+        action = self.prepare()
+        invocation = self.store.dispatch('request-1', caps(), action['input_digests'])
+        self.store.error('request-1', 'unavailable', invocation_id=invocation['invocation_id'])
+        with self.assertRaises(hs.SessionUnknown):
+            hs.SessionProvider(self.store).run('image.generate', self.payload, self.context, 'request-1')
+        self.assertEqual(self.store.inspect('request-1')['state'], 'waiting')
+
+    def test_image_capability_wait_before_dispatch_is_not_an_unknown_outcome(self):
+        self.prepare()
+        self.store.error('request-1', 'unavailable')
+        with self.assertRaises(hs.SessionBlocked) as blocked:
+            hs.SessionProvider(self.store).run('image.generate', self.payload, self.context, 'request-1')
+        self.assertEqual(blocked.exception.code, 'image_capability_unavailable')
+
+    def test_inflight_image_upload_only_becomes_unknown_after_host_exits(self):
+        action = self.prepare()
+        self.store.dispatch('request-1', caps(), action['input_digests'])
+        with self.store._db() as db:
+            record = self.store._get(db, 'request-1')
+            record['state'] = 'upload_unknown'
+            self.store._put(db, record)
+        provider = hs.SessionProvider(self.store)
+        with self.assertRaises(hs.SessionPending):
+            provider.run('image.generate', self.payload, self.context, 'request-1')
+        self.store.mark_unfinished_image_call('request-1')
+        with self.assertRaises(hs.SessionUnknown):
+            provider.run('image.generate', self.payload, self.context, 'request-1')
+
+    def test_image_wait_recovers_bound_saved_result(self):
+        action = self.prepare()
+        invocation = self.store.dispatch('request-1', caps(), action['input_digests'])
+        image = self.store.files / 'saved.png'
+        image.parent.mkdir(exist_ok=True)
+        image.write_bytes(png())
+        self.store.save_image_result('request-1', image, hashlib.sha256(png()).hexdigest(),
+                                     invocation['attempt_id'], invocation['invocation_id'])
+        self.store.error('request-1', 'unavailable', invocation_id=invocation['invocation_id'])
+        with self.assertRaises(hs.SessionPending):
+            hs.SessionProvider(self.store).run('image.generate', self.payload, self.context, 'request-1')
+        self.assertEqual(self.store.inspect('request-1')['state'], 'image_result_ready')
+
     def test_next_exact_request_skips_other_waiting_record(self):
         self.store.enqueue('request-1', 'image.generate', self.payload, self.context)
         self.store.enqueue('request-2', 'image.generate', self.payload, self.context)

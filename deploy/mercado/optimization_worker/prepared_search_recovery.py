@@ -217,11 +217,22 @@ def _read_visual_v2(path, record, claim, binding):
 
 def restore_card_v3_checkpoint(ledger,store,runs,client,request_id,claim,renew):
     """Recover only recent, independently authorized v3 business checkpoints."""
-    from .card_sales_v3_recovery import validate_source_receipts,restore_scope
+    from .card_sales_v3_recovery import validate_source_receipts,validate_direct_reads,restore_scope
+    from .direct_collection_mode import is_direct_collection
     from .collector_cli import bind_plan
     target=store.inspect(request_id)
     if target.get('retired') or target.get('state')!='prepared' or claim.get('lease_epoch',0)<2:return False
-    fixed=(target.get('collector_plan') or {}).get('plan');candidates=[]
+    binding = target.get('collector_plan') or {}
+    if is_direct_collection(target) and binding.get('digest'):
+        # A later invocation of the same lease must use its own durable progress.
+        # A plan alone can also mean that an interrupted handoff still needs copying.
+        with closing(sqlite3.connect(ledger.path)) as db:
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name='card_v3_queries'").fetchone():
+                active = db.execute('SELECT 1 FROM card_v3_queries WHERE request_id=? AND plan_digest=? AND lease_epoch=? LIMIT 1',
+                                    (request_id,binding['digest'],claim['lease_epoch'])).fetchone()
+                if active:
+                    return False
+    fixed=binding.get('plan');candidates=[]
     for run in runs:
         prior=run.get('claim',{});rid=run.get('request_id')
         if (not rid or rid==request_id or not run.get('done') or not 0<prior.get('lease_epoch',0)<claim['lease_epoch']
@@ -231,7 +242,14 @@ def restore_card_v3_checkpoint(ledger,store,runs,client,request_id,claim,renew):
             manual_pause=(record.get('state')=='waiting' and record.get('reason') in ('captcha_required','login_required','page_unreadable','browser_unavailable')
                           and record.get('resume_state')=='prepared')
             recoverable=record.get('state')=='prepared' or manual_pause or (record.get('state')=='unknown' and record.get('resume_state')=='prepared')
-            if (digest!=canonical_hash(signed) or binding.get('request_id')!=rid or plan.get('strategy') not in ('card-visual-v3','card-home-v4')
+            if (not binding and not fixed and recoverable and is_direct_collection(target)
+                    and (record.get('suggestion_selection') or {}).get('search_term_version')==5
+                    and record.get('task_type')=='research.bestseller' and record.get('payload')==claim['payload']
+                    and (not record.get('retired') or record.get('retirement_reason')=='original_worker_lease_inactive')
+                    and not any(record.get(k) for k in ('collector_pending','collector_evidence','collector_artifact_id','result'))):
+                candidates.append((0,prior['lease_epoch'],rid,None,None))
+                continue
+            if (digest!=canonical_hash(signed) or binding.get('request_id')!=rid or plan.get('strategy') not in ('card-visual-v3','card-home-v4','shein-home-v1')
                     or any(binding.get(k)!=claim.get(k) for k in ('company_id','snapshot_id','input_hash'))
                     or record.get('task_type')!='research.bestseller' or record.get('payload')!=claim.get('payload')
                     or not recoverable or (record.get('retired') and record.get('retirement_reason')!='original_worker_lease_inactive')
@@ -239,29 +257,89 @@ def restore_card_v3_checkpoint(ledger,store,runs,client,request_id,claim,renew):
                     or (fixed is not None and fixed!=plan)):continue
             scope=(rid,digest,prior['lease_epoch'])
             with closing(sqlite3.connect(ledger.path)) as db:
+                if binding.get('search_group_digest') and is_direct_collection(target):
+                    from .shein_four_groups import verify_binding
+                    verify_binding(record,prior)
+                    # No search state to copy before the first operation. Never
+                    # treat an invalid existing page or term as an empty ledger.
+                    tables={row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+                    evidence=any(db.execute('SELECT 1 FROM '+table+
+                        ' WHERE request_id=? AND plan_digest=? AND lease_epoch=? LIMIT 1',scope).fetchone()
+                        for table in ('card_v3_pages','card_v3_batches','card_v3_details','shein_term_runs') if table in tables)
+                    pool='ranked_state' in tables and db.execute(
+                        'SELECT 1 FROM ranked_state WHERE request=? AND plan=? AND epoch=?',scope).fetchone()
+                    if not evidence and not pool:
+                        candidates.append((0,prior['lease_epoch'],rid,digest,plan))
+                        continue
                 from .visual_candidate import VisualCandidate
                 review=VisualCandidate(ledger.path,scope,plan,None,prior)
-                validate_source_receipts(db,scope,verify_photo=lambda filename,sha:review.photo(store.files,filename,sha),homepage_only=plan.get('strategy')=='card-home-v4')
+                def verify_photo(filename,sha):
+                    return review.photo(store.files,filename,sha)
+                if is_direct_collection(target):
+                    if not is_direct_collection(record):
+                        continue
+                    validate_direct_reads(db,scope,verify_photo,plan['platform'])
+                else:
+                    validate_source_receipts(db,scope,verify_photo=verify_photo,homepage_only=plan.get('strategy') in ('card-home-v4','shein-home-v1'),platform=plan['platform'])
                 count=sum(db.execute('SELECT count(*) FROM '+table+' WHERE request_id=? AND plan_digest=? AND lease_epoch=?',scope).fetchone()[0]
                           for table in ('card_v3_pages','card_v3_batches','card_v3_details'))
+                if is_direct_collection(target) and db.execute(
+                        "SELECT 1 FROM sqlite_master WHERE name='shein_term_runs'").fetchone():
+                    count += db.execute('SELECT count(*) FROM shein_term_runs WHERE request_id=? '
+                                        'AND plan_digest=? AND lease_epoch=?',scope).fetchone()[0]
+                if binding.get('ranked_policy') and db.execute("SELECT 1 FROM sqlite_master WHERE name='ranked_state'").fetchone():
+                    count+=db.execute('SELECT count(*) FROM ranked_state WHERE request=? AND plan=? AND epoch=?',scope).fetchone()[0]
             if count:candidates.append((count,prior['lease_epoch'],rid,digest,plan))
         except (ValueError,TypeError,KeyError,sqlite3.Error):continue
-    for _,epoch,rid,source_digest,plan in sorted(candidates,key=lambda row:row[:2],reverse=True):
+    for count,epoch,rid,source_digest,plan in sorted(candidates,key=lambda row:row[:2],reverse=True):
         params={'task_id':claim['id'],'lease_epoch':claim['lease_epoch'],'request_id':request_id,'source_request_id':rid,'source_epoch':epoch}
         reply=client.request('POST','/internal/meli-optimization/research-search-checkpoint',dict(params,lease_token=claim['lease_token']))
         if reply=={'allowed':False}:continue
         if reply!=dict(params,allowed=True,snapshot_id=claim['snapshot_id'],input_hash=claim['input_hash']):raise ValueError('Invalid checkpoint authorization receipt')
-        if plan.get('strategy')=='card-home-v4':
+        if plan is None or plan.get('strategy') in ('card-home-v4','shein-home-v1'):
             from .home_suggestion_bootstrap import restore_home_suggestions
             old_claim=next(run['claim'] for run in runs if run.get('request_id')==rid and run.get('claim',{}).get('lease_epoch')==epoch)
             with closing(sqlite3.connect(ledger.path)) as db,db:
                 db.execute('BEGIN IMMEDIATE')
                 restore_home_suggestions(store,rid,request_id,old_claim,claim,db,plan,authorize=lambda:True,fence=lambda:(renew() or True))
-        digest=bind_plan(store,request_id,claim,plan,recovery=True);plan_hash=canonical_hash(plan)
+        if plan is None:
+            return True
+        source = store.inspect(rid)
+        policy = source['collector_plan'].get('ranked_policy')
+        auto = source.get('auto_round_version') == 1
+        if auto and (source.get('completed_homepage_gallery') or source.get('collector_pending')):
+            raise ValueError('Original round receipts require reconciliation')
+        digest = bind_plan(store, request_id, claim, plan, recovery=True, restored_policy=policy,
+                           **({'restore_auto': True} if auto else {}))
+        plan_hash = canonical_hash(plan)
+        if not count:
+            return True
         with closing(sqlite3.connect(ledger.path)) as db,db:
             db.execute('BEGIN IMMEDIATE')
             restore_scope(db,(rid,source_digest,epoch),(request_id,digest,claim['lease_epoch']),plan_hash,plan_hash,
-                          authorize=lambda:True,fence=lambda:(renew() or True))
+                          authorize=lambda:True,fence=lambda:(renew() or True),direct=is_direct_collection(target))
+            if plan.get('strategy') in ('card-home-v4','shein-home-v1'):
+                from .visual_candidate import VisualCandidate,restore_visual_receipts
+                old_claim=next(run['claim'] for run in runs if run.get('request_id')==rid and run.get('claim',{}).get('lease_epoch')==epoch)
+                source_key=(rid,source_digest,epoch);target_key=(request_id,digest,claim['lease_epoch'])
+                source_review=VisualCandidate(ledger.path,source_key,plan,None,old_claim)
+                target_review=VisualCandidate(ledger.path,target_key,plan,None,claim)
+                restore_visual_receipts(db,source_key,target_key,source_review,target_review,lambda filename,sha:source_review.photo(store.files,filename,sha))
+                if auto and db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='shein_round_ready'").fetchone():
+                    db.execute('''INSERT INTO shein_round_ready
+                        SELECT ?,?,?,query_index,observed_at FROM shein_round_ready
+                        WHERE request_id=? AND plan_digest=? AND lease_epoch=?''', (*target_key, *source_key))
+                if policy:
+                    from .ranked_pool import recover
+                    from .ranked_rounds import restore_ranked_rounds
+                    restore_ranked_rounds(db,source_key,target_key,authorize=lambda:True,fence=lambda:(renew() or True),
+                                          verify_photo=lambda name,sha:source_review.photo(store.files,name,sha))
+                    if policy['sorts']==['default']:
+                        where=' WHERE request_id=? AND plan_digest=? AND lease_epoch=?'
+                        db.execute("DELETE FROM shein_term_runs"+where+" AND (reason IS NULL OR reason='pending_recovery')",target_key)
+                        db.execute('DELETE FROM shein_term_packets'+where,target_key)
+                    recover(db,source_key,target_key,policy,fence=lambda:(renew() or True))
+                renew()
         return True
     return False
 
@@ -273,7 +351,25 @@ def restore_search_checkpoint(ledger, store, runs, client, request_id, claim, re
     target = store.inspect(request_id)
     if target.get('retired') or target.get('state') != 'prepared' or claim['lease_epoch'] < 2:
         return False
+    # Even if an automatic retry gets a new lease, a pending original
+    # upload must never fall through to a fresh search and second POST.
+    from .host_session import UnknownHostRequest
+    for run in runs:
+        prior = run.get('claim', {})
+        if (not run.get('request_id') or not 0 < prior.get('lease_epoch', 0) < claim['lease_epoch']
+                or any(prior.get(k) != claim.get(k) for k in ('id','company_id','snapshot_id','input_hash','task_type'))):
+            continue
+        try:
+            source = store.inspect(run['request_id'])
+        except UnknownHostRequest:
+            continue
+        if (source.get('auto_round_version') == 1 and source.get('collector_pending')
+                and 'collector_upload_unknown' in (source.get('state'), source.get('resume_state'))):
+            raise ValueError('Original round receipts require reconciliation')
     if restore_card_v3_checkpoint(ledger,store,runs,client,request_id,claim,renew):return True
+    from .direct_collection_mode import is_direct_collection
+    if is_direct_collection(target):
+        return False
     fixed_plan = (target.get('collector_plan') or {}).get('plan')
     candidates = []
     for run in runs:

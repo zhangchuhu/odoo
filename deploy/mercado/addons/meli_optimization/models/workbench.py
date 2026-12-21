@@ -1,6 +1,12 @@
 """Session-authenticated operations facade. Never returns worker leases or credentials."""
+import re
+from ..domain.operator_progress import public_progress
+from ..domain.storefront_links import screening_storefront_url
+from datetime import datetime, timezone
+from odoo.addons.meli_platform_adapter import transport
+from ..domain.title_suggestions import STRATEGY
 from odoo import api, fields, models
-from odoo.exceptions import AccessError, ValidationError
+from odoo.exceptions import AccessError, UserError, ValidationError
 from .optimization import PREFIX, bounded
 from ..domain import canonical_hash, validate_result
 from odoo.addons.meli_bff import service as bff_service
@@ -16,10 +22,26 @@ TASK_INPUTS = {
 }
 
 
+def ranked_public_result(result, company, task, snapshot):
+    if not isinstance(result,dict) or 'ranking_manifest' not in result:
+        return result
+    manifest = result['ranking_manifest']
+    if (manifest['company'],manifest['task'],manifest['snapshot']) != (company,task,snapshot):
+        return False
+    public = {key:result[key] for key in ('status','reason','homepage_gallery_counts','strategy') if key in result}
+    public['ranked'] = True
+    public['candidates'] = [{key:value for key,value in item.items()
+                             if key not in ('photo_sha256','screenshot_sha','first_seen')}
+                            for item in result['candidates']]
+    return public
+
+
 class OperationsWorkbench(models.Model):
     _inherit = PREFIX + 'case'
 
     title_flow_snapshot_id = fields.Many2one(PREFIX + 'snapshot', readonly=True, ondelete='restrict')
+
+    title_flow_strategy = fields.Char(readonly=True)
 
     @api.model_create_multi
     def create(self, vals_list):
@@ -36,9 +58,41 @@ class OperationsWorkbench(models.Model):
             raise ValidationError('需要商品快照')
         if snapshot.payload.get('site_id') != 'MLM':
             raise ValidationError('标题流程暂仅支持已确认的墨西哥站点 MLM')
-        case._set({'title_flow_snapshot_id': snapshot.id})
+        case._set({'title_flow_snapshot_id': snapshot.id, 'title_flow_strategy': STRATEGY})
         task = case._title_flow_advance()
         return {'task_id': task.id if task else False, 'stage': task.task_type if task else 'complete'}
+
+    def _mlm_title_limits(self, snapshot):
+        payload = snapshot.payload
+        # The completion worker reads only the store already bound to the locked case.
+        shop = self.shop_id or self._gallery_shop(self, payload)
+        if shop.company_id != self.company_id or shop.site != 'MLM':
+            raise ValidationError('店铺与当前商品公司或站点不匹配')
+        item_id = payload.get('item_id') or payload.get('id')
+        if not isinstance(item_id, str) or not re.fullmatch(r'MLM[0-9]+', item_id):
+            raise ValidationError('无法确认标题类目对应的站点商品')
+        token = shop._token()
+        def read(path):
+            response = transport.send('GET', path, token=token, query=(), timeout=12)
+            try:
+                if response.status not in (200, 206):
+                    raise ValidationError('标题类目读取失败，请重试一键标题优化')
+                return response.json()
+            finally:
+                response.close()
+        item = read('/marketplace/items/' + item_id)
+        category = item.get('category_id')
+        if (item.get('id') != item_id or item.get('site_id') != 'MLM'
+                or str(item.get('seller_id')) != str(shop.marketplace_seller_id)
+                or not isinstance(category, str) or not re.fullmatch(r'MLM[0-9]+', category)):
+            raise ValidationError('商品身份或墨西哥站类目无法确认')
+        data = read('/categories/' + category)
+        limit = (data.get('settings') or {}).get('max_title_length')
+        if data.get('id') != category or type(limit) is not int or limit <= 0:
+            raise ValidationError('类目标题长度上限缺失，请重试一键标题优化')
+        return {'max_title_length': limit, 'title_category_id': category,
+                'limit_source': '/categories/' + category,
+                'limit_observed_at': datetime.now(timezone.utc).isoformat()}
 
     def _title_flow_advance(self):
         self.ensure_one()
@@ -51,6 +105,8 @@ class OperationsWorkbench(models.Model):
         prior = {}
         for kind in ('product.facts', 'research.keywords', 'title.generate'):
             existing = tasks.filtered(lambda t: t.task_type == kind)
+            if kind != 'product.facts':
+                existing = existing.filtered(lambda t: t.payload.get('title_strategy') == (self.title_flow_strategy or None))
             if kind == 'research.keywords' and prior.get('product.facts'):
                 existing = existing.filtered(lambda t: t.payload.get('facts_artifact_id') == str(prior['product.facts']))
             if kind == 'title.generate' and prior.get('research.keywords'):
@@ -61,11 +117,21 @@ class OperationsWorkbench(models.Model):
                 if kind == 'product.facts': payload['product_snapshot_id'] = str(snap.id)
                 elif kind == 'research.keywords': payload.update(facts_artifact_id=str(prior['product.facts']), site_id=snap.payload['site_id'])
                 else: payload.update(facts_artifact_id=str(prior['product.facts']), keywords_artifact_id=str(prior['research.keywords']), language='es-MX')
+                if kind != 'product.facts' and self.title_flow_strategy:
+                    payload['title_strategy'] = self.title_flow_strategy
+                    if kind == 'title.generate':
+                        payload.update(self._mlm_title_limits(snap))
                 old = tasks.filtered(lambda t: t.title_flow_key == str(snap.id) + ':' + kind)
                 if old:
                     old._set({'title_flow_key': False})
+                    old.flush_recordset(['title_flow_key'])
                 created = self.env[PREFIX + 'task'].sudo().create({'case_id': self.id, 'snapshot_id': snap.id, 'task_type': kind, 'payload': payload})
                 created._set({'title_flow_key': str(snap.id) + ':' + kind})
+                if kind == 'title.generate' and prior.get('research.keywords'):
+                    keyword_task = artifacts.browse(prior['research.keywords']).result_task_id
+                    detail = keyword_task.status_detail
+                    if isinstance(detail, dict) and detail.get('code') == 'title_flow_blocked':
+                        keyword_task._set({'status_detail': None})
                 return created
             if task.state != 'succeeded' or kind == 'title.generate':
                 return task
@@ -88,62 +154,137 @@ class OperationsWorkbench(models.Model):
             raise AccessError('商品流程不存在或无权访问')
         case.ensure_one()
         case._authorize('editor' if edit else 'worker')
+        if self.env.context.get('optimization_scope_v2'):
+            if case.company_id != self.env.company:
+                raise AccessError('请切回商品所属公司')
+            if not case.collection and (case.shop_id.id != self._wb_selection() or (edit and not case.shop_id)):
+                raise AccessError('商品不属于当前店铺或尚未核实归属')
         return case
 
     def _wb_snapshot(self, case):
         return self.env[PREFIX + 'snapshot'].search([('case_id', '=', case.id)], order='id desc', limit=1)
 
+    def _latest_snapshots_by_case(self, cases):
+        if not cases:
+            return {}
+        model = self.env[PREFIX + 'snapshot']
+        latest = model._read_group([('case_id', 'in', cases.ids)], ['case_id'], ['id:max'])
+        snapshots = model.browse([sid for _, sid in latest])
+        snapshots.fetch(['case_id', 'payload'])
+        return {snap.case_id.id: snap for snap in snapshots}
+
     def _wb_source_images(self, case, snapshot):
         payload = snapshot.payload if snapshot and isinstance(snapshot.payload, dict) else {}
-        refs = payload.get('source_image_artifact_ids') or []
-        if not isinstance(refs, list):
-            return []
-        ids = [int(ref) for ref in refs if type(ref) in (str, int) and str(ref).isdigit()]
-        records = self.env[PREFIX + 'artifact'].search([
-            ('id', 'in', ids), ('case_id', '=', case.id), ('company_id', '=', case.company_id.id),
-            ('mime_type', 'in', ['image/png', 'image/jpeg', 'image/webp'])])
-        available = set(records.ids)
-        return [{'artifact_id': ref, 'url': '/web/image/meli.optimization.artifact/%s/data' % ref}
-                for ref in ids if ref in available]
+        return self._page_source_images(case, {case.id: payload})[case.id]
+
+    def _page_source_images(self, cases, payloads):
+        references = {}
+        for case in cases:
+            refs = payloads[case.id].get('source_image_artifact_ids')
+            references[case.id] = ([int(ref) for ref in refs
+                                    if type(ref) in (str, int) and str(ref).isdigit()]
+                                   if isinstance(refs, list) else [])
+        ids = {ref for refs in references.values() for ref in refs}
+        if not ids:
+            return references
+        artifacts = self.env[PREFIX + 'artifact'].search_fetch([
+            ('id', 'in', list(ids)), ('case_id', 'in', cases.ids),
+            ('company_id', 'in', cases.mapped('company_id').ids),
+            ('mime_type', 'in', ['image/png', 'image/jpeg', 'image/webp'])], ['case_id', 'company_id'])
+        available = {(a.company_id.id, a.case_id.id, a.id) for a in artifacts}
+        return {c.id: [{'artifact_id': ref, 'url': '/web/image/meli.optimization.artifact/%s/data' % ref}
+                       for ref in references[c.id] if (c.company_id.id, c.id, ref) in available]
+                for c in cases}
+
+    def _page_display(self, cases, payloads, *, include_stock=True):
+        bindings = self._page_bindings(cases, payloads)
+        prices = self._page_prices(bindings)
+        metrics = self._page_metrics(bindings, payloads, include_stock=include_stock)
+        images = self._page_source_images(cases, payloads)
+        return {c.id: dict(source_images=images[c.id], prices=prices.get(c.id, dict(listing={}, buyer={})),
+                           metrics=metrics.get(c.id, {})) for c in cases}
 
     @api.model
     def workbench_overview(self, query='', page=0, batch_id=False, state='', shop='', site=''):
         self._authorize('worker')
         page = max(0, int(page))
-        domain = [('collection', '=', False)]
+        selected = self._wb_selection()
+        domain = [('collection', '=', False), ('company_id', '=', self.env.company.id)]
+        if selected is not None:
+            domain.append(('shop_id', '=', selected))
+            shop = ''
+        scope_domain = list(domain)
         query = str(query or '').strip()[:200].casefold()
         if batch_id:
             domain += [('batch_id', '=', int(batch_id))]
         # Snapshot scope filters are observations, never platform account access grants.
         rows = []
-        for case in self.search(domain, order='id desc'):
-            snap = self._wb_snapshot(case)
+        cases = self.search(domain, order='id desc')
+        by_case = self._latest_snapshots_by_case(cases)
+        task_model = self.env[PREFIX + 'task']
+        case_tasks = task_model.search_fetch(
+            [('case_id', 'in', cases.ids)], ['case_id', 'state']).grouped(lambda t: t.case_id.id)
+        for case in cases:
+            snap = by_case.get(case.id)
             payload = snap.payload if snap and isinstance(snap.payload, dict) else {}
             if query and not any(query in str(value or '').casefold() for value in (payload.get('title') or case.name, payload.get('item_id'))):
                 continue
-            tasks = self.env[PREFIX + 'task'].search([('case_id', '=', case.id)])
+            tasks = case_tasks.get(case.id, task_model)
             if shop and payload.get('shop') != shop or site and payload.get('site_id') != site:
                 continue
             if state and not any(t.state == state for t in tasks):
                 continue
             rows.append({'id': case.id, 'name': case.name, 'revision': case.revision,
                 'batch': case.batch_id.name, 'batch_id': case.batch_id.id, 'product': payload,
-                'source_images': self._wb_source_images(case, snap),
                 'tasks': len(tasks), 'waiting': len(tasks.filtered(lambda t: t.state == 'waiting')),
                 'failed': len(tasks.filtered(lambda t: t.state == 'failed'))})
-        collection_batches = self.search([('collection', '=', True)]).mapped('batch_id').ids
-        batches = self.env[PREFIX + 'batch'].search([('id', 'not in', collection_batches)], order='id desc')
-        task_model = self.env[PREFIX + 'task']
-        proposals = self.env[PREFIX + 'proposal'].search([])
+        batch_domain = [('company_id', '=', self.env.company.id)]
+        scoped_ids = []
+        if selected is None:
+            batch_domain.append(('id', 'not in', self.search([('collection', '=', True)]).mapped('batch_id').ids))
+        else:
+            scoped = self.search(scope_domain)
+            scoped_ids = scoped.ids
+            saved = self.env[PREFIX + 'screening'].search([
+                ('company_id', '=', self.env.company.id), ('batch_id', '!=', False)])
+            direct = scoped.mapped('batch_id') - saved.mapped('batch_id')
+            owned = saved.filtered(lambda s: s.shop_id.id == selected).mapped('batch_id')
+            allowed = (direct | owned).ids
+            if batch_id and int(batch_id) not in allowed:
+                raise AccessError('批次不属于当前店铺')
+            batch_domain.append(('id', 'in', allowed))
+        batches = self.env[PREFIX + 'batch'].search(batch_domain, order='id desc')
+        screenings = self.env[PREFIX + 'screening'].search([
+            ('batch_id', 'in', batches.ids), ('company_id', '=', self.env.company.id),
+        ])
+        readable_shops = screenings.mapped('shop_id').filtered(lambda shop: shop.has_access('read'))
+        screening_batch_ids = screenings.filtered(lambda screen: screen.shop_id in readable_shops).mapped('batch_id').ids
+        related = [('case_id', 'in', scoped_ids)] if selected is not None else [('company_id', '=', self.env.company.id)]
+        proposals = self.env[PREFIX + 'proposal'].search(related)
         confirmed = self.env[PREFIX + 'confirmation'].search([]).mapped('proposal_id')
-        return {'rows': rows[page * 20:(page + 1) * 20], 'total': len(rows), 'page': page,
-            'counts': {'cases': self.search_count([('collection', '=', False)]), 'batches': len(batches),
-                'waiting': task_model.search_count([('state', '=', 'waiting')]),
-                'failed': task_model.search_count([('state', '=', 'failed')]),
+        visible_rows = rows[page * 20:(page + 1) * 20]
+        payloads = {row['id']: row['product'] for row in visible_rows}
+        page_cases = cases.browse(list(payloads))
+        display = self._page_display(page_cases, payloads)
+        for row in visible_rows:
+            row.update(display[row['id']])
+            product = row['product']
+            variant = product.get('variant_scope') or {}
+            row['storefront_url'] = screening_storefront_url(
+                product.get('item_id') or product.get('id') or '', product, variant.get('site_variant_ids') or [],
+            )
+        return {'rows': visible_rows, 'total': len(rows), 'page': page, 'company_id': self.env.company.id,
+            'counts': {'cases': self.search_count(scope_domain), 'batches': len(batches),
+                'waiting': task_model.search_count(related + [('state', '=', 'waiting')]),
+                'failed': task_model.search_count(related + [('state', '=', 'failed')]),
                 'pending': len(proposals - confirmed)},
             'batches': batches.read(['name']),
+            'screening_batch_ids': screening_batch_ids,
             'shops': sorted({str(r['product'].get('shop')) for r in rows if r['product'].get('shop')}),
             'company': self.env.company.display_name,
+            'can_manage_tokens': hasattr(self.env['meli.independent.store'], 'token_dashboard') and (
+                self.env.su or self.env.user.has_group('meli_oerp.group_mercadolibre_manager')),
+            'homepage_rounds': self.env['ir.config_parameter'].sudo().get_param('meli_optimization.homepage_rounds', '0') == '1',
             'can_edit': self.env.su or self.env.user.has_group('meli_optimization.group_editor'),
             'task_inputs': TASK_INPUTS}
 
@@ -205,6 +346,29 @@ class OperationsWorkbench(models.Model):
         attempt_rows = {}
         for attempt in attempts:
             attempt_rows.setdefault(attempt.task_id.id, []).append({'epoch': attempt.epoch, 'created_at': fields.Datetime.to_string(attempt.create_date)})
+        imports = {}
+        gallery_states = {}
+        for event in self.env[PREFIX + 'event'].sudo().search([
+                ('task_id','in',tasks.ids), ('company_id','=',case.company_id.id), ('kind','=','candidate_import')]):
+            receipt = event.receipt or {}
+            identity = receipt.get('identity')
+            if isinstance(identity,str) and identity.startswith('shein-us:') and receipt.get('library_id'):
+                at = event.create_date.replace(tzinfo=timezone.utc).isoformat(timespec='microseconds') if event.create_date else None
+                imports.setdefault(event.task_id.id, {}).setdefault(identity,at)
+                state = receipt.get('gallery_state')
+                if not state and (receipt.get('gallery_evidence_sha256') or receipt.get('screenshot_artifact_id')):
+                    state = 'complete'
+                if state in ('primary_only', 'complete'):
+                    items = gallery_states.setdefault(event.task_id.id, {})
+                    key = receipt['library_id']
+                    if items.get(key) != 'complete':
+                        items[key] = state
+        gallery_counts = {
+            task_id: {'primary_only': list(items.values()).count('primary_only'),
+                      'complete': list(items.values()).count('complete')}
+            for task_id, items in gallery_states.items()
+        }
+
         attempts_by_epoch = {(task_id, row['epoch']): row for task_id, rows in attempt_rows.items() for row in rows}
         failures = self.env[PREFIX + 'event'].sudo().search([
             ('task_id', 'in', tasks.ids), ('company_id', '=', case.company_id.id), ('kind', 'in', ['wait', 'fail']),
@@ -220,16 +384,23 @@ class OperationsWorkbench(models.Model):
         proposals = self.env[PREFIX + 'proposal'].search([('case_id', '=', case.id)], order='id desc')
         confirmations = self.env[PREFIX + 'confirmation'].search([('proposal_id', 'in', proposals.ids)])
         return {'id': case.id, 'name': case.name, 'revision': case.revision, 'batch': case.batch_id.name,
+            'prices': self._local_product_prices(case, snap.payload if snap else {}),
             'shop_id':case.shop_id.id or False, 'variant_scoped':bool(case.variant_identity),
             'collection': case.collection, 'collection_started': bool(case.collection and snap and case.collection_started_snapshot_id == snap), 'snapshot': {'id': snap.id, 'payload': snap.payload, 'digest': snap.digest, 'source_images': self._wb_source_images(case, snap)} if snap else None,
             'retry_events': self.env[PREFIX + 'event'].search_read([('task_id', 'in', tasks.ids), ('kind', '=', 'unknown_research_retry')], ['kind', 'task_id', 'receipt'], order='id asc'),
             'tasks': [{'id': t.id, 'task_type': t.task_type, 'state': t.state,
                 'lease_epoch': t.lease_epoch,
                 'lease_expired': bool(t.state == 'running' and t.lease_expires_at and t.lease_expires_at <= fields.Datetime.now()),
-                'snapshot_id': t.snapshot_id.id, 'result': t.result,
+                'snapshot_id': t.snapshot_id.id, 'result': ranked_public_result(t.result, t.company_id.id, t.id, t.snapshot_id.id),
                 'generation_plan_id': t.payload.get('generation_plan_id') if t.task_type == 'image.generate' else False,
+                'usage': (((t.result or {}).get('visual_qc') or {}).get('report') or
+                          ((t.status_detail or {}).get('review_evidence') or {}).get('report') or {}).get('usage')
+                         if t.task_type == 'image.generate' else None,
                 'target_artifact_id': t.payload.get('target_artifact_id') if t.task_type == 'image.generate' else False,
-                'result_hash': canonical_hash(t.result), 'status_detail': t.status_detail, 'attempts': attempt_rows.get(t.id, [])} for t in tasks],
+                'result_hash': canonical_hash(t.result), 'status_detail': t.status_detail, 'shein_home':t.task_type=='research.bestseller' and ((t.snapshot_id.payload or {}).get('collection_config') or {}).get('strategy')=='shein-home-v1',
+                'gallery_counts':gallery_counts.get(t.id),
+                'research_operator_progress':public_progress(t.research_operator_progress,imports.get(t.id),finished=t.state=='succeeded'),
+                'research_heartbeat_at':fields.Datetime.to_string(t.research_heartbeat_at), 'research_gallery_progress':t.research_gallery_progress, 'attempts': attempt_rows.get(t.id, [])} for t in tasks],
             'artifacts': self.env[PREFIX + 'artifact'].search_read([('case_id', '=', case.id)], ['digest', 'mime_type', 'payload', 'result_task_id', 'result_snapshot_id', 'result_hash', 'library_origin_id', 'library_artifact_id']),
             'proposals': [{'id': p.id, 'digest': p.digest, 'payload': p.payload,
                 'current': p.input_revision == case.revision,
@@ -256,15 +427,21 @@ class OperationsWorkbench(models.Model):
     @api.model
     def workbench_create(self, values):
         self._authorize()
+        selected = self._wb_selection()
+        if selected is not None:
+            store = self._wb_store(selected)
+            values = dict(values, shop=store.name, site_id=store.site)
         payload = self._wb_product(values)
         batch_id = values.get('batch_id')
+        if selected is not None and batch_id:
+            raise AccessError('手动新建请使用独立批次')
         if batch_id:
             batch = self.env[PREFIX + 'batch'].browse(int(batch_id)).exists()
             batch.ensure_one()
             batch._authorize()
         else:
             batch = self.env[PREFIX + 'batch'].create({'name': str(values.get('batch_name') or '手动优化批次')[:200]})
-        case = self.create({'name': payload['item_id'] + ' · ' + payload['title'], 'batch_id': batch.id})
+        case = self.create({'name': payload['item_id'] + ' · ' + payload['title'], 'batch_id': batch.id, 'shop_id': selected or False})
         self.env[PREFIX + 'snapshot'].create({'case_id': case.id, 'payload': payload})
         return self.workbench_detail(case.id)
 
@@ -405,6 +582,52 @@ class OperationsWorkbench(models.Model):
         proposal = self.env[PREFIX + 'proposal'].create({'case_id': case.id, 'payload': payload})
         return {'id': proposal.id, 'digest': proposal.digest, 'payload': payload}
 
+    @api.model
+    def workbench_refresh_image_proposal(self, case_id, proposal_id, expected_revision):
+        case = self._wb_case(case_id, True)
+        case._lock()
+        if type(expected_revision) is not int or case.revision != expected_revision:
+            raise ValidationError('商品已变化，请刷新后重试')
+        if type(proposal_id) is not int or proposal_id <= 0:
+            raise ValidationError('图片方案无效')
+        proposals = self.env[PREFIX + 'proposal']
+        source = proposals.browse(proposal_id).exists()
+        if not source or source.case_id != case:
+            raise ValidationError('图片方案不属于当前商品')
+        source._authorize()
+        payload = source.payload
+        snap = self._wb_snapshot(case)
+        if (payload.get('action') != 'images' or not payload.get('task_ids')
+                or payload.get('snapshot_id') == snap.id):
+            raise ValidationError('请先同步原图，再重新核对旧图片方案')
+        refreshed = dict(payload, snapshot_id=snap.id,
+                         source_snapshot_id=payload.get('source_snapshot_id', payload['snapshot_id']),
+                         refreshes_proposal_id=source.id)
+        case._validate_image_plan_proposal(refreshed)
+        existing = proposals.search([('case_id', '=', case.id), ('input_revision', '=', case.revision)])
+        proposal = existing.filtered(lambda p: p.digest == canonical_hash(refreshed))[:1]
+        if not proposal:
+            proposal = proposals.create({'case_id': case.id, 'payload': refreshed})
+        return {'id': proposal.id, 'digest': proposal.digest}
+
+    def _check_image_plan_gallery_append(self, source, current):
+        from ..domain.variant_groups import gallery_append_preserves_inputs
+        if not self.variant_identity or not source or source.case_id != self or source.company_id != self.company_id:
+            raise ValidationError('原图片方案的快照身份无效')
+        artifacts = self.env[PREFIX + 'artifact']
+
+        def digests(snap):
+            refs = snap.payload.get('source_image_artifact_ids') or []
+            if not isinstance(refs, list) or any(type(ref) is not str or not ref.isdecimal() for ref in refs):
+                return []
+            images = artifacts.browse([int(ref) for ref in refs]).exists()
+            if len(images) != len(refs) or any(img.case_id != self or img.company_id != self.company_id for img in images):
+                return []
+            return images.mapped('digest')
+
+        if not gallery_append_preserves_inputs(source.payload, current.payload, digests(source), digests(current)):
+            raise ValidationError('原图、顺序或商品事实已经改变，请基于新快照重新生成图片方案')
+
     def _validate_image_plan_proposal(self, payload):
         self.ensure_one()
         ids, hashes, images = payload.get('task_ids'), payload.get('result_hashes'), payload.get('desired_value')
@@ -418,16 +641,23 @@ class OperationsWorkbench(models.Model):
         plan = self.env[PREFIX + 'artifact'].browse(plan_id).exists()
         data = plan.payload if plan else None
         snap = self._wb_snapshot(self)
+        generation_snapshot = snap
+        if 'source_snapshot_id' in payload:
+            source_id = payload['source_snapshot_id']
+            if type(source_id) is not int or source_id <= 0 or source_id == snap.id:
+                raise ValidationError('原图片方案的快照身份无效')
+            generation_snapshot = self.env[PREFIX + 'snapshot'].browse(source_id).exists()
+            self._check_image_plan_gallery_append(generation_snapshot, snap)
         if (not plan or plan.case_id != self or plan.company_id != self.company_id or not isinstance(data, dict)
                 or plan.digest != canonical_hash(data) or data.get('operation') != 'garment_swap'
-                or data.get('case_id') != self.id or data.get('snapshot_id') != snap.id or payload.get('snapshot_id') != snap.id
+                or data.get('case_id') != self.id or data.get('snapshot_id') != generation_snapshot.id or payload.get('snapshot_id') != snap.id
                 or not isinstance(data.get('target_artifact_ids'), list)):
             raise ValidationError('生成计划或商品快照已失效')
         targets = set()
         for task_id, result_hash, image, resolution in zip(ids, hashes, images, resolutions):
             task = self.env[PREFIX + 'task'].browse(task_id).exists()
             if (not task or task.task_type != 'image.generate' or task.case_id != self or task.company_id != self.company_id
-                    or task.snapshot_id != snap or str(task.payload.get('generation_plan_id')) != str(plan_id)
+                    or task.snapshot_id != generation_snapshot or str(task.payload.get('generation_plan_id')) != str(plan_id)
                     or canonical_hash(task.result) != result_hash or not isinstance(image, dict)
                     or resolution != (task.result.get('visual_qc') or {}).get('status', 'passed')):
                 raise ValidationError('图片任务、计划或结果已变化')
@@ -435,7 +665,7 @@ class OperationsWorkbench(models.Model):
             if not target or target in targets or target not in [str(x) for x in data['target_artifact_ids']]:
                 raise ValidationError('目标构图不存在或重复')
             targets.add(target)
-            self._require_passed_image_qc(task, [image])
+            self._require_passed_image_qc(task, [image], snapshot=generation_snapshot)
 
     @api.model
     def workbench_confirm(self, case_id, proposal_id, digest):
@@ -453,21 +683,22 @@ class OperationsWorkbench(models.Model):
             case._require_passed_image_qc(task, proposal.payload.get('desired_value') or [])
         return proposal.confirm(digest).id
 
-    def _require_passed_image_qc(self, task, images):
+    def _require_passed_image_qc(self, task, images, *, snapshot=None):
         self.ensure_one()
         from ..domain import validate_internal_image_qc, DomainError
-        if task.state != 'succeeded' or task.case_id != self or task.snapshot_id != self._wb_snapshot(self):
+        if task.state != 'succeeded' or task.case_id != self or task.snapshot_id != (snapshot if snapshot is not None else self._wb_snapshot(self)):
             raise ValidationError('生成任务或商品快照无效')
         try:
             validate_internal_image_qc(task.result, allow_legacy=True)
-            task._validate_manual_review_decision(task.result)
+            task._check_garment_result(task.result, proposal=True)
+            task._validate_manual_review_decision(task.result, snapshot=snapshot)
         except DomainError as exc:
             raise ValidationError('图片需要通过当前任务的内部质检') from exc
         for image in images:
             ref = str(image.get('artifact_id') or '')
             result_image = task.result.get('image') or {}
             artifact = self.env[PREFIX + 'artifact'].browse(int(ref)).exists() if ref.isdigit() else self.env[PREFIX + 'artifact']
-            if (image != result_image or not artifact or artifact.case_id != self or artifact.company_id != self.company_id
+            if (image != result_image or not artifact or task._is_garment_input(artifact) or artifact.case_id != self or artifact.company_id != self.company_id
                     or not artifact.data or artifact.digest != image.get('sha256') or artifact.mime_type != image.get('mime_type')):
                 raise ValidationError('生成图片与质检报告不匹配')
 
@@ -530,5 +761,12 @@ class TitleFlowTask(models.Model):
         was_succeeded = self.state == 'succeeded'
         receipt = super().complete(token, epoch, key, body)
         if not was_succeeded and self.task_type in ('product.facts', 'research.keywords') and self.state == 'succeeded':
-            self.case_id.sudo()._title_flow_advance()
+            try:
+                with self.env.cr.savepoint():
+                    self.case_id.sudo()._title_flow_advance()
+            except (UserError, OSError, transport.BffError) as exc:
+                if self.task_type != 'research.keywords' or not self.payload.get('title_strategy'):
+                    raise
+                self._set({'status_detail': {'code': 'title_flow_blocked',
+                           'message': '关键词已保存，创建标题任务失败，请重试一键标题优化：' + str(exc)[:240]}})
         return receipt

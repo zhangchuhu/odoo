@@ -9,7 +9,8 @@ class CaptchaRecoveryPolicyTests(unittest.TestCase):
         self.assertEqual(next_action('interactive',0,True),{'action':'attempt','attempt':1})
 
     def test_attempts_are_bounded_and_manual_code_pauses(self):
-        self.assertEqual(next_action('interactive',2,True),{'action':'pause','reason':'captcha_attempts_exhausted'})
+        self.assertEqual(next_action('interactive',2,True),{'action':'attempt','attempt':3})
+        self.assertEqual(next_action('interactive',3,True),{'action':'pause','reason':'captcha_attempts_exhausted'})
         self.assertEqual(next_action('manual_code',0,True),{'action':'pause','reason':'user_verification_required'})
         self.assertEqual(next_action('interactive',0,False),{'action':'pause','reason':'browser_capability_unavailable'})
 

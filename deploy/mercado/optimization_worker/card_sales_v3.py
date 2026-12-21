@@ -56,14 +56,18 @@ def rank_per_query(observations, limit=30, *, include_plus_hundred=False):
     return sorted((v for v in unique.values() if v['sales_lower_bound']>100 or (include_plus_hundred and v['sales_lower_bound']==100 and is_plus_hundred(v.get('sales_text')))),key=lambda x:(-x['sales_lower_bound'],x['first_seen'],x['product_id']))[:limit]
 
 
-def merge_candidates(query_results):
+def merge_candidates(query_results, *, prefer_sales=False):
     unique={}
     for query,rows in query_results:
         for row in rows:
             pid=row['product_id']
             if pid not in unique:unique[pid]=dict(row,search_sources=[])
             if query not in unique[pid]['search_sources']:unique[pid]['search_sources'].append(query)
-            if _later(row,unique[pid]):
+            previous_sales=unique[pid].get('sales_lower_bound')
+            current_sales=row.get('sales_lower_bound')
+            replace=(_later(row,unique[pid]) if not prefer_sales else
+                     (type(current_sales) is int and (type(previous_sales) is not int or current_sales>previous_sales or (current_sales==previous_sales and _later(row,unique[pid])))))
+            if replace:
                 previous=unique[pid];sources=previous['search_sources']
                 unique[pid]=dict(row,search_sources=sources,first_seen=min(previous['first_seen'],row['first_seen']))
     return sorted(unique.values(),key=lambda x:(-x['sales_lower_bound'],x['first_seen'],x['product_id']))
@@ -84,15 +88,44 @@ def classify_detail(sales_lower_bound, threshold, *, sales_text=None, include_pl
     return 'threshold_met' if effective>=threshold else 'supplemental'
 
 
-def assess_visual(source, candidate, source_secondary, candidate_secondary, source_style, candidate_style):
+def assess_visual(source, candidate, source_secondary, candidate_secondary, source_style, candidate_style, *, strict=False, rules_version=None, homepage_rounds=False):
     from .visual_v2_rules import REQUIRED, FLEXIBLE, _value, compare_primary
     fields=REQUIRED+FLEXIBLE
     if not isinstance(source,dict) or not isinstance(candidate,dict) or set(source)!=set(fields) or set(candidate)!=set(fields):
         raise ValueError('Complete visual attributes required')
     compare_primary(source,candidate)  # Reuse bounded attribute/type validation.
+    from .skirt_set_visual import VERSIONS, compare_skirt_set
+    if rules_version in VERSIONS:
+        return compare_skirt_set(source, candidate, source_secondary, candidate_secondary,
+                                 source_style, candidate_style, version=rules_version)
+    if rules_version is not None:
+        raise ValueError('Unsupported visual rules version')
+
     for value in (source_secondary,candidate_secondary,source_style,candidate_style):
         if value is not None and (not isinstance(value,(list,tuple,set)) or any(not isinstance(x,str) or not x.strip() for x in value)):
             raise ValueError('Invalid visual evidence')
+    checked_lengths = set()
+    if homepage_rounds:
+        from .skirt_set_visual import VERSION, excluded_length_label, garment_length
+        category = _value(source['category'])
+        source, candidate = dict(source), dict(candidate)
+        if category in ('top','blouse','shirt','vest','blazer','jacket','coat','sweater','cardigan'):
+            source['length'] = {'status':'not_applicable'}
+        if category in ('dress','formal_gown','skirt'):
+            checked_lengths.add('length')
+        if category not in ('skirt','pants','shorts','shoes'):
+            checked_lengths.add('sleeve_length')
+        else:
+            source['sleeve_length'] = {'status':'not_applicable'}
+        for field in checked_lengths:
+            dimension = 'skirt' if field == 'length' else 'sleeve'
+            for profile in (source, candidate):
+                value = _value(profile[field])
+                profile[field] = garment_length(value, dimension, current=True) or value
+            if source[field] is None:
+                source[field] = {'status':'not_applicable'}
+        source_secondary = [v for v in source_secondary or () if not excluded_length_label(v,VERSION)]
+        source_style = [v for v in source_style or () if not excluded_length_label(v,VERSION)]
     matches=[];differences=[];unknown=[]
     for name in fields:
         a,b=_value(source[name]),_value(candidate[name])
@@ -110,6 +143,14 @@ def assess_visual(source, candidate, source_secondary, candidate_secondary, sour
         elif primary_matches>=3 and secondary_matches:level='highly_similar'
         elif primary_matches>=1:level='competitor'
         else:level='broad_competitor'
+    if strict:
+        outcome=compare_primary(source,candidate)['outcome']
+        if outcome!='pass':
+            level=outcome
+    if checked_lengths.intersection(differences):
+        level = 'reject'
+    elif checked_lengths.intersection(unknown) and level != 'reject':
+        level = 'review'
     return dict(level=level,matches=matches,differences=differences,unknown=unknown,
                 primary_matches=sum(x in matches for x in fields if x not in ('category','components')),
                 secondary_matches=len(set(source_secondary or ()) & set(candidate_secondary or ())),
@@ -117,8 +158,8 @@ def assess_visual(source, candidate, source_secondary, candidate_secondary, sour
                 conflicts=len(differences))
 
 
-def rank_visual(rows, *, expected):
-    if not isinstance(rows,list) or type(expected) is not int or expected<0 or len(rows)!=expected or expected>30:
+def rank_visual(rows, *, expected, homepage_rounds=False):
+    if not isinstance(rows,list) or type(expected) is not int or expected<0 or len(rows)!=expected or (not homepage_rounds and expected>30):
         raise ValueError('Visual decisions are incomplete')
     priority={'highly_similar':0,'competitor':1,'broad_competitor':2,'review':3,'reject':4}
     if any(row.get('level') not in priority for row in rows):raise ValueError('Invalid visual level')

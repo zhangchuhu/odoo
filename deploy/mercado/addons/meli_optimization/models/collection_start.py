@@ -46,9 +46,20 @@ class CollectionStart(models.Model):
             valid_card=(set(config)==card_fields and config.get('platform')=='mercado-libre-mx' and config.get('strategy')=='card-visual-v3'
                         and all(type(config.get(k)) is int and config[k]==v for k,v in limits.items()))
             home_limits=dict(limits,max_pages_per_query=1)
+            if config.get('sales_known_target') == 30:
+                home_limits.update(sales_known_target=30,visual_limit=15)
+            if config.get('homepage_rounds') is True and payload.get('collection_mode') == 'card-only-v1':
+                card_fields = card_fields | {'homepage_rounds'}
+                if 'visual_limit' not in config:
+                    card_fields.remove('visual_limit')
+                    home_limits.pop('visual_limit')
+                if config.get('full_homepage') is True:
+                    card_fields.add('full_homepage')
             valid_home=(set(config)==card_fields and config.get('platform')=='mercado-libre-mx' and config.get('strategy')=='card-home-v4'
                         and all(type(config.get(k)) is int and config[k]==v for k,v in home_limits.items()))
-            if set(config) != expected and not valid_visual and not valid_card and not valid_home:
+            valid_shein=(set(config)==card_fields and config.get('platform')=='shein-us' and config.get('strategy')=='shein-home-v1'
+                         and all(type(config.get(k)) is int and config[k]==v for k,v in home_limits.items()))
+            if set(config) != expected and not valid_visual and not valid_card and not valid_home and not valid_shein:
                 missing.append('collection_config')
             platform = config.get('platform')
             if platform not in ('mercado-libre-mx', 'shein-us'):

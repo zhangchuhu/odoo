@@ -14,6 +14,54 @@ class Store:
     def inspect(self, request):
         return dict(self.action)
 
+class StopDiagnosticTests(unittest.TestCase):
+    def test_verification_tool_telemetry_never_records_raw_input_or_output(self):
+        from optimization_worker.interactive_dispatcher import _captcha_tool_signal
+        item={'type':'mcp_tool_call','server':'computer-use','tool':'click','status':'completed','arguments':{'secret':'PRIVATE'},'result':{'content':[{'text':'CAPTCHA'}]}}
+        self.assertEqual(_captcha_tool_signal('item.started',item),'click_started')
+        self.assertEqual(_captcha_tool_signal('item.completed',item),'click_returned')
+        self.assertEqual(_captcha_tool_signal('item.completed',dict(item,status='failed')),'click_failed')
+        self.assertEqual(_captcha_tool_signal('item.completed',dict(item,tool='js')),'script_returned')
+        self.assertEqual(_captcha_tool_signal('item.completed',dict(item,server='node_repl',tool='js')),'script_returned')
+        self.assertIsNone(_captcha_tool_signal('item.completed',dict(item,server='private')))
+        self.assertIsNone(_captcha_tool_signal('item.completed',dict(item,tool='SECRET')))
+    def test_gallery_stop_diagnostics_distinguish_count_navigation_and_source(self):
+        from optimization_worker.interactive_dispatcher import _agent_stop_signals
+        self.assertIn('gallery_count_unverified',_agent_stop_signals('无法确认图库照片总数'))
+        self.assertIn('gallery_navigation_blocked',_agent_stop_signals('无法切换到下一张图片'))
+        self.assertIn('gallery_source_mismatch',_agent_stop_signals('所选地址未匹配当前可见原图'))
+        self.assertIn('gallery_order_unverified',_agent_stop_signals('图片顺序无法确认'))
+
+    def test_english_stop_signals_and_topics_are_bounded(self):
+        from optimization_worker.interactive_dispatcher import _agent_stop_signals, _agent_message_topics
+        text="No browser window is available; please use the collector manually. SECRET_VALUE"
+        self.assertIn('browser_unavailable',_agent_stop_signals(text))
+        self.assertIn('browser',_agent_message_topics(text))
+        self.assertIn('collector',_agent_message_topics(text))
+        self.assertNotIn('SECRET_VALUE',str(_agent_stop_signals(text)+_agent_message_topics(text)))
+
+    def test_gallery_stage_is_classified_without_candidate_information(self):
+        from optimization_worker.interactive_dispatcher import _diagnostic_gallery_stage
+        record={'state':'candidate_images_pending','collector_pending':{'result':{'candidates':[{'platform':'shein-us','item_id':'secret','url':'https://example.test/private'}]}}}
+        self.assertEqual(_diagnostic_gallery_stage(record),'manifest')
+        self.assertEqual(_diagnostic_gallery_stage({'state':'prepared'}),'not_gallery')
+        self.assertEqual(_diagnostic_gallery_stage({'state':'candidate_images_pending'}),'unavailable')
+
+    def test_diagnostics_classify_agent_stop_without_storing_private_text(self):
+        import json,sqlite3
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/'journal'
+            def runner(*args,**kwargs):
+                event={'type':'item.completed','item':{'type':'agent_message','text':'无法读取截图，需用户操作。PRIVATE-SECRET'}}
+                kwargs['stdout'].write((json.dumps(event)+'\n').encode())
+                return subprocess.CompletedProcess(args[0],0)
+            self.assertEqual(Dispatcher(path,Store(),runner=runner,host_probe=lambda:True).tick(),'unknown')
+            with sqlite3.connect(path) as db:
+                rows=db.execute("SELECT code FROM invocation_telemetry WHERE stage='agent_stop_signal'").fetchall()
+                self.assertIn(('screenshot_unavailable',),rows)
+                self.assertIn(('manual_action_reported',),rows)
+                self.assertNotIn('PRIVATE-SECRET',str(db.execute('SELECT * FROM invocation_telemetry').fetchall()))
+
 class ProcessTelemetryTest(unittest.TestCase):
     def test_records_structural_events_and_stderr_presence_only(self):
         import sqlite3
@@ -62,17 +110,92 @@ def test_waiting_request_does_not_launch(tmp_path):
 
 
 class DispatcherTests(unittest.TestCase):
+    def test_gallery_prompt_attempts_visible_verification_before_waiting(self):
+        from optimization_worker.interactive_dispatcher import research_prompt
+        prompt=research_prompt({'action':'collect_candidate_images'})
+        self.assertIn('reserve_captcha_attempt',prompt)
+        self.assertIn('验证码自行消失',prompt)
+        self.assertIn('三次',prompt)
+        self.assertIn('缩略图与放大图不一致',prompt)
+        self.assertIn('gallery_not_available',prompt)
+
+    def test_shein_home_prompt_uses_card_sales_and_required_reviews(self):
+        from optimization_worker.interactive_dispatcher import research_prompt
+        prompt=research_prompt({'action':'browse_research','context':{'snapshot':{'payload':{'collection_config':{'strategy':'shein-home-v1'}}}}})
+        for text in ('SHEIN US','shein-home-v1','搜索卡片','评论数','只采集首页','最多 30'):
+            self.assertIn(text,prompt)
+    def test_shein_resume_uses_existing_plan(self):
+        from optimization_worker.interactive_dispatcher import research_prompt
+        prompt=research_prompt({'action':'browse_research','collector_plan':{'strategy':'shein-home-v1','queries':['skirt set']}})
+        self.assertIn('不要重新调用 prepare_suggestions',prompt)
+    def test_shein_prompt_attempts_visible_verification(self):
+        from optimization_worker.interactive_dispatcher import research_prompt
+        prompt=research_prompt({'action':'browse_research','collector_plan':{'strategy':'shein-home-v1'}})
+        self.assertIn('reserve_captcha_attempt',prompt)
+        self.assertIn('验证码自行消失',prompt)
+    def test_shein_prompt_submits_before_reconciliation(self):
+        from optimization_worker.interactive_dispatcher import research_prompt
+        prompt=research_prompt({'action':'browse_research','collector_plan':{'strategy':'shein-home-v1'}})
+        self.assertIn('回传当前任务证据',prompt)
+        self.assertIn('submit_staged',prompt)
+        self.assertIn('首次提交前不要调用 reconcile_evidence',prompt)
+        self.assertIn('常规视觉预算 30 个',prompt)
+        self.assertIn('只按 next_candidate 给出的下一步推进，直到返回 finish',prompt)
     def test_card_v3_progress_preserves_page_checkpoint_count(self):
         store=Store();dispatcher=Dispatcher('unused',store,progress_probe=lambda _:(1,0,0,8,4))
         self.assertEqual(dispatcher._verified_progress('r'),(1,0,0,8,4))
         dispatcher.progress_probe=lambda _:(1,0,0,8,-1)
         with self.assertRaises(ValueError):dispatcher._verified_progress('r')
+    def test_505_partial_search_detail_progress_reports_failed_check(self):
+        from optimization_worker.interactive_dispatcher import DetailsBeforeThreeGroups
+        with tempfile.TemporaryDirectory() as tmp:
+            dispatcher = Dispatcher(Path(tmp)/'dispatch.sqlite', Store(), progress_probe=lambda _: (0,23,15,9,46))
+            with self.assertLogs('optimization_worker.interactive_dispatcher', level='WARNING') as logs:
+                with self.assertRaises(DetailsBeforeThreeGroups):
+                    dispatcher._verified_progress('request-505')
+            self.assertIn('reason=details_before_three_groups completed_groups=0 details=23 photos=15', logs.output[0])
+            self.assertIn('durable_steps=46', logs.output[0])
+
+    def test_505_verified_first_term_can_handoff_to_gallery(self):
+        from optimization_worker.interactive_dispatcher import ContinuousSearchProgress
+        store = Store()
+        def child(*args, **kwargs):
+            store.action.update(state='candidate_images_pending', action='collect_candidate_images')
+            return subprocess.CompletedProcess([], 0)
+        progress = iter([0, ContinuousSearchProgress((0,23,15,9,46))])
+        with tempfile.TemporaryDirectory() as tmp:
+            dispatcher = Dispatcher(Path(tmp)/'dispatch.sqlite', store, runner=child,
+                                    progress_probe=lambda _: next(progress), host_probe=lambda: True)
+            self.assertEqual(dispatcher.tick(), 'progress')
+
     def test_card_v3_prompt_preserves_page_and_visual_limits(self):
         from optimization_worker.interactive_dispatcher import research_prompt
         prompt=research_prompt({'action':'browse_research','collector_plan':{'strategy':'card-visual-v3'}})
         for text in ('card-visual-v3','前三页','100','30','min_sold','supplemental'):
             self.assertIn(text,prompt)
         self.assertNotIn('time_budget_exhausted',prompt)
+    def test_card_timeout_needs_same_request_and_new_durable_steps(self):
+        from optimization_worker.interactive_dispatcher import ContinuousSearchProgress
+        from optimization_worker.domain import canonical_hash
+        for new_plan, steps, expected in [(True, 7, 'progress'), (False, 8, 'progress'),
+                                          (False, 7, 'unknown'), (True, 0, 'unknown')]:
+            with self.subTest(new_plan=new_plan, steps=steps), tempfile.TemporaryDirectory() as tmp:
+                store = Store()
+                store.action['context'] = {'snapshot': {'payload': {'collection_mode': 'card-only-v1',
+                    'collection_config': {'platform':'shein-us','strategy':'shein-home-v1'}}}}
+                plan = {'request_id':'r1','plan':{'strategy':'shein-home-v1'}}
+                plan['digest'] = canonical_hash(plan)
+                if not new_plan:
+                    store.action['collector_plan'] = plan
+                progress = [0 if new_plan else ContinuousSearchProgress((1,2,1,8,7))]
+                def runner(*args,**kwargs):
+                    store.action['collector_plan'] = plan
+                    progress[0] = ContinuousSearchProgress((1,2,1,8,steps))
+                    raise subprocess.TimeoutExpired(args[0],1)
+                dispatcher = Dispatcher(Path(tmp)/'journal',store,runner=runner,host_probe=lambda:True,
+                                        progress_probe=lambda _request:progress[0])
+                self.assertEqual(dispatcher.tick(),expected)
+
     def test_visual_v2_timeout_continues_only_after_durable_progress(self):
         store=Store();store.action['collector_plan']={'plan':{'strategy':'visual-v2'}}
         progress=[(3,0,0,8)]
@@ -248,6 +371,21 @@ class DispatcherTests(unittest.TestCase):
             manifest = json.loads((root / folder / 'manifest.json').read_text())
             self.assertIn('运营中心绑定版', manifest['name'])
             self.assertIn('运营中心绑定版', manifest['action']['default_title'])
+    def test_direct_task_never_infers_missing_legacy_binding_from_narration(self):
+        import json
+        store = Store()
+        store.action['context'] = {'snapshot': {'payload': {
+            'collection_mode': 'card-only-v1',
+            'collection_config': {'strategy': 'shein-home-v1', 'platform': 'shein-us'}}}}
+        def runner(*args, **kwargs):
+            event = {'type': 'item.completed', 'item': {'type': 'agent_message', 'text': '没有连接当前任务入口'}}
+            kwargs['stdout'].write((json.dumps(event) + '\n').encode())
+            return subprocess.CompletedProcess(args[0], 0)
+        with tempfile.TemporaryDirectory() as tmp:
+            dispatcher = Dispatcher(Path(tmp) / 'journal', store, runner=runner, host_probe=lambda: True)
+            self.assertEqual(dispatcher.tick(), 'unknown')
+            self.assertEqual(dispatcher.failure_diagnostic('r1')['code'], 'no_persisted_progress')
+
     def test_binding_failure_is_classified_without_storing_message(self):
         import json, sqlite3
         with tempfile.TemporaryDirectory() as tmp:
@@ -289,6 +427,114 @@ class DispatcherTests(unittest.TestCase):
                 self.assertEqual(rows,[('node_repl','js','http_forbidden',403)])
                 self.assertNotIn('PRIVATE-SECRET',str(db.execute('SELECT * FROM invocation_tool_failures').fetchall()))
 
+    def test_computer_use_native_pipe_failure_is_recorded_without_message(self):
+        import json,sqlite3
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/'journal'
+            def runner(*a,**k):
+                event={'type':'item.completed','item':{'type':'mcp_tool_call','status':'failed','server':'computer-use','tool':'getApp','error':{'message':'native communication pipe closed PRIVATE-SECRET'}}}
+                k['stdout'].write((json.dumps(event)+'\n').encode())
+                return subprocess.CompletedProcess(a[0],0)
+            self.assertEqual(Dispatcher(path,Store(),runner=runner,host_probe=lambda:True).tick(),'unknown')
+            with sqlite3.connect(path) as db:
+                rows=db.execute('SELECT server,tool,error_class FROM invocation_tool_failures').fetchall()
+                self.assertEqual(rows,[('computer-use','getApp','native_pipe_closed')])
+                self.assertNotIn('PRIVATE-SECRET',str(db.execute('SELECT * FROM invocation_tool_failures').fetchall()))
+
+    def test_failed_tool_classifies_nested_mcp_error_without_storing_text(self):
+        import json,sqlite3
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/'journal'
+            def runner(*a,**k):
+                event={'type':'item.completed','item':{'type':'mcp_tool_call','status':'failed','server':'computer-use','tool':'getApp','result':{'content':[{'type':'text','text':'native communication pipe closed SECRET_VALUE'}]}}}
+                k['stdout'].write((json.dumps(event)+'\n').encode())
+                return subprocess.CompletedProcess(a[0],0)
+            self.assertEqual(Dispatcher(path,Store(),runner=runner,host_probe=lambda:True).tick(),'unknown')
+            with sqlite3.connect(path) as db:
+                self.assertEqual(db.execute('SELECT error_class FROM invocation_tool_failures').fetchall(),[('native_pipe_closed',)])
+                self.assertNotIn('SECRET_VALUE',str(db.execute('SELECT * FROM invocation_tool_failures').fetchall()))
+
+    def test_computer_use_sender_authentication_failure_is_classified(self):
+        import json,sqlite3
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/'journal'
+            def runner(*a,**k):
+                event={'type':'item.completed','item':{'type':'mcp_tool_call','status':'failed','server':'computer-use','tool':'get_app_state','error':{'message':'Computer Use server error -10000: Sender process is not authenticated'}}}
+                k['stdout'].write((json.dumps(event)+'\n').encode());return subprocess.CompletedProcess(a[0],0)
+            self.assertEqual(Dispatcher(path,Store(),runner=runner,host_probe=lambda:True).tick(),'unknown')
+            with sqlite3.connect(path) as db:
+                self.assertEqual(db.execute('SELECT server,tool,error_class FROM invocation_tool_failures').fetchall(),[('computer-use','get_app_state','sender_not_authenticated')])
+
+    def test_cua_window_loss_preserves_tool_and_error_class(self):
+        import sqlite3
+        import time
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'journal'
+            dispatcher = Dispatcher(path, Store(), host_probe=lambda: True)
+            dispatcher._tool_failure('r', 'search', {
+                'server': 'cua_repl', 'tool': 'js',
+                'result': {'content': [{'type': 'text', 'text': 'Computer Use server error -10005: noWindowsAvailable'}]},
+            }, time.monotonic())
+            with sqlite3.connect(path) as db:
+                self.assertEqual(db.execute('SELECT server,tool,error_class FROM invocation_tool_failures').fetchone(),
+                                 ('cua_repl', 'js', 'no_windows_available'))
+
+    def test_failed_tool_records_only_fixed_error_signals(self):
+        import json,sqlite3
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/'journal'
+            def runner(*a,**k):
+                event={'type':'item.completed','item':{'type':'mcp_tool_call','status':'failed','server':'cua','tool':'private','error':None,'result':{'content':[{'type':'text','text':'No app window visible, PRIVATE_SECRET'}]}}}
+                k['stdout'].write((json.dumps(event)+'\n').encode());return subprocess.CompletedProcess(a[0],0)
+            self.assertEqual(Dispatcher(path,Store(),runner=runner,host_probe=lambda:True).tick(),'unknown')
+            with sqlite3.connect(path) as db:
+                rows=db.execute("SELECT stage,code FROM invocation_telemetry WHERE stage IN ('tool_server_family','tool_error_signal')").fetchall()
+                self.assertIn(('tool_server_family','computer_use'),rows)
+                self.assertIn(('tool_error_signal','window'),rows)
+                self.assertNotIn('PRIVATE_SECRET',str(db.execute('SELECT * FROM invocation_telemetry').fetchall()))
+
+    def test_failed_tool_records_bounded_content_shape_and_server_family(self):
+        import json,sqlite3
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/'journal'
+            def runner(*a,**k):
+                event={'type':'item.completed','item':{'type':'mcp_tool_call','status':'failed','server':'mcp__computer_use','tool':'private','error':None,'result':{'content':[{'type':'text','text':'SECRET_VALUE'}]}}}
+                k['stdout'].write((json.dumps(event)+'\n').encode());return subprocess.CompletedProcess(a[0],0)
+            self.assertEqual(Dispatcher(path,Store(),runner=runner,host_probe=lambda:True).tick(),'unknown')
+            with sqlite3.connect(path) as db:
+                rows=db.execute("SELECT stage,code FROM invocation_telemetry WHERE stage IN ('tool_server_family','tool_content_shape')").fetchall()
+                self.assertIn(('tool_server_family','computer_use'),rows)
+                self.assertIn(('tool_content_shape','list_text'),rows)
+                self.assertNotIn('SECRET_VALUE',str(db.execute('SELECT * FROM invocation_telemetry').fetchall()))
+
+    def test_failed_tool_records_bounded_error_and_result_structure(self):
+        import json,sqlite3
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/'journal'
+            def runner(*a,**k):
+                event={'type':'item.completed','item':{'type':'mcp_tool_call','status':'failed','server':'secret','tool':'private','error':{'message':'SECRET_VALUE','code':-10000},'result':{'content':[],'isError':True}}}
+                k['stdout'].write((json.dumps(event)+'\n').encode());return subprocess.CompletedProcess(a[0],0)
+            self.assertEqual(Dispatcher(path,Store(),runner=runner,host_probe=lambda:True).tick(),'unknown')
+            with sqlite3.connect(path) as db:
+                rows=db.execute("SELECT stage,code FROM invocation_telemetry WHERE stage IN ('tool_error_shape','tool_result_shape')").fetchall()
+                self.assertIn(('tool_error_shape','dict_code_message'),rows)
+                self.assertIn(('tool_result_shape','dict_content_isError'),rows)
+                self.assertNotIn('SECRET_VALUE',str(db.execute('SELECT * FROM invocation_telemetry').fetchall()))
+
+    def test_failed_tool_records_only_allowlisted_event_shape(self):
+        import json,sqlite3
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/'journal'
+            def runner(*a,**k):
+                event={'type':'item.completed','item':{'type':'mcp_tool_call','status':'failed','tool':'secret_tool','result':{'isError':True},'private_field':'SECRET_VALUE'}}
+                k['stdout'].write((json.dumps(event)+'\n').encode());return subprocess.CompletedProcess(a[0],0)
+            self.assertEqual(Dispatcher(path,Store(),runner=runner,host_probe=lambda:True).tick(),'unknown')
+            with sqlite3.connect(path) as db:
+                rows=db.execute("SELECT code FROM invocation_telemetry WHERE stage='tool_failure_shape'").fetchall()
+                self.assertEqual(rows,[('tool_result_status',)])
+                self.assertNotIn('SECRET_VALUE',str(db.execute('SELECT * FROM invocation_telemetry').fetchall()))
+                self.assertNotIn('secret_tool',str(db.execute('SELECT * FROM invocation_telemetry').fetchall()))
+
     def test_failed_tool_does_not_persist_untrusted_names_or_messages(self):
         import json, sqlite3
         with tempfile.TemporaryDirectory() as tmp:
@@ -315,6 +561,20 @@ class DispatcherTests(unittest.TestCase):
                 self.assertEqual(d.tick(),'unknown')
                 with closing(sqlite3.connect(path)) as db:
                     self.assertEqual(db.execute('SELECT category FROM invocation_diagnostics').fetchone()[0],expected)
+    def test_no_progress_records_verified_counts_before_and_after_exit(self):
+        import sqlite3
+        from contextlib import closing
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/'journal'
+            dispatcher = Dispatcher(path, Store(), host_probe=lambda: True,
+                                    progress_probe=lambda request: (1, 0, 0, 0, 4),
+                                    runner=lambda *a, **k: subprocess.CompletedProcess(a[0], 0))
+            self.assertEqual(dispatcher.tick(), 'unknown')
+            with closing(sqlite3.connect(path)) as db:
+                rows = db.execute("SELECT stage,code FROM invocation_telemetry WHERE stage LIKE 'progress_%' ORDER BY id").fetchall()
+        self.assertEqual(rows, [('progress_before', '1,0,0,0,4'),
+                                ('progress_after', '1,0,0,0,4')])
+
     def test_unknown_diagnostics_are_bounded_and_do_not_store_output(self):
         import sqlite3
         from contextlib import closing
@@ -442,6 +702,22 @@ class InvocationConfigTests(unittest.TestCase):
                 self.assertEqual(dispatcher.tick(),'unknown')
 
 class SafetyDefaultsTests(unittest.TestCase):
+    def test_collection_model_is_explicit_on_every_attempt(self):
+        from unittest.mock import Mock
+        with tempfile.TemporaryDirectory() as tmp:
+            runner = Mock(return_value=subprocess.CompletedProcess([], 1))
+            config = dict(home=tmp, cwd=tmp, computer_use_cwd=tmp)
+            dispatcher = Dispatcher(Path(tmp)/'journal', Store(), runner=runner,
+                                    host_probe=lambda: True, config=config)
+            dispatcher.tick()
+            dispatcher.acknowledge_reconciliation('r1')
+            dispatcher.tick()
+            self.assertEqual(runner.call_count, 2)
+            for call in runner.call_args_list:
+                argv = call.args[0]
+                self.assertEqual(argv[argv.index('-m') + 1], 'gpt-6.1-terra')
+                self.assertIn('model_reasoning_effort="medium"', argv)
+
     def test_missing_or_failed_probe_prevents_launch(self):
         calls=[]
         with tempfile.TemporaryDirectory() as tmp:
@@ -498,7 +774,7 @@ class ResearchResumePromptTests(unittest.TestCase):
     def test_prompt_explicitly_reuses_binding_and_does_not_repeat_unknown_upload(self):
         from optimization_worker.interactive_dispatcher import research_prompt
         prompt=research_prompt({'request_id':'r','action':'collect_candidate_images','collector_plan':{'queries':['a','b','c']},'gallery_manifests':{},'candidate_uploads':{}})
-        for phrase in ('collector_plan','gallery_step','gallery_manifests','unknown','不得重复上传'):
+        for phrase in ('collector_plan','gallery_step','gallery_manifests','unknown','不得重复上传','每次切换图片后重新点击“查看当前原图”','不得复用上一张图片的网址'):
             self.assertIn(phrase,prompt)
 
 class SandboxProfileTests(unittest.TestCase):
@@ -675,7 +951,7 @@ class ResearchStagePromptTests(unittest.TestCase):
         from optimization_worker.interactive_dispatcher import research_prompt
         prompt=research_prompt({'request_id':'r','action':'collect_candidate_images','collector_plan':{'queries':['a','b','c']}})
         for step in ('打开当前合格商品图库', '确认当前任务与窗口', '打开任务专属标签', 'guard_active=true',
-                     '保留原请求', 'gallery_manifests', '回传有序图库清单与详情截图', 'image_saved'):
+                     '保留原请求', 'gallery_manifests', '回传有序图库清单', 'image_saved'):
             self.assertIn(step, prompt)
         for search_action in ('第 1、2、3 组', 'Collect current search query', '切换到已绑定任务标签'):
             self.assertNotIn(search_action, prompt)

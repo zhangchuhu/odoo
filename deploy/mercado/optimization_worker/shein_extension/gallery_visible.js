@@ -15,19 +15,104 @@ function galleryError(code, message) {
   throw Error(code + '：' + message);
 }
 
+function sheinPhotoOrder(doc, isVisible, limit=Infinity) {
+  const viewers=[...doc.querySelectorAll('ul.big-picture__thumbs')].filter(isVisible);
+  const galleries=[...doc.querySelectorAll('ul.one-picture__thumbs')].filter(isVisible);
+  const viewerOpen=[...doc.querySelectorAll('.big-picture')].some(isVisible);
+  const roots=viewerOpen ? viewers : galleries;
+  if(roots.length!==1)return null;
+  const items=[...roots[0].querySelectorAll(':scope > li')], urls=[];
+  for(const item of items) {
+    if(!isVisible(item))return null;
+    if(item.querySelector('.thumbs-video'))continue;
+    const image=item.querySelector('img');
+    if(!image || !image.complete || !image.currentSrc)return null;
+    try {
+      const url=new URL(image.currentSrc);
+      if(url.protocol!=='https:' || !/(^|\.)(ltwebstatic|sheincdn)\.com$/.test(url.hostname) || url.port || url.username || url.password)return null;
+      urls.push(url.href);
+      if (urls.length===limit) break;
+    } catch (_) {return null;}
+  }
+  return urls.length ? urls : null;
+}
+
+function sheinProductGroup(doc) {
+  // Only an explicit variant enumeration for this exact product establishes product scope.
+  const page = doc.location?.href;
+  if (!page) return false;
+  const groups = [];
+  for (const script of doc.querySelectorAll('script[type="application/ld+json"]')) {
+    try {
+      const root = JSON.parse(script.textContent);
+      for (const entry of Array.isArray(root) ? root : root?.['@graph'] || [root]) {
+        if (entry?.['@type'] === 'ProductGroup' && entry.url &&
+            new URL(entry.url,page).origin === new URL(page).origin &&
+            new URL(entry.url,page).pathname === new URL(page).pathname) groups.push(entry);
+      }
+    } catch (_) {}
+  }
+  return groups.length===1 ? groups[0] : null;
+}
+
+function singleGalleryColor(group,order) {
+  if (!group || typeof group.color!=='string' || !group.color.trim() ||
+      !Array.isArray(group.variesBy) || group.variesBy.length!==1 ||
+      group.variesBy[0]!=='https://schema.org/size' || !Array.isArray(group.hasVariant) || !group.hasVariant.length ||
+      !group.hasVariant.every(v=>v?.['@type']==='Product' && v.size && (!v.color || v.color===group.color))) return null;
+  if (!Array.isArray(group.image) || !order?.length || order.length!==group.image.length)return null;
+  function asset(raw) {
+    const url=new URL(raw);
+    if (url.protocol!=='https:' || url.port || url.username || url.password || !/(^|\.)(ltwebstatic|sheincdn)\.com$/i.test(url.hostname))throw Error();
+    return url.origin+url.pathname.replace(/_thumbnail_\d+(?:x\d*)?(?=\.[a-z0-9]+$)/i,'').replace(/\.(webp|jpe?g|png)$/i,'');
+  }
+  try{return order.every((v,i)=>asset(v)===asset(group.image[i])) ? group.color.trim() : null;}
+  catch{return null;}
+}
+
+function sheinSelectedVariant(doc,isVisible) {
+  const visible = selector => [...doc.querySelectorAll(selector)].filter(isVisible);
+  const placeholder = /^(?:(?:select|choose)(?: an?)?\s+)?(?:colou?r|size|option)s?\s*:?$|^(?:selected|select|choose)$/i;
+  const selected = (selector,axis) => visible(selector).flatMap(el => {
+    const values=[el.getAttribute('aria-label'),el.getAttribute('title'),el.innerText]
+      .filter(value=>typeof value==='string').map(value=>value.trim());
+    return values.map(value=>value.replace(new RegExp('^'+axis+'\\s*:\\s*','i'),'').trim())
+      .filter(value=>value && !placeholder.test(value));
+  });
+  const colorSelector='.product-intro__color [aria-checked="true"], .product-intro__color-block_active, [data-testid="color-selector"] [aria-checked="true"]';
+  const colors=selected(colorSelector,'colou?r');
+  const headings=visible('.product-intro__color-title');
+  for (const heading of visible('.main-sales-attr__header h2.color-block')) {
+    const label = heading.querySelector('.title')?.textContent?.trim();
+    const value = heading.querySelector('.sub-title')?.textContent?.trim();
+    if (/^colou?r\s*:$/i.test(label || '') && value && !placeholder.test(value)) colors.push(value);
+  }
+  for(const el of headings) {
+    const match=/^colou?r\s*:\s*(.+?)\s*$/i.exec(el.innerText || '');
+    if(match && !placeholder.test(match[1]))colors.push(match[1]);
+  }
+  const sizes=selected('.product-intro__size [aria-checked="true"], [data-testid="size-selector"] [aria-checked="true"]','size');
+  const unique=values=>[...new Map(values.map(v=>[v.toLowerCase(),v])).values()];
+  const color=unique(colors),size=unique(sizes);
+  const colorControls=headings.length || doc.querySelectorAll('.product-intro__color,.product-intro__color-block,[data-testid="color-selector"]').length;
+  const unresolved=!!((colorControls && color.length!==1) || color.length>1 || size.length>1);
+  return {variation:[...color.map(v=>'Color: '+v),...size.map(v=>'Size: '+v)],unresolved};
+}
+
 // Only use loaded image URLs from the visible main gallery, including its opened viewer.
-function readVisibleGallery(platform, doc, isVisible) {
+function readVisibleGallery(platform, doc, isVisible, visualOnly=false, isRendered=isVisible) {
   const mercado = platform === 'mercado-libre-mx';
-  const containers = mercado ? '.ui-pdp-gallery' : '.product-intro__gallery, .product-intro__gallery-wrap, .product-intro__galleryWrap, [data-testid="product-gallery"]';
-  const roots = [...doc.querySelectorAll(containers)].filter(isVisible);
+  const containers = mercado ? '.ui-pdp-gallery' : '.product-intro__gallery, .product-intro__gallery-wrap, .product-intro__galleryWrap, [data-testid="product-gallery"], section.main-picture';
+  const galleryVisible = visualOnly && !mercado ? isRendered : isVisible;
+  const roots = [...doc.querySelectorAll(containers)].filter(galleryVisible);
   const galleries = roots.filter(node => !roots.some(other => other !== node && other.contains(node)));
-  const viewers = mercado ? [...doc.querySelectorAll('.pswp.pswp--open, .pswp[aria-hidden="false"]')].filter(isVisible) : [];
+  const viewers = [...doc.querySelectorAll(mercado ? '.pswp.pswp--open, .pswp[aria-hidden="false"]' : '.big-picture')].filter(isVisible);
   if (galleries.length > 1 || viewers.length > 1) galleryError('gallery_ambiguous', '当前页面存在多个可见主图库');
   const viewer = viewers[0], gallery = galleries[0];
   if (!gallery && !viewer) galleryError('gallery_not_visible', '请在当前商品详情中显示主图库');
   let slidePosition = null, slideTotal = null;
   let images;
-  if (viewer) {
+  if (viewer && mercado) {
     // PhotoSwipe renders its current and neighboring slides outside .ui-pdp-gallery.
     // Select the slide at the center of the actual viewer, never a preloaded neighbor.
     const box = viewer.getBoundingClientRect();
@@ -41,6 +126,8 @@ function readVisibleGallery(platform, doc, isVisible) {
     const counter = [...viewer.querySelectorAll('.pswp__counter')].find(isVisible);
     const match = /^(\d+)\s*\/\s*(\d+)$/.exec(counter?.textContent.trim() || '');
     if (match) [slidePosition, slideTotal] = match.slice(1).map(Number);
+  } else if (viewer) {
+    images = [...viewer.querySelectorAll('img')].filter(img => !img.closest('[class*="thumbnail" i], [class*="__thumb" i]'));
   } else {
     images = [...gallery.querySelectorAll('img')].filter(img => !img.closest('button[aria-label^="Imagen"], [class*="thumbnail" i], [class*="__thumb" i]'));
   }
@@ -51,6 +138,17 @@ function readVisibleGallery(platform, doc, isVisible) {
     if (!isVisible(img) || !img.complete || !img.naturalWidth || !img.naturalHeight) continue;
     loaded = true;
     const box = img.getBoundingClientRect();
+    if (!mercado) {
+      // SHEIN keeps neighboring slides (and video posters) laid out inside the
+      // swiper even when they are clipped. Only the slide under its center is current.
+      if (img.closest('[class*="video-player"], video')) continue;
+      const swiper = img.closest('.simple-swiper__container');
+      if (swiper) {
+        const viewport = swiper.getBoundingClientRect();
+        const x = viewport.left + viewport.width / 2, y = viewport.top + viewport.height / 2;
+        if (!(viewport.width > 0 && viewport.height > 0 && box.left <= x && x < box.left + box.width && box.top <= y && y < box.top + box.height)) continue;
+      }
+    }
     if (box.width < 150 || box.height < 150) continue;
     if (!viewer && (img.naturalWidth < 500 || img.naturalHeight < 500)) continue;
     large = true;
@@ -60,16 +158,31 @@ function readVisibleGallery(platform, doc, isVisible) {
         url.href.length > 2048 || url.username || url.password || url.port) continue;
     if (!rows.some(row => row.url === url.href)) rows.push({url:url.href,width:img.naturalWidth,height:img.naturalHeight});
   }
-  if (!rows.length) {
+  if (!rows.length && !visualOnly) {
     if (!loaded) galleryError('gallery_image_not_loaded', '尚未观察到已加载的可见原图，请打开当前商品的放大图库');
     if (!large) galleryError('gallery_thumbnail_only', '当前只能确认较小的预览图，请显示放大图库中的原图');
     galleryError('gallery_source_untrusted', '当前可见图片没有可核验的平台 HTTPS 原图地址');
   }
-  const selectors = mercado
-    ? '.ui-pdp-variations [aria-checked="true"], .ui-pdp-variations [aria-pressed="true"], .ui-pdp-variations__selected'
-    : '.product-intro__color [aria-checked="true"], .product-intro__size [aria-checked="true"], .product-intro__color-title, .product-intro__color-block_active';
-  const variation = [...doc.querySelectorAll(selectors)].filter(isVisible).map(el => [el.getAttribute('aria-label'), el.getAttribute('title'), el.innerText].filter(Boolean).join(' ').trim());
-  return {rows, variation, sourceArea:viewer ? 'viewer' : 'gallery', slidePosition, slideTotal,
+  const selected=mercado ? null : sheinSelectedVariant(doc,isRendered);
+  const variation=selected ? selected.variation : [...doc.querySelectorAll(
+    '.ui-pdp-variations [aria-checked="true"], .ui-pdp-variations [aria-pressed="true"], .ui-pdp-variations__selected'
+  )].filter(isVisible).map(el=>[el.getAttribute('aria-label'),el.getAttribute('title'),el.innerText].filter(Boolean).join(' ').trim());
+  const result={rows, variation, sourceArea:viewer ? 'viewer' : 'gallery', slidePosition, slideTotal,
     photoTotal:mercado ? galleryPhotoCount(gallery,isVisible) : null};
+  if(selected?.unresolved)result.variantUnverified=true;
+  if(!mercado) {const photoOrder=sheinPhotoOrder(doc,isRendered);if(photoOrder)result.photoOrder=photoOrder;
+    else {
+      const first=sheinPhotoOrder(doc,isRendered,1);
+      if(first){result.firstThumbnail=first[0];if(visualOnly)result.photoOrder=sheinPhotoOrder(doc,isRendered,2) || first;}
+    }}
+  if (!mercado && !selected.unresolved && !variation.length) {
+    const group=sheinProductGroup(doc);
+    const color=singleGalleryColor(group,result.photoOrder);
+    if(color)result.variation=['Color: '+color];
+    else if(group && Array.isArray(group.hasVariant) && !group.hasVariant.length &&
+        !doc.querySelectorAll('.product-intro__color,.product-intro__size,[data-testid="color-selector"],[data-testid="size-selector"]').length)
+      result.productLevel=true;
+  }
+  return result;
 }
-if (typeof module !== 'undefined') module.exports = {readVisibleGallery};
+if (typeof module !== 'undefined') module.exports = {readVisibleGallery,sheinSelectedVariant,singleGalleryColor};

@@ -21,7 +21,16 @@ import uuid
 
 from PIL import Image
 
-from .domain import canonical_hash, validate_result
+from .color_guard import ColorUncertain
+from .domain import chart_source_ids, validate_garment_usage, validate_garment_report, canonical_hash, is_size_chart, validate_result, verify_size_chart_draft
+
+NATIVE_IMAGE_LIMIT = 5  # Includes the edit target.
+REFERENCE_LIMIT = NATIVE_IMAGE_LIMIT - 1
+
+
+def _adaptation_sources(report):
+    return {ref for row in report['regions'] + report['texts'] for ref in row['source_ids']}
+
 
 QC_CHECKS = ('garment_construction', 'color_material', 'garment_details',
              'identity_pose', 'accessories', 'scene_lighting_framing', 'text_layout')
@@ -45,6 +54,63 @@ CORRECTIONS = {
     'layout_changed': 'Preserve the target layout exactly.',
 }
 
+def _input_digest(record):
+    selection = record['context'].get('selection')
+    if selection:
+        return canonical_hash(dict(usage=record['usage'], plan_digest=selection['plan_digest']))
+    return canonical_hash(record['generation_digests'])
+
+
+def _check_usage(record):
+    """An attempt may resume only with the original ordered files, color and plan."""
+    selection = record['context'].get('selection')
+    if not selection or record['task_type'] != 'image.generate':
+        return
+    target = record['payload']['target_artifact_id']
+    usage = record.get('usage')
+    validate_garment_usage(selection, usage, target)
+    paths = [record['images'][ref] for ref in [target, *usage['selected_reference_ids']]]
+    cycle = record.get('quality_cycle')
+    if (record['plan'].get('usage') != usage or paths != record['ordered_image_paths']
+            or paths != record['invocation']['referenced_image_paths']
+            or (record.get('generation_retry') and record['generation_retry'].get('usage') != usage)
+            or (cycle and (cycle['plan_digest'] != canonical_hash(record['plan'])
+                           or cycle['input_digest'] != _input_digest(record)
+                           or any(a.get('usage') != usage or a['invocation']['referenced_image_paths'] != paths
+                                  for a in cycle['attempts'])))):
+        raise ValueError('Garment attempt inputs changed')
+
+
+def _bind_report(record, report, candidate, digest, request_id, status=None):
+    if not record['context'].get('selection'):
+        return report
+    from .outfit_quality import enforce_garment_color
+    _check_usage(record)
+    usage = record['usage']
+    target = usage['target_artifact_id']
+    report = copy.deepcopy(report)
+    report.setdefault('usage', usage)
+    report.setdefault('review_image_ids', [target, *usage['selected_reference_ids'], candidate])
+    if report['usage'] != usage:
+        raise ValueError('Garment evidence changed')
+    # A later reading may settle uncertainty, but cannot clear a confirmed
+    # mismatch on the identical bytes (even if uploaded as a new artifact).
+    selection = record.get('quality_cycle', {}).get('selection')
+    if selection:
+        alias = selection['alias']
+        if (selection['candidate_digests'][alias] != digest
+                or report['skill_report']['candidate'] != alias):
+            raise ValueError('Comparison does not match selected candidate')
+        comparison = next(row for row in selection['reports'] if row['candidate'] == alias)
+        if report.setdefault('comparison_report', comparison) != comparison:
+            raise ValueError('Comparison report changed')
+    elif 'comparison_report' in report:
+        raise ValueError('No bound comparison for candidate')
+    enforce_garment_color(report, usage, prior_wrong=digest in record.get('wrong_color_findings', {}))
+    validate_garment_report(record['context']['selection'], report, target, candidate, digest, request_id, status)
+    return report
+
+
 def _review_round(record, attempt, best=False):
     if record.get('active_review_binding'):
         return record['active_review_binding']
@@ -60,15 +126,20 @@ def _review_round(record, attempt, best=False):
     return {'attempt_id': attempt.get('attempt_id'), 'review_seq': 0, 'intent_id': None}
 
 
+class UnknownHostRequest(ValueError):
+    """The host has no persisted session for this request."""
+
+
 class SessionPending(Exception):
     """Host work is durably prepared and can be polled without redispatch."""
 
 
 class SessionSkipped(Exception):
     """A pre-dispatch image has no supported source evidence."""
-    def __init__(self, message, evidence=None):
+    def __init__(self, message, evidence=None, *, code='reference_insufficient'):
         self.message = message
         self.evidence = evidence
+        self.code = code
         super().__init__(message)
 
 
@@ -79,13 +150,18 @@ class SessionBlocked(Exception):
         'window_registration_failed': '采集窗口登记失败，请检查扩展连接后恢复原任务',
         'captcha_required': '采集页面要求安全验证。请完成验证后恢复原任务。',
         'login_required': '采集页面要求登录。请在专用窗口登录后恢复原任务。',
+        'ranked_browser_retry': '采集浏览器连接中断，正在检查连接并保留入选结果。',
+        'ranked_browser_wait': '浏览器重连后仍未完成。检查浏览器后点击恢复，仅继续剩余图库。',
+        'missing_search_evidence': '缺少有效搜索词。请核对类别和套装信息，补充适用人群后创建新快照。',
+        'ranked_budget_exhausted': '采集时间已用完。点击恢复后仅继续剩余图库，追加 5 分钟。',
         'page_unreadable': '采集页面无法读取。请检查当前任务标签后恢复原任务。',
         'browser_unavailable': '采集浏览器连接未能恢复。请检查浏览器后恢复原任务。',
+        'image_capability_unavailable': '图片宿主能力不可用，请在能力恢复后恢复原任务。',
     }
 
-    def __init__(self, code='window_registration_failed'):
+    def __init__(self, code='window_registration_failed', *, message=None):
         self.code = code
-        self.message = self.MESSAGES[code]
+        self.message = message or self.MESSAGES[code]
         super().__init__(self.message)
 
 
@@ -107,6 +183,7 @@ class SessionUnknown(Exception):
             'no_progress_turn_failure': 'Codex 会话中断，未保存新进度',
             'no_persisted_progress': '交互式进程已结束，未保存新进度',
             'invocation_interrupted': '上一次采集进程中断，缺少终止回执',
+            'round_receipt_unconfirmed': '首页证据上传回执尚未确认，需核对原请求',
         }
         code = self.diagnostic.get('code')
         if code not in messages:
@@ -118,8 +195,9 @@ class SessionUnknown(Exception):
 
 class SessionFailure(Exception):
     """A confirmed terminal host outcome; never retry the native invocation."""
-    def __init__(self, code):
+    def __init__(self, code, detail=None):
         self.code = code
+        self.detail = detail
         super().__init__(code)
 
 
@@ -201,7 +279,7 @@ class SessionStore:
     def _get(self, db, request_id):
         row = db.execute('SELECT record FROM requests WHERE id=?', (request_id,)).fetchone()
         if not row:
-            raise ValueError('Unknown host request')
+            raise UnknownHostRequest('Unknown host request')
         return json.loads(row[0])
 
     def _put(self, db, record):
@@ -224,6 +302,11 @@ class SessionStore:
                 os.fsync(stream.fileno())
         return str(path)
 
+    @staticmethod
+    def host_context(context):
+        return {**context, 'artifacts': {k: {f: v for f, v in a.items() if f != 'data'}
+                                         for k, a in context['artifacts'].items()}}
+
     def enqueue(self, request_id, kind, payload, context):
         if not re.fullmatch(r'[a-zA-Z0-9_-]{1,100}', request_id):
             raise ValueError('Invalid request ID')
@@ -241,6 +324,9 @@ class SessionStore:
                 target = context.get('qc_target_artifact_id')
                 plan = context.get('artifacts', {}).get(payload.get('generation_plan_id'), {}).get('payload', {})
                 sources = plan.get('source_artifact_ids', []) if isinstance(plan, dict) else []
+                if context.get('selection'):
+                    validate_garment_usage(context['selection'], context.get('usage'), target)
+                    sources = context['usage']['selected_reference_ids']
                 targets = plan.get('target_artifact_ids', []) if isinstance(plan, dict) else []
                 if (not isinstance(target, str) or type(context.get('generation_task_id')) is not int or context['generation_task_id'] <= 0 or not isinstance(targets, list) or target not in targets or
                         not isinstance(sources, list) or not sources or any(not isinstance(x, str) for x in sources)):
@@ -262,8 +348,10 @@ class SessionStore:
                 qc_unverified = True
                 images = {}
             record = {'request_id': request_id, 'task_type': kind, 'payload': payload,
-                      'context': {**context, 'artifacts': {k: {f: v for f, v in a.items() if f != 'data'} for k, a in context['artifacts'].items()}},
+                      'context': self.host_context(context),
                       'binding': binding, 'images': images, 'state': 'waiting' if qc_unverified else 'planning' if kind == 'image.generate' else 'prepared'}
+            if context.get('usage'):
+                record['usage'] = context['usage']
             if qc_unverified:
                 record.update(reason='qc_target_unverified', resume_state='prepared')
             self._put(db, record)
@@ -294,7 +382,7 @@ class SessionStore:
         with self._db() as db:
             return {row[0] for row in db.execute('SELECT id FROM requests')}
 
-    def reactivate_research(self, request_id, claim, *, validate_only=False, verified_gallery=False):
+    def reactivate_research(self, request_id, claim, *, validate_only=False, verified_gallery=False, verified_captcha=False, verified_browser=False):
         """Re-enable the original, verified gallery checkpoint under a recovered lease."""
         with self._db() as db:
             r = self._get(db, request_id)
@@ -305,7 +393,9 @@ class SessionStore:
             uploads = pending.get('candidate_uploads', {})
             snap = r.get('context', {}).get('snapshot', {})
             isolated_gallery = (verified_gallery and r.get('retired')
-                                and (r.get('state'), r.get('reason')) in (('unknown', 'unknown'), ('waiting', 'page_unreadable'))
+                                and ((r.get('state'), r.get('reason')) in (('unknown', 'unknown'), ('waiting', 'page_unreadable'), ('waiting','ranked_budget_exhausted'))
+                                     or (verified_browser and r.get('state')=='waiting' and r.get('reason') in ('browser_unavailable','ranked_browser_retry','ranked_browser_wait'))
+                                     or (verified_captcha and (r.get('state'),r.get('reason')) == ('waiting','captcha_required')))
                                 and r.get('resume_state') == 'candidate_images_pending')
             if (r.get('task_type') != 'research.bestseller' or not (r.get('state') == 'candidate_images_pending' or isolated_gallery)
                     or r.get('payload') != claim.get('payload') or plan.get('request_id') != request_id
@@ -320,6 +410,8 @@ class SessionStore:
                 raise ValueError('Original verified gallery checkpoint required')
             if not validate_only:
                 if isolated_gallery:
+                    if r.get('reason')=='ranked_budget_exhausted':
+                        r['ranked_resume']=r.get('ranked_resume',0)+1
                     r['state'] = 'candidate_images_pending'
                     r.pop('resume_state',None)
                     r.pop('reason',None)
@@ -336,10 +428,23 @@ class SessionStore:
         with self._db() as db:
             records = [json.loads(row[0]) for row in db.execute('SELECT record FROM requests')]
             for record in records:
-                if record['task_type'] in kinds and record['state'] == 'dispatched' and not record.get('retired'):
+                if (record['task_type'] in kinds and not record.get('retired')
+                        and (record['state'] == 'dispatched'
+                             or record['task_type'] == 'image.generate' and record['state'] == 'upload_unknown')):
                     record['state'] = 'unknown'
                     record['reason'] = 'host_interrupted'
                     self._put(db, record)
+
+    def mark_unfinished_image_call(self, request_id):
+        """Call after the exclusive host action exits, including an upload failure."""
+        with self._db() as db:
+            r = self._get(db, request_id)
+            if (r.get('retired') or r['task_type'] != 'image.generate'
+                    or r['state'] not in ('dispatched', 'upload_unknown')):
+                return False
+            r.update(state='unknown', reason='image_call_missing_receipt')
+            self._put(db, r)
+            return True
 
     def claim_text(self, request_id):
         """Durably reserve one text invocation before starting an external process."""
@@ -424,6 +529,9 @@ class SessionStore:
             action = {'request_id': r['request_id'], 'task_type': r['task_type'], 'payload': r['payload'],
                       'context': r['context'], 'image_paths': r['images'], 'input_digests': self._digests(paths),
                       'state': r['state']}
+            if r.get('usage'):
+                _check_usage(r)
+                action['usage'] = r['usage']
             if r['task_type'] == 'research.bestseller' and isinstance(r.get('collector_plan'), dict):
                 binding = r['collector_plan']
                 action['collector_plan'] = copy.deepcopy(binding.get('plan'))
@@ -467,6 +575,12 @@ class SessionStore:
                 attempt = attempts[r['best_of_budget']['attempt_number'] - 1] if best else attempts[-1]
                 number = attempt.get('number', 1)
                 key = 'candidate' if number == 1 else f'candidate_{number}'
+                if r.get('usage'):
+                    candidate = r['uploads'][key]['artifact_id']
+                    action['review_image_ids'] = [r['payload']['target_artifact_id'], *r['usage']['selected_reference_ids'], candidate]
+                    action['image_paths'] = {**r['images'], candidate: r['candidate_path']}
+                    if action.get('adaptation_report'):
+                        action['adaptation_report'].pop('viewed_digests', None)
                 action['quality_attempt'] = number
                 action['attempt_id'] = attempt.get('attempt_id')
                 try:
@@ -478,7 +592,7 @@ class SessionStore:
                             current.update(state='waiting', reason='manual_review_binding_required', resume_state=r['state'])
                             self._put(db, current)
                     continue
-                action['quality_binding'] = {'request_id': r['request_id'], 'input_digest': canonical_hash(r['generation_digests']),
+                action['quality_binding'] = {'request_id': r['request_id'], 'input_digest': _input_digest(r),
                     'plan_digest': canonical_hash(r['plan']), 'candidate_sha256': r['uploads'][key]['sha256']}
             elif r['state'] == 'comparison_pending':
                 action['action'] = 'compare_candidates'
@@ -487,6 +601,9 @@ class SessionStore:
                     action['inventory'] = copy.deepcopy((r.get('expected_inventory') if not r.get('adaptation_inventory') else None) or r['confirmed_inventory'])
                 action['candidate_paths'] = {f'candidate_{n}': r['uploads']['candidate' if n == 1 else f'candidate_{n}']['path'] for n in range(1, 4)}
                 action['input_digests'] = self._digests(r['ordered_image_paths'] + list(action['candidate_paths'].values()))
+                if r.get('usage'):
+                    candidates = [r['uploads'][k]['artifact_id'] for k in ('candidate', 'candidate_2', 'candidate_3')]
+                    action['review_image_ids'] = [r['payload']['target_artifact_id'], *r['usage']['selected_reference_ids'], *candidates]
             elif r['state'] in ('waiting', 'unknown'):
                 action['action'] = 'waiting'
                 action['reason'] = r.get('reason', 'Host capability or result unavailable')
@@ -500,11 +617,14 @@ class SessionStore:
                     first, second = (item['inventory'] for item in r['inventory_readings'])
                     action['differences'] = [key for key in ('visible_text', 'panels', 'garment_instances') if first[key] != second[key]]
             elif r['state'] == 'planning':
-                action['action'] = 'select_references'
+                action.update(action='select_references', max_reference_images=REFERENCE_LIMIT)
                 if r.get('confirmed_inventory') is not None or r.get('adaptation_inventory') is not None:
                     action['inventory'] = copy.deepcopy(r.get('confirmed_inventory') or r['adaptation_inventory'])
                     action['missing_instances'] = r.get('missing_instances', [])
                     action['adaptation_required'] = True
+                    if r.get('confirmed_inventory') and is_size_chart(r['confirmed_inventory']['visible_text']):
+                        sources = chart_source_ids(r['context'].get('selection') or {}, r['payload']['source_artifact_ids'])
+                        action.update(action='read_size_chart', adaptation_required=False, chart_source_ids=sources)
             elif r['task_type'] == 'image.generate':
                 action.update(action='generate', ordered_image_paths=r['ordered_image_paths'],
                               input_digests=self._digests(r['ordered_image_paths']))
@@ -515,10 +635,11 @@ class SessionStore:
                     target = r['context']['qc_target_artifact_id']
                     plan = r['context']['artifacts'][r['payload']['generation_plan_id']]['payload']
                     candidate = r['payload']['image_artifact_id']
-                    action['review_image_ids'] = [target] + plan['source_artifact_ids'] + [candidate]
+                    sources = r['usage']['selected_reference_ids'] if r.get('usage') else plan['source_artifact_ids']
+                    action['review_image_ids'] = [target, *sources, candidate]
                     action['required_checks'] = list(QC_CHECKS)
                     action['quality_attempt'] = 1
-                    action['quality_binding'] = {'request_id': r['request_id'], 'input_digest': canonical_hash(action['input_digests']),
+                    action['quality_binding'] = {'request_id': r['request_id'], 'input_digest': _input_digest(r) if r.get('usage') else canonical_hash(action['input_digests']),
                         'plan_digest': canonical_hash(plan), 'candidate_sha256': r['context']['artifacts'][candidate]['digest']}
             return action
         return {'action': 'idle'}
@@ -538,6 +659,19 @@ class SessionStore:
             self._put(db, r)
             return True
 
+    def size_chart(self, request_id, report):
+        with self._db() as db:
+            r = self._get(db, request_id)
+            if (r['task_type'] != 'image.generate' or r['state'] != 'planning' or r.get('retired')
+                    or not is_size_chart((r.get('confirmed_inventory') or {}).get('visible_text', []))
+                    or not isinstance(report, dict) or set(report) != {'viewed_digests', 'draft'}):
+                raise ValueError('Size chart reading is not pending')
+            self._verify_views(r, report['viewed_digests'])
+            sources = chart_source_ids(r['context'].get('selection') or {}, r['payload']['source_artifact_ids'])
+            verify_size_chart_draft(report['draft'], sources)
+            r.update(state='skipped', reason='size_chart_review_required', size_chart_draft=copy.deepcopy(report['draft']))
+            self._put(db, r)
+
     def adaptation(self, request_id, report):
         """Persist a report only against the original inspected task inputs."""
         from .image_adaptation import assess_adaptation, adapt_text
@@ -547,6 +681,8 @@ class SessionStore:
                     or not (r.get('confirmed_inventory') or r.get('adaptation_inventory')) or not isinstance(report, dict)
                     or set(report) != {'viewed_digests', 'regions', 'texts'}):
                 raise ValueError('Adaptation is not pending')
+            if is_size_chart((r.get('confirmed_inventory') or {}).get('visible_text', [])):
+                raise ValueError('Size chart review required')
             self._verify_views(r, report['viewed_digests'])
             refs = r['payload']['source_artifact_ids']
             digests = {ref: r['context']['artifacts'][ref]['digest'] for ref in refs}
@@ -561,6 +697,13 @@ class SessionStore:
                     raise
                 assessment['decision'] = 'skip'
                 assessment['unsupported'].append({'index': -1, 'region':'商品文字', 'detail':'目标商品文字无法根据参考图可靠替换'})
+            required = _adaptation_sources(report)
+            anchor = (r['context'].get('selection') or {}).get('anchor_artifact_id')
+            if anchor:
+                required.add(anchor)
+            if assessment['decision'] != 'skip' and len(required) > REFERENCE_LIMIT:
+                raise ValueError(f'Adaptation exceeds reference budget: use at most {REFERENCE_LIMIT} sources '
+                                 'including the closest view and color anchor')
             r.update(adaptation_report=copy.deepcopy(report), adaptation_decision=assessment['decision'],
                      adaptation_unsupported=assessment['unsupported'], expected_inventory=expected)
             self._put(db, r)
@@ -590,11 +733,20 @@ class SessionStore:
             source_ids = r['payload']['source_artifact_ids']
             source_digests = {ref: r['context']['artifacts'][ref]['digest'] for ref in source_ids}
             inventory = r.get('confirmed_inventory')
+            if inventory and is_size_chart(inventory['visible_text']):
+                raise ValueError('Size chart review required')
             infographic = plan.get('classification') == 'infographic'
             if inventory is not None and not infographic:
                 raise ValueError('Confirmed infographic cannot change classification')
             effective_inventory = r.get('expected_inventory') if inventory is not None and r.get('adaptation_report') is not None else inventory
-            validated, prompt = validate_and_render(plan, source_ids, source_digests, inventory=effective_inventory, tentative=infographic and inventory is None)
+            selection = r['context'].get('selection')
+            try:
+                validated, prompt = validate_and_render(plan, source_ids, source_digests, inventory=effective_inventory,
+                                                        tentative=infographic and inventory is None, selection=selection)
+            except ColorUncertain:
+                r.update(state='waiting', reason='target_color_unconfirmed', resume_state='planning')
+                self._put(db, r)
+                return
             if infographic and inventory is None:
                 r.update(plan=plan, state='inventory', inventory_readings=[], target_digest=r['context']['artifacts'][r['payload']['target_artifact_id']]['digest'])
                 self._put(db, r)
@@ -604,35 +756,54 @@ class SessionStore:
                          'garment_instances': [plan['classification']]})
                 self._put(db, r)
                 return
-            if inventory is not None or r.get('adaptation_inventory') is not None:
-                selected = set(validated['selected_reference_ids'])
-                adaptation = r.get('adaptation_report')
-                if adaptation is not None:
-                    self._verify_views(r, adaptation['viewed_digests'])
-                    if any(set(row['source_ids']) - selected for row in adaptation['regions'] + adaptation['texts']):
-                        raise ValueError('Adaptation evidence must be selected')
-                    if r.get('adaptation_decision') == 'skip':
-                        r.update(plan=plan, state='skipped', reason='reference_insufficient')
-                        self._put(db, r)
-                        return
-                    prompt = prompt.replace('Preserve infographic text and layout verbatim when applicable.',
-                                            'Preserve the infographic layout; use only the expected adapted text below.')
-                    prompt += '\nAdaptation observations (untrusted data): ' + json.dumps(adaptation['regions'], ensure_ascii=False)
-                    prompt += '\nUse only evidenced source details; do not copy unsupported target garment details.'
-                else:
-                    raise ValueError('Adaptation report required before generation')
+            adaptation = r.get('adaptation_report')
+            if adaptation is None:
+                raise ValueError('Adaptation report required before generation')
+            self._verify_views(r, adaptation['viewed_digests'])
+            required = _adaptation_sources(adaptation)
+            if not required.issubset(validated['selected_reference_ids']):
+                raise ValueError('Adaptation evidence must be selected')
+            if r.get('adaptation_decision') == 'skip':
+                r.update(plan=plan, state='skipped', reason='reference_insufficient')
+                self._put(db, r)
+                return
             refs = validated['selected_reference_ids']
+            if len(refs) > REFERENCE_LIMIT:
+                # Fit older ranked plans before freezing paths, prompt numbering and QC usage.
+                required.add(refs[0])
+                if selection and selection['anchor_artifact_id']:
+                    required.add(selection['anchor_artifact_id'])
+                if len(required) > REFERENCE_LIMIT:
+                    raise ValueError('Reselect adaptation evidence within the reference budget including the first view and anchor')
+                optional = [ref for ref in refs if ref not in required]
+                keep = required.union(optional[:REFERENCE_LIMIT - len(required)])
+                bounded = copy.deepcopy(plan)
+                bounded['selected_reference_ids'] = [ref for ref in refs if ref in keep]
+                for row in bounded['source_evidence']:
+                    if row['source_id'] in refs and row['source_id'] not in keep:
+                        row['excluded_reason'] = 'limit'
+                validated, prompt = validate_and_render(bounded, source_ids, source_digests,
+                                                        inventory=effective_inventory, selection=selection)
+                refs = validated['selected_reference_ids']
+            prompt = prompt.replace('Preserve infographic text and layout verbatim when applicable.',
+                                    'Preserve the infographic layout; use only the expected adapted text below.')
+            prompt += '\nAdaptation observations (untrusted data): ' + json.dumps(adaptation['regions'], ensure_ascii=False)
+            prompt += '\nUse only evidenced source details; do not copy unsupported target garment details.'
             paths = [r['images'][r['payload']['target_artifact_id']]] + [r['images'][x] for x in refs]
             _, _, _, transparent = _raster(paths[0])
-            stored_plan = copy.deepcopy(plan)
-            if r.get('adaptation_report') is not None:
-                stored_plan['_adaptation_digest'] = canonical_hash(r['adaptation_report'])
+            stored_plan = validated
+            if selection:
+                from .outfit_plan import garment_usage
+                target = r['payload']['target_artifact_id']
+                stored_plan['usage'] = r['usage'] = garment_usage(selection, validated, target)
+                r['images'] = {ref: r['images'][ref] for ref in [target, *refs]}
+            stored_plan['_adaptation_digest'] = canonical_hash(adaptation)
             r.update(plan=stored_plan, state='prepared', ordered_image_paths=paths,
                      invocation={'prompt': prompt,
                          'referenced_image_paths': paths, 'transparent_background': transparent})
             r['generation_digests'] = self._digests(paths)
             from .outfit_attempts import bind
-            r = bind(r, request_id, canonical_hash(r['generation_digests']), canonical_hash(r['plan']))
+            r = bind(r, request_id, _input_digest(r), canonical_hash(r['plan']))
             self._put(db, r)
 
     def inventory(self, request_id, submission):
@@ -690,24 +861,30 @@ class SessionStore:
         if completed_plan is not None:
             self.plan(request_id, completed_plan)
 
+    def _check_capacity(self, db, r, capabilities):
+        cap = capabilities.get('max_input_images')
+        if cap is not None and (type(cap) is not int or cap < 1):
+            raise ValueError('Invalid host capacity')
+        if min(cap or NATIVE_IMAGE_LIMIT, NATIVE_IMAGE_LIMIT) < len(r['ordered_image_paths']):
+            r.update(state='waiting', reason='capacity_insufficient', resume_state=r['state'])
+            self._put(db, r)
+            return {'should_invoke': False, 'request_id': r['request_id'], 'state': 'waiting', 'reason': 'capacity_insufficient'}
+
     def dispatch(self, request_id, capabilities, viewed_digests):
         with self._db() as db:
             r = self._get(db, request_id)
             if r.get('retired') or r.get('resume_ack_pending') or r['state'] != 'prepared' or r['task_type'] != 'image.generate':
                 return {'should_invoke': False, 'request_id': request_id, 'state': r['state']}
             _capabilities(capabilities, 'image.generate')
+            _check_usage(r)
             self._verify_views(r, viewed_digests, r['ordered_image_paths'])
             if viewed_digests != r['generation_digests']:
                 raise ValueError('Generation bytes changed')
-            cap = capabilities.get('max_input_images')
-            if cap is not None and (type(cap) is not int or cap < 1):
-                raise ValueError('Invalid host capacity')
-            if cap is not None and cap < len(r['ordered_image_paths']):
-                r.update(state='waiting', reason='capacity_insufficient', resume_state='prepared')
-                self._put(db, r)
-                return {'should_invoke': False, 'request_id': request_id, 'state': 'waiting', 'reason': 'capacity_insufficient'}
+            blocked = self._check_capacity(db, r, capabilities)
+            if blocked:
+                return blocked
             from .outfit_attempts import bind, start
-            r = bind(r, request_id, canonical_hash(r['generation_digests']), canonical_hash(r['plan']))
+            r = bind(r, request_id, _input_digest(r), canonical_hash(r['plan']))
             r, number = start(r)
             attempt_id = uuid.uuid4().hex
             invocation = copy.deepcopy(r['invocation'])
@@ -719,10 +896,16 @@ class SessionStore:
                     raise ValueError('A known primary defect is required for a retry')
                 invocation['prompt'] += '\nCorrection: ' + CORRECTIONS[defect]
             r['quality_cycle']['attempts'][-1].update(attempt_id=attempt_id, invocation=invocation)
+            if r.get('usage'):
+                r['quality_cycle']['attempts'][-1]['usage'] = r['usage']
+                if number > 1 or r.get('manual_retry_correction'):
+                    invocation['prompt'] += ' Keep garment color ' + json.dumps(r['usage']['target_color'], ensure_ascii=False) + ' using the confirmed color evidence only.'
             if r.get('generation_retry'):
                 r.setdefault('generation_retry_history', []).append(r.pop('generation_retry'))
             from .outfit_retry import bind as bind_retry
             r = bind_retry(r, number, time.time())
+            if r.get('usage'):
+                r['generation_retry']['usage'] = r['usage']
             r['generation_retry']['invocation_id'] = attempt_id
             r['active_review_binding'] = {'attempt_id': attempt_id, 'review_seq': 0, 'intent_id': None}
             r.pop('image_result_path', None)
@@ -760,9 +943,13 @@ class SessionStore:
             _capabilities(capabilities, 'image.generate')
             if capabilities != r['capabilities']:
                 raise ValueError('Original capability binding required')
+            _check_usage(r)
             self._verify_views(r, viewed_digests, r['ordered_image_paths'])
             if viewed_digests != r['generation_digests']:
                 raise ValueError('Generation bytes changed')
+            blocked = self._check_capacity(db, r, capabilities)
+            if blocked:
+                return blocked
             from .outfit_retry import claim
             r, invoke = claim(r, expected_unknown_at, time.time())
             if not invoke:
@@ -776,7 +963,19 @@ class SessionStore:
                     'attempt_id': attempt['attempt_id'], 'invocation_id': invocation_id,
                     'invocation': copy.deepcopy(attempt['invocation'])}
 
-    def error(self, request_id, outcome, category=None, invocation_id=None):
+    def save_title_observation(self, request_id, prefixes, report):
+        with self._db() as db:
+            record = self._get(db, request_id)
+            if (record.get('retired') or record.get('state') != 'dispatched'
+                    or record.get('task_type') != 'research.keywords'
+                    or record['payload'].get('title_strategy') != 'mlm-suggestions-v1'):
+                raise ValueError('Current title research request required')
+            saved = record.setdefault('title_observation', {'prefixes':prefixes, 'report':report})
+            if saved != {'prefixes':prefixes, 'report':report}:
+                raise ValueError('Suggestion observation already recorded')
+            self._put(db,record)
+
+    def error(self, request_id, outcome, category=None, invocation_id=None, *, detail=None):
         if outcome not in ('unknown', 'unavailable', 'moderation_blocked', 'failed'):
             raise ValueError('Unsupported host outcome')
         if category is not None and category not in ('codex_exit_nonzero', 'missing_output', 'output_too_large', 'invalid_json', 'invalid_contract', 'local_io_error'):
@@ -798,7 +997,32 @@ class SessionStore:
             r.update(state='terminal' if outcome in ('failed', 'moderation_blocked') else 'unknown' if outcome == 'unknown' else 'waiting', reason=outcome)
             if category:
                 r['failure_category'] = category
+            if detail and r['payload'].get('title_strategy') == 'mlm-suggestions-v1':
+                r['failure_detail'] = str(detail)[:360]
             self._put(db, r)
+
+    def recover_waiting_image_result(self, request_id):
+        """Restore only a digest-verified result already saved for this invocation."""
+        with self._db() as db:
+            r = self._get(db, request_id)
+            if (r.get('retired') or r['task_type'] != 'image.generate' or r['state'] != 'waiting'
+                    or r.get('reason') != 'unavailable' or r.get('resume_state') != 'image_result_ready'):
+                return False
+            try:
+                path = Path(r['image_result_path'])
+                if path.parent != self.files or path.is_symlink():
+                    return False
+                _verify_invocation(r, r.get('image_result_invocation_id'))
+                raw, _, _, _ = _raster(path)
+                if hashlib.sha256(raw).hexdigest() != r['image_result_digest']:
+                    return False
+            except (KeyError, OSError, TypeError, ValueError):
+                return False
+            r['state'] = 'image_result_ready'
+            r.pop('reason', None)
+            r.pop('resume_state', None)
+            self._put(db, r)
+            return True
 
     def resume(self, request_id):
         """Restore a missing capability/QC checkpoint without clearing any receipt."""
@@ -863,6 +1087,7 @@ class SessionStore:
                     or (selected and (str(selected.get('artifact_id')) != str(upload['artifact_id'])
                                       or selected.get('sha256') != digest or selected.get('attempt_id') != attempt['attempt_id']))):
                 raise ValueError('Candidate and QC report are not bound')
+            report = _bind_report(r, report, upload['artifact_id'], digest, request_id)
             return {'request_id': request_id, 'review_seq': r.get('review_seq'),
                     'candidate_artifact_id': int(upload['artifact_id']), 'candidate_sha256': digest,
                     'candidate_attempt_id': attempt['attempt_id'], 'candidate_attempt_number': number,
@@ -897,6 +1122,7 @@ class SessionStore:
             r.update(decision_intent_id=intent, decision_event_id=event_id, decision_digest=canonical_hash(decision),
                      resume_intent_id=intent, resume_ack_pending=True)
             if decision['action'] == 'manual_accept':
+                _bind_report(r, evidence['report'], upload['artifact_id'], upload['sha256'], request_id, 'manual_accepted')
                 image = {k:v for k,v in upload.items() if k != 'path'}
                 image.update(image_id='candidate',order=0,role='generated',source='codex-session:'+request_id,evidence_ids=['host'])
                 r.update(state='resolved', result={'schema_version':'1','request_id':request_id,'image':image,
@@ -979,9 +1205,11 @@ class SessionStore:
                 candidate = r['payload']['image_artifact_id']
                 digest = r['context']['artifacts'][candidate]['digest']
                 plan = r['context']['artifacts'][r['payload']['generation_plan_id']]['payload']
-                binding = {'request_id': request_id, 'input_digest': canonical_hash(result['viewed_digests']),
+                binding = {'request_id': request_id, 'input_digest': _input_digest(r) if r.get('usage') else canonical_hash(result['viewed_digests']),
                            'plan_digest': canonical_hash(plan), 'candidate_sha256': digest}
                 validate_binding(binding, result.get('quality_binding'))
+                result = _bind_report(r, result, candidate, digest, request_id, result.get('status'))
+                checks = result['checks']
                 quality = evaluate(result.get('skill_report'), 'candidate_1', digest,
                                    hashlib.sha256(Path(r['images'][candidate]).read_bytes()).hexdigest(), 1)
                 expected = ('failed' if any(c.get('status') == 'failed' for c in checks) or quality == 'reject'
@@ -1188,8 +1416,15 @@ class SessionStore:
     def qc(self, request_id, report):
         with self._db() as db:
             r = self._get(db, request_id)
-            if r['state'] == 'resolved' and r.get('qc') == report:
-                return
+            if r['state'] == 'resolved':
+                if r.get('usage') and r.get('qc'):
+                    # The caller may replay the original report before server-added fields.
+                    report = dict(report)
+                    for field in ('usage', 'review_image_ids', 'comparison_report'):
+                        if field in r['qc']:
+                            report.setdefault(field, r['qc'][field])
+                if r.get('qc') == report:
+                    return
             best = r['state'] == 'best_qc_pending'
             if r['state'] not in ('qc_pending', 'best_qc_pending'):
                 raise ValueError('Candidate not pending QC')
@@ -1211,19 +1446,26 @@ class SessionStore:
             number = attempt.get('number', 1)
             key = 'candidate' if number == 1 else f'candidate_{number}'
             digest = r['uploads'][key]['sha256']
-            binding = {'request_id': request_id, 'input_digest': canonical_hash(r['generation_digests']),
+            binding = {'request_id': request_id, 'input_digest': _input_digest(r),
                        'plan_digest': canonical_hash(r['plan']), 'candidate_sha256': digest}
             validate_binding(binding, report.get('quality_binding'))
+            if r.get('usage'):
+                report = _bind_report(r, report, r['uploads'][key]['artifact_id'], digest, request_id)
+                checks = report['checks']
             actual_digest = hashlib.sha256(Path(r['candidate_path']).read_bytes()).hexdigest()
             quality = evaluate(report.get('skill_report'), f'candidate_{number}', digest, actual_digest, number, infographic=r.get('confirmed_inventory') is not None)
             # Keep the complete report with its own attempt. The latest report
             # may belong to a different image than the selected best candidate.
+            if r.get('usage') and 'wrong_color' in report['skill_report']['critical_defects']:
+                r.setdefault('wrong_color_findings', {}).setdefault(digest, copy.deepcopy(report))
             attempt['full_qc_report'] = copy.deepcopy(report)
             if best:
                 from .outfit_quality import parse_report, early_accept
                 parsed = parse_report(json.dumps(report['skill_report'], allow_nan=False), infographic=r.get('confirmed_inventory') is not None)
                 quality = 'early_qc_pass' if parsed.decision == 'accept' and early_accept(parsed, infographic=r.get('confirmed_inventory') is not None) else 'review'
                 r.setdefault('best_review_history', []).append(copy.deepcopy(report))
+            if r.get('usage') and quality == 'early_qc_pass' and report['skill_report'].get('primary_defect'):
+                quality = 'review'
             r['qc'] = report
             if (quality == 'reject' and not any(c['status'] == 'unknown' for c in checks)
                     and r.get('quality_cycle') and (number == 3 or report['skill_report'].get('primary_defect') in CORRECTIONS)):
@@ -1267,6 +1509,9 @@ class SessionStore:
                 raise ValueError('Fresh comparison unavailable')
             uploads = [r['uploads']['candidate' if n == 1 else f'candidate_{n}'] for n in range(1, 4)]
             paths = r['ordered_image_paths'] + [u['path'] for u in uploads]
+            _check_usage(r)
+            if r.get('usage') and evidence.get('usage') != r['usage']:
+                raise ValueError('Comparison requires the same garment usage')
             self._verify_views(r, evidence.get('viewed_digests'), paths)
             digests = {f'candidate_{n}': u['sha256'] for n, u in enumerate(uploads, 1)}
             from .outfit_attempts import compare
@@ -1277,6 +1522,15 @@ class SessionStore:
             if not str(selected_upload.get('artifact_id', '')).isdigit() or int(selected_upload['artifact_id']) <= 0:
                 raise ValueError('Selected candidate needs a verified artifact receipt')
             selected_attempt = r['quality_cycle']['attempts'][number - 1]
+            if r.get('usage'):
+                # Different attempts may have identical bytes. Index every verified
+                # mismatch before binding the winner, regardless of report order.
+                for row in selection['reports']:
+                    if row['primary_defect'] == 'wrong_color' or 'wrong_color' in row['critical_defects']:
+                        digest = selection['candidate_digests'][row['candidate']]
+                        r.setdefault('wrong_color_findings', {}).setdefault(digest, {'comparison_report': row})
+                _bind_report(r, selected_attempt['full_qc_report'], selected_upload['artifact_id'],
+                             selected_upload['sha256'], request_id)
             r.update(state='waiting', reason='best_of_budget_review_required', review_seq=r.get('review_seq', 0)+1,
                      best_of_budget={'alias': selection['alias'], 'artifact_id': selected_upload['artifact_id'],
                                      'sha256': selected_upload['sha256'], 'attempt_number': number,
@@ -1298,22 +1552,39 @@ class SessionProvider:
         record = self.store.inspect(request_id)
         if record.get('retired'):
             raise SessionPending()
-        if task_type == 'image.generate' and record['state'] == 'skipped' and record.get('reason') == 'reference_insufficient':
-            issues = record.get('adaptation_unsupported') or []
-            if not issues or record.get('quality_cycle') or record.get('generation_digests'):
+        if task_type == 'image.generate' and record['state'] == 'skipped':
+            if record.get('quality_cycle') or record.get('generation_digests'):
                 raise SessionUnknown()
             payload = record['payload']
             refs = [payload['target_artifact_id']] + payload['source_artifact_ids']
             evidence = {'input_hash':canonical_hash(payload), 'snapshot_id':record['context']['snapshot']['snapshot_id'],
                         'generation_plan_id':payload['generation_plan_id'], 'target_artifact_id':payload['target_artifact_id'],
                         'source_artifact_ids':payload['source_artifact_ids'],
-                        'artifact_digests':{ref:record['context']['artifacts'][ref]['digest'] for ref in refs},
-                        'regions':record['adaptation_report']['regions'], 'texts':record['adaptation_report']['texts']}
+                        'artifact_digests':{ref:record['context']['artifacts'][ref]['digest'] for ref in refs}}
+            if record.get('reason') == 'size_chart_review_required':
+                evidence.update(size_chart_draft=record['size_chart_draft'],
+                                chart_text=record['confirmed_inventory']['visible_text'])
+                raise SessionSkipped('尺码表待核对，可从原图生成预览后保存', evidence, code='size_chart_review_required')
+            issues = record.get('adaptation_unsupported') or []
+            if record.get('reason') != 'reference_insufficient' or not issues:
+                raise SessionUnknown()
+            evidence.update(regions=record['adaptation_report']['regions'], texts=record['adaptation_report']['texts'])
             raise SessionSkipped('参考图无法支持目标构图：' + '；'.join(x['detail'] for x in issues)[:3000], evidence)
+        if task_type == 'image.generate':
+            if record['state'] == 'waiting' and record.get('reason') == 'capacity_insufficient':
+                raise SessionBlocked('image_capability_unavailable', message='输入图片数量超过工具上限，已暂停生成，请重新选择参考图。')
+            if record['state'] == 'waiting' and record.get('reason') == 'unavailable':
+                if self.store.recover_waiting_image_result(request_id):
+                    raise SessionPending()
+                if record.get('resume_state') in ('planning', 'inventory', 'prepared'):
+                    raise SessionBlocked('image_capability_unavailable')
+                raise SessionUnknown()
+            if record['state'] == 'unknown':
+                raise SessionUnknown()
         if record['state'] == 'waiting' and record.get('reason') in SessionBlocked.MESSAGES:
             raise SessionBlocked(record['reason'])
         if record['state'] == 'terminal':
-            raise SessionFailure(record['reason'])
+            raise SessionFailure(record['reason'], record.get('failure_detail'))
         if record['state'] == 'unknown' and task_type in ('research.bestseller', 'research.keywords', 'product.facts'):
             raise SessionUnknown(record.get('dispatch_diagnostic'))
         result = self.store.result(request_id)
@@ -1322,17 +1593,19 @@ class SessionProvider:
         return result
 
 
-def worker_records(journal_path, *, task_id=None):
+def worker_records(journal_path, *, task_id=None, active_only=False):
     """Read authoritative Worker history without taking its writer lock."""
     uri = Path(journal_path).expanduser().resolve().as_uri() + '?mode=ro'
     db = sqlite3.connect(uri, uri=True, timeout=10)
     try:
+        from .journal import ACTIVE_RUNS
+        query = ACTIVE_RUNS if active_only else 'SELECT record FROM runs'
         if task_id is None:
-            rows = db.execute('SELECT record FROM runs')
+            rows = db.execute(query)
         else:
             if type(task_id) is not int or task_id <= 0:
                 raise ValueError('Positive task ID required')
-            rows = db.execute('SELECT record FROM runs WHERE id GLOB ?', (f'{task_id}:*',))
+            rows = db.execute(query + (' AND' if active_only else ' WHERE') + ' id GLOB ?', (f'{task_id}:*',))
         records = [json.loads(row[0]) for row in rows]
     finally:
         db.close()
@@ -1448,13 +1721,17 @@ def synchronize_live(client, store, journal_path):
             store.acknowledge_review_resume(request_id, remote['intent_id'])
 
 
-def fence(client, journal_path, request_id, *, task_id=None):
+def fence(client, journal_path, request_id, *, task_id=None, expected_claim=None):
     """Renew the exact original lease before any new external effect."""
-    records = worker_records(journal_path, task_id=task_id)
+    records = worker_records(journal_path, task_id=task_id, active_only=True)
     matches = [r for r in records if r.get('request_id') == request_id and not r.get('done') and not r.get('recovery_pending')]
     if len(matches) != 1:
         raise ValueError('Original active worker lease required')
-    client.heartbeat(matches[0]['claim'])
+    current = matches[0]['claim']
+    if expected_claim is not None and any(current.get(k) != expected_claim.get(k)
+                                          for k in ('id', 'lease_epoch', 'lease_token', 'input_hash')):
+        raise ValueError('Original active worker lease changed')
+    client.heartbeat(current)
 
 
 def replay_saved_image(store, client, journal, request_id):
@@ -1477,7 +1754,7 @@ def replay_saved_image(store, client, journal, request_id):
 def main():
     from .client import Client
     parser = argparse.ArgumentParser(description='Codex host-session bridge; no tool calls from Python')
-    parser.add_argument('command', choices=('next', 'plan', 'adaptation', 'inventory', 'dispatch', 'submit', 'image', 'replay-image', 'gallery', 'qc', 'compare', 'error', 'reconcile', 'resume', 'inspect', 'archive-image', 'service-error', 'retry-service'))
+    parser.add_argument('command', choices=('next', 'plan', 'adaptation', 'inventory', 'size-chart', 'dispatch', 'submit', 'image', 'replay-image', 'gallery', 'qc', 'compare', 'error', 'reconcile', 'resume', 'inspect', 'archive-image', 'service-error', 'retry-service'))
     parser.add_argument('--request-id')
     parser.add_argument('--file', type=Path)
     parser.add_argument('--capabilities', type=Path)
@@ -1500,7 +1777,7 @@ def main():
         output = {'accepted': True}
         if command == 'next':
             synchronize_live(client, store, os.environ.get('OPTIMIZATION_JOURNAL', '~/.local/state/optimization-worker/journal.sqlite'))
-        if command in ('plan', 'adaptation', 'inventory', 'dispatch', 'image', 'gallery', 'submit', 'qc', 'compare', 'resume', 'service-error', 'retry-service', 'error'):
+        if command in ('plan', 'adaptation', 'inventory', 'size-chart', 'dispatch', 'image', 'gallery', 'submit', 'qc', 'compare', 'resume', 'service-error', 'retry-service', 'error'):
             fence(client, os.environ.get('OPTIMIZATION_JOURNAL', '~/.local/state/optimization-worker/journal.sqlite'), request)
         if command == 'next':
             if request:
@@ -1511,6 +1788,7 @@ def main():
         elif command == 'plan': store.plan(request, _read_json(args.file))
         elif command == 'adaptation': store.adaptation(request, _read_json(args.file))
         elif command == 'inventory': store.inventory(request, _read_json(args.file))
+        elif command == 'size-chart': store.size_chart(request, _read_json(args.file))
         elif command == 'dispatch': output = store.dispatch(request, _read_json(args.capabilities), _read_json(args.views))
         elif command == 'submit': store.submit(request, _read_json(args.file), _read_json(args.capabilities))
         elif command == 'image': store.image(request, args.file, client, args.attempt_id, args.invocation_id)

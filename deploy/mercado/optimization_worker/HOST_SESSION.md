@@ -100,6 +100,12 @@ must equal `category_code`. `query_language` is `es-MX` for Mercado Mexico and
 all accepted category/style/scene/selling-point codes, bilingual mappings, field
 bounds, query roles, and forbidden color/size terms. The full profile and source
 digest bind to the immutable plan and are revalidated on import and recovery.
+For Mercado Mexico, a dress resembling the reference party dress—dressy lace or
+openwork, defined waist and flared midi-to-long skirt—uses category code `dress`
+and subtype / initial category anchor `vestido fiesta`. A collar, short sleeves,
+buttons and ruffles can support the judgment but need not all be present. Do not
+automatically assign casual, beach or sleepwear lace dresses to party style;
+record uncertainty when the source image does not support the distinction.
 Existing legacy requests without `collection_config` keep the previous plan format.
 The following is a **synthetic schema example**, not a visual observation; replace
 all fields and the digest with actual task-bound values before submission:
@@ -171,10 +177,22 @@ means the repository virtual environment with the PYTHONPATH above.
    `source_evidence` (source ID, angle, visual roles and information score for
    every source), `garment_facts` (`required` and `forbidden` bounded codes),
    `garment_instances`, target-angle `classification`, and `viewed_digests` (the
-   complete `input_digests` returned by next). The edit prompt is code-owned;
-   Color metadata does not gate image generation; inspect the actual originals
-   and preserve visible garment evidence without inventing details.
-   do not submit free-form instructions as garment facts. Target first is code-owned.
+   complete `input_digests` returned by next). The host builds the edit prompt.
+   Legacy plans do not gate on color metadata. When `context.selection.selection_version`
+   is 2, use the frozen `target_color` and include it in the plan. Inspect each
+   actual garment. Give each source an `observed_color` and unused sources an
+   `excluded_reason`. Use the target literal only for a visually confirmed
+   match, another color for a visible mismatch and `unknown` when uncertain.
+   Translation, background color and titles cannot confirm a match. Exclude
+   size charts and unusable inputs. The native tool accepts five inputs including the target.
+   Order 1–4 references (max_reference_images) by closest angle
+   first, breaking ties by highest information score. Include the designated
+   `anchor_artifact_id` in this limit. Cite only this same subset across all
+   adaptation regions and texts. Keep all original sources in source_evidence. If it is unusable, submit the actual
+   observations for a color review. When none are usable, submit an empty
+   selection with the observations. Only the confirmed anchor sets the color
+   when using other colors for construction. Omit color codes from facts.
+   Do not submit free-form instructions as garment facts. Target first is code-owned.
    The first plan is tentative for every image. For an ordinary target, `next`
    returns a second `select_references` with `adaptation_required` and an inventory
    describing the target view; inspect and submit its assessment before the plan.
@@ -228,6 +246,13 @@ means the repository virtual environment with the PYTHONPATH above.
    `viewed_digests`, `quality_binding`, and `review_binding` from that action, plus `checks`, exactly one per returned
    `required_checks`. Each check has `name`, `status` (`passed`, `failed`, `unknown`)
    and concrete visible-region `evidence`. Every check must pass to complete.
+   For v2 candidate, best and standalone reviews, inspect `review_image_ids`
+   in order. Compare the candidate garment itself to `usage.target_color` and
+   the designated color anchor, ignoring colors of structure-only sources.
+   Include `observed_color` in the `color_material` check using the same literal
+   rule as for planning. Mark uncertainty unknown. Mark any mismatch failed
+   with `wrong_color` in critical defects. For comparison, echo `usage` and
+   score each candidate against that same color and reference set.
    If `adaptation_report` is present, validate source garment fidelity and each
    replacement against that report; target-only garment details may change.
    For infographic exactness, compare text against `inventory.visible_text`,
@@ -372,3 +397,12 @@ Screenshots and their hashes are retained in the host's private session files; t
 are not currently uploaded as independently verifiable server-side evidence. A
 structurally valid record does not by itself prove the screenshot/image came from
 the stated page. No real browser action is performed by this CLI.
+
+### Automatic size charts
+
+When `next` returns `read_size_chart`, inspect the target and every bound source with view_image. Submit `size-chart --request-id ID --file REPORT.json` and stop without invoking the image tool. Supply exactly `viewed_digests` (the verified input path-to-SHA mapping) and `draft`.
+
+- The target identifies the slot only. Read only original product images identified by `chart_source_ids` for measurements. Ignore unrelated gallery copies. If this list is empty report `reference_missing`. Never take measurements, units, labels or row counts from the target. Do not infer or convert missing values.
+- For a clear source, set `draft.issue` to null. Supply `draft.values` with exactly `reference_id` (the source chart ID as a string), `model_id` (null), `unit` (cm, in or null if not stated), `sizes` (all original labels in order, including local aliases like S (CH) and XL (XG)), and `measurements`.
+- Use only source columns. Busto is `bust`, Cintura is `waist`, Largo de la falda is `skirt_length`, Largo del vestido is `dress_length`. Other keys are `chest`, `hip`, `length`, `shoulder`, `sleeve_length`, `inseam`, `underbust`, `thigh`, `vest_chest`, `vest_length`, `trouser_waist`, `trouser_length`. Each column is an array in source size order. Use numeric strings, null for absent cells and `"unreadable"` for unclear cells. Recheck all readings against the original. Odoo automatically renders only complete columns.
+- If no source chart exists, submit `draft.issue` = `reference_missing` and `draft.values` = null. Odoo omits that target. For conflicting originals, unclear size labels or no complete measurement columns use `reference_conflict`, `size_labels_unclear` or `no_complete_columns` respectively with null values for manual review.

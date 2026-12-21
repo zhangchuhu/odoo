@@ -16,7 +16,7 @@ class OdooLaunchdTest(unittest.TestCase):
         self.assertEqual(start_command('/work'),['/work/.venv/bin/python','/work/odoo-bin','-c','/work/.local/odoo.conf','--max-cron-threads=0'])
 
     def test_reject_wrong_database_or_interface(self):
-        good={'db_host':'127.0.0.1','db_port':'5433','db_name':'mercado','http_interface':'127.0.0.1','http_port':'8069'}
+        good={'db_user':'ubuntu','db_host':'127.0.0.1','db_port':'5433','db_name':'mercado','http_interface':'127.0.0.1','http_port':'8069'}
         validate_config(good)
         for changed in ({'db_name':'other'},{'http_interface':'0.0.0.0'},{'db_port':'5432'}):
             with self.subTest(changed=changed), self.assertRaises(ValueError): validate_config(dict(good,**changed))

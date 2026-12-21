@@ -3,7 +3,7 @@
   const maxBytes = 8 * 1024 * 1024;
   const wait = () => new Promise(resolve => setTimeout(resolve, 500));
 
-  function fail(code, message) { throw Error(code + '：' + message); }
+  function fail(code, message) { throw Object.assign(Error(code + '：' + message), {code}); }
 
   function allowedSource(source, platform) {
     let url;
@@ -134,6 +134,14 @@
         await api.storage.local.remove(key);
         return draft.total;
       }
+      if (step.stage === 'reused') {
+        if (step.order !== 0 || expected !== undefined || step.source !== draft.images[0] ||
+            !/^[1-9][0-9]*$/.test(String(step.artifact_id)) || !/^[0-9a-f]{64}$/.test(step.digest))
+          fail('gallery_image_receipt_invalid','首图复用回执无法核验');
+        expected=1;
+        progress('已确认归档主图，继续保存剩余图库');
+        continue;
+      }
       if (step.stage !== 'image' || !Number.isInteger(step.order) || step.order < 0 || step.order >= draft.total ||
           (expected !== undefined && step.order !== expected) || draft.images[step.order] !== step.source || !validSlot(step,requestId)) {
         fail('gallery_download_step_invalid', '宿主要求的序号、原图或专用保存位置与已核验的清单不符');
@@ -154,6 +162,32 @@
     fail('gallery_download_order', '宿主尚未确认图库完成');
   }
 
-  if (typeof module !== 'undefined') module.exports = {downloadGallery};
+  async function downloadVisualCandidatePhoto({api,requestId,checkpoint,observation,recheck}) {
+    const step=await checkpoint('visual_photo_start',observation);
+    // A confirmed receipt can belong to a previous lease. The host has already
+    // verified the original bytes; an unconfirmed download must use this request.
+    const slotRequest=step?.confirmed===true && typeof step.filename==='string' ? step.filename.split('/')[1] : requestId;
+    if(!step?.ok || step.source!==observation.source || !validSlot(step,slotRequest) || step.receipt!==step.token)
+      fail('visual_photo_slot_invalid','候选原图下载位置无法确认');
+    if(step.confirmed)return step;
+    const key='visual-photo:'+step.receipt;
+    const download=()=>downloadToSlot(api,key,step,'shein-us',wait);
+    let evidence;
+    try {
+      const item=await (globalThis.navigator?.locks ? navigator.locks.request(key,download) : download());
+      evidence={download_id:item.id,final_url:item.finalUrl,size:item.fileSize};
+    } catch (error) {
+      if(error.code!=='gallery_download_filename_mismatch')throw error;
+      evidence={download_error:error.code};
+    }
+    await recheck();
+    const receipt=await checkpoint('visual_photo_saved',{receipt:step.receipt,...evidence});
+    if(!receipt?.ok || receipt.receipt!==step.receipt || !/^[a-f0-9]{64}$/.test(receipt.sha256))
+      fail('visual_photo_receipt_invalid','候选原图凭证未确认');
+    await api.storage.local.remove(key);
+    return receipt;
+  }
+  if (typeof module !== 'undefined') module.exports = {downloadGallery,downloadVisualCandidatePhoto};
+  globalThis.downloadVisualCandidatePhoto=downloadVisualCandidatePhoto;
   globalThis.downloadVerifiedGallery = downloadGallery;
 })();

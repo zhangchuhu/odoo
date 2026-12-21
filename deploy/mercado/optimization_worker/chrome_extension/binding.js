@@ -10,6 +10,7 @@
   const popupRequest = new URL(location.href).searchParams.get('request');
   const trackPopup = globalThis.CollectorPopup?.monitor(chrome, HOST, window, target);
   let busy=false, selected=false, enabled=false, requestId=popupRequest, reconnecting=false, activationPending=false;
+  const galleryAuto=typeof AutoGalleryOpen==='undefined'?null:AutoGalleryOpen.create();
   const status=document.getElementById("binding-status");
   const connect=document.getElementById("binding-connect");
   const identity=document.getElementById("binding-identity");
@@ -36,9 +37,9 @@
   const verificationWatch=document.getElementById('home-watch-verification');
   if(typeof verificationWatch?.addEventListener === 'function')verificationWatch.addEventListener('click',async()=>{
     try {
-      if(!selected || !enabled || !requestId)throw Error('请先连接当前任务');
+      if(!requestId)throw Error('缺少原任务标识');
       const tab=await chrome.tabs.get(target),session=await sessionId();
-      const result=await chrome.runtime.sendMessage({type:'home_verification_watch_start',request_id:requestId,tab_id:target,window_id:tab.windowId,session_id:session});
+      const result=await chrome.runtime.sendMessage({type:'home_verification_watch_start',request_id:requestId,tab_id:target,window_id:tab.windowId,session_id:session,rearm:!selected || !enabled});
       if(result?.ok!==true)throw Error('验证观察未准备好');
       show('已开启验证观察，页面恢复后将自动继续任务');
     } catch(error) { show(error?.message || '验证观察启动失败'); }
@@ -148,7 +149,15 @@
       }
       if (state.gallery_phase === true) {
         if (activate) activate.textContent = '打开当前合格商品图库';
-        if (state.gallery_binding_required === true) show('候选研究结果已入库。点击“打开当前合格商品图库”以确认本次会话的商品详情。');
+        if (state.gallery_binding_required === true && galleryAuto) {
+          try {
+            show('正在自动打开并核验当前商品图库');
+            const product=await galleryAuto.open(()=>openBoundGallery({requestId,target,windowId:tab.windowId,session,platform:'mercado-libre-mx',extract:'MERCADO_COLLECTOR_EXTRACT_DETAIL',restoreGuard}));
+            const input=document.getElementById('capture-product');if(input && input.value!==product.split(':')[1]){input.value=product.split(':')[1];input.dispatchEvent(new Event('input'));}
+            document.getElementById('capture-restore')?.click();
+            show('已核验图库商品 '+product);
+          } catch (_) {if(galleryAuto.exhausted()){enabled=false;show('商品图库连接未能恢复，任务将保留进度等待处理');}else show('正在重试当前商品图库连接');}
+        }
         return;
       }
       if (activate?.textContent === '打开当前合格商品图库') activate.textContent = '切换到已绑定任务标签';
@@ -195,7 +204,8 @@
     const tab = await chrome.tabs.get(target);
     const message = {...values, operation, request_id:requestId, tab_id:target, window_id:tab.windowId, session_id:await sessionId()};
     let reply = await bounded(chrome.runtime.sendNativeMessage(HOST, message), 'checkpoint_timeout',
-      ['gallery_download_saved','gallery_download_next'].includes(operation) ? 95000 : 12000);
+      ['gallery_download_saved','gallery_download_next'].includes(operation) ? 95000 :
+        operation === 'visual_photo_saved' && values.download_error === 'gallery_download_filename_mismatch' ? 20000 : 12000);
     if (reply?.error === 'checkpoint_guard_pending' && (operation === 'collector_progress' || operation === 'checkpoint_detail' || operation === 'next_candidate')) {
       const ready = await bounded(chrome.runtime.sendMessage({type:'ensure_collector_guard',
         request_id:requestId,tab_id:target,window_id:tab.windowId}), 'guard_ack_timeout');
@@ -368,7 +378,7 @@
     if (typeof CollectorTrace !== 'undefined' && CollectorTrace.begin) await CollectorTrace.begin();
     for (const key of Object.keys(pollTraceLast)) delete pollTraceLast[key];
     await trace('binding_connect','clicked');
-    reconnecting=selected; anchorAttempts=0;landingStarted=0; enabled=true; tick();
+    galleryAuto?.reset();reconnecting=selected; anchorAttempts=0;landingStarted=0; enabled=true; tick();
   });
   if (dedicated && typeof dedicated.addEventListener === 'function') dedicated.addEventListener('click',async()=>{
     if (busy) return;
@@ -400,5 +410,14 @@
       requestId=resumeRequest;enabled=true;await tick();
     }).catch(()=>show('请连接当前任务以恢复采集'));
   }
-  setInterval(tick,5000);
+  let autoPending=false;
+  async function autoResume() {
+    if (enabled || busy || autoPending || galleryAuto?.exhausted() || typeof AutoCollectorConnect==='undefined') return;
+    autoPending=true;
+    try { const id=await AutoCollectorConnect.consume(chrome,target,requestId);if(id){requestId=id;reconnecting=selected;anchorAttempts=0;landingStarted=0;enabled=true;await tick();} }
+    catch (_) { /* A later broker-backed bootstrap retries the original task. */ }
+    finally {autoPending=false;}
+  }
+  void autoResume();
+  setInterval(async()=>{await autoResume();return tick();},5000);
 })();

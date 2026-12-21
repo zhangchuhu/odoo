@@ -1,5 +1,9 @@
 """Resolve verified inputs and validate provider outputs before submission."""
-from .domain import DomainError, validate_input, validate_result, product_facts_from_snapshot
+import base64
+import hashlib
+import re
+
+from .domain import canonical_hash, validate_garment_usage, DomainError, validate_input, validate_result, product_facts_from_snapshot
 
 TASK_TYPES = ('product.facts', 'research.keywords', 'research.bestseller', 'gallery.collect',
               'title.generate', 'image.generate', 'image.qc')
@@ -9,16 +13,134 @@ class CapabilityMissing(Exception):
     pass
 
 
+VISUAL_CATEGORY_FIELDS = frozenset({'服装类别', '类别', 'category'})
+
+
+def keyword_visual_facts(artifact):
+    from .facts_merge import BLOCKED_VALUE, VISUAL_FIELDS
+
+    result = artifact.get('payload') if isinstance(artifact, dict) else None
+    if not isinstance(result, dict):
+        return []
+    evidence, facts = result.get('evidence'), result.get('facts')
+    if not isinstance(evidence, list) or not isinstance(facts, list):
+        return []
+    image_ids = set()
+    for entry in evidence:
+        if not isinstance(entry, dict):
+            continue
+        ref, source = entry.get('id'), entry.get('source')
+        match = re.fullmatch(r'image:([1-9][0-9]*)', ref) if isinstance(ref, str) else None
+        if match and isinstance(source, str) and re.fullmatch(
+                r'artifact:' + match[1] + r':sha256:[0-9a-f]{64}', source):
+            image_ids.add(ref)
+    visual = []
+    for fact in facts:
+        if not isinstance(fact, dict) or fact.get('category') != 'visual':
+            continue
+        name, value, refs = (fact.get(k) for k in ('name', 'value', 'evidence_ids'))
+        if (isinstance(name, str) and name.strip().casefold() in VISUAL_FIELDS
+                and isinstance(value, str) and value.strip() and not BLOCKED_VALUE.search(value)
+                and isinstance(refs, list) and refs
+                and all(isinstance(ref, str) and ref in image_ids for ref in refs)):
+            visual.append({'name': name.strip(), 'value': value.strip()})
+    return visual
+
+
+def _garment_context(client, claim, snapshot, artifact):
+    """Validate frozen IDs before fetching any pixels. Never follow origin/alias IDs."""
+    payload = claim['payload']
+    plan_id = payload['generation_plan_id']
+    plan = artifact['payload']
+    qc = claim['task_type'] == 'image.qc'
+    target = claim.get('generation_target_artifact_id') if qc else payload['target_artifact_id']
+    sources, targets = plan.get('source_artifact_ids'), plan.get('target_artifact_ids')
+    rows = plan.get('source_manifest')
+    error = DomainError('invalid_image_input', '生成计划、候选图、构图或颜色依据不匹配，请重新核对。')
+
+    def owned(item, ref):
+        return (str(item.get('artifact_id')) == ref and item.get('case_id') == snapshot.get('case_id')
+                and item.get('company_id') == claim['company_id'])
+
+    if (not owned(artifact, plan_id) or artifact.get('mime_type') not in (None, False, 'application/json')
+            or artifact.get('data') or artifact.get('digest') != canonical_hash(plan)
+            or plan.get('selection_version') != 2 or plan.get('operation') != 'garment_swap'
+            or snapshot.get('company_id') != claim['company_id'] or not snapshot.get('case_id')
+            or plan.get('case_id') != snapshot['case_id'] or snapshot.get('snapshot_id') != claim['snapshot_id']
+            or plan.get('snapshot_id') != claim['snapshot_id']
+            or not isinstance(sources, list) or not sources or not isinstance(targets, list) or target not in targets
+            or any(not isinstance(s, str) or not re.fullmatch('[1-9][0-9]*', s) for s in sources + targets)
+            or len(set(sources + targets + [plan_id])) != len(sources) + len(targets) + 1
+            or not isinstance(plan.get('target_digests'), dict) or set(plan['target_digests']) != set(targets)
+            or not isinstance(rows, list) or len(rows) != len(sources)
+            or not all(isinstance(row, dict) and row.get('artifact_id') == ref and row.get('order') == i
+                       and isinstance(row.get('digest'), str) and re.fullmatch('[a-f0-9]{64}', row['digest'])
+                       for i, (row, ref) in enumerate(zip(rows, sources)))
+            or len({row['digest'] for row in rows}) != len(rows)
+            or not isinstance(plan.get('target_color'), str) or not plan['target_color'].strip()
+            or ('anchor_artifact_id' not in plan or plan['anchor_artifact_id'] not in [None, *sources])
+            or (not qc and sources != payload['source_artifact_ids'])):
+        raise error
+    selection = dict(plan, generation_plan_id=plan_id, plan_digest=artifact['digest'])
+    # Snapshot images, URLs, titles and other variants are not visual evidence for this task.
+    context = dict(snapshot=dict(snapshot, payload={}), artifacts={plan_id: artifact}, selection=selection)
+    digests = {row['artifact_id']: row['digest'] for row in rows}
+    digests[target] = plan['target_digests'][target]
+    refs = [target, *sources]
+    if qc:
+        usage = claim.get('generation_usage')
+        validate_garment_usage(selection, usage, target)
+        candidate = payload['image_artifact_id']
+        if (type(claim.get('generation_task_id')) is not int or claim['generation_task_id'] <= 0
+                or candidate in sources + targets + [plan_id]):
+            raise error
+        refs = [target, *usage['selected_reference_ids'], candidate]
+        context.update(qc_target_artifact_id=target, generation_task_id=claim['generation_task_id'], usage=usage)
+    for ref in refs:
+        image = client.artifact(ref)
+        if (not owned(image, ref) or image.get('mime_type') not in ('image/jpeg', 'image/png', 'image/webp')
+                or not image.get('data')):
+            raise error
+        try:
+            digest = hashlib.sha256(base64.b64decode(image['data'], validate=True)).hexdigest()
+        except (TypeError, ValueError) as exc:
+            raise error from exc
+        if digest != image.get('digest') or digest != digests.get(ref, digest):
+            raise error
+        context['artifacts'][ref] = image
+    return context
+
+
 def prepare(client, claim):
     kind, payload = claim['task_type'], claim['payload']
     validate_input(kind, payload)
+    if kind == 'research.keywords':
+        ref = payload['facts_artifact_id']
+        artifact = client.artifact(ref)
+        if str(artifact.get('artifact_id')) != ref or artifact.get('company_id') != claim['company_id']:
+            raise DomainError('invalid_input', 'Keyword facts artifact does not match task ownership')
+        context = {'visual_facts': keyword_visual_facts(artifact), 'artifacts': {}}
+        if payload.get('title_strategy') == 'mlm-suggestions-v1':
+            snap = client.snapshot(claim['snapshot_id'])
+            listing = snap.get('payload') or {}
+            context['title_claim'] = {key:claim[key] for key in
+                                     ('id','company_id','snapshot_id','input_hash','lease_epoch','task_type')}
+            context['listing_context'] = {key:listing[key] for key in ('title','category_id') if key in listing}
+        return context
     snapshot = client.snapshot(claim['snapshot_id'])
     if kind == 'product.facts' and payload['product_snapshot_id'] != str(claim['snapshot_id']):
         raise DomainError('invalid_input', 'Product snapshot does not match claim')
     context = {'snapshot': snapshot, 'artifacts': {}}
+    if kind in ('image.generate', 'image.qc'):
+        ref = payload['generation_plan_id']
+        artifact = client.artifact(ref)
+        plan = artifact.get('payload')
+        if isinstance(plan, dict) and ('selection_version' in plan or 'source_manifest' in plan):
+            return _garment_context(client, claim, snapshot, artifact)
+        context['artifacts'][ref] = artifact
     snapshot_payload = snapshot.get('payload')
     source_refs = []
-    if kind != 'image.qc' and isinstance(snapshot_payload, dict):
+    if kind != 'image.qc' and payload.get('title_strategy') != 'mlm-suggestions-v1' and isinstance(snapshot_payload, dict):
         source_refs = list(snapshot_payload.get('source_image_artifact_ids') or [])
         if kind == 'product.facts':
             source_refs.extend(row['artifact_id'] for row in (snapshot_payload.get('source_images') or []) if isinstance(row, dict) and row.get('artifact_id'))
@@ -28,6 +150,8 @@ def prepare(client, claim):
             raise DomainError('invalid_input', 'Source image ownership does not match task')
         context['artifacts'][str(reference)] = artifact
     for name, value in payload.items():
+        if name == 'generation_plan_id' and value in context['artifacts']:
+            continue
         if name.endswith('_artifact_id') or name == 'generation_plan_id':
             context['artifacts'][value] = client.artifact(value)
         elif name == 'source_artifact_ids':

@@ -1,5 +1,6 @@
 """Create a broker for one current task and its immutable collector plan."""
 import secrets
+from datetime import datetime,timezone
 import sqlite3
 from contextlib import closing
 from pathlib import Path
@@ -20,7 +21,9 @@ def can_rebind(record, run):
     pending=record.get('collector_pending')
     if not isinstance(pending,dict) or not isinstance(pending.get('result'),dict): return False
     uploads=pending.get('candidate_uploads',{})
-    return isinstance(uploads,dict) and all(isinstance(v,dict) and v.get('state')=='confirmed' and str(v.get('artifact_id','')).isdigit() for v in uploads.values())
+    imports=pending.get('candidate_imports',{})
+    return (isinstance(uploads,dict) and all(isinstance(v,dict) and v.get('state')=='confirmed' and str(v.get('artifact_id','')).isdigit() for v in uploads.values())
+            and isinstance(imports,dict) and all(isinstance(v,dict) and v.get('state') in ('confirmed','deferred') for v in imports.values()))
 
 
 def build_native_broker(path, ledger, request_id, query_index, store, client, journal, *, rebind=False, watch_only=False, dedicated_required=False):
@@ -42,10 +45,10 @@ def build_native_broker(path, ledger, request_id, query_index, store, client, jo
         if len(rows)!=1 or rows[0]['claim'].get('task_type')!='research.bestseller': raise ValueError('Active original task required')
         return rows[0]['claim']
     def renew():
-        fence(client,journal,request_id,task_id=claim['id'])
+        fence(client,journal,request_id,task_id=claim['id'],expected_claim=claim)
         now=current(claim['id'])
         return now['lease_epoch']==claim['lease_epoch'] and now['input_hash']==claim['input_hash']
-    claim=current(); fence(client,journal,request_id,task_id=claim['id'])
+    claim=current(); fence(client,journal,request_id,task_id=claim['id'],expected_claim=claim)
     record=store.inspect(request_id); binding=record.get('collector_plan') or {}; signed=dict(binding); digest=signed.pop('digest',None)
     plan=binding.get('plan') or {}; queries=plan.get('queries')
     if dedicated_required and plan.get('platform') == 'shein-us' and not peer_origin:
@@ -54,9 +57,14 @@ def build_native_broker(path, ledger, request_id, query_index, store, client, jo
             or digest != canonical_hash(signed) or binding.get('request_id')!=request_id
             or binding.get('snapshot_id')!=claim['snapshot_id'] or binding.get('company_id')!=claim['company_id']
             or binding.get('input_hash')!=claim['input_hash'] or plan.get('platform') not in ('mercado-libre-mx','shein-us')
-            or not isinstance(queries,list) or len(queries)!=3 or type(query_index) is not int or not 0<=query_index<(9 if plan.get('strategy') in ('visual-v2','card-visual-v3','card-home-v4') else 6 if plan.get('strategy')=='staged-v1' else 3)):
+            or not isinstance(queries,list) or (not 1<=len(queries)<=4 if binding.get('search_group_digest') else len(queries)!=3) or type(query_index) is not int or not 0<=query_index<(9 if plan.get('strategy') in ('visual-v2','card-visual-v3','card-home-v4','shein-home-v1') else 6 if plan.get('strategy')=='staged-v1' else 3)):
         raise ValueError('Valid signed current plan required')
-    if plan.get('strategy') in ('card-visual-v3','card-home-v4'):
+    if binding.get('search_group_digest'):
+        from .shein_four_groups import verify_binding
+        verify_binding(record,claim)
+        if query_index >= len(queries):
+            raise ValueError('Query outside sealed V5 plan')
+    if plan.get('strategy') in ('card-visual-v3','card-home-v4','shein-home-v1'):
         from .card_sales_v3_checkpoints import initialize, seal_query
         with closing(sqlite3.connect(str(ledger))) as db, db:
             db.execute('BEGIN IMMEDIATE')
@@ -91,7 +99,7 @@ def build_native_broker(path, ledger, request_id, query_index, store, client, jo
         query=expansion['queries'][query_index-3]
     else:
         query=queries[query_index]
-    challenge={'version':5 if plan.get('strategy')=='card-home-v4' else 4 if plan.get('strategy')=='card-visual-v3' else 3 if plan.get('strategy')=='visual-v2' else 2 if plan.get('strategy')=='staged-v1' else 1,'request_id':request_id,'nonce':secrets.token_hex(16),'lease_epoch':claim['lease_epoch'],
+    challenge={'version':6 if plan.get('strategy')=='shein-home-v1' else 5 if plan.get('strategy')=='card-home-v4' else 4 if plan.get('strategy')=='card-visual-v3' else 3 if plan.get('strategy')=='visual-v2' else 2 if plan.get('strategy')=='staged-v1' else 1,'request_id':request_id,'nonce':secrets.token_hex(16),'lease_epoch':claim['lease_epoch'],
                'plan_digest':digest,'platform':plan['platform'],'query_index':query_index,'query':query}
     rows=[r for r in worker_records(journal, task_id=claim['id']) if r.get('request_id')==request_id and not r.get('done')]
     if record.get('state')=='candidate_images_pending' and not watch_only and (len(rows)!=1 or not can_rebind(record,rows[0])):
@@ -112,22 +120,25 @@ def build_native_broker(path, ledger, request_id, query_index, store, client, jo
         gallery = GalleryBinding(gallery_target_reader(store,client,claim,request_id,record,outstanding))
         from .gallery_download import GalleryDownloads
         preview_reader = None
-        if plan['platform']=='mercado-libre-mx':
+        if plan['platform']=='mercado-libre-mx' or (plan['platform']=='shein-us' and claim.get('shein_collection_policy')=='primary-v1'):
             from .visual_candidate import VisualCandidate
             preview = VisualCandidate(ledger, (request_id,digest,claim['lease_epoch']), plan,
                                       None, claim)
             preview_reader = lambda identity,source,variant: preview.reuse_first_photo(store,identity,source,variant)
         downloads = GalleryDownloads(store,client,claim,Path.home()/'Downloads',preview_reader)
-    if query_index and not gallery and not current_binding and plan.get('strategy')!='card-home-v4': raise ValueError('First query tab binding required')
+    if query_index and not gallery and not current_binding and plan.get('strategy') not in ('card-home-v4','shein-home-v1'): raise ValueError('First query tab binding required')
     if watch_only and not gallery:
-        if plan.get('strategy')=='card-home-v4':
+        if plan.get('strategy') in ('card-home-v4','shein-home-v1'):
             from .home_collection_policy import next_home_query
             with closing(sqlite3.connect(str(ledger))) as db:
                 scope=(request_id,digest,claim['lease_epoch'])
                 all_queries=[row[0] for row in db.execute('SELECT query FROM card_v3_queries WHERE request_id=? AND plan_digest=? AND lease_epoch=? ORDER BY query_index',scope)]
                 pages_complete=next_home_query(db,scope) is None
                 evidence_count=db.execute('SELECT count(*) FROM card_v3_page_evidence WHERE request_id=? AND plan_digest=? AND lease_epoch=? AND page=1',scope).fetchone()[0]
-            complete=len(all_queries) if pages_complete and evidence_count==len(all_queries) else 0
+                from .home_collection_policy import end_reason,shein_anchor_index
+                early=(plan.get('strategy')=='shein-home-v1' and end_reason(db,scope)=='sales_target_reached'
+                       and shein_anchor_index(db,scope) is not None)
+            complete=len(all_queries) if pages_complete and (early or evidence_count==len(all_queries)) else 0
         elif plan.get('strategy')=='card-visual-v3':
             from .card_sales_v3_checkpoints import next_page
             with closing(sqlite3.connect(str(ledger))) as db:
@@ -150,7 +161,7 @@ def build_native_broker(path, ledger, request_id, query_index, store, client, jo
     def reconcile():
         rows=[r for r in worker_records(journal, task_id=claim['id']) if r.get('request_id')==request_id and not r.get('done')]
         return len(rows)==1 and renew() and can_rebind(store.inspect(request_id),rows[0])
-    if rebind and not gallery and ((query_index!=0 and plan.get('strategy')!='card-home-v4') or not current_binding or not reconcile()): raise ValueError('Rebind requires a reconciled original request')
+    if rebind and not gallery and ((query_index!=0 and plan.get('strategy') not in ('card-home-v4','shein-home-v1')) or not current_binding or not reconcile()): raise ValueError('Rebind requires a reconciled original request')
     def capture_gallery(event, ensure_current):
         from .candidate_image_upload import capture_native_gallery
         return capture_native_gallery(store, request_id, current(claim['id']), event, ensure_current)
@@ -161,22 +172,40 @@ def build_native_broker(path, ledger, request_id, query_index, store, client, jo
                   expected_session=existing['session_id'] if existing else None,
                   reconcile=reconcile if rebind else None, rebind_check=reconcile if existing or gallery else None,watch_only=bool(watch_only or gallery),anchor_origin=anchor_origin,peer_origin=peer_origin,
                   gallery_binding=gallery,gallery_downloads=downloads,gallery_capture=capture_gallery, progress_plan=(plan, task_config(record.get('context', {}).get('snapshot', {}), plan)) if 'result_limit' in plan else None)
+    def wait_for_navigation(event):
+        if not renew():
+            raise ValueError('Active navigation lease required')
+        with store._db() as db:
+            current_record=store._get(db,request_id)
+            if current_record.get('state')=='waiting':
+                return
+            if current_record.get('retired') or current_record.get('state')!='prepared':
+                raise ValueError('Active search stage required')
+            current_record.update(state='waiting',reason='page_unreadable',resume_state='prepared',
+                page_block_diagnostic=dict(source='bound_task_tab',prior_state='prepared',plan_bound=True,
+                    timestamp=datetime.now(timezone.utc).isoformat(),
+                    reported=dict(stage=event['stage'],symptom='tab_mismatch',page_type='unknown',tab_match='yes')))
+            store._put(db,current_record)
+    broker.wait_for_navigation=wait_for_navigation
+    broker.shein_collection_policy = claim.get('shein_collection_policy')
+    broker.direct_detail = (plan.get('strategy') == 'shein-home-v1' and
+                            record.get('context', {}).get('snapshot', {}).get('payload', {}).get('detail_mode') == 'codex-v1')
     broker.task_id = claim['id']
-    if plan.get('strategy') in ('card-visual-v3','card-home-v4'):
+    if plan.get('strategy') in ('card-visual-v3','card-home-v4','shein-home-v1'):
         broker.card_v3_store_screenshot=lambda raw:Path(store._file(raw)).name
-    if plan.get('strategy')=='card-home-v4':
+    if plan.get('strategy') in ('card-home-v4','shein-home-v1'):
         def home_expansion_candidates(used):
             from .home_suggestion_bootstrap import available_expansion
             with closing(sqlite3.connect(str(ledger))) as db:
                 return [row['text'] for row in available_expansion(store,request_id,current(claim['id']),db,used,fence=renew)]
         broker.home_expansion_candidates=home_expansion_candidates
-    if dedicated_required and watch_only and not gallery and plan['platform']=='mercado-libre-mx':
+    if dedicated_required and watch_only and not gallery and (plan['platform']=='mercado-libre-mx' or plan.get('strategy')=='shein-home-v1'):
         from .visual_candidate import VisualCandidate
         preview = VisualCandidate(ledger, (request_id,digest,claim['lease_epoch']), plan,
                                   broker.progress_plan[1], claim)
         if plan.get('strategy') == 'visual-v2':
             broker.visual_v2_scope=preview.scope
-        elif plan.get('strategy') in ('card-visual-v3','card-home-v4'):
+        elif plan.get('strategy') in ('card-visual-v3','card-home-v4','shein-home-v1'):
             broker.visual_v3_scope=preview.scope
             broker.visual_v3_verify_photo=lambda filename,sha:preview.photo(store.files,filename,sha)
         broker.visual_photo = lambda b,e: preview.native(b,e,store,Path.home()/'Downloads')

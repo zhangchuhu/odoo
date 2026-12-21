@@ -3,12 +3,129 @@ from unittest.mock import patch
 from pathlib import Path
 from odoo.tests import HttpCase, tagged
 from odoo.tests.common import ChromeBrowser
-from ..domain import canonical_hash
+from ..domain import canonical_hash, media_store
+from .test_garment_selection import GarmentSelectionCase
+from .test_garment_finalize import FinalizeCase
 
 
 @tagged('post_install', '-at_install', 'optimization_browser')
 class WorkbenchBrowserCase(HttpCase):
     browser_size = '1440x1000'
+
+    def test_switch_store_in_workbench(self):
+        self.env['ir.config_parameter'].sudo().set_param('meli_optimization.store_scope_v2', '1')
+        self.env.ref('base.user_admin').write({'group_ids': [(4, self.env.ref(group).id) for group in (
+            'meli_optimization.group_editor', 'meli_bff.group_reader', 'meli_oerp.group_mercadolibre_manager')]})
+        self.env['ir.config_parameter'].sudo().set_param('meli_optimization.bulk_screening', '1')
+        for i in (311, 312, 313, 314):
+            shop = self.env['meli.independent.store'].create(dict(name=f'ScopeTest{i}', seller_id=str(i),
+                marketplace_seller_id=str(i+10), state='connected', access_token='test', site='MLM', logistic_type='fulfillment'))
+            ui = self.env['meli.optimization.case']
+            record = ui.workbench_create(dict(shop=shop.name, item_id=f'MLM{i}', title=f'ItemTest{i}'))
+            ui.browse(record['id'])._set({'shop_id':shop.id})
+        spawn = ChromeBrowser._spawn_chrome
+
+        def fixed(browser, cmd):
+            Path(browser.user_data_dir, 'DevToolsActivePort').write_text('55441\n/devtools/browser\n')
+            return spawn(browser, cmd)
+
+        with patch.object(ChromeBrowser, 'remote_debugging_port', 55441), patch.object(ChromeBrowser, '_spawn_chrome', fixed):
+            self.browser_js('/odoo/action-%s' % self.env.ref('meli_optimization.workbench_action').id, """
+              (async()=>{
+                const wait=async (fn,msg)=>{
+                  for(let i=0;i<150;i++){const v=fn();if(v)return v;await new Promise(r=>setTimeout(r,100));}
+                  throw Error(msg+' '+document.body.innerText.slice(0,650));
+                };
+                const choose=async n=>{
+                    (await wait(()=>document.querySelector('.o_meli_store_switcher button'),'header')).click();
+                    (await wait(()=>[...document.querySelectorAll('.dropdown-item')].find(el=>el.innerText.includes('ScopeTest'+n)),'shop')).click();
+                    await wait(()=>document.querySelector('.mw-main')?.innerText.includes('MLM'+n),'list');
+                };
+                await wait(()=>document.querySelector('.mw-main'),'ready');
+                await choose(311);
+                const row=[...document.querySelectorAll('.mw-main tr')].find(el=>el.innerText.includes('MLM311'));
+                row.querySelector('button').click();
+                await wait(()=>document.querySelector('.mw-main').innerText.includes('返回列表'),'detail');
+                await choose(312);
+                document.querySelector('.mw-topbar button').click();
+                await wait(()=>!document.querySelector('.mw-loading'),'refresh');
+                if(document.querySelector('.mw-main').innerText.includes('MLM311')) throw Error('old store');
+                const click=async text=>(await wait(()=>[...document.querySelectorAll('.meli-workbench button')]
+                  .find(el=>el.innerText.includes(text) && !el.disabled),text)).click();
+                await click('优化批次');
+                await click('我的批量筛选');
+                await click('全选可用店铺');
+                await click('一键套用上次示例');
+                await wait(()=>document.querySelector('.mw-bulk input[type=number]')?.value==='15','example');
+                await click('预览筛选');
+                await click('确认筛选 4 家店铺');
+                await wait(()=>document.querySelector('.mw-bulk')?.innerText.includes('后台执行中'),'confirm');
+                if(!document.querySelector('.o_meli_store_switcher').innerText.includes('ScopeTest312')) throw Error('header changed');
+                await click('返回筛选历史');
+                await wait(()=>document.querySelector('.mw-bulk .mw-batch'),'history');
+                console.log('test successful');
+              })().catch(e=>console.error(e));
+            """,login='admin',timeout=60)
+
+    def test_screening_batch_shows_saved_results_and_opens_original_record(self):
+        self.env.ref('base.user_admin').write({'group_ids': [
+            (4, self.env.ref(group).id) for group in (
+                'meli_optimization.group_editor', 'meli_bff.group_reader',
+                'meli_oerp.group_mercadolibre_manager',
+            )
+        ]})
+        shop = self.env['meli.independent.store'].create({
+            'name': 'Screen list browser shop', 'seller_id': '8', 'marketplace_seller_id': '9', 'site': 'MLM',
+        })
+        ui = self.env['meli.optimization.case']
+        original = ui.workbench_create({'shop': 'Original shop', 'item_id': 'MLM1', 'title': 'Original optimization'})
+        ui.browse(original['id'])._set({'shop_id': shop.id})
+        batch = self.env['meli.optimization.batch'].create({'name': 'Frozen browser screening'})
+        screen = self.env['meli.optimization.screening']._append({
+            'shop_id': shop.id, 'seller_id': '9', 'company_id': shop.company_id.id, 'batch_id': batch.id,
+            'request_key': 'browser-screen-test', 'digest': 'browser-screen-test',
+            'criteria': {'stock_min': 36, 'site_id': 'MLM', 'timezone': 'America/Mexico_City'},
+            'outcome': {'batch_id': batch.id, 'observed_at': '2026-12-03T05:00:22+00:00', 'unknown': []},
+        })
+        from ..models.screening import result_line
+        screen._save_result_list([
+            result_line('MLM1', {'label': 'Pink', 'variant_ids': ['11']}, 42, 'existing', original['id']),
+            result_line('MLM2', {'label': 'Black', 'variant_ids': []}, None, 'unresolved', historical_position=0),
+        ], 'backfilled')
+        action = self.env.ref('meli_optimization.workbench_action').id
+        spawn = ChromeBrowser._spawn_chrome
+
+        def fixed(browser, cmd):
+            Path(browser.user_data_dir, 'DevToolsActivePort').write_text('55441\n/devtools/browser\n')
+            return spawn(browser, cmd)
+
+        with patch.object(ChromeBrowser, 'remote_debugging_port', 55441), patch.object(ChromeBrowser, '_spawn_chrome', fixed):
+            self.browser_js('/odoo/action-%s' % action, """
+              (async () => {
+                const wait = async find => {
+                  for (let i = 0; i < 100; i++) {
+                    const found = find();
+                    if (found) return found;
+                    await new Promise(resolve => setTimeout(resolve, 100));
+                  }
+                  throw Error('screening batch view timed out');
+                };
+                const button = text => [...document.querySelectorAll('.meli-workbench button')]
+                  .find(el => el.textContent.includes(text) && !el.disabled);
+                (await wait(() => button('优化批次'))).click();
+                (await wait(() => button('Frozen browser screening'))).click();
+                const panel = await wait(() => document.querySelector('.mw-screening-results'));
+                if (!panel.textContent.includes('42 件') || !panel.textContent.includes('当次未保存')) {
+                  throw Error('frozen observations did not render');
+                }
+                (await wait(() => button('本批新建记录'))).click();
+                await wait(() => !document.querySelector('.mw-screening-results'));
+                (await wait(() => button('筛选结果'))).click();
+                (await wait(() => button('打开优化记录 #'))).click();
+                await wait(() => document.querySelector('h1')?.textContent.includes('Original optimization'));
+                console.log('test successful');
+              })().catch(error => console.error(error));
+            """, login='admin', timeout=60)
 
     def test_collection_from_existing_product_starts_with_owned_image(self):
         import base64, hashlib
@@ -138,7 +255,7 @@ class WorkbenchBrowserCase(HttpCase):
                 (async()=>{const wait=async f=>{for(let i=0;i<150;i++){let x=f();if(x)return x;await new Promise(r=>setTimeout(r,100));}throw Error('publish UI timeout')};
                 const button=t=>[...document.querySelectorAll('.meli-workbench button')].find(b=>b.textContent.includes(t));
                 const row=await wait(()=>[...document.querySelectorAll('.mw-table tbody tr')].find(e=>e.textContent.includes('Publish browser fixture')));row.querySelector('.mw-link').click();
-                (await wait(()=>button('图片与质检'))).click();
+                (await wait(()=>button('爆款复刻'))).click();
                 const expired=await wait(()=>[...document.querySelectorAll('.mw-image-plan .mw-candidate')].find(e=>e.textContent.includes('租约已过期')));
                 if(!expired.closest('.mw-image-plan')?.textContent.includes('计划 #'))throw Error('任务未归入计划');
                 expired.querySelector('button').click();(await wait(()=>button('确认重新生成'))).click();
@@ -224,7 +341,7 @@ class WorkbenchBrowserCase(HttpCase):
             scroll = browser._websocket_request('Runtime.evaluate', params={'expression': """(async()=>{const el=document.querySelector('.mw-main');el.scrollTop=Math.min(250,el.scrollHeight-el.clientHeight);await new Promise(r=>setTimeout(r,150));return el.scrollTop;})()""",'awaitPromise':True,'returnByValue':True})['result']['value']
             browser._websocket_request('Runtime.evaluate', params={'expression': 'window.__beforeWorkbenchReload = true'})
             browser._websocket_request('Page.reload')
-            expression = """Boolean(!window.__beforeWorkbenchReload && document.querySelector('h1')?.textContent.includes('BEST-REVIEW-UI') && [...document.querySelectorAll('.mw-tabs button')].some(b=>b.classList.contains('active') && b.textContent.includes('图片与质检')) && Math.abs(document.querySelector('.mw-main').scrollTop - %s) < 3)""" % scroll
+            expression = """Boolean(!window.__beforeWorkbenchReload && document.querySelector('h1')?.textContent.includes('BEST-REVIEW-UI') && [...document.querySelectorAll('.mw-tabs button')].some(b=>b.classList.contains('active') && b.textContent.includes('爆款复刻')) && Math.abs(document.querySelector('.mw-main').scrollTop - %s) < 3)""" % scroll
             for _ in range(150):
                 response = browser._websocket_request('Runtime.evaluate',params={'expression':expression,'returnByValue':True})
                 if response.get('result',{}).get('value') is True:
@@ -238,7 +355,7 @@ class WorkbenchBrowserCase(HttpCase):
                     const button = text => [...document.querySelectorAll('.meli-workbench button')].find(b=>b.textContent.includes(text));
                     const row=await wait(()=>[...document.querySelectorAll('.mw-table tbody tr')].find(r=>r.textContent.includes('BEST-REVIEW-UI')));
                     row.querySelector('.mw-link').click();
-                    await wait(()=>button('图片与质检')); button('图片与质检').click();
+                    await wait(()=>button('爆款复刻')); button('爆款复刻').click();
                     const image=await wait(()=>document.querySelector('img[alt="待复核最佳候选图"]'));
                     await wait(()=>image.complete && image.naturalWidth>0);
                     const ordinaryImage=await wait(()=>document.querySelector('img[alt="待人工确认的候选图"]'));
@@ -397,8 +514,8 @@ class WorkbenchBrowserCase(HttpCase):
                         reference_item_id:'TEST-LIBRARY-REF',selected_variant:{seller_sku:'TEST-ONLY-SKU'},observed_at:'2026-11-15T00:00:00Z',
                         gallery_manifest_hash:'a'.repeat(64),completeness_status:'complete',images:[{image_id:'TEST ONLY IMAGE',order:0,role:'front',artifact_id:String(archivedId),source:'https://example.test/fixture',evidence_ids:['fixture'],mime_type:'image/png',width:1,height:1,sha256:digest}]}]);
                     button('刷新').click();await wait(()=>!document.querySelector('.mw-loading'));button('类似爆款').click();
-                    await wait(()=>button('保存已验证图片到公司图库'));button('保存已验证图片到公司图库').click();
-                    await wait(()=>[...document.querySelectorAll('.o_notification_content')].some(n=>n.textContent.includes('已验证图片已保存')));button('公司图片库').click();
+                    await wait(()=>button('保存已验证图片到爆款图库'));button('保存已验证图片到爆款图库').click();
+                    await wait(()=>[...document.querySelectorAll('.o_notification_content')].some(n=>n.textContent.includes('已验证图片已保存')));button('爆款图库').click();
                     await wait(()=>document.querySelector('.mw-library-table tbody tr')?.textContent.includes('TEST-SOURCE-SKU'));
                     document.querySelectorAll('.o_notification_close').forEach(el=>el.click());
                     console.log('workbench-shot-persistent-library');await new Promise(r=>setTimeout(r,300));
@@ -417,7 +534,7 @@ class WorkbenchBrowserCase(HttpCase):
                     await wait(()=>document.querySelectorAll('.mw-source-images img').length===2);
                     const displayed=[...document.querySelectorAll('.mw-source-images img')].map(i=>i.getAttribute('src'));
                     if(!displayed.every((url,i)=>url.includes('/'+sourceRefs[i]+'/')))throw Error('Source gallery order changed');
-                    await wait(()=>button('图片与质检'));button('图片与质检').click();await wait(()=>button('从公司图库选择换装目标'));if(!document.body.textContent.includes('文本宿主心跳不代表图片能力可用'))throw Error('Missing image host capability guidance');button('从公司图库选择换装目标').click();
+                    await wait(()=>button('爆款复刻'));button('爆款复刻').click();await wait(()=>button('从爆款图库选择换装目标'));if(!document.body.textContent.includes('文本宿主心跳不代表图片能力可用'))throw Error('Missing image host capability guidance');button('从爆款图库选择换装目标').click();
                     const libraryRow=await wait(()=>[...document.querySelectorAll('.mw-library-select-table tbody tr')].find(row=>row.textContent.includes('TEST-SOURCE-SKU')));
                     libraryRow.querySelector('button').click();
                     await wait(()=>document.querySelector('.mw-library-dialog .mw-choice input'));document.querySelector('.mw-library-dialog .mw-choice input').click();
@@ -520,7 +637,10 @@ class WorkbenchBrowserCase(HttpCase):
                     const wait = async fn => { for (let i=0;i<150;i++){const v=fn();if(v)return v;await new Promise(r=>setTimeout(r,100));}throw Error('UI timeout'); };
                     const button = text => [...document.querySelectorAll('.meli-workbench button')].find(b=>b.textContent.includes(text));
                     const row=await wait(()=>[...document.querySelectorAll('.mw-table tbody tr')].find(r=>r.textContent.includes('FLOW-UI')));
-                    row.querySelector('button').click(); await wait(()=>button('任务队列'));button('任务队列').click();
+                    if (!button('同步本页价格') || row.querySelectorAll('.mw-price-line').length !== 2) throw Error('列表价格缺失');
+                    row.querySelector('button').click(); await wait(()=>button('任务队列'));
+                    if (!button('同步价格') || !document.querySelector('.mw-price-line')?.textContent.includes('未同步')) throw Error('详情初始价格状态缺失');
+                    button('任务队列').click();
                     await wait(()=>button('一键标题优化'));button('一键标题优化').click();
                     await wait(()=>[...document.querySelectorAll('.mw-task')].some(t=>t.textContent.includes('整理商品事实')));
                     await wait(()=>!button('一键标题优化').disabled);button('一键标题优化').click();
@@ -541,3 +661,317 @@ class WorkbenchBrowserCase(HttpCase):
                     console.log('test successful');
                 })().catch(e=>console.error(e));
             """, login='admin', timeout=60)
+
+    def test_single_product_effects_tab_with_partial_history(self):
+        from unittest.mock import Mock
+        from datetime import timedelta
+        import socket
+        import time
+        from odoo import fields
+
+        admin = self.env.ref('base.user_admin')
+        admin.write({'group_ids': [(4, self.env.ref(group).id) for group in (
+            'meli_optimization.group_editor', 'meli_bff.group_reader', 'meli_oerp.group_mercadolibre_manager')]})
+        ui = self.env['meli.optimization.case'].with_user(admin)
+        shop = self.env['meli.independent.store'].create({
+            'name': 'Effects fixture', 'seller_id': '8', 'marketplace_seller_id': '9', 'site': 'MLM'})
+        detail = ui.workbench_create({'shop': shop.name, 'site_id': 'MLM', 'item_id': 'MLM91919191', 'title': 'Effects fixture'})
+        case = ui.browse(detail['id'])
+        identity = ui._effect_identity(case)
+        today = ui._effect_today(identity)
+        self.env['meli.optimization.effect.daily'].create([
+            dict(company_id=shop.company_id.id, shop_id=shop.id, item_id='MLM91919191',
+                 day=today - timedelta(days=i), scope='listing', source='visits', state='ok',
+                 values={'visits': 5}, pulled_at=fields.Datetime.now())
+            for i in range(1, 8)
+        ])
+        action = self.env.ref('meli_optimization.workbench_action').id
+        spawn = ChromeBrowser._spawn_chrome
+
+        def fixed(browser, cmd):
+            Path(browser.user_data_dir, 'DevToolsActivePort').write_text('55441\n/devtools/browser\n')
+            handle = spawn(browser, cmd)
+            # Give a cold Chrome startup time on a busy local validation machine.
+            for _ in range(60):
+                try:
+                    with socket.create_connection(('127.0.0.1', 55441), timeout=0.2):
+                        break
+                except OSError:
+                    time.sleep(0.2)
+            return handle
+
+        adapter = Mock()
+        adapter.candidate.return_value = dict(
+            id='promo', seller_id='9', site_id='MLM', item_id='MLM91919191', scope='item',
+            status='eligible', revision='1', type='DEAL', field='price', minimum='12',
+            maximum='19', suggestion='15.5', precision=2, currency='MXN', current_price='20',
+            stock=5, deadline='2099-01-01 00:00:00', pricing_model='listing_price')
+        local_get = type(ui).workbench_activity_ads_get
+
+        from odoo import api
+
+        @api.model
+        def verified_fixture(model, case_id, section):
+            snapshot = local_get(model, case_id, section)
+            if section == 'promotions':
+                snapshot['data'] = {'eligible': [dict(promotion_id='promo', scope='item', name='Fixture deal')]}
+            return snapshot
+
+        with patch.object(type(ui), 'workbench_activity_ads_get', verified_fixture), \
+                patch.object(type(ui), '_promotion_adapter', return_value=adapter), \
+                patch.object(ChromeBrowser, 'remote_debugging_port', 55441), patch.object(ChromeBrowser, '_spawn_chrome', fixed):
+            self.browser_js('/odoo/action-%s' % action, r"""
+                (async () => {
+                    const wait = async f => {for (let i=0;i<120;i++) {const x=f();if(x)return x;await new Promise(r=>setTimeout(r,100));}throw Error('Effects UI timeout');};
+                    const caseLink=await wait(()=>[...document.querySelectorAll('.mw-table tbody tr')].find(r=>r.textContent.includes('MLM91919191'))?.querySelector('.mw-link'));
+                    caseLink.click();
+                    (await wait(()=>[...document.querySelectorAll('.mw-tabs button')].find(b=>b.textContent.trim()==='效果观察'))).click();
+                    const page=await wait(()=>{const p=document.querySelector('.mw-effects');return p?.textContent.includes('等待平台确认生效')&&p;});
+                    const visits=[...page.querySelectorAll('tr')].find(r=>r.textContent.includes('访问量'));
+                    if(!visits?.textContent.includes('35') || !visits?.textContent.includes('缺数据'))throw Error('Effects must keep results and missing values separate');
+                    const scope=page.querySelector('select');
+                    scope.value='ads';scope.dispatchEvent(new Event('change',{bubbles:true}));
+                    await wait(()=>page.textContent.includes('广告 CTR'));
+                    (await wait(()=>[...document.querySelectorAll('.mw-tabs button')].find(b=>b.textContent.trim()==='活动与广告'))).click();
+                    const activity=await wait(()=>{const p=document.querySelector('.mw-activity');return p?.textContent.includes('尚未刷新') && p;});
+                    if (!activity.textContent.includes('近七日广告表现')) throw Error('Ads must open first');
+                    const button=(node,label)=>[...node.querySelectorAll('button')].find(b=>b.textContent.trim()===label);
+                    button(activity,'迁移广告').click();
+                    const dialog=await wait(()=>activity.querySelector('[role=dialog]'));
+                    if (!button(dialog,'确认提交').disabled || !dialog.textContent.includes('目标广告计划')) throw Error('Unverified group must explain disabled confirmation');
+                    button(dialog,'关闭').click();
+                    activity.querySelectorAll('nav button')[1].click();
+                    await wait(()=>activity.textContent.includes('资格待核验') && activity.textContent.includes('尚未刷新'));
+                    const filter=activity.querySelector('select');
+                    filter.value='eligible';filter.dispatchEvent(new Event('change',{bubbles:true}));
+                    await wait(()=>activity.querySelectorAll('article').length===1 && activity.querySelector('article h3').textContent==='可报名');
+                    button(activity,'核验报名条件').click();
+                    await wait(()=> {
+                        const dialog = activity.querySelector('[role=dialog]');
+                        return dialog?.textContent.includes('确认活动报名') &&
+                            dialog.textContent.includes('商品挂牌价') && dialog.textContent.includes('MXN') &&
+                            dialog.querySelector('input')?.value === '15.5' && !button(dialog,'确认提交').disabled;
+                    });
+                    console.log('test successful');
+                })().catch(e=>console.error(e));
+            """, login='admin', timeout=45)
+
+    def test_detail_link_form_submits_and_cancels(self):
+        self.env.ref('base.user_admin').write({'group_ids': [
+            (4, self.env.ref('meli_optimization.group_editor').id)]})
+        action = self.env.ref('meli_optimization.workbench_action').id
+        spawn = ChromeBrowser._spawn_chrome
+
+        def fixed(browser, cmd):
+            Path(browser.user_data_dir, 'DevToolsActivePort').write_text('55441\n/devtools/browser\n')
+            return spawn(browser, cmd)
+
+        with patch.object(ChromeBrowser, 'remote_debugging_port', 55441), patch.object(ChromeBrowser, '_spawn_chrome', fixed):
+            self.browser_js(f'/odoo/action-{action}', """
+                (async () => {
+                    const wait = async check => {
+                        for (let i=0; i<150; i++) {
+                            const value=check();
+                            if (value) return value;
+                            await new Promise(resolve=>setTimeout(resolve,100));
+                        }
+                        throw Error('Detail-link workbench action timed out');
+                    };
+                    const btn = label => [...document.querySelectorAll('.meli-workbench button')].find(
+                        b => b.textContent.trim()===label && !b.disabled && b.getClientRects().length);
+                    (await wait(()=>btn('爆款图库'))).click();
+                    await wait(()=>document.querySelector('.mw-library-page'));
+                    if (document.querySelector('.mw-library-page input[type=url]')) throw Error('Link form still in library');
+                    (await wait(()=>btn('从商品链接采集'))).click();
+                    await wait(()=>btn('从商品链接采集').matches('.mw-sidebar .active'));
+                    if (btn('＋ 新建优化')) throw Error('Wrong action on link collection page');
+                    const input = await wait(()=>document.querySelector('input[type=url]'));
+                    input.value='https://www.mercadolibre.com.mx/example/up/MLMU6100402959?pdp_filters=item_id%3AMLM3892034031';
+                    input.dispatchEvent(new Event('input',{bubbles:true}));
+                    input.dispatchEvent(new Event('change',{bubbles:true}));
+                    input.dispatchEvent(new FocusEvent('blur'));
+                    await wait(()=>document.querySelector('.mw-detail-links form').textContent.includes('MLM3892034031'));
+                    (await wait(()=>btn('开始采集'))).click();
+                    await wait(()=>document.querySelector('.mw-detail-links tbody')?.textContent.includes('排队中'));
+                    (await wait(()=>btn('取消'))).click();
+                    await wait(()=>document.querySelector('.mw-detail-links tbody')?.textContent.includes('已取消'));
+                    console.log('test successful');
+                })().catch(err=>console.error(err));
+            """, login='admin', timeout=90)
+
+
+@tagged('post_install', '-at_install', 'optimization_browser')
+class MixedReferenceBrowserCase(GarmentSelectionCase, HttpCase):
+    browser_size = '1280x800'
+
+    def _generate_in_dialog(self, mixed):
+        _prepare_gallery_browser(self)
+        action = self.env.ref('meli_optimization.workbench_action').id
+        self.browser_js(f'/odoo/action-{action}', """
+            (async mixed => {
+                const all = s => [...document.querySelectorAll('.meli-workbench ' + s)];
+                const first = s => all(s)[0];
+                const wait = async find => {
+                    for (let i = 0; i < 100; i++) {
+                        const result = find();
+                        if (result) return result;
+                        await new Promise(resolve => setTimeout(resolve, 100));
+                    }
+                    throw Error('Timeout ' + find + ' ' + first('.mw-modal')?.innerText.slice(-600));
+                };
+                const click = async text => (await wait(() => all('button').find(b =>
+                    b.textContent.trim() === text && !b.disabled && b.getClientRects().length))).click();
+                const row = await wait(() => all('.mw-table tbody tr').find(r => r.textContent.includes('MLM123')));
+                row.querySelector('.mw-link').click();
+                await click('爆款复刻');
+                await click('从爆款图库选择换装目标');
+                await click('选择图库');
+                await wait(() => all('.mw-library-dialog .mw-candidate input').length === 4);
+                for (const index of [3, 1, 0, 2]) all('.mw-library-dialog .mw-candidate input')[index].click();
+                if (mixed) {
+                    await wait(() => all('.mw-originals input:checked').length === 2);
+                    await wait(() => first('.mw-mixed-preview')?.innerText.includes('4 个任务')
+                        && all('.mw-mixed-preview input[type=radio]').length === 2 && !first('.mw-generate').disabled);
+                    first('.mw-mixed-preview input[type=radio]').click();
+                    await wait(() => first('.mw-mixed-preview')?.innerText.includes('已确认同色'));
+                    await click('取消同色依据');
+                    await wait(() => all('.mw-mixed-preview input[type=radio]:not(:checked)').length === 2);
+                    first('.mw-originals .mw-link').click();
+                    await wait(() => first('.mw-garment-zoom img')?.src.endsWith('/800'));
+                    await click('关闭预览');
+                    await click('清空原图');
+                    await wait(() => first('.mw-modal').innerText.includes('请至少选择一张服装参考图'));
+                    await click('从公司图库选择');
+                    const table = () => first('.mw-garment-picker tbody');
+                    await wait(() => table()?.innerText.includes('419690903'));
+                    if (first('.mw-modal').scrollWidth > first('.mw-modal').clientWidth + 1) throw Error('picker overflow');
+                    await click('下一页');
+                    await wait(() => table()?.innerText.includes('419690883'));
+                    await click('选择图片');
+                    await wait(() => all('.mw-garment-picker .mw-garment-grid input').length === 10);
+                    all('.mw-garment-picker .mw-garment-grid input').forEach(el => el.click());
+                    await click('确认选图');
+                    await wait(() => all('.mw-mixed-preview input[type=radio]').length === 10);
+                    await click('全选原图');
+                    await wait(() => all('.mw-mixed-preview input[type=radio]').length === 12);
+                    await click('从公司图库选择');
+                    await wait(() => all('.mw-garment-picker input:checked').length === 10);
+                    first('.mw-garment-picker input:checked').click();
+                    await click('取消选图');
+                    await wait(() => all('.mw-mixed-preview input[type=radio]').length === 12);
+                    if (!first('.mw-generate').disabled) throw Error('Unconfirmed color');
+                    first('.mw-mixed-preview input[type=radio]').click();
+                    await wait(() => first('.mw-mixed-preview')?.innerText.includes('已确认同色'));
+                    const summary = first('.mw-mixed-preview').innerText;
+                    if (!['black', '4 个任务', '最多 9 张'].every(s => summary.includes(s))) throw Error(summary);
+                } else if (first('.mw-originals') || !first('.mw-modal').innerText.includes('自动使用')) {
+                    throw Error('Legacy mode lost');
+                }
+                const button = await wait(() => all('.mw-modal button').find(b =>
+                    b.textContent.includes('冻结计划并创建换装任务') && !b.disabled));
+                button.click();
+                button.click();
+                await wait(() => !first('.mw-modal') && first('.mw-tabs .active')?.textContent.includes('任务队列'));
+                await click('爆款复刻');
+                await wait(() => all('img[alt="目标构图"]').length === 4);
+                if (mixed) {
+                    const frozen = first('.mw-frozen-references');
+                    if (frozen.querySelectorAll('figure').length !== 12 || !frozen.textContent.includes('同色依据'))
+                        throw Error('Missing frozen references');
+                    if (!first('.mw-image-plan .mw-candidate').textContent.includes('目标图第 4 张'))
+                        throw Error('Confirmed order lost');
+                }
+                console.log('test successful');
+            })(%s).catch(error => console.error(error));
+        """ % ('true' if mixed else 'false'), login='admin', timeout=55)
+        tasks = self.env['meli.optimization.task'].search([('case_id', '=', self.case.id)])
+        self.assertEqual(len(tasks), 4)
+        plans = {task.payload['generation_plan_id'] for task in tasks}
+        self.assertEqual(len(plans), 1)
+        plan = self.env['meli.optimization.artifact'].browse(int(plans.pop())).payload
+        self.assertEqual(plan['selected_indices'], [3, 1, 0, 2])
+        self.assertEqual(len(plan['source_artifact_ids']), 12 if mixed else 2)
+        self.assertEqual(plan.get('selection_version'), 2 if mixed else None)
+        if mixed:
+            self.assertEqual(plan['anchor_artifact_id'], str(self.originals[0]))
+
+    def test_mixed_reference_dialog(self):
+        from tempfile import TemporaryDirectory
+        from ..models import optimization
+
+        for index in range(21):
+            self.identity = dict(self.identity, item_key=str(419690883 + index), color_name='Blue')
+            self.collect([3] if index else range(3, 13))
+        self.enable_cos()
+        location = self.enterContext(TemporaryDirectory())
+        self.enterContext(patch.object(optimization.media_store, 'BASE', Path(location)))
+        self.enterContext(patch.object(optimization, '_image_mode', return_value='cos_direct'))
+        self._generate_in_dialog(True)
+
+    def test_legacy_reference_dialog(self):
+        self._generate_in_dialog(False)
+
+
+def _prepare_gallery_browser(self):
+    import time
+    import urllib.request
+
+    self.env.ref('base.user_admin').write({'group_ids': [(4, self.env.ref('meli_optimization.group_editor').id)]})
+    spawn = ChromeBrowser._spawn_chrome
+
+    def fixed_port_spawn(browser, cmd):
+        Path(browser.user_data_dir, 'DevToolsActivePort').write_text('55441\n/devtools/browser\n')
+        process, port = spawn(browser, cmd)
+        for _ in range(100):
+            try:
+                with urllib.request.urlopen('http://127.0.0.1:55441/json/version', timeout=1):
+                    return process, port
+            except OSError:
+                time.sleep(.1)
+        raise AssertionError('Chrome debugger did not become ready')
+
+    self.enterContext(patch.object(ChromeBrowser, 'remote_debugging_port', 55441))
+    self.enterContext(patch.object(ChromeBrowser, '_spawn_chrome', fixed_port_spawn))
+
+
+@tagged('post_install', '-at_install', 'optimization_browser')
+class GarmentLinkBrowserCase(FinalizeCase, HttpCase):
+    def test_inline_link_without_color(self):
+        self.enable_cos()
+        job = self.batch((1, 2), color=None)
+        artifacts = self.artifacts(job)
+        self.acknowledge(artifacts)
+        self.ui._garment_finalize_one('collect')
+        self.assertEqual(job.state, 'done')
+        self.enterContext(patch.object(media_store, 'read', return_value=self.png(1)))
+        _prepare_gallery_browser(self)
+        action = self.env.ref('meli_optimization.workbench_action').id
+        self.browser_js(f'/odoo/action-{action}', """
+            (async () => {
+                const first = selector => document.querySelector('.meli-workbench ' + selector);
+                const wait = async fn => {
+                    for (let n = 0; n < 120; n++) {
+                        const found = fn();
+                        if (found) return found;
+                        await new Promise(resolve => setTimeout(resolve,100));
+                    }
+                    throw Error('Timeout ' + fn + ' ' + first('.mw-error')?.innerText);
+                };
+                const click = async text => (await wait(() => [...document.querySelectorAll('.meli-workbench button')]
+                    .find(b => b.textContent.trim() === text && !b.disabled && b.getClientRects().length))).click();
+                const set = (input, value) => {
+                    input.value = value;
+                    input.dispatchEvent(new Event('input', {bubbles:true}));
+                };
+                await click('公司图库');
+                await wait(() => first('.mw-garment-table tbody')?.innerText.includes('419690883')
+                    && first('.mw-garment-table img')?.naturalWidth > 0);
+                const input = first('.mw-garment-jobs input[type=url]');
+                set(input, 'https://us.shein.com/Test-p-419690884.html');
+                await click('开始采集');
+                await wait(() => !input.value && first('.mw-garment-jobs tbody')?.innerText.includes('419690884'));
+                await click('取消');
+                await wait(() => first('.mw-garment-jobs tbody')?.textContent.includes('已取消'));
+                console.log('test successful');
+            })().catch(err => console.error(err));
+        """, login='admin', timeout=75)

@@ -1,0 +1,11 @@
+[
+  {"id":"847","codes":["shirt_collar","long_sleeve","button_front","ruched","a_line","mini_length"],"facts":{"服装类别":"衬衫式连衣裙","袖型":"直筒长袖","闭合方式":"前中单排纽扣开合","长度":"短款","版型":"整体呈A字形"}},
+  {"id":"847-with-audience","extends":"847","audience":"women","garment":"休闲连衣裙"},
+  {"id":"shirt","codes":["shirt_collar","long_sleeve","button_front"],"audience":"women","suggestions":["long sleeves button-down shirt dresses"]},
+  {"id":"shirt-no-audience","codes":["shirt_collar","long_sleeve","button_front"],"garment":"休闲连衣裙"},
+  {"id":"lace","codes":["short_sleeve","belted","lace","maxi_length"],"style":"elegant","audience":"women","garment":"优雅女装","suggestions":[]},
+  {"id":"pants","category":"womens_pants_set","codes":["wide_leg","long_sleeve","striped"],"garment":"休闲"},
+  {"id":"conflict","category":"womens_pants_set","audience":"men"},
+  {"id":"girls","audience":"girls"},
+  {"id":"missing"}
+]

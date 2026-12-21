@@ -37,6 +37,14 @@ def reserve_staged_detail(db,key,identity,started):
     db.execute('INSERT OR REPLACE INTO staged_detail_reservations VALUES (?,?,?,?,?)',(*key,identity,started))
 
 
+def guarded_query_index_allowed(version, index):
+    if type(index) is not int:
+        return False
+    if version == 6:
+        return 0 <= index <= 8
+    return index == 2 or (version in (2, 3) and 2 <= index <= (8 if version == 3 else 5))
+
+
 def handle_progress(broker, event):
     op = event['operation']
     sales_only = op == 'checkpoint_detail' and 'sales_only' in event
@@ -49,8 +57,11 @@ def handle_progress(broker, event):
         expected.update(('detail_index', 'detail'))
         if sales_only:
             expected.add('sales_only')
+    elif op == 'candidate_navigation_failure':
+        expected.update(('identity','stage','code','attempt_id','duration_ms'))
     elif op == 'gallery_capture':
-        expected.update(('identity', 'detail_url', 'manifest', 'screenshot'))
+        expected.update(('identity', 'detail_url', 'manifest'))
+        expected.add('gallery_evidence' if 'gallery_evidence' in event else 'screenshot')
         if 'variant' in event:
             expected.add('variant')
     elif op == 'seal_expansion':
@@ -60,19 +71,23 @@ def handle_progress(broker, event):
     key = tuple(broker.challenge[k] for k in ('request_id', 'plan_digest', 'lease_epoch'))
     platform = broker.challenge['platform']
     origin = broker.anchor_origin if platform == 'mercado-libre-mx' else broker.peer_origin
-    if (set(event) != expected or (sales_only and (event['sales_only'] is not True or platform != 'mercado-libre-mx'))
-            or not origin or event['native_origin'] != origin or event['request_id'] != key[0]
-            or type(event['tab_id']) is not int or event['tab_id'] != broker.tab
-            or type(event['window_id']) is not int or event['window_id'] != broker.window
-            or not broker.session or event['session_id'] != broker.session
-            or (broker.progress_plan is None and not (op=='gallery_capture' and getattr(broker,'gallery_binding',None)))):
-        raise CollectorProgressError('checkpoint_binding_invalid', '当前任务、租约或浏览器绑定已失效')
+    shein_home=platform=='shein-us' and broker.progress_plan and broker.progress_plan[0].get('strategy')=='shein-home-v1'
+    reason = None
+    if set(event) != expected or (sales_only and (event['sales_only'] is not True or (platform != 'mercado-libre-mx' and not shein_home))): reason = '请求字段不一致'
+    elif not origin or event['native_origin'] != origin: reason = '采集扩展身份不一致'
+    elif event['request_id'] != key[0]: reason = '任务请求不一致'
+    elif type(event['tab_id']) is not int or event['tab_id'] != broker.tab: reason = '任务标签不一致'
+    elif type(event['window_id']) is not int or event['window_id'] != broker.window: reason = '任务窗口不一致'
+    elif not broker.session or event['session_id'] != broker.session: reason = '浏览器会话不一致'
+    elif broker.progress_plan is None and not (op=='gallery_capture' and getattr(broker,'gallery_binding',None)): reason = '采集计划未就绪'
+    if reason:
+        raise CollectorProgressError('checkpoint_binding_invalid', reason)
     binding = dict(request_id=key[0], plan_digest=key[1], lease_epoch=key[2],
                    window_id=broker.window, tab_id=broker.tab, session_id=broker.session)
     guarded_read = op == 'collector_progress' and 'expected_binding' in event
     if guarded_read:
         proof = event['expected_binding']
-        if (type(event['query_index']) is not int or (event['query_index'] != 2 and not (broker.challenge.get('version') in (2,3) and 2<=event['query_index']<=(8 if broker.challenge.get('version')==3 else 5))) or not isinstance(proof, dict)
+        if (not guarded_query_index_allowed(broker.challenge.get('version'), event['query_index']) or not isinstance(proof, dict)
                 or set(proof) != set(binding) or any(type(proof[k]) is not type(v) or proof[k] != v for k, v in binding.items())
                 or broker.conflict or broker.rebind_requested or not broker.fence()):
             raise CollectorProgressError('checkpoint_identity_changed', '原请求、计划、租约或标签身份已经改变')
@@ -90,16 +105,18 @@ def handle_progress(broker, event):
         if not callable(broker.gallery_capture):
             raise CollectorProgressError('gallery_capture_unavailable', '宿主未接通图库回传')
         return broker.gallery_capture(event, ensure_current)
-    if not guarded_read and (not broker.fence() or not broker.anchor_guard_alive()):
-        raise CollectorProgressError('checkpoint_binding_invalid', '当前任务、租约或浏览器绑定已失效')
+    if not guarded_read and not broker.fence():
+        raise CollectorProgressError('checkpoint_binding_invalid', '任务租约已失效')
+    if not guarded_read and not broker.anchor_guard_alive():
+        raise CollectorProgressError('checkpoint_binding_invalid', '任务窗口连接不可用')
     plan, config = broker.progress_plan
     task = collector_id(key[0])
     params = dict(platform=platform, queries=plan['queries'], category=plan['category'],
                   **{k: config[k] for k in ('result_limit','min_sold','min_reviews','min_rating')})
     with closing(sqlite3.connect(broker.store.path)) as db, db:
-        db.execute('BEGIN IMMEDIATE' if op in ('checkpoint_detail','seal_expansion','next_candidate') else 'BEGIN')
+        db.execute('BEGIN IMMEDIATE' if op in ('checkpoint_detail','seal_expansion','next_candidate','candidate_navigation_failure') else 'BEGIN')
         where = ' WHERE request_id=? AND plan_digest=? AND lease_epoch=?'
-        if plan.get('strategy')=='card-home-v4' and op=='collector_progress':
+        if plan.get('strategy') in ('card-home-v4','shein-home-v1') and op=='collector_progress':
             from .card_sales_v3_checkpoints import initialize
             from .home_collection_policy import next_home_query
             initialize(db)
@@ -111,7 +128,11 @@ def handle_progress(broker, event):
             batches=[]
             if accessible:
                 batches=[json.loads(row[0]) for row in db.execute('SELECT body FROM card_v3_batches'+where+' AND query_index=? AND page=1 ORDER BY batch_index',(*key,index))]
-            return dict(ok=True,task=task,platform=platform,strategy='card-home-v4',queries=declared,result_limit=config['result_limit'],
+            from .home_collection_policy import end_reason,shein_known_count
+            early=plan['strategy']=='shein-home-v1' and end_reason(db,key)=='sales_target_reached'
+            closed=db.execute('SELECT 1 FROM card_v3_pages'+where+' AND query_index=? AND page=1',(*key,index)).fetchone()
+            return dict(search_complete=early,known_products=shein_known_count(db,key) if early else None,query_closed=bool(closed or early),
+                        ok=True,task=task,platform=platform,strategy=plan['strategy'],queries=declared,result_limit=config['result_limit'],
                         query_index=index,page=1 if step==(index,1) else None,next_page=step,page_action='collect_page' if step else 'idle',
                         acknowledged=accessible,cards=[card for batch in batches for card in batch] if accessible else None,
                         next_batch_index=len(batches),binding=binding)
@@ -189,50 +210,103 @@ def handle_progress(broker, event):
             return response
         if not broker.watch_only or not broker.guard_alive(broker.session):
             raise CollectorProgressError('checkpoint_guard_pending', '三组卡片及当前标签须先全部确认')
-        if plan.get('strategy') in ('card-visual-v3','card-home-v4') and op in ('next_candidate','checkpoint_detail'):
-            from .card_sales_v3_pipeline import record_detail
+        if plan.get('strategy') in ('card-visual-v3','card-home-v4','shein-home-v1') and op in ('next_candidate','checkpoint_detail','candidate_navigation_failure'):
+            from .card_sales_v3_pipeline import record_detail,record_shein_detail,visual_budget
             from .collector_import import _DETAIL, valid_detail_fields
+            primary_policy = shein_home and getattr(broker,'shein_collection_policy',None)=='primary-v1'
+            min_rating = config['min_rating'] if primary_policy else None
             queue=[(row[0],json.loads(row[1])) for row in db.execute('SELECT product_id,body FROM card_v3_queue'+where+' ORDER BY ordinal',key)]
             frozen=db.execute('SELECT 1 FROM card_v3_meta'+where,key).fetchone()
             details=[json.loads(row[0]) for row in db.execute('SELECT body FROM card_v3_details'+where+' ORDER BY ordinal',key)]
             eligible=[row for row in details if row['status']!='exclude']
             visual_done=db.execute('SELECT count(*) FROM card_v3_visual_evidence'+where,key).fetchone()[0]
             if not frozen and op=='next_candidate':
-                if plan.get('strategy')=='card-home-v4':
+                if plan.get('strategy') in ('card-home-v4','shein-home-v1'):
                     from .home_collection_policy import next_home_query as next_page
                 else:
                     from .card_sales_v3_checkpoints import next_page
                 return dict(ok=True,task=task,candidate=None,stage='search',action='search',requires_expansion=next_page(db,key) is None,
                             **{k:event[k] for k in ('request_id','window_id','session_id','tab_id')})
             if not frozen or len(details)>len(queue) or visual_done>len(eligible):raise CollectorProgressError('checkpoint_cards_missing','候选队列尚未冻结')
+            limit = visual_budget(db, key, plan, config)
+            direct_detail = getattr(broker, 'direct_detail', False)
+            if direct_detail:
+                limit = config['visual_limit']
+                if op=='checkpoint_detail' or (op=='candidate_navigation_failure' and event.get('stage')=='detail'):
+                    raise ValueError('Use the direct detail return bridge')
+            if op=='candidate_navigation_failure':
+                if not primary_policy:
+                    raise ValueError('Primary SHEIN policy required')
+                from .shein_navigation_failure import record
+                decision=record(db,key,event,queue,details,eligible,visual_done,dict(config, visual_limit=limit),broker.visual_v3_scope)
+                if broker.fence() is not True or not broker.anchor_guard_alive() or not broker.guard_alive(broker.session):
+                    raise ValueError('Task binding lost')
+                return dict(ok=True,decision=decision)
             if op=='next_candidate':
+                if primary_policy and not direct_detail and visual_done==len(eligible):
+                    from .card_sales_v3_pipeline import shein_card_observation
+                    while len(details)<len(queue) and len(eligible)<limit:
+                        index=len(details)
+                        pid,item=queue[index]
+                        observation=shein_card_observation(item,config['min_sold'],config['min_reviews'],min_rating)
+                        if observation is None:
+                            break
+                        status=record_shein_detail(db,key,index,observation,config['min_sold'],config['min_reviews'],
+                            visual_limit=limit,fence=broker.fence,min_rating=min_rating,metric_source='search_card')
+                        db.execute('INSERT INTO card_v3_detail_observations VALUES (?,?,?,?,?)',(*key,index,json.dumps(observation)))
+                        record_shein_confirmation(db,key,'detail',pid)
+                        row=dict(identity=pid,status=status,metric_source='search_card')
+                        details.append(row)
+                        if status!='exclude':
+                            eligible.append(row)
+                            break
                 if visual_done<len(eligible):
                     pid=eligible[visual_done]['identity'];item=next((row for identity,row in queue if identity==pid),None);stage='visual'
-                elif len(eligible)<30 and len(details)<len(queue):
+                elif len(eligible)<limit and len(details)<len(queue):
                     pid,item=queue[len(details)];stage='detail'
                 else:pid,item,stage=None,None,'finished'
                 candidate={'identity':platform+':'+pid,'url':item['url']} if pid and item else None
                 index=next((i for i,row in enumerate(details) if row['identity']==pid),None) if stage=='visual' else len(details) if stage=='detail' else None
                 observation=db.execute('SELECT body FROM card_v3_detail_observations'+where+' AND ordinal=?',(*key,index)).fetchone() if stage=='visual' else None
                 if stage=='visual' and not observation:raise CollectorProgressError('detail_checkpoint_missing','已保存的详情证据缺失')
-                return dict(ok=True,task=task,candidate=candidate,stage=stage,action='review' if candidate else 'finish',detail_index=index,
-                            detail=json.loads(observation[0]) if observation else None,**{k:event[k] for k in ('request_id','window_id','session_id','tab_id')})
+                response=dict(ok=True,task=task,candidate=candidate,stage=stage,action='review' if candidate else 'finish',detail_index=index,
+                              detail=json.loads(observation[0]) if observation else None,
+                              **{k:event[k] for k in ('request_id','window_id','session_id','tab_id')})
+                if primary_policy:
+                    response['primary_policy']=True
+                    if stage=='visual':
+                        response['metric_source']=details[index].get('metric_source')
+                return response
             index=event['detail_index'];detail=event['detail']
             try:
                 pid,_=_identity(detail['detail_url'],platform)
                 valid=(type(index) is int and 0<=index<len(queue) and pid==queue[index][0]
-                       and valid_detail_fields(detail,allow_observed_at=True)
+                       and valid_detail_fields(detail,allow_observed_at=True,shein_home=bool(shein_home))
                        and detail.get('product_id')==pid and detail.get('identity')==platform+':'+pid
                        and isinstance(detail.get('title'),str) and bool(detail['title'].strip())
                        and (detail.get('sold_display') is None or isinstance(detail['sold_display'],str)))
             except (KeyError,TypeError,ValueError):valid=False
             if not valid:raise CollectorProgressError('detail_validation_failed','商品身份或销量证据不匹配')
             try:
+                metric_source='product_detail'
+                if primary_policy:
+                    from .shein_home_sales import proven_card_fields
+                    fields=proven_card_fields(queue[index][1],config['min_reviews'],min_rating)
+                    if fields:
+                        detail=dict(detail,**fields)
+                        metric_source={k:'search_card' if k in fields else 'product_detail' for k in ('reviews_display','rating_display')}
                 body=json.dumps(detail,sort_keys=True,ensure_ascii=False,separators=(',',':'),allow_nan=False)
                 old=db.execute('SELECT body FROM card_v3_detail_observations'+where+' AND ordinal=?',(*key,index)).fetchone()
                 if old and old[0]!=body:raise ValueError('Confirmed detail evidence changed')
-                status=record_detail(db,key,index,pid,detail['sold_display'],config['min_sold'],fence=broker.fence,homepage_only=plan.get('strategy')=='card-home-v4')
-                if not old:db.execute('INSERT INTO card_v3_detail_observations VALUES (?,?,?,?,?)',(*key,index,body))
+                status=(record_shein_detail(db,key,index,detail,config['min_sold'],config['min_reviews'],visual_limit=limit,fence=broker.fence,min_rating=min_rating,metric_source=metric_source)
+                        if shein_home else record_detail(db,key,index,pid,detail['sold_display'],config['min_sold'],visual_limit=limit,fence=broker.fence,homepage_only=plan.get('strategy')=='card-home-v4'))
+                if not old:
+                    db.execute('INSERT INTO card_v3_detail_observations VALUES (?,?,?,?,?)',(*key,index,body))
+                    if primary_policy:
+                        from .shein_navigation_failure import inherit
+                        inherit(db,key,index,pid)
+                    if shein_home:
+                        record_shein_confirmation(db,key,'detail',pid)
                 if not broker.anchor_guard_alive() or broker.fence() is not True:raise ValueError('Current browser or lease lost')
             except (ValueError,TypeError) as error:raise CollectorProgressError('detail_validation_failed',str(error)) from error
             return {'ok':True,'sales_screen':status}
@@ -247,13 +321,14 @@ def handle_progress(broker, event):
                                 requires_expansion=False,**{k:event[k] for k in ('request_id','window_id','session_id','tab_id')})
                 raise CollectorProgressError('checkpoint_guard_pending','请先重新核验已恢复的搜索组')
         if op == 'seal_expansion':
-            if plan.get('strategy')=='card-home-v4':
+            if plan.get('strategy') in ('card-home-v4','shein-home-v1'):
                 from .card_sales_v3_checkpoints import known_count,seal_query
                 from .card_sales_v3_pipeline import freeze_queue
-                from .home_collection_policy import next_home_query,record_end_reason
+                from .home_collection_policy import next_home_query,record_end_reason,shein_known_count
                 queries=[row[0] for row in db.execute('SELECT query FROM card_v3_queries'+where+' ORDER BY query_index',key)]
                 additions=event['queries'];lookup=getattr(broker,'home_expansion_candidates',None)
-                if (next_home_query(db,key) is not None or known_count(db,key,include_plus_hundred=True)>=100 or len(queries)>=9
+                known=shein_known_count(db,key) if shein_home else known_count(db,key,include_plus_hundred=True)
+                if (next_home_query(db,key) is not None or known>=config.get('sales_known_target',100) or len(queries)>=9
                         or not isinstance(additions,list) or len(additions)>3 or len(queries)+len(additions)>9
                         or not callable(lookup)):
                     raise CollectorProgressError('expansion_plan_invalid','当前不能扩展搜索词')
@@ -264,7 +339,7 @@ def handle_progress(broker, event):
                     if additions:
                         for offset,q in enumerate(additions):seal_query(db,key,len(queries)+offset,q,fence=broker.fence)
                     else:
-                        freeze_queue(db,key,plan_exhausted=True,fence=broker.fence,homepage_only=True)
+                        freeze_queue(db,key,plan_exhausted=True,fence=broker.fence,homepage_only=True,sales_known_target=config.get('sales_known_target',100),platform=platform,threshold=config['min_sold'] if shein_home else None)
                         record_end_reason(db,key,'terms_exhausted',fence=broker.fence)
                     if not broker.anchor_guard_alive() or broker.fence() is not True:raise ValueError('Browser or lease lost')
                 except ValueError as error:raise CollectorProgressError('expansion_plan_invalid',str(error)) from error
@@ -544,12 +619,13 @@ def checked_detail_identity(broker, url, *, activation_started=None):
         pid, _ = _identity(url, plan['platform'])
         with closing(sqlite3.connect(broker.store.path)) as db:
             db.execute('BEGIN')
-            if plan.get('strategy') in ('card-visual-v3','card-home-v4'):
+            if plan.get('strategy') in ('card-visual-v3','card-home-v4','shein-home-v1'):
                 if not db.execute('SELECT 1 FROM card_v3_meta WHERE request_id=? AND plan_digest=? AND lease_epoch=?',key).fetchone():return None
                 queue=[row[0] for row in db.execute('SELECT product_id FROM card_v3_queue WHERE request_id=? AND plan_digest=? AND lease_epoch=? ORDER BY ordinal',key)]
                 details=[json.loads(row[0]) for row in db.execute('SELECT body FROM card_v3_details WHERE request_id=? AND plan_digest=? AND lease_epoch=? ORDER BY ordinal',key)]
                 eligible=sum(row.get('status') in ('threshold_met','supplemental') for row in details)
-                end=len(details)+(0 if eligible>=30 else 1)
+                from .card_sales_v3_pipeline import visual_budget
+                end=len(details)+(0 if eligible>=visual_budget(db, key, plan, config) else 1)
                 return f"{plan['platform']}:{pid}" if pid in queue[:end] else None
             _, recurrent, reviewed, finished = _candidate_order(db, key, plan, config)
             if plan.get('strategy')=='staged-v1':
@@ -590,3 +666,101 @@ def verify_checkpoint_evidence(db, challenge, evidence, *, allow_previous_stage=
                             (key[0], key[2])).fetchone()
         return bool(staged and json.loads(staged[0]) == evidence)
     return False
+
+
+def record_shein_confirmation(db, key, stage, identity):
+    db.execute("""CREATE TABLE IF NOT EXISTS shein_confirmations (
+        request_id TEXT, plan_digest TEXT, lease_epoch INTEGER, stage TEXT, identity TEXT, confirmed_at TEXT,
+        PRIMARY KEY(request_id, plan_digest, lease_epoch, stage, identity))""")
+    db.execute('INSERT OR IGNORE INTO shein_confirmations VALUES (?,?,?,?,?,?)',
+               (*key,stage,identity,datetime.now(timezone.utc).isoformat()))
+
+
+def shein_operator_progress(db, key, visual_scope, record, stage, current, connection):
+    """Report identities from the validated active ledger, including restored rows."""
+    from .card_sales_v3_pipeline import visual_budget
+    binding = record.get('collector_plan') or {}
+    config = binding.get('collection_config') or {}
+    plan = binding.get('plan') or {}
+    items = {action: {} for action in ('detail', 'visual', 'skipped', 'imported')}
+    where = ' WHERE request_id=? AND plan_digest=? AND lease_epoch=?'
+    tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if 'card_v3_pages' in tables:
+        groups = db.execute("SELECT query_index FROM card_v3_pages" + where +
+                            " AND page=1 AND status='home_complete'", key)
+        items['search'] = {str(index+1): None for index, in groups}
+        if 'shein_term_runs' in tables:
+            captured = db.execute('SELECT DISTINCT query_index FROM shein_term_runs' + where +
+                                  ' AND confirmed > start_batch',key)
+            items['search'].update({str(index+1): None for index, in captured})
+    confirmed = {}
+    if 'shein_confirmations' in tables:
+        for stage_name, identity, at in db.execute('SELECT stage,identity,confirmed_at FROM shein_confirmations'+where,key):
+            if stage_name=='detail':
+                confirmed[identity] = at
+            elif stage_name=='search' and identity in items.get('search',{}):
+                items['search'][identity] = at
+    observations = dict(db.execute('SELECT ordinal,body FROM card_v3_detail_observations' + where, key))
+    details = list(db.execute('SELECT ordinal,product_id,body FROM card_v3_details' + where + ' ORDER BY ordinal', key))
+    retried = set()
+    valid_details = True
+    eligible = []
+    for ordinal, pid, raw in details:
+        identity = 'shein-us:' + pid
+        observation = json.loads(observations.get(ordinal, '{}'))
+        items['detail'][identity] = confirmed.get(pid) or observation.get('observed_at')
+        body = json.loads(raw)
+        if (body.get('identity')!=pid or body.get('status') not in ('exclude','threshold_met','supplemental')
+                or observation.get('identity')!=identity):
+            valid_details = False
+        if body.get('status') in ('threshold_met','supplemental'):
+            eligible.append(pid)
+        failures = body.get('visual_failures') or []
+        if failures and failures[-1]['decision'] == 'skipped':
+            items['skipped'][identity] = failures[-1].get('timestamp')
+        elif failures:
+            retried.add(identity)
+    times = {}
+    if 'visual_verdicts' in tables:
+        for raw, in db.execute('SELECT receipt FROM visual_verdicts WHERE scope=?', (visual_scope,)):
+            receipt = json.loads(raw)
+            times[receipt['identity']] = receipt.get('saved_at')
+    for pid, in db.execute('SELECT DISTINCT product_id FROM card_v3_visual' + where, key):
+        identity = 'shein-us:' + pid
+        items['visual'][identity] = times.get(identity)
+    if (stage=='search' and not current and record.get('state')!='candidate_images_pending'
+            and db.execute('SELECT 1 FROM card_v3_meta'+where,key).fetchone()):
+        # A disconnected browser cannot answer next_candidate. Use only contiguous,
+        # mutually matching frozen prefixes to describe the next durable business step.
+        queue = list(db.execute('SELECT ordinal,product_id FROM card_v3_queue'+where+' ORDER BY ordinal',key))
+        visual = list(db.execute('SELECT ordinal,product_id FROM card_v3_visual'+where+' ORDER BY ordinal',key))
+        evidence = [(i,json.loads(raw).get('identity')) for i,raw in db.execute(
+            'SELECT ordinal,body FROM card_v3_visual_evidence'+where+' ORDER BY ordinal',key)]
+        if (valid_details and len({pid for _,pid in queue})==len(queue) and all(i==ordinal for i,(ordinal,_) in enumerate(queue))
+                and [(i,pid) for i,pid,_ in details]==queue[:len(details)]
+                and visual==list(enumerate(eligible[:len(visual)])) and evidence==visual):
+            if len(visual)<len(eligible):
+                stage,current='visual','shein-us:'+eligible[len(visual)]
+            elif len(eligible)<visual_budget(db, key, plan, config) and len(details)<len(queue):
+                stage,current='detail','shein-us:'+queue[len(details)][1]
+            else:
+                from .home_collection_policy import end_reason
+                from .tiered_search import active
+                if not active(db,key) or end_reason(db,key):
+                    stage='finished'
+    for identity, delivery in (record.get('primary_imports') or {}).items():
+        if delivery.get('state') == 'skipped':
+            items['skipped'].setdefault(identity, None)
+        elif delivery.get('state') == 'confirmed' and (delivery.get('receipt') or {}).get('library_id'):
+            items['imported'].setdefault(identity, None)
+    retry = stage=='visual' and current in retried
+    pending = record.get('collector_pending') or {}
+    for skip in pending.get('gallery_skips', []):
+        identity = skip['identity']
+        failures = pending.get('gallery_failures', {}).get(identity) or [{}]
+        items['skipped'][identity] = failures[-1].get('timestamp')
+    for identity, receipt in pending.get('candidate_imports', {}).items():
+        if receipt.get('state') == 'confirmed':
+            items['imported'][identity] = None
+    retry = retry or bool(pending.get('gallery_failures', {}).get(current))
+    return dict(items=items, stage=stage, current=current, connection=connection, retry=retry)

@@ -41,11 +41,26 @@ const write = obj => process.stdout.write(JSON.stringify(obj)+'\n');
 class GalleryDownloadIntegrationTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which('node'), 'Chrome-extension tests require Node.js')
     def test_extension_consumes_host_issued_slots_and_confirms_real_rasters(self):
+        self._run_download(False)
+
+    @unittest.skipUnless(shutil.which('node'), 'Chrome-extension tests require Node.js')
+    def test_extension_downloads_v2_without_screenshot(self):
+        self._run_download(True)
+
+    def _run_download(self,screenshot_free):
         from optimization_worker.tests.test_gallery_download import GalleryDownloadTests
         fixture = GalleryDownloadTests()
         fixture.setUp()
         self.addCleanup(fixture.doCleanups)
         manifest = fixture.store.inspect(fixture.request)['collector_pending']['gallery_manifests'][fixture.identity]
+        if screenshot_free:
+            from optimization_worker.domain import canonical_hash
+            evidence={'version':'gallery_evidence_v2','platform':'mercado-libre-mx','identity':fixture.identity,'variant':'fixture',
+                      'photos':[{'order':i,'thumbnail':url,'source':url} for i,url in enumerate(fixture.sources)]}
+            manifest.pop('screenshot_path');manifest.pop('screenshot_sha256')
+            manifest.update(gallery_evidence=evidence,evidence_sha256=canonical_hash(evidence))
+            with fixture.store._db() as db:
+                record=fixture.store._get(db,fixture.request);record['collector_pending']['gallery_manifests'][fixture.identity]=manifest;fixture.store._put(db,record)
         worker_dir = Path(__file__).resolve().parents[1]
         proc = subprocess.Popen(['node','-e',DOWNLOAD_DRIVER], stdin=subprocess.PIPE,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
@@ -56,7 +71,7 @@ class GalleryDownloadIntegrationTests(unittest.TestCase):
             reply({'module':str(worker_dir/'chrome_extension'/'gallery_download.js'), 'request':fixture.request,
                    'root':str(fixture.downloads), 'bytes':[base64.b64encode(v).decode() for v in fixture.raw],
                    'draft':{'identity':fixture.identity, 'total':len(fixture.sources), 'images':fixture.sources,
-                            'confirmed':manifest['screenshot_sha256']}})
+                            'confirmed':manifest.get('screenshot_sha256') or manifest['evidence_sha256']}})
             operations = []
             for raw in proc.stdout:
                 event = json.loads(raw)

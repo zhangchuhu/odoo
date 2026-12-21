@@ -6,8 +6,12 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 from odoo import api, fields, models
+from odoo.http import request
+from ..domain import media_store
 from odoo.exceptions import AccessError, ValidationError
-from ..domain import canonical_hash, validate_input, validate_result, validate_lease, validate_transition, DomainError
+from ..domain.title_suggestions import STRATEGY, validate_keywords, validate_candidate
+from ..domain import (canonical_hash, is_size_chart, validate_input, validate_result,
+                      validate_lease, validate_transition, verify_size_chart_draft, DomainError)
 
 PREFIX = 'meli.optimization.'
 MAX_JSON = 256 * 1024
@@ -142,7 +146,7 @@ class Snapshot(models.Model):
                 raise ValidationError('源图片引用无效')
             for ref in refs:
                 artifact = self.env[PREFIX + 'artifact'].browse(int(ref)).exists()
-                if not artifact or artifact.case_id != case or artifact.company_id != case.company_id or not artifact.data or artifact.mime_type not in ('image/png', 'image/jpeg', 'image/webp'):
+                if not artifact or artifact.garment_role or artifact.case_id != case or artifact.company_id != case.company_id or not artifact.data or artifact.mime_type not in ('image/png', 'image/jpeg', 'image/webp'):
                     raise ValidationError('源图片归属或内容无效')
                 artifact._authorize('worker')
                 try:
@@ -178,6 +182,10 @@ class Task(models.Model):
     worker_uid = fields.Many2one('res.users', readonly=True)
     result = ExactJson(readonly=True)
     status_detail = ExactJson(readonly=True)
+    shein_collection_policy = fields.Selection([('primary-v1', 'SHEIN primary image first')], readonly=True, copy=False)
+    research_operator_progress = ExactJson(readonly=True)
+    research_heartbeat_at = fields.Datetime(readonly=True)
+    research_gallery_progress = ExactJson(readonly=True)
     request_ids = fields.One2many(PREFIX + 'external.request', 'task_id', readonly=True)
     research_archived = fields.Boolean(default=False, readonly=True, index=True)
     scoped_research = fields.Boolean(default=False, readonly=True, index=True)
@@ -185,7 +193,7 @@ class Task(models.Model):
 
     @api.model_create_multi
     def create(self, vals_list):
-        forbidden = {'state', 'lease_token', 'lease_epoch', 'lease_expires_at', 'worker_uid', 'result', 'status_detail', 'request_ids', 'scoped_research', 'scoped_coverage', 'research_archived'}
+        forbidden = {'shein_collection_policy', 'state', 'lease_token', 'lease_epoch', 'lease_expires_at', 'worker_uid', 'result', 'status_detail', 'research_operator_progress', 'research_heartbeat_at', 'research_gallery_progress', 'request_ids', 'scoped_research', 'scoped_coverage', 'research_archived'}
         if any('default_' + name in self.env.context for name in forbidden):
             raise AccessError('Task state is server managed')
         for v in vals_list:
@@ -215,6 +223,8 @@ class Task(models.Model):
                     and (case.collection_started_snapshot_id.id != v.get('snapshot_id')
                          or case._wb_snapshot(case).id != v.get('snapshot_id'))):
                 raise ValidationError('请先点击一键开始采集')
+            if v['task_type'] == 'image.generate':
+                case._check_image_task(v.get('snapshot_id'), v['payload'])
             required = {'research.keywords': {'facts_artifact_id': 'product.facts'},
                         'research.bestseller': {'facts_artifact_id': 'product.facts', 'keywords_artifact_id': 'research.keywords'},
                         'title.generate': {'facts_artifact_id': 'product.facts', 'keywords_artifact_id': 'research.keywords'}}.get(v['task_type'], {})
@@ -232,6 +242,15 @@ class Task(models.Model):
                     raise ValidationError('依赖产物类型、快照或来源不匹配')
                 if expected == 'research.keywords' and artifact.payload.get('status') == 'empty':
                     raise ValidationError('关键词结果为空，不能用于下游任务')
+        enable_primary = self.env['ir.config_parameter'].sudo().get_param('meli_optimization.shein_primary_import') == '1'
+        if enable_primary:
+            for values in vals_list:
+                if values['task_type'] == 'research.bestseller':
+                    snapshot = self.env[PREFIX + 'snapshot'].browse(values.get('snapshot_id'))
+                    config = (snapshot.payload or {}).get('collection_config') or {}
+                    if (snapshot.payload.get('collection_mode') != 'card-only-v1' and
+                            config.get('platform') == 'shein-us' and config.get('strategy') == 'shein-home-v1'):
+                        values['shein_collection_policy'] = 'primary-v1'
         records = super().create(vals_list)
         for record in records:
             if record.snapshot_id.case_id != record.case_id or any(d.case_id != record.case_id for d in record.dependency_ids):
@@ -324,17 +343,34 @@ class Task(models.Model):
                 'input_hash': canonical_hash(self.payload), 'request_id': request_id, 'lease_epoch': epoch,
                 'source_request_id': source_request, 'source_epoch': source_epoch}
 
+    @staticmethod
+    def _primary_artifact_intent(intent):
+        return isinstance(intent,str) and bool(re.fullmatch(r'primary-(?:image|evidence):[0-9a-f]{64}',intent))
+
+    def _round_evidence_keys(self):
+        config = (self.snapshot_id.payload or {}).get('collection_config') or {}
+        if config.get('homepage_rounds') is not True:
+            return set()
+        term_count = config['initial_query_count'] + config['max_expansion_queries']
+        return {'evidence:' + hashlib.sha256(f'homepage-round-{i}'.encode()).hexdigest()
+                for i in range(term_count)}
+
     def _verify_gallery_receipts(self, request_id, evidence_id, evidence_digest, images):
+        round_keys = self._round_evidence_keys()
         if (not isinstance(evidence_id, str) or not re.fullmatch(r'[1-9][0-9]*', evidence_id)
                 or not isinstance(evidence_digest, str) or not re.fullmatch(r'[a-f0-9]{64}', evidence_digest)
-                or not isinstance(images, dict) or len(images) > 1500
-                or any(not isinstance(key, str) or not re.fullmatch(r'image:[a-f0-9]{64}', key) for key in images)):
+                or not isinstance(images, dict) or len(images) > 1500 + len(round_keys)
+                or any(not isinstance(key, str) or (key not in round_keys and not re.fullmatch(r'image:[a-f0-9]{64}', key)) for key in images)):
             raise ValidationError('Invalid original gallery receipts')
         evidence_key = 'evidence:' + hashlib.sha256(b'').hexdigest()
         expected = dict(images)
-        expected[evidence_key] = {'artifact_id': evidence_id, 'digest': evidence_digest}
+        current = {'artifact_id': evidence_id, 'digest': evidence_digest}
+        if not any(expected[k] == current for k in round_keys.intersection(expected)):
+            expected[evidence_key] = current
         events = self.env[PREFIX + 'event'].search([('task_id', '=', self.id), ('kind', '=', 'research_artifact')])
         actual = events.filtered(lambda e: e.payload.get('request_id') == request_id)
+        if self.shein_collection_policy=='primary-v1':
+            actual=actual.filtered(lambda e: not self._primary_artifact_intent(e.payload.get('intent_id')))
         if len(actual) != len(expected):
             raise ValidationError('Original gallery receipt set differs')
         for event in actual:
@@ -345,19 +381,20 @@ class Task(models.Model):
                 raise ValidationError('Original gallery receipt differs')
             artifact = self.env[PREFIX + 'artifact'].browse(receipt['artifact_id']).exists()
             if (not artifact or artifact.case_id != self.case_id or artifact.digest != receipt['digest']
-                    or (artifact.mime_type != 'application/json' if key == evidence_key
+                    or (artifact.mime_type != 'application/json' if key == evidence_key or key in round_keys
                         else artifact.mime_type not in ('image/jpeg', 'image/png', 'image/webp'))):
                 raise ValidationError('Original gallery artifact differs')
 
     def _has_registered_evidence(self, requests):
         evidence_key = 'evidence:' + hashlib.sha256(b'').hexdigest()
-        keys = [self._research_intent_key(r.request_id, evidence_key) for r in requests]
+        evidence_keys = self._round_evidence_keys() | {evidence_key}
+        keys = [self._research_intent_key(r.request_id, key) for r in requests for key in evidence_keys]
         return bool(keys and self.env[PREFIX + 'event'].sudo().search_count([
             ('task_id', '=', self.id), ('company_id', '=', self.company_id.id),
             ('kind', '=', 'research_artifact'), ('submission_key', 'in', keys)], limit=1))
 
     def continue_registered_research(self, token, epoch, request_id, intent_id, snapshot_id, input_hash,
-                                     *, evidence_artifact_id=None, evidence_digest=None, confirmed_images=None):
+                                     *, evidence_artifact_id=None, evidence_digest=None, confirmed_images=None, captcha_verified=False, browser_verified=False):
         """Reattach the original worker to its in-progress registered request."""
         self.ensure_one()
         self._authorize('worker')
@@ -373,6 +410,10 @@ class Task(models.Model):
         self.case_id._lock()
         self._lock()
         gallery = any(value is not None for value in (evidence_artifact_id, evidence_digest, confirmed_images))
+        if type(captcha_verified) is not bool or (captcha_verified and not gallery):
+            raise ValidationError('Verified gallery clearance required')
+        if type(browser_verified) is not bool or (browser_verified and (not gallery or captcha_verified)):
+            raise ValidationError('Verified browser and gallery receipts required')
         waiting = self.state == 'waiting' and gallery
         if ((not waiting and (self.state != 'running' or self.worker_uid != self.env.user or not self.lease_expires_at))
                 or self.task_type != 'research.bestseller' or not self.scoped_research
@@ -395,12 +436,20 @@ class Task(models.Model):
         if gallery:
             self._verify_gallery_receipts(request_id, evidence_artifact_id, evidence_digest, confirmed_images)
             identity['gallery'] = canonical_hash([evidence_artifact_id, evidence_digest, confirmed_images])
+            if captcha_verified:identity['captcha_verified'] = True
+            if browser_verified:identity['browser_verified'] = True
         digest = bounded(identity)
         key = 'scoped-continue:' + digest
         if waiting:
             wait = events.search(domain + [('kind', '=', 'wait')], order='id desc', limit=1)
+            code = (self.status_detail or {}).get('code')
+            approved=bool(wait and (code=='ranked_budget_exhausted' or (code=='ranked_browser_wait' and browser_verified))
+                and events.sudo().search_count([('task_id','=',self.id),('kind','=','ranked_resume'),
+                                                 ('submission_key','=',f'ranked-resume:{wait.id}')]))
             if (self.lease_token or self.worker_uid or self.lease_expires_at or unresolved.state != 'unknown'
-                    or (self.status_detail or {}).get('code') not in ('external_result_unknown', 'page_unreadable')
+                    or (not approved and (self.status_detail or {}).get('code') not in ('external_result_unknown', 'page_unreadable')
+                        and not (captcha_verified and (self.status_detail or {}).get('code') == 'captcha_required')
+                        and not (browser_verified and code in ('browser_unavailable','ranked_browser_retry')))
                     or not wait or wait.payload != self.status_detail or
                     wait.digest != bounded({'body': wait.payload, 'token': token, 'epoch': epoch, 'kind': 'wait'})):
                 raise ValidationError('Original waiting research lease required')
@@ -478,6 +527,9 @@ class Task(models.Model):
             ('request_ids', 'not any', [('state', 'in', ['unknown', 'dispatched']), ('retry_superseded', '=', False)]),
             ('scoped_research', '=', bool(scoped)),
         ], order='id')
+        if not self and capabilities == ['image.generate']:
+            candidates = candidates.sorted(
+                key=lambda task: ((task.status_detail or {}).get('code') == 'image_result_unknown', task.id))
         for task in candidates:
             task._authorize('worker')
             case = task.case_id
@@ -520,7 +572,11 @@ class Task(models.Model):
         return False
 
     def _envelope(self):
-        return {'input_hash': canonical_hash(self.payload), 'schema_version': '1', 'id': self.id, 'task_type': self.task_type, 'payload': self.payload, 'snapshot_id': self.snapshot_id.id, 'company_id': self.company_id.id, 'lease_token': self.lease_token, 'lease_epoch': self.lease_epoch, 'lease_expires_at': fields.Datetime.to_string(self.lease_expires_at), 'heartbeat_seconds': 30}
+        claim = {'input_hash': canonical_hash(self.payload), 'schema_version': '1', 'id': self.id, 'task_type': self.task_type, 'payload': self.payload, 'snapshot_id': self.snapshot_id.id, 'company_id': self.company_id.id, 'lease_token': self.lease_token, 'lease_epoch': self.lease_epoch, 'lease_expires_at': fields.Datetime.to_string(self.lease_expires_at), 'heartbeat_seconds': 30}
+
+        if self.shein_collection_policy:
+            claim['shein_collection_policy'] = self.shein_collection_policy
+        return claim
 
     def _fence(self, token, epoch):
         self._authorize('worker')
@@ -614,7 +670,11 @@ class Task(models.Model):
 
     def heartbeat(self, token, epoch):
         self._fence(token, epoch)
-        self._set({'lease_expires_at': fields.Datetime.now() + timedelta(seconds=120)})
+        now = fields.Datetime.now()
+        values = {'lease_expires_at': now + timedelta(seconds=120)}
+        if self.task_type == 'research.bestseller':
+            values['research_heartbeat_at'] = now
+        self._set(values)
         return self._envelope()
 
     def _research_intent_key(self, request_id, intent_id):
@@ -666,6 +726,8 @@ class Task(models.Model):
         actual = [e for e in evidence if isinstance(e.payload, dict) and e.payload.get('request_id') == request_id]
         if any(e.worker_uid.id != self.env.uid or not e.receipt.get('artifact_id') or not e.receipt.get('digest') for e in actual):
             raise ValidationError('Invalid intent receipt')
+        if self.shein_collection_policy=='primary-v1':
+            actual=[e for e in actual if not self._primary_artifact_intent(e.payload.get('intent_id'))]
         if {e.payload.get('intent_id') for e in actual} != set(intents) or len(actual) != len(intents):
             raise ValidationError('Manifest and receipts differ')
         payload = {'request_id': request_id, 'intents': sorted(intents)}
@@ -726,28 +788,81 @@ class Task(models.Model):
                 validate_result(self.task_type, body)
             except DomainError as exc:
                 raise ValidationError(str(exc)) from exc
+            if self.task_type == 'research.bestseller' and self.snapshot_id.payload.get('collection_mode') == 'card-only-v1':
+                self._validate_card_only_result(body)
+            if self.payload.get('title_strategy') == STRATEGY:
+                def source(key, expected_kind):
+                    ref = self.payload.get(key)
+                    if not isinstance(ref, str) or not ref.isdigit():
+                        raise ValidationError('标题输入证据无效')
+                    artifact = self.env[PREFIX + 'artifact'].sudo().browse(int(ref)).exists()
+                    if (not artifact or artifact.company_id != self.company_id
+                            or artifact.case_id != self.case_id or artifact.result_snapshot_id != self.snapshot_id
+                            or artifact.result_task_id.task_type != expected_kind):
+                        raise ValidationError('标题证据不属于当前商品快照')
+                    return artifact.payload
+                facts = source('facts_artifact_id', 'product.facts')
+                try:
+                    if self.task_type == 'research.keywords':
+                        identity = None
+                        if body.get('observations'):
+                            requests = self.request_ids.filtered(lambda r: r.state == 'succeeded' and not r.retry_superseded)
+                            if len(requests) != 1:
+                                raise ValidationError('联想观察缺少唯一的已完成请求')
+                            identity = [requests.request_id, self.id, self.company_id.id, self.snapshot_id.id,
+                                        epoch, canonical_hash(self.payload)]
+                        validate_keywords(body, facts, observation_identity=identity)
+                    elif self.task_type == 'title.generate':
+                        keywords = source('keywords_artifact_id', 'research.keywords')
+                        validate_keywords(keywords, facts)
+                        limit = self.payload['max_title_length']
+                        rows = [validate_candidate(row, keywords, limit) for row in body['candidates']]
+                        body = dict(body, candidates=rows, title_strategy=STRATEGY, max_title_length=limit,
+                                    visual_facts=keywords['visual_facts'], observations=keywords['observations'],
+                                    fallback_reason=keywords.get('fallback_reason') or '')
+                        validate_result(self.task_type, body)
+                except (ValueError, DomainError) as exc:
+                    raise ValidationError(str(exc)) from exc
+            if self.task_type == 'image.qc' and self._garment_selection():
+                artifact = self.env[PREFIX + 'artifact'].browse(int(self.payload['image_artifact_id'])).exists()
+                binding = body.get('quality_binding')
+                if not artifact or not isinstance(binding, dict):
+                    raise ValidationError('缺少独立质检候选或报告')
+                self._check_garment_report(body, body['image_artifact_id'], artifact.digest, binding.get('request_id'), body['status'])
             if self.task_type == 'image.generate':
+                self._check_garment_result(body)
                 self._validate_manual_review_decision(body)
                 image = body['image']
                 ref = str(image.get('artifact_id') or '')
                 artifact = self.env[PREFIX + 'artifact'].sudo().browse(int(ref)).exists() if ref.isdigit() else self.env[PREFIX + 'artifact']
-                if not artifact or artifact.case_id != self.case_id or artifact.company_id != self.company_id or not artifact.data or artifact.digest != image.get('sha256') or artifact.mime_type != image.get('mime_type'):
+                if not artifact or self._is_garment_input(artifact) or artifact.case_id != self.case_id or artifact.company_id != self.company_id or not artifact.data or artifact.digest != image.get('sha256') or artifact.mime_type != image.get('mime_type'):
                     raise ValidationError('生成图片产物归属、摘要或类型不匹配')
             self._transition('succeeded')
             self._set({'result': body, 'status_detail': None})
         elif kind == 'skip':
             if (self.task_type != 'image.generate' or not isinstance(body, dict)
                     or set(body) != {'code', 'message', 'request_id', 'evidence'}
-                    or body['code'] != 'reference_insufficient'
+                    or body['code'] not in ('reference_insufficient', 'size_chart_review_required')
                     or not isinstance(body['message'], str) or not body['message'].strip() or len(body['message']) > 4096
                     or not isinstance(body['request_id'], str) or not body['request_id'] or len(body['request_id']) > 200):
                 raise ValidationError('Invalid image skip report')
             evidence = body['evidence']
-            fields_required = {'input_hash','snapshot_id','generation_plan_id','target_artifact_id','source_artifact_ids','artifact_digests','regions','texts'}
+            chart_review = body['code'] == 'size_chart_review_required'
+            fields_required = {'input_hash','snapshot_id','generation_plan_id','target_artifact_id','source_artifact_ids','artifact_digests'}
+            fields_required |= {'chart_text', 'size_chart_draft'} if chart_review else {'regions', 'texts'}
             if (not isinstance(evidence, dict) or set(evidence) != fields_required
                     or evidence['input_hash'] != canonical_hash(self.payload) or evidence['snapshot_id'] != self.snapshot_id.id
-                    or any(evidence[k] != self.payload.get(k) for k in ('generation_plan_id','target_artifact_id','source_artifact_ids'))
-                    or not isinstance(evidence['regions'], list) or not isinstance(evidence['texts'], list)
+                    or any(evidence[k] != self.payload.get(k) for k in ('generation_plan_id','target_artifact_id','source_artifact_ids'))):
+                raise ValidationError('Skip evidence does not match the task inputs')
+            if chart_review:
+                headings = evidence['chart_text']
+                if not isinstance(headings, list) or not is_size_chart(headings):
+                    raise ValidationError('Size chart heading verification required')
+                try:
+                    verify_size_chart_draft(evidence['size_chart_draft'], evidence['source_artifact_ids'])
+                except ValueError as exc:
+                    raise ValidationError(str(exc)) from exc
+            elif (not isinstance(evidence['regions'], list) or not isinstance(evidence['texts'], list)
                     or not any(isinstance(x, dict) and x.get('decision') == 'unsupported' for x in evidence['regions'] + evidence['texts'])):
                 raise ValidationError('Skip evidence does not match the task inputs')
             refs = [evidence['target_artifact_id']] + evidence['source_artifact_ids']
@@ -769,8 +884,17 @@ class Task(models.Model):
             request_record = self.request_ids.filtered(lambda r: r.request_id == body['request_id'] and r.state == 'failed' and not r.retry_superseded)
             if len(request_record) != 1 or self._unresolved_requests():
                 raise ValidationError('A resolved original request is required before skipping')
-            self._transition('skipped')
-            self._set({'status_detail': body})
+            # A chart reading ends the external edit request. Its verified source
+            # can still produce a local result in this same fenced transaction.
+            draft = evidence.get('size_chart_draft') if chart_review else None
+            if draft and draft['issue'] is None:
+                self.case_id._render_size_chart(self, draft['values'], evidence, automatic=True)
+            else:
+                detail = body
+                if draft and draft['issue'] == 'reference_missing':
+                    detail = dict(body, code='size_chart_omitted', message='原商品参考图中没有尺码表，已跳过目标尺码图。')
+                self._transition('skipped')
+                self._set({'status_detail': detail})
         elif kind in ('fail', 'wait'):
             if (not isinstance(body, dict) or set(body) != {'code', 'message'}
                     or any(not isinstance(body[k], str) or not body[k].strip() for k in ('code', 'message'))
@@ -833,20 +957,27 @@ class Task(models.Model):
     @api.model
     def _historical_retry_sources(self, company_ids):
         """Identify only audited replacement chains whose successor still exists."""
-        events = self.env[PREFIX + 'event'].sudo().search([
-            ('company_id', 'in', company_ids), ('kind', 'in', ['unknown_task_retry', 'unknown_research_retry'])])
-        sources = set()
+        events = self.env[PREFIX + 'event'].sudo().search_fetch([
+            ('company_id', 'in', company_ids), ('kind', 'in', ['unknown_task_retry', 'unknown_research_retry'])],
+            ['task_id', 'receipt'])
+        pairs = set()
         for event in events:
             receipt = event.receipt if isinstance(event.receipt, dict) else {}
+            source_id = event.task_id.id
             successor_id = receipt.get('task_id')
-            if type(successor_id) is not int or successor_id == event.task_id.id:
-                continue
-            successor = self.sudo().browse(successor_id).exists()
-            source = event.task_id
-            if (successor and successor.company_id == source.company_id and successor.case_id == source.case_id
-                    and successor.snapshot_id == source.snapshot_id and successor.task_type == source.task_type
-                    and receipt.get('source_task_id') == source.id):
-                sources.add(source.id)
+            if (type(successor_id) is int and successor_id != source_id
+                    and receipt.get('source_task_id') == source_id):
+                pairs.add((source_id, successor_id))
+        if not pairs:
+            return []
+        # Read all chain endpoints together, including archived tasks, without
+        # fetching the large payload and result fields for every task.
+        ids = {task_id for pair in pairs for task_id in pair}
+        tasks = self.sudo().with_context(active_test=False).search_fetch([
+            ('company_id', 'in', company_ids), ('id', 'in', list(ids))],
+            ['company_id', 'case_id', 'snapshot_id', 'task_type'])
+        identity = {t.id: (t.company_id.id, t.case_id.id, t.snapshot_id.id, t.task_type) for t in tasks}
+        sources = {src for src, dst in pairs if src in identity and identity[src] == identity.get(dst)}
         return list(sources)
 
     def reconcile_interrupted_research(self, request_id, key, evidence):
@@ -985,8 +1116,12 @@ class Task(models.Model):
             return dict(prior.receipt)
         if not self._unresolved_requests():
             raise ValidationError('No uncertain request to retry')
+        if (self.status_detail or {}).get('code') in ('ranked_browser_retry','ranked_browser_wait','ranked_budget_exhausted'):
+            return {'task_id': self.id, 'source_task_id': self.id, 'state': 'waiting'}
         if automatic:
-            if (self.status_detail or {}).get('code') in ('captcha_required', 'login_required', 'page_unreadable', 'browser_unavailable'):
+            if (self.status_detail or {}).get('code') in (
+                    'captcha_required', 'login_required', 'page_unreadable', 'browser_unavailable',
+                    'missing_search_evidence'):
                 return {'task_id': self.id, 'source_task_id': self.id, 'state': 'waiting'}
             if self.scoped_research and self._has_registered_evidence(
                 self.request_ids.filtered(lambda r: not r.retry_superseded and r.state in ('unknown', 'dispatched'))
@@ -1047,6 +1182,13 @@ class Task(models.Model):
         for task in candidates:
             if len(results) >= limit:
                 break
+            # These waits require an operator. Avoid locking and reloading every
+            # blocked case on each poll. Eligible tasks still recheck under lock.
+            if (task.status_detail or {}).get('code') in (
+                    'captcha_required', 'login_required', 'page_unreadable',
+                    'missing_search_evidence', 'browser_unavailable', 'research_retry_limit',
+                    'ranked_browser_retry', 'ranked_browser_wait', 'ranked_budget_exhausted'):
+                continue
             if not task._collection_start_authorized():
                 continue
             try:
@@ -1085,7 +1227,8 @@ class Task(models.Model):
                    'accepted_duplicate_results': True}
         unresolved._set({'retry_superseded': True})
         self._transition('queued')
-        self._set({'status_detail': None})
+        if (self.status_detail or {}).get('code') != 'image_result_unknown':
+            self._set({'status_detail': None})
         events._append({'task_id': self.id, 'company_id': self.company_id.id,
             'submission_key': key, 'digest': bounded(payload), 'kind': 'unknown_task_retry',
             'payload': payload, 'receipt': receipt, 'worker_uid': self.env.uid})
@@ -1105,9 +1248,13 @@ class Task(models.Model):
             ('state', '=', 'waiting'), ('case_id.collection_archived', '=', False), ('id', 'not in', handled),
             ('request_ids', 'any', [('state', 'in', ['unknown', 'dispatched']), ('retry_superseded', '=', False)])], order='id')
         results, failed = [], []
+        retry_cutoff = fields.Datetime.now() - timedelta(minutes=1)
         for task in candidates:
             if len(results) >= limit: break
             if not task._collection_start_authorized():
+                continue
+            if (task.task_type == 'image.generate' and (task.status_detail or {}).get('code') == 'image_result_unknown'
+                    and task.write_date > retry_cutoff):
                 continue
             try:
                 with self.env.cr.savepoint():
@@ -1152,6 +1299,18 @@ class Task(models.Model):
             prior = self.env[PREFIX + 'event'].sudo().search([('task_id', '=', self.id), ('kind', 'in', kinds)], order='id desc', limit=1)
             if prior and prior.payload.get('epoch') == self.lease_epoch:
                 return dict(prior.receipt)
+        if (operation=='resume' and self.state=='waiting' and self.task_type=='research.bestseller'
+                and self.scoped_research and (self.status_detail or {}).get('code') in ('ranked_budget_exhausted','ranked_browser_wait','ranked_browser_retry')):
+            events=self.env[PREFIX+'event'].sudo()
+            wait=events.search([('task_id','=',self.id),('kind','=','wait')],order='id desc',limit=1)
+            if not wait or wait.payload!=self.status_detail:
+                raise ValidationError('原采集暂停记录不可用')
+            key=f'ranked-resume:{wait.id}'
+            receipt=dict(task_id=self.id,state='waiting',gallery_resume=True)
+            if not events.search_count([('task_id','=',self.id),('submission_key','=',key)]):
+                events._append(dict(task_id=self.id,company_id=self.company_id.id,worker_uid=self.env.uid,
+                    submission_key=key,kind='ranked_resume',payload=dict(wait=wait.id),digest=canonical_hash(receipt),receipt=receipt))
+            return receipt
         if operation == 'resume' and self._unresolved_requests():
             if self.task_type == 'research.bestseller':
                 return self.retry_unknown_research()
@@ -1228,6 +1387,42 @@ class ExternalRequest(models.Model):
     _unique_request = models.Constraint('UNIQUE(task_id, request_id)', 'Request must be unique')
 
 
+def _image_mode(cr):
+    if cr.dbname not in ('mercado', 'cos_trial'):
+        return 'database'
+    try:
+        return (media_store.BASE / (cr.dbname + '.mode')).read_text().strip()
+    except FileNotFoundError:
+        return 'database'
+
+
+class ImageBinary(fields.Binary):
+    """Preserve the existing Base64 interface, including ir.binary and worker reads."""
+    def __get__(self, record, owner=None):
+        # Check even cached values and database-backed images, including
+        # /web/image and /web/content which read this field via ir.binary.
+        if record and record.id and not record.env.su and not record._media_company_allowed():
+            raise AccessError('Company access denied')
+        if not record or not record.id or record.company_id.id != 1 or record.mime_type not in media_store.TYPES:
+            return super().__get__(record, owner)
+        mode = _image_mode(record.env.cr)
+        if mode == 'database':
+            return super().__get__(record, owner)
+        record.check_access('read')
+        def legacy():
+            raw = super(ImageBinary, self).__get__(record.with_context(bin_size=False, bin_size_data=False), owner)
+            return base64.b64decode(raw or b'', validate=True)
+        try:
+            raw = media_store.read(record.env.cr, record.id, record.company_id.id, record.digest,
+                                   legacy if mode != 'cos_only' else None)
+        except (OSError, ValueError) as exc:
+            raise ValidationError('图片不可用，请检查 COS 或本地待上传文件') from exc
+        if record.env.context.get('bin_size') or record.env.context.get('bin_size_data'):
+            from odoo.tools import human_size
+            return human_size(len(raw))
+        return base64.b64encode(raw)
+
+
 class Artifact(models.Model):
     _name = PREFIX + 'artifact'
     _inherit = PREFIX + 'protected'
@@ -1236,7 +1431,49 @@ class Artifact(models.Model):
     _parent_field = ('case_id', 'case')
     case_id = fields.Many2one(PREFIX + 'case', required=True, ondelete='restrict')
     payload = ExactJson()
-    data = fields.Binary(attachment=False)
+    data = ImageBinary(attachment=False)
+
+    def _media_company_allowed(self):
+        self.ensure_one()
+        company = self.company_id
+        if company not in self.env.companies:
+            return False
+        # Browser image GETs lack the RPC company context. The cids cookie
+        # can narrow the allowed companies, never grant access to one.
+        cids = request.cookies.get('cids') if request else None
+        active = cids.split('-')[0] if cids else str(self.env.company.id)
+        if active == str(company.id) and (not self.env.context.get('allowed_company_ids')
+                                          or company == self.env.company):
+            return True
+        scope = [('company_id', '=', company.id)]
+        return not (self.env[PREFIX + 'garment'].sudo().search_count(
+            scope + [('upload_case_id', '=', self.case_id.id)], limit=1)
+            or self.env[PREFIX + 'detail.link'].sudo().search_count(
+                scope + [('destination', '=', 'garment'), ('case_id', '=', self.case_id.id)], limit=1))
+
+    def _create(self, data_list):
+        # Both user create() and internal _append() reach this hook after validation.
+        mode = _image_mode(self.env.cr)
+        if mode not in ('dual', 'cos_direct', 'cos_only'):
+            return super()._create(data_list)
+        staged = {}
+        for index, item in enumerate(data_list):
+            vals = item['stored']
+            if vals.get('company_id') != 1 or vals.get('mime_type') not in media_store.TYPES:
+                continue
+            raw = base64.b64decode(vals.get('data') or b'', validate=True)
+            staged[index] = media_store.checked(raw, vals['digest'])
+            if mode != 'dual':
+                vals['data'] = False
+        if not staged:
+            return super()._create(data_list)
+        with self.env.cr.savepoint():
+            records = super()._create(data_list)
+            for index, raw in staged.items():
+                art = records[index]
+                media_store.stage(self.env.cr, art.id, art.company_id.id, art.digest, raw)
+        return records
+
     mime_type = fields.Char()
     digest = fields.Char(required=True)
 

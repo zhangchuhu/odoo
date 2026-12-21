@@ -18,6 +18,237 @@ class LibraryCase(TransactionCase):
         super().setUp()
         self.ui = self.env['meli.optimization.case']
 
+    def test_reuse_requires_identical_ordered_verified_gallery(self):
+        from ..models.library import _same_verified_gallery
+        image={'source':'https://img.sheincdn.com/a.jpg','sha256':'a'*64,'artifact_id':'1'}
+        old={'platform':'shein-us','item_id':'123','images':[image],'rating':4.49}
+        fresh={'platform':'shein-us','item_id':'123','images':[dict(image,artifact_id='2')],'rating':4.5}
+        self.assertTrue(_same_verified_gallery(old,fresh))
+        self.assertFalse(_same_verified_gallery(old,dict(fresh,item_id='456')))
+        self.assertFalse(_same_verified_gallery(old,dict(fresh,images=[dict(image,sha256='b'*64)])))
+        self.assertFalse(_same_verified_gallery(old,dict(fresh,images=[dict(image,source='https://img.sheincdn.com/b.jpg')])))
+        self.assertFalse(_same_verified_gallery(dict(old,images=[]),dict(fresh,images=[])))
+
+    def test_running_research_candidate_import_is_scoped_and_idempotent(self):
+        self._check_running_research_candidate_import(False)
+
+    def test_running_research_candidate_import_without_screenshot(self):
+        self._check_running_research_candidate_import(True)
+
+    def test_primary_only_replay_and_single_photo_upgrade(self):
+        self._check_running_research_candidate_import(True,primary=True)
+
+    def test_thumbnail_review_upgrades_using_original_bytes(self):
+        self._check_running_research_candidate_import(True,primary=True,thumbnail=True)
+
+    def test_card_only_import_requires_full_gallery_under_primary_rollout(self):
+        self.env['ir.config_parameter'].sudo().set_param('meli_optimization.shein_primary_import', '1')
+        self._check_running_research_candidate_import(True, card_only=True)
+
+    def _check_running_research_candidate_import(self,no_screenshot,primary=False,thumbnail=False,card_only=False):
+        image='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGgAAACEAIHJde6SAAAAAElFTkSuQmCC'
+        values={'source_sku':'SKU','image_data':image,'image_mime':'image/png','platform':'shein-us','min_sold':500,'min_reviews':20,'min_rating':4.1,'result_limit':5,'strategy':'shein-home-v1'}
+        if card_only:
+            values.update(card_only_acceptance=True)
+        d=self.ui.workbench_collection_create(values);self.start_collection(d)
+        tasks=self.env['meli.optimization.task']; evidence=[{'id':'e','source':'snapshot','observed_at':'2026-11-15T00:00:00Z'}]
+        facts=tasks.search([('case_id','=',d['id']),('task_type','=','product.facts')]);claim=facts.claim(['product.facts'])
+        facts.complete(claim['lease_token'],claim['lease_epoch'],'facts',{'schema_version':'1','evidence':evidence,'facts':[{'name':'garment','value':'dress','evidence_ids':['e']}],'uncertainties':[]})
+        keywords=tasks.search([('case_id','=',d['id']),('task_type','=','research.keywords')]);claim=keywords.claim(['research.keywords'])
+        keywords.complete(claim['lease_token'],claim['lease_epoch'],'keywords',{'schema_version':'1','evidence':evidence,'status':'complete','keywords':[{'text':'dress','evidence_ids':['e']}]})
+        task=tasks.search([('case_id','=',d['id']),('task_type','=','research.bestseller')]); task.prepare_scoped_research()
+        worker=self.env['res.users'].create({'name':'Candidate import worker','login':'candidate-import-worker','company_id':task.company_id.id,'company_ids':[(6,0,task.company_id.ids)],'group_ids':[(6,0,[self.env.ref('meli_optimization.group_research_worker').id])]})
+        task=task.with_user(worker);claim=task.claim(['research.bestseller']);token,epoch=claim['lease_token'],claim['lease_epoch'];request='candidate-import-request'
+        task.checkpoint(token,epoch,'registered',{'request_id':request,'state':'unknown'})
+        def upload(intent,raw,mime):
+            return task.research_artifact(token,epoch,request,intent,{'data':base64.b64encode(raw).decode(),'digest':hashlib.sha256(raw).hexdigest(),'mime_type':mime})
+        identity='shein-us:123';data={'platform':'shein-us','details':[{'identity':identity,'product_id':'123','status':'qualified','title':'Dress','detail_url':'https://us.shein.com/a-p-123.html'}],'v3_observations':{'details':[{'identity':'123','sales_lower_bound':500,'sales_text':'500+ sold','reviews_display':'20','review_decision':'threshold_met','status':'threshold_met'}],'visual':[{'identity':'123','result':{'level':'highly_similar'}}]}}
+        if card_only:
+            self.assertFalse(task.sudo().shein_collection_policy)
+            data['details'][0]['detail_url'] += '?src=card'
+            data['v3_observations']['details'][0].update(metric_source='search_card', card_only=True)
+        if primary:data['v3_observations']['details'][0]['rating_display']='4.5'
+        evidence_key = 'evidence:' + hashlib.sha256(b'homepage-round-0' if card_only else b'').hexdigest()
+        raw=json.dumps(data,sort_keys=True,separators=(',',':'),ensure_ascii=False).encode()
+        ev=upload(evidence_key,raw,'application/json')
+        img=upload('image:'+hashlib.sha256((identity+':0').encode()).hexdigest(),base64.b64decode(image),'image/png')
+        candidate={'platform':'shein-us','item_id':'123','title':'Dress','url':'https://us.shein.com/a-p-123.html','raw_url':'https://us.shein.com/a-p-123.html','query':'dress','selection_reason':'highly_similar','observed_at':'2026-11-15T00:00:00Z','sold_lower_bound':500,'sold_upper_bound':None,'review_count':20,'reviews_display':'20','position':1,'sold_display':'500+ sold','sales_tier':'threshold_met','image_url':'https://cdn.sheincdn.com/1.png','gallery_image_urls':['https://cdn.sheincdn.com/1.png'],'visual_category':'dress','is_ad':False,'rating':None,'evidence_ids':['e']}
+        if card_only:
+            receipts = {evidence_key: dict(artifact_id=str(ev['artifact_id']), digest=ev['digest']),
+                        'image:'+hashlib.sha256((identity+':0').encode()).hexdigest():
+                            dict(artifact_id=str(img['artifact_id']), digest=img['digest'])}
+            task._verify_gallery_receipts(request, str(ev['artifact_id']), ev['digest'], receipts)
+            with self.assertRaises(ValidationError):
+                task._verify_gallery_receipts(request, str(ev['artifact_id']), ev['digest'], {})
+        if primary:candidate['rating']=4.5
+        candidate['images']=[{'artifact_id':str(img['artifact_id']),'image_id':'123:0','order':0,'role':'reference','source':candidate['image_url'],'mime_type':'image/png','sha256':img['digest'],'width':1,'height':1,'evidence_ids':['e']}]
+        result={'schema_version':'1','evidence':[{'id':'e','source':'odoo-artifact:%s:sha256:%s' % (ev['artifact_id'],ev['digest']),'observed_at':'2026-11-15T00:00:00Z'}],'status':'complete','candidates':[candidate],'supplemental_candidates':[]}
+        payload={'identity':identity,'result':result,'evidence_artifact_id':str(ev['artifact_id']),'evidence_digest':ev['digest'],'images':[{'key':identity+':0','artifact_id':str(img['artifact_id']),'digest':img['digest']}],'screenshot_sha256':hashlib.sha256(base64.b64decode(image)).hexdigest(),'screenshot':image}
+        if card_only:
+            candidate.pop('rating')
+            candidate['raw_url'] = data['details'][0]['detail_url']
+            with self.assertRaisesRegex(ValidationError, '完整图库证据'):
+                task.research_candidate_import(token,epoch,request,payload)
+        if no_screenshot:
+            payload.pop('screenshot');payload.pop('screenshot_sha256')
+            payload['gallery_evidence']={'version':'gallery_evidence_v2','platform':'shein-us','identity':identity,'variant':'grey',
+                'photos':[{'order':0,'thumbnail':candidate['image_url'],'source':candidate['image_url']}]}
+        if primary:
+            task.sudo()._set({'shein_collection_policy':'primary-v1'})
+            variant='[[],["grey"]]'
+            raw_variant=json.dumps([candidate['url'],[],['grey']])
+            scope=dict(gallery_state='primary_only',task_id=task.id,snapshot_id=task.snapshot_id.id,
+                identity=identity,variant_scope='variant',variant_key=variant,source=candidate['image_url'],
+                sha256=img['digest'],observed_at=candidate['observed_at'])
+            data['primary_photo']=dict(photo=1,detail=data['details'][0],variant=raw_variant,source=scope['source'],sha256=scope['sha256'])
+            data['primary_evidence']=scope
+            data['v3_observations']['photos']=[dict(identity=identity,status='qualified',classification='highly_similar',images=[data['primary_photo']])]
+            if thumbnail:
+                thumb=scope['source'].replace('1.png','1_thumbnail_120x.webp')
+                data['primary_photo'].update(image_kind='thumbnail',source=thumb,sha256='b'*64)
+                gallery=dict(payload['gallery_evidence'],variant=raw_variant)
+                gallery['photos']=[dict(order=0,thumbnail=thumb,source=scope['source'])]
+                data['variant_recheck']=dict(original_variant=raw_variant,gallery=gallery)
+            raw=json.dumps(data).encode()
+            primary_key=identity+':'+hashlib.sha256(variant.encode()).hexdigest()+':0'
+            image_receipt=upload('primary-image:'+hashlib.sha256(primary_key.encode()).hexdigest(),base64.b64decode(image),'image/png')
+            ev=upload('primary-evidence:'+hashlib.sha256(('\0'.join([identity,variant,'primary_only'])).encode()).hexdigest(),raw,'application/json')
+            primary_payload=json.loads(json.dumps(payload))
+            primary_payload.pop('gallery_evidence')
+            primary_payload.update(primary_evidence=scope,evidence_artifact_id=str(ev['artifact_id']),evidence_digest=ev['digest'])
+            primary_payload['result']['evidence'][0]['source']='odoo-artifact:%s:sha256:%s'%(ev['artifact_id'],ev['digest'])
+            primary_payload['images'][0].update(key=primary_key,artifact_id=str(image_receipt['artifact_id']))
+            primary_payload['result']['candidates'][0]['images'][0]['artifact_id']=str(image_receipt['artifact_id'])
+            first=task.research_candidate_import(token,epoch,request,primary_payload)
+            self.assertEqual(first['gallery_state'],'primary_only')
+            self.assertEqual(first['primary_source'], first['primary_image']['source'])
+            self.assertEqual(first['primary_sha256'], first['primary_image']['sha256'])
+            self.assertEqual(task.research_candidate_import(token,epoch,request,primary_payload),first)
+            self.assertEqual(task.research_candidate_import_status(token,epoch,request,identity,variant),first)
+            self.assertIsNone(task.research_candidate_recovery(token,epoch,request,identity,variant))
+            self.assertIsNone(task.research_candidate_import_status(token,epoch,request,identity,'[[],["blue"]]'))
+            for change in ({'variant_key':'[[],["blue"]]'}, {'snapshot_id':scope['snapshot_id']+1}, {'sha256':'0'*64}):
+                with self.assertRaises(ValidationError):
+                    task.research_candidate_import(token,epoch,request,dict(primary_payload,primary_evidence=dict(scope,**change)))
+            payload['primary_evidence']=dict(scope,gallery_state='complete')
+            with self.assertRaises(ValidationError):
+                task.research_candidate_import(token,epoch,request,payload)
+            payload['gallery_evidence']['variant']=raw_variant
+            upgraded=task.research_candidate_import(token,epoch,request,payload)
+            self.assertEqual((upgraded['gallery_state'],upgraded['library_id']),('complete',first['library_id']))
+            self.assertEqual(task.research_candidate_import(token,epoch,request,primary_payload),upgraded)
+            self.assertEqual(task.research_candidate_import_status(token,epoch,request,identity,variant),upgraded)
+            task.checkpoint(token, epoch, 'original-succeeded', {'request_id': request, 'state': 'succeeded'})
+            new_token=str(uuid.uuid4())
+            task.sudo()._set({'lease_epoch':epoch+1,'lease_token':new_token})
+            with self.assertRaises(ValidationError):
+                task.research_candidate_import(token,epoch,request,primary_payload)
+            task.checkpoint(new_token,epoch+1,'registered-2',{'request_id':'new-request','state':'unknown'})
+            self.assertEqual(task.research_candidate_import_status(new_token,epoch+1,'new-request',identity,variant),upgraded)
+            recovered = task.research_candidate_recovery(new_token, epoch+1, 'new-request', identity, variant)
+            self.assertEqual(recovered, {'candidate': candidate, 'source_request_id': request,
+                                         'receipt': upgraded, 'evidence': result['evidence']})
+            self.assertIsNone(task.research_candidate_recovery(new_token, epoch+1, 'new-request', identity, '[[],["blue"]]'))
+            with self.assertRaises(ValidationError):
+                task.research_candidate_recovery(token, epoch, request, identity, variant)
+            with self.assertRaises(AccessError):
+                task.research_candidate_recovery(new_token, epoch+1, 'unregistered', identity, variant)
+            # Damage only the original binary, retaining its claimed digest and import receipt.
+            artifact = self.env['meli.optimization.artifact'].browse(img['artifact_id'])
+            with self.assertRaisesRegex(RuntimeError, 'restore fixture'), self.env.cr.savepoint():
+                artifact._set({'data': base64.b64encode(b'damaged').decode()})
+                self.assertEqual(task.research_candidate_recovery(new_token, epoch+1, 'new-request', identity, variant),
+                                 {'state': 'conflict', 'reason': 'archive_unverified'})
+                raise RuntimeError('restore fixture')
+            intent = 'evidence:' + hashlib.sha256(b'').hexdigest()
+            task.research_artifact(new_token, epoch+1, 'new-request', intent, {
+                'data': base64.b64encode(raw).decode(), 'digest': hashlib.sha256(raw).hexdigest(),
+                'mime_type': 'application/json'})
+            task.seal_scoped_manifest(new_token, epoch+1, 'new-request', [intent])
+            task.checkpoint(new_token, epoch+1, 'resolved', {'request_id': 'new-request', 'state': 'succeeded'})
+            task.complete(new_token, epoch+1, 'completed', result)
+            self.assertEqual(task.state, 'succeeded')
+            self.assertFalse(task.status_detail)
+
+            self.assertEqual(self.env['meli.optimization.library'].search_count([('task_id','=',task.id)]),1)
+            return
+        task._set({'research_gallery_progress':{'total':2,'completed':0,'skipped':0,'current':identity,'stage':'import','retry':0,'items':[{'identity':identity,'state':'processing','library_id':None,'reason':''},{'identity':'shein-us:124','state':'pending','library_id':None,'reason':''}]}})
+        first=task.research_candidate_import(token,epoch,request,payload)
+        self.assertEqual(task.state,'running');self.assertEqual(first,task.research_candidate_import(token,epoch,request,payload))
+        self.assertEqual(task.research_gallery_progress['items'][0]['library_id'],first['library_id'])
+        self.assertEqual(task.research_gallery_progress['current'],'shein-us:124')
+        viewed = next(row for row in self.ui.workbench_detail(d['id'])['tasks'] if row['id']==task.id)
+        operator = viewed['research_operator_progress']
+        self.assertEqual(operator['counts']['imported'],1)
+        self.assertEqual(operator['latest']['identity'],identity)
+        self.assertTrue(operator['latest']['at'])
+        self.assertNotIn('items',operator)
+        self.assertEqual(task.research_candidate_import_status(token,epoch,request,identity),first)
+        recovered = task.research_candidate_recovery(token, epoch, request, identity, None)
+        self.assertEqual(recovered['candidate'], candidate)
+        self.assertEqual(recovered['source_request_id'], request)
+        self.assertIsNone(task.research_candidate_import_status(token,epoch,request,'shein-us:999'))
+        self.assertEqual(self.env['meli.optimization.library'].sudo().search_count([('task_id','=',task.id)]),1)
+        changed=json.loads(json.dumps(payload['result']))
+        changed['candidates'][0]['observed_at']='2026-11-16T00:00:00Z'
+        case=task.case_id.sudo()
+        with self.assertRaises(ValidationError):case._library_research_import_result(case,task,changed,{})
+        reused=case._library_research_import_result(case,task,changed,{},allow_same_gallery=True)
+        self.assertEqual(reused['library_ids'],[first['library_id']])
+        changed['candidates'][0]['images'][0]['sha256']='a'*64
+        with self.assertRaises(ValidationError):case._library_research_import_result(case,task,changed,{},allow_same_gallery=True)
+        with self.assertRaises(ValidationError):task.research_candidate_import(token,epoch,request,dict(payload,evidence_digest='0'*64))
+        with self.assertRaises(ValidationError):task.research_candidate_import(token,epoch,request,dict(payload,screenshot='AAAA'))
+        if no_screenshot:
+            altered=json.loads(json.dumps(payload));altered['gallery_evidence']['photos'][0]['thumbnail']='https://cdn.sheincdn.com/wrong.png'
+            with self.assertRaises(ValidationError):task.research_candidate_import(token,epoch,request,altered)
+        altered=json.loads(json.dumps(payload));altered['result']['candidates'][0]['sold_lower_bound']=900
+        with self.assertRaises(ValidationError):task.research_candidate_import(token,epoch,request,altered)
+        altered=json.loads(json.dumps(payload));altered['images'][0]['artifact_id']='999'
+        with self.assertRaises(ValidationError):task.research_candidate_import(token,epoch,request,altered)
+        with self.assertRaises(ValidationError):task.research_candidate_import('wrong',epoch,request,payload)
+        # Legacy imports can have a second request-specific success for the same entry.
+        # Recovery cannot attribute those successes to a unique original request.
+        events = self.env['meli.optimization.event'].sudo()
+        original = events.search([('task_id', '=', task.id), ('kind', '=', 'candidate_import')])
+        task.checkpoint(token, epoch, 'second', {'request_id': 'second', 'state': 'unknown'})
+        key = 'candidate-import:' + hashlib.sha256(('second\0' + identity).encode()).hexdigest()
+        events._append(dict(task_id=task.id, company_id=task.company_id.id, submission_key=key,
+                            digest=original.digest, kind=original.kind, payload=original.payload,
+                            receipt=original.receipt, worker_uid=task.env.uid))
+        self.assertEqual(task.research_candidate_recovery(token, epoch, 'second', identity, None),
+                         {'state': 'conflict', 'reason': 'archive_unverified'})
+
+    def test_shein_home_task_config_is_versioned_without_changing_legacy(self):
+        image='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGgAAACEAIHJde6SAAAAAElFTkSuQmCC'
+        values={'source_sku':'SKU','image_data':image,'image_mime':'image/png','platform':'shein-us','min_sold':500,'min_reviews':20,'min_rating':4.1,'result_limit':5}
+        old=self.ui.workbench_collection_create(values)['snapshot']['payload']['collection_config']
+        self.assertNotIn('strategy',old)
+        detail=self.ui.workbench_collection_create(dict(values,strategy='shein-home-v1'))
+        new=detail['snapshot']['payload']['collection_config']
+        self.assertEqual(new['strategy'],'shein-home-v1')
+        self.assertEqual(new['min_reviews'],20)
+        self.assertEqual(new['max_pages_per_query'],1)
+        self.assertFalse(self.env['meli.optimization.case'].browse(detail['id'])._collection_start_missing(self.env['meli.optimization.snapshot'].browse(detail['snapshot']['id'])))
+
+    def test_shein_home_import_requires_reviews_and_not_rating(self):
+        image='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGgAAACEAIHJde6SAAAAAElFTkSuQmCC'
+        values={'source_sku':'SKU','image_data':image,'image_mime':'image/png','platform':'shein-us','min_sold':500,'min_reviews':20,'min_rating':4.1,'result_limit':5,'strategy':'shein-home-v1'}
+        d=self.ui.workbench_collection_create(values);self.start_collection(d)
+        tasks=self.env['meli.optimization.task'];evidence=[{'id':'e','source':'snapshot','observed_at':'2026-11-15T00:00:00Z'}]
+        facts=tasks.search([('case_id','=',d['id']),('task_type','=','product.facts')]);c=facts.claim(['product.facts'])
+        facts.complete(c['lease_token'],c['lease_epoch'],'facts',{'schema_version':'1','evidence':evidence,'facts':[{'name':'garment','value':'dress','evidence_ids':['e']}],'uncertainties':[]})
+        keywords=tasks.search([('case_id','=',d['id']),('task_type','=','research.keywords')]);c=keywords.claim(['research.keywords'])
+        keywords.complete(c['lease_token'],c['lease_epoch'],'keywords',{'schema_version':'1','evidence':evidence,'status':'complete','keywords':[{'text':'dress','evidence_ids':['e']}]})
+        task=tasks.search([('case_id','=',d['id']),('task_type','=','research.bestseller')]);aid=self.ui.workbench_upload_garment(d['id'],image,'image/png');art=self.env['meli.optimization.artifact'].browse(aid)
+        candidate={'platform':'shein-us','item_id':'123','url':'https://us.shein.com/a-p-123.html','raw_url':'https://us.shein.com/a-p-123.html','query':'dress','selection_reason':'similar','observed_at':'2026-11-15T00:00:00Z','sold_lower_bound':500,'sold_upper_bound':None,'review_count':20,'reviews_display':'20','position':1,'sold_display':'500+ sold','sales_tier':'threshold_met','image_url':'https://example.test/image.png','visual_category':'dress','is_ad':False,'rating':None,'evidence_ids':['e']}
+        img={'artifact_id':str(aid),'image_id':'candidate','order':0,'role':'reference','source':'https://example.test/image.png','mime_type':'image/png','sha256':art.digest,'width':1,'height':1,'evidence_ids':['e']}
+        low=dict(candidate,item_id='124',review_count=19,reviews_display='19')
+        extra=dict(candidate,item_id='125',sold_display='100+ sold',sold_lower_bound=100,sales_tier='supplemental')
+        result={'schema_version':'1','evidence':evidence,'status':'complete','candidates':[candidate,low],'supplemental_candidates':[extra]};c=task.claim(['research.bestseller']);task.complete(c['lease_token'],c['lease_epoch'],'research',result)
+        imported=self.ui.workbench_library_research_import(d['id'],task.id,{'shein-us:123':img,'shein-us:124':img,'shein-us:125':img})
+        self.assertEqual(imported['pending'],['shein-us:124']);self.assertEqual(len(imported['library_ids']),2)
+
     def test_category_attribute_response_is_read_as_an_array(self):
         import io
         from odoo.addons.meli_platform_adapter.transport import PlatformResponse
@@ -245,6 +476,85 @@ class LibraryCase(TransactionCase):
         self.assertEqual(row['company_id'], self.env.company.id)
         self.assertEqual(row['company_name'], self.env.company.name)
 
+    def test_card_only_candidate_thresholds(self):
+        from ..models.library import _validate_card_candidate
+        for platform, metric, passing, failing in [
+                ('shein-us', 'reviews_display', '20+', '19'),
+                ('mercado-libre-mx', 'rating', 4.1, 4.0)]:
+            config = dict(platform=platform, min_sold=50, min_reviews=20, min_rating=4.1)
+            candidate = dict(platform=platform, sales_tier='threshold_met', sold_lower_bound=50)
+            _validate_card_candidate(dict(candidate, **{metric: passing}), config)
+            for changed in ({metric: failing}, {metric: None}, {metric: passing, 'sold_lower_bound': 49}):
+                with self.assertRaises(ValidationError):
+                    _validate_card_candidate(dict(candidate, **changed), config)
+
+    def test_card_only_acceptance_and_rollout(self):
+        params = self.env['ir.config_parameter'].sudo()
+        key = 'meli_optimization.card_only_collection'
+        params.set_param(key, '0')
+        values = dict(source_sku='SKU', min_sold=50, result_limit=5, image_mime='image/png',
+                      image_data='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGgAAACEAIHJde6SAAAAAElFTkSuQmCC')
+        for platform, required in [('shein-us', {'min_reviews': 20}), ('mercado-libre-mx', {'min_rating': 4.1})]:
+            optional = self.ui.workbench_collection_create(dict(values, platform=platform, card_only_acceptance=True))
+            self.assertTrue(optional['snapshot']['payload']['collection_config']['homepage_rounds'])
+            pilot = self.ui.workbench_collection_create(dict(values, platform=platform, card_only_acceptance=True, **required))
+            payload = pilot['snapshot']['payload']
+            self.assertTrue(payload['card_only_acceptance'])
+            self.assertEqual([payload[k] for k in ('collection_mode','search_mode','detail_mode')],
+                             ['card-only-v1','continuous-v1','card-only-v1'])
+            self.assertEqual(payload['collection_config']['min_rating' if platform == 'shein-us' else 'min_reviews'], 0)
+            normal = dict(values, platform=platform, min_rating=4.1, min_reviews=20)
+            before = self.ui.workbench_collection_create(normal)['snapshot']['payload']
+            self.assertNotEqual(before.get('collection_mode'), 'card-only-v1')
+            params.set_param(key, '1')
+            after = self.ui.workbench_collection_create(normal)['snapshot']['payload']
+            self.assertEqual(after['collection_mode'], 'card-only-v1')
+            self.assertFalse(after['card_only_acceptance'])
+            params.set_param(key, '0')
+
+    def test_homepage_rounds_normal_entry(self):
+        self.env['ir.config_parameter'].sudo().set_param('meli_optimization.homepage_rounds', '1')
+        from ..models.library import _validate_card_candidate
+        for platform in ('shein-us', 'mercado-libre-mx'):
+            detail = self.ui.workbench_collection_create(dict(platform=platform, source_sku='SKU',
+                min_sold=100, result_limit=10, image_mime='image/png',
+                image_data='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGgAAACEAIHJde6SAAAAAElFTkSuQmCC'))
+            payload = detail['snapshot']['payload']
+            self.assertEqual(payload['collection_mode'], 'card-only-v1')
+            config = payload['collection_config']
+            self.assertTrue(config['homepage_rounds'])
+            self.assertIs(config['full_homepage'], True)
+            self.assertNotIn('visual_limit', config)
+            candidate = dict(platform=platform, sold_lower_bound=100, sales_tier='threshold_met')
+            _validate_card_candidate(candidate, config)
+            with self.assertRaises(ValidationError):
+                _validate_card_candidate(dict(candidate, sold_lower_bound=99), config)
+            self.start_collection(detail)
+
+    def test_full_collection_rollout_is_bound_only_to_new_shein_snapshots(self):
+        params = self.env['ir.config_parameter'].sudo()
+        key = 'meli_optimization.shein_codex_collection'
+        values = dict(source_sku='SKU', platform='shein-us', min_sold=500, min_reviews=20,
+                      min_rating=4.1, result_limit=5, image_mime='image/png',
+                      image_data='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGgAAACEAIHJde6SAAAAAElFTkSuQmCC')
+        params.set_param(key, '1')
+        term_key = 'meli_optimization.shein_continuous_search'
+        params.set_param(term_key, '0')
+        previous = self.ui.workbench_collection_create(values)['snapshot']
+        params.set_param(term_key, '1')
+        pilot = self.ui.workbench_collection_create(values)['snapshot']
+        self.assertEqual(pilot['payload']['search_mode'], 'continuous-v1')
+        self.assertNotIn('search_mode', self.env['meli.optimization.snapshot'].browse(previous['id']).payload)
+        self.assertEqual(pilot['payload']['collection_mode'], 'shein-codex-v1')
+        self.assertEqual(pilot['payload']['detail_mode'], 'codex-v1')
+        self.assertEqual(pilot['payload']['collection_config']['visual_limit'], 15)
+        other = self.ui.workbench_collection_create(dict(values, platform='mercado-libre-mx'))['snapshot']
+        self.assertNotIn('collection_mode', other['payload'])
+        params.set_param(key, '0')
+        latest = self.ui.workbench_collection_create(values)['snapshot']
+        self.assertNotIn('collection_mode', latest['payload'])
+        self.assertEqual(self.env['meli.optimization.snapshot'].browse(pilot['id']).payload['collection_mode'], 'shein-codex-v1')
+
     def test_collection_without_garment_description_can_start(self):
         image = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGgAAACEAIHJde6SAAAAAElFTkSuQmCC'
         values = {'source_sku':'MLM123', 'image_data':image, 'image_mime':'image/png', 'platform':'mercado-libre-mx',
@@ -261,7 +571,7 @@ class LibraryCase(TransactionCase):
         config=detail['snapshot']['payload']['collection_config']
         self.assertEqual(config['strategy'],'card-home-v4')
         self.assertEqual(config['min_sold'],800)
-        self.assertEqual((config['initial_query_count'],config['max_expansion_queries'],config['max_pages_per_query'],config['sales_known_target'],config['top_per_query'],config['visual_limit']),(3,6,1,100,30,30))
+        self.assertEqual((config['initial_query_count'],config['max_expansion_queries'],config['max_pages_per_query'],config['sales_known_target'],config['top_per_query'],config['visual_limit']),(3,6,1,30,30,15))
         self.start_collection(detail)
 
     def test_collection_source_search_copy_and_idempotency(self):
@@ -276,7 +586,11 @@ class LibraryCase(TransactionCase):
         values={'source_mode':'existing','source_case_id':row['case_id'],'source_snapshot_id':row['snapshot_id'],
                 'source_revision':row['revision'],'source_artifact_id':artifact.id,'source_sku':'MLM123',
                 'platform':'mercado-libre-mx','min_sold':500,'min_reviews':50,'min_rating':4.1,'result_limit':15}
-        first=self.ui.workbench_collection_create_request('a'*32,values)
+        source_shops = self.env['meli.independent.store'].create([dict(name='Source', site='MLM', state='connected',
+            seller_id=str(i), marketplace_seller_id=str(i+10)) for i in (701,702)])
+        self.ui.browse(product['id'])._set({'shop_id':source_shops[0].id})
+        other = self.ui.with_context(optimization_scope_v2=True, meli_store_selection=source_shops[1].id)
+        first=other.workbench_collection_create_request('a'*32,values)
         again=self.ui.workbench_collection_create_request('a'*32,values)
         self.assertEqual(first['id'],again['id'])
         snap=first['snapshot']['payload'];copy=self.env['meli.optimization.artifact'].browse(int(snap['source_image_artifact_ids'][0]))
@@ -782,7 +1096,23 @@ class LibraryCase(TransactionCase):
         with self.assertRaises(AccessError):
             self.env['meli.optimization.library'].browse(entry).write({'name': 'tampered'})
 
-    def test_library_restores_rating_only_from_verified_evidence(self):
+    def test_collection_list_batches_latest_visible_snapshots(self):
+        prior = self.ui.workbench_collections()
+        cases = [self.ui.browse(self.collection()['id']) for _ in range(10)]
+        self.env['meli.optimization.snapshot'].create({'case_id': cases[0].id, 'payload': {'revision': 'new'}})
+        cases[1]._set({'collection_list_hidden': True})
+        cases[2]._set({'collection_archived': True})
+        expected = [c.id for c in reversed(cases) if c not in cases[1:3]]
+        self.env.flush_all()
+        self.env.invalidate_all(flush=False)
+        before = self.env.cr.sql_log_count
+        rows = self.ui.workbench_collections()
+        queries = self.env.cr.sql_log_count - before
+        self.assertEqual([r['id'] for r in rows], expected + [r['id'] for r in prior])
+        self.assertEqual(rows[len(expected)-1]['snapshot'], {'revision': 'new'})
+        self.assertLessEqual(queries, 8)
+
+    def _rated_entry(self):
         detail = self.collection()
         task, _ = self.gallery(detail)
         entry = self.env['meli.optimization.library'].search([('task_id', '=', task.id)], limit=1)
@@ -793,10 +1123,62 @@ class LibraryCase(TransactionCase):
         evidence = [{'id':'collector','source':f'odoo-artifact:{artifact.id}:sha256:{digest}','observed_at':'2026-11-27T22:32:53Z'}]
         task._set({'task_type':'research.bestseller','state':'succeeded','result':{'candidates':[candidate],'evidence':evidence}})
         entry._set({'payload':dict(entry.payload, research_candidate=candidate)})
+        return entry
+
+    def test_library_rating_queries_are_page_scoped_and_bounded(self):
+        entries = [self._rated_entry() for _ in range(7)]
+        costs = []
+        for size in (1, 7):
+            self.env.flush_all()
+            self.env.invalidate_all(flush=False)
+            before = self.env.cr.sql_log_count
+            page = self.ui.workbench_library('', '', {}, 0, size)
+            costs.append(self.env.cr.sql_log_count - before)
+            self.assertEqual(page['total'], 7)
+            self.assertEqual([r['id'] for r in page['rows']], [e.id for e in reversed(entries)][:size])
+            self.assertEqual([r['rating_text'] for r in page['rows']], [4.7] * size)
+        self.assertLessEqual(max(costs), 14, costs)
+        self.assertLessEqual(abs(costs[0] - costs[1]), 2, costs)
+        with patch('odoo.addons.meli_optimization.models.library.historical_rating', return_value=4.7) as rating:
+            page = self.ui.workbench_library('', '', {'platform':'mercado-libre-mx'}, 2, 1)
+            self.assertEqual(page['total'], 7)
+            self.assertEqual(page['rows'][0]['id'], entries[4].id)
+            self.assertEqual(rating.call_count, 1)
+
+    def test_library_restores_rating_only_from_verified_evidence(self):
+        entry = self._rated_entry()
         row = next(r for r in self.ui.workbench_library()['rows'] if r['id'] == entry.id)
         self.assertEqual(row['rating_text'], 4.7)
         self.assertEqual(row['rating_source'], 'verified_historical_evidence')
         self.assertIsNone(entry.payload['research_candidate']['rating'])
+
+    def test_library_resolves_replacements_before_count_and_page_cut(self):
+        task, _ = self.gallery(self.collection())
+        library = self.env['meli.optimization.library']
+        original = library.search([('task_id', '=', task.id)], limit=1)
+        other_task, _ = self.gallery(self.collection())
+        other = library.search([('task_id', '=', other_task.id)], limit=1)
+        other._set({'payload': dict(other.payload, selected_variant={'library_id': original.id})})
+        self.assertEqual(self.ui.workbench_library('', '', {}, 0, 1)['total'], 2)
+        replacement = library._append({
+            'case_id': original.case_id.id, 'snapshot_id': original.snapshot_id.id, 'task_id': task.id,
+            'company_id': original.company_id.id, 'name': original.name, 'site_id': original.site_id,
+            'result_hash': 'new', 'payload': dict(original.payload, selected_variant={'library_id': str(original.id)}),
+        })
+        page = self.ui.workbench_library('', '', {}, 100, 1)
+        self.assertEqual((page['total'], page['offset']), (2, 1))
+        self.assertEqual([row['id'] for row in page['rows']], [other.id])
+        self.assertEqual([row['id'] for row in self.ui.workbench_library()['rows']], [replacement.id, other.id])
+        replacement._set({'collection_archived': True})
+        self.assertEqual(self.ui.workbench_library('', '', {}, 1, 1)['rows'][0]['id'], original.id)
+
+    def test_library_rating_respects_artifact_case_even_with_same_digest(self):
+        first, second = self._rated_entry(), self._rated_entry()
+        second.task_id._set({'result': first.task_id.result})
+        rows = self.ui.workbench_library('', '', {}, 0, 2)['rows']
+        self.assertEqual([r['id'] for r in rows], [second.id, first.id])
+        self.assertIs(rows[0]['rating_text'], False)
+        self.assertEqual(rows[1]['rating_text'], 4.7)
 
     def test_import_rejects_wrong_hash_stale_missing_and_wrong_sku(self):
         detail = self.collection()
@@ -860,9 +1242,17 @@ class LibraryCase(TransactionCase):
             'digest': artifact.digest, 'mime_type': artifact.mime_type})
         self.env['meli.optimization.snapshot'].create({'case_id': destination['id'], 'payload': {'item_id':'MLM123', 'source_image_artifact_ids': [str(source.id)]}})
         destination = self.ui.workbench_detail(destination['id'])
-        selected = self.ui.workbench_library_generate(destination['id'], library_id, [0], [source.id], destination['revision'])
+        shops = self.env['meli.independent.store'].create([dict(name='Gallery', state='connected', site='MLM',
+            seller_id=str(i), marketplace_seller_id=str(i+10)) for i in (311,312)])
+        self.ui.browse(detail['id'])._set({'shop_id': shops[0].id})
+        self.ui.browse(destination['id'])._set({'shop_id': shops[1].id})
+        scoped = self.ui.with_context(optimization_scope_v2=True, meli_store_selection=shops[1].id)
+        selected = scoped.workbench_library_generate(destination['id'], library_id, [0], [], destination['revision'])
+        self.assertEqual(self.env['meli.optimization.library'].browse(library_id).case_id.shop_id, shops[0])
+        self.assertEqual(self.env['meli.optimization.task'].browse(selected['task_ids']).case_id.shop_id, shops[1])
         self.assertEqual(len(selected['task_ids']), 1)
         generated = self.env['meli.optimization.task'].browse(selected['task_ids'])
+        self.assertEqual(generated.payload['source_artifact_ids'], [str(source.id)])
         clone = self.env['meli.optimization.artifact'].browse(int(generated.payload['target_artifact_id']))
         self.assertEqual(clone.case_id.id, destination['id'])
         self.assertEqual(clone.library_origin_id.id, library_id)
@@ -972,6 +1362,27 @@ class LibraryCase(TransactionCase):
             self.assertFalse(pending['execution_available']);self.assertEqual(pending['unavailable_code'],'variant_selection_required')
             selected=self.ui.workbench_image_publish_preview(destination['id'], unified['id'], unified['digest'], '12')
             self.assertTrue(selected['execution_available'])
+            self.assertEqual(selected['capacity']['target_count'], 1)
+            self.assertEqual(selected['capacity']['retained_count'], 1)
+            self.assertEqual(selected['capacity']['final_count'], 2)
+            subset=self.ui.workbench_image_publish_preview(destination['id'], unified['id'], unified['digest'], '12', [0])
+            self.assertEqual(subset['desired_value'], selected['desired_value'])
+            self.assertNotEqual(subset['digest'], selected['digest'])
+            with self.assertRaises(ValidationError):
+                self.ui.workbench_image_publish_start(destination['id'], unified['id'], unified['digest'], selected['digest'], '12', True, [0])
+            with self.assertRaises(ValidationError):
+                self.ui.workbench_image_publish_preview(destination['id'], unified['id'], unified['digest'], '12', [0, 0])
+            parent['pictures'].append({'id':'333-CBT123_012026'})
+            parent['variations'][0]['picture_ids'].append('333-CBT123_012026')
+            responses['/categories/CBT321']['settings']['max_pictures_per_item']=2
+            excess=self.ui.workbench_image_publish_preview(destination['id'], unified['id'], unified['digest'], '12', [0])
+            self.assertIsNone(excess['unavailable_code'])
+            self.assertTrue(excess['execution_available'])
+            self.assertEqual(excess['target']['picture_limit_policy'], 'variant_only_v1')
+            self.assertEqual(excess['capacity']['final_count'], 2)
+            parent['pictures'].pop()
+            parent['variations'][0]['picture_ids'].pop()
+            responses['/categories/CBT321']['settings']['max_pictures_per_item']=12
             with self.assertRaises(ValidationError):
                 self.ui.workbench_image_publish_start(destination['id'], unified['id'], unified['digest'], selected['digest'], '12')
             variant_job=self.ui.workbench_image_publish_start(destination['id'], unified['id'], unified['digest'], selected['digest'], '12', True)

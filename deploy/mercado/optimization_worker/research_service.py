@@ -177,13 +177,61 @@ def isolate_prepared_research(store, request, diagnostic=None):
                     or signed.get('case_id') != snapshot.get('case_id')
                     or signed.get('snapshot_id') != snapshot.get('snapshot_id')
                     or signed.get('input_hash') != canonical_hash(record['payload'])
-                    or not _valid_plan_input(signed.get('plan',{}))): return False
+                    or not _valid_plan_input(signed.get('plan',{}),bound=True)): return False
             except (KeyError,TypeError,ValueError): return False
         record.update(state='unknown',reason='unknown',resume_state='prepared')
         if diagnostic:
             record['dispatch_diagnostic'] = diagnostic
         store._put(db,record)
         return True
+
+
+def process_candidate_import_step(store, client, journal, request, *, dispatcher=None):
+    from .host_session import UnknownHostRequest, worker_records, fence
+    from .candidate_image_upload import import_candidate, finish
+    from .research_return_bridge import next_gallery_step
+    try:
+        record = store.inspect(request)
+    except UnknownHostRequest:
+        # A new claim can reach the worker journal before the host creates its session.
+        return False
+    if (not record.get('retired') and record.get('auto_round_version') == 1
+            and record.get('state') == 'collector_upload_unknown'):
+        if settle_interrupted_upload(store, client, journal, request):
+            if dispatcher is not None:
+                dispatcher.acknowledge_reconciliation(request)
+            return True
+        # Never resubmit if the original receipt could not be confirmed.
+        with store._db() as db:
+            current = store._get(db, request)
+            if current == record:
+                current.update(state='unknown', resume_state=record['state'], reason='unknown',
+                               dispatch_diagnostic={'code': 'round_receipt_unconfirmed'})
+                store._put(db, current)
+        return True
+    if record.get('retired') or record.get('state')!='candidate_images_pending':return False
+    step=next_gallery_step(record)
+    lookup_step = (step and step.get('stage') in ('manifest', 'image')
+                   and callable(getattr(client, 'recover_research_candidate', None))
+                   and record['collector_pending'].get('candidate_import_v1') is True)
+    if not lookup_step and (not step or step.get('stage') not in ('import','reconcile_import','finish')):return False
+    if step.get('stage')=='finish' and (record.get('collector_pending') or {}).get('candidate_import_v1') is not True:return False
+    active=[row['claim'] for row in worker_records(journal, active_only=True) if not row.get('done') and not row.get('recovery_pending') and row.get('request_id')==request]
+    if len(active)!=1:raise ValueError('Original active research lease required')
+    def renew():
+        fence(client, journal, request, expected_claim=active[0])
+    if lookup_step:
+        from .gallery_recovery import recover_candidate
+        return recover_candidate(store, request, active[0], step['identity'], client, renew) is not None
+    if step['stage']=='finish':finish(store,request,active[0],renew,require_manifest=True,client=client)
+    else:import_candidate(store,request,active[0],step['identity'],client,renew)
+    return True
+
+
+def research_dispatch_ready(action,full_ready,gallery_ready):
+    if action.get('action')=='collect_candidate_images' and action.get('state')=='candidate_images_pending':
+        return gallery_ready() is True
+    return full_ready() is True
 
 
 def settle_interrupted_upload(store, client, journal, request):
@@ -198,7 +246,7 @@ def settle_interrupted_upload(store, client, journal, request):
     state = record.get('state')
     if state not in ('collector_upload_unknown', 'candidate_images_pending') or record.get('retired'):
         return False
-    active = [row['claim'] for row in worker_records(journal)
+    active = [row['claim'] for row in worker_records(journal, active_only=True)
               if not row.get('done') and not row.get('recovery_pending') and row.get('request_id') == request]
     if len(active) != 1:
         return False
@@ -265,11 +313,74 @@ def validate_scoped_preflight(client, task_id, case_id, records, preflight):
     if not preflight(client,task_id,resume=resume,case_id=case_id): raise ValueError('Scoped identity or task not verified')
 
 
+def _resume_interrupted_search(client, task_id, store, journal, dispatcher):
+    """At exclusive startup, repair a pre-fix 404 retirement of a read-only search."""
+    from .client import APIError
+    from .direct_collection_mode import is_direct_collection
+    from .domain import canonical_hash
+    from .runtime import request_registered_claim
+
+    # Journal.save replaces the row. Never go looking through older attempts.
+    last = journal.db.execute('SELECT record FROM runs ORDER BY rowid DESC LIMIT 1').fetchone()
+    if not last or client.research_ledger_enabled is not True:
+        return False
+    row = json.loads(last[0])
+    claim = row['claim']
+    if (not row.get('done') or row.get('outcome') != 'lease_lost' or row.get('phase') != 'host_pending'
+            or row.get('pending') or row.get('recovery_pending') or claim.get('task_type') != 'research.bestseller'
+            or (task_id is not None and claim['id'] != task_id)
+            or (row.get('lease_diagnostic') or {}).get('status') != 404):
+        return False
+    request = row['request_id']
+    if request not in store.request_ids():
+        return False
+    host = store.inspect(request)
+    plan = dict(host.get('collector_plan') or {})
+    digest = plan.pop('digest', None)
+    if (host.get('state') != 'prepared' or not is_direct_collection(host)
+            or host.get('request_id') != request or host.get('task_type') != claim['task_type']
+            or host.get('payload') != claim['payload'] or host.get('context') != store.host_context(row['context'])
+            or host.get('binding') != canonical_hash({'kind': claim['task_type'], 'payload': claim['payload'], 'context': row['context']})
+            or plan.get('request_id') != request or digest != canonical_hash(plan)
+            or any(plan.get(k) != claim[k] for k in ('company_id', 'snapshot_id', 'input_hash'))
+            or any(host.get(k) for k in ('collector_pending', 'collector_evidence', 'collector_artifact_id',
+                                         'candidate_uploads', 'gallery_manifests', 'uploads', 'result'))):
+        return False
+    if host.get('retired'):
+        if host.get('retirement_reason') != 'original_worker_lease_inactive':
+            return False
+    elif not row.get('scoped_continue_intent'):
+        return False
+    # The server requires the original worker, lease, registration, snapshot and
+    # sole outstanding request. Keep the intent on disk across either commit.
+    try:
+        recovered = request_registered_claim(client, row, journal)
+        client.heartbeat(recovered)
+    except APIError as exc:
+        if exc.status in (403, 404, 409):
+            return False
+        raise
+    with store._db() as db:
+        if store._get(db, request) != host:
+            raise ValueError('Search changed during recovery')
+        host.pop('retired', None)
+        host.pop('retirement_reason', None)
+        store._put(db, host)
+    dispatcher.acknowledge_reconciliation(request)
+    row.update(claim=recovered)
+    for key in ('scoped_continue_intent', 'done', 'outcome', 'lease_diagnostic'):
+        row.pop(key, None)
+    journal.save(row)
+    return True
+
+
 def continue_scoped_startup(client, task_id, store, journal, dispatcher):
     from .domain import canonical_hash
     from .runtime import REGISTERED_RUN_PHASES, continue_registered_run
 
     active = journal.active()
+    if not active:
+        return _resume_interrupted_search(client, task_id, store, journal, dispatcher)
     if len(active) != 1:
         return False
     row = active[0]
@@ -347,36 +458,64 @@ def main():
         retry_poll = UnknownRetryPoll(client.retry_unknown_research_batch) if args.task_id is None else None
         ready = probe_ready
         store=SessionStore(host,client.identity)
+        if os.environ.get('OPTIMIZATION_USE_LIVE_ADAPTERS') == '1':
+            from .chrome_live_probe import probe_chrome
+            def gallery_chrome(nonce):
+                ok=probe_chrome(config['home'],config['cwd'],config['computer_use_cwd'],config['proxy'],timeout=timeouts['chrome'],require_screenshot=False) is True
+                return {'nonce':nonce,'observed_at':time.time(),'ok':ok}
+            def observe_gallery():
+                return check_research_capabilities({'chrome':gallery_chrome,'callback':probes['callback']},
+                    max_duration=max(timeouts.values()),max_age=max_age,required=('chrome','callback'))
+            gallery_ready=SingleFlightReadiness(observe_gallery,ttl=cache_ttl).ready
+        else:
+            gallery_ready=ready
+        def dispatch_ready():
+            return research_dispatch_ready(store.next(kinds={'research.bestseller'}),ready,gallery_ready)
         gate=ClaimGate(ready)
         gated_client=GatedClient(client,gate,queue_check=client.has_claimable_research if args.task_id is None else None)
         worker=Worker(gated_client,journal,providers={'research.bestseller':SessionProvider(store)},
                       capabilities=('research.bestseller',),task_id=args.task_id,single_active=True)
         def receipt_progress(request):
             from .tab_receipt_store import TabReceiptStore
-            records=[r for r in worker_records(journal) if r.get('request_id') == request and not r.get('done')]
+            records=[r for r in worker_records(journal, active_only=True) if r.get('request_id') == request and not r.get('done')]
             if len(records) != 1: raise ValueError('Active lease required')
-            bound=store.inspect(request).get('collector_plan') or {}
+            record = store.inspect(request)
+            bound=record.get('collector_plan') or {}
             plan=bound.get('plan') or {}
             queries=plan.get('queries')
-            if not isinstance(queries,list) or len(queries)!=3: return 0
+            if bound.get('search_group_digest'):
+                from .shein_four_groups import verify_binding
+                verify_binding(record,records[0]['claim'])
+            elif not isinstance(queries,list) or len(queries)!=3: return 0
             ledger=Path(journal).parent/'collector-bindings.sqlite'
             c = records[0]['claim']
             key = (request,bound.get('digest'),c['lease_epoch'])
             receipts=TabReceiptStore(str(ledger));staged=plan.get('strategy')=='staged-v1'
-            if plan.get('strategy') in ('card-visual-v3','card-home-v4'):
+            if plan.get('strategy') in ('card-visual-v3','card-home-v4','shein-home-v1'):
                 import sqlite3
                 from contextlib import closing
                 from .visual_candidate import VisualCandidate
-                if plan.get('strategy')=='card-home-v4':
-                    state=receipts.card_home_state(*key,queries,lambda:(fence(client,journal,request) or True))
+                if plan.get('strategy') in ('card-home-v4','shein-home-v1'):
+                    options={'platform':'shein-us','threshold':bound['collection_config']['min_sold']} if plan.get('strategy')=='shein-home-v1' else {}
+                    if bound.get('search_group_digest'):
+                        options.update(verified_v5=True,homepage_rounds=True)
+                    state=receipts.card_home_state(*key,queries,lambda:(fence(client,journal,request) or True),sales_known_target=bound.get('collection_config',{}).get('sales_known_target',100),**options)
                     groups=sum(state['progress']['completed_pages'])
                 else:
                     state=receipts.card_v3_state(*key,queries,lambda:(fence(client,journal,request) or True))
                     groups=receipts.resume_index(*key[:2],state['queries'],key[2],card_v3=True)
+                from .direct_collection_mode import uses_continuous_search
+                from .tiered_search import active, continuous_progress
+                if plan.get('strategy') in ('shein-home-v1','card-home-v4') and uses_continuous_search(record):
+                    review = VisualCandidate(ledger,key,plan,None,c)
+                    with closing(review.open()) as db:
+                        db.execute('BEGIN')
+                        if active(db,key):
+                            return continuous_progress(db,key,review.scope,groups,len(state['queries']))
                 with closing(sqlite3.connect(str(ledger))) as db:
                     steps=sum(db.execute('SELECT count(*) FROM '+table+' WHERE request_id=? AND plan_digest=? AND lease_epoch=?',key).fetchone()[0]
                               for table in ('card_v3_batches','card_v3_pages','card_v3_details','card_v3_visual_evidence'))
-                details=state['progress']['detail_count'] if groups>=3 else 0
+                details=state['progress']['detail_count'] if groups>=3 or (plan.get('strategy')=='shein-home-v1' and state.get('end_reason')) else 0
                 photos=VisualCandidate(ledger,key,plan,None,c).durable_photo_count()
                 return groups,details,photos,5+len(state['queries']),steps
             if plan.get('strategy')=='visual-v2':
@@ -397,7 +536,7 @@ def main():
                 return groups, details, photos
             return groups, details
         dispatcher=Dispatcher(dispatch_journal,store,before=lambda request:fence(client,journal,request), progress_probe=receipt_progress,
-                              bridge_factory=lambda request:build_bridge(request,client,store,journal),config=config,host_probe=ready)
+                              bridge_factory=lambda request:build_bridge(request,client,store,journal),config=config,host_probe=dispatch_ready)
         from .archived_recovery import resume_waiting_gallery
         from .home_verified_recovery import resume_verified_waiting
         def resume_gallery(locked_journal):
@@ -405,7 +544,7 @@ def main():
                 resume_verified_waiting(locked_journal, store, client, Path(journal).parent/'collector-bindings.sqlite', args.task_id)
             except (APIError, ValueError, OSError, sqlite3.Error):
                 print('Verified browser recovery could not be completed; task remains waiting.', file=sys.stderr)
-            return resume_waiting_gallery(locked_journal,store,client,dispatcher,args.task_id)
+            return resume_waiting_gallery(locked_journal,store,client,dispatcher,args.task_id,browser_ready=gallery_ready)
         if client.research_ledger_enabled:
             worker.resume_waiting = resume_gallery
         stop=threading.Event()
@@ -431,7 +570,7 @@ def main():
             if not Path(journal).exists():
                 return False
             try:
-                records = worker_records(journal)
+                records = worker_records(journal, active_only=True)
             except sqlite3.OperationalError as exc:
                 if 'no such table: runs' in str(exc):
                     return False
@@ -440,8 +579,30 @@ def main():
             if len(active) > 1:
                 raise ValueError('Multiple active research requests require reconciliation')
             return bool(active and not active[0].get('recovery_pending') and store.next(kinds={'research.bestseller'},request_id=active[0]['request_id']).get('action') in ALLOWED_ACTIONS)
+        def local_progress():
+            if not Path(journal).exists(): return False
+            try: records=worker_records(journal, active_only=True)
+            except sqlite3.OperationalError as exc:
+                if 'no such table: runs' in str(exc): return False
+                raise
+            active=[row for row in records if not row.get('done') and not row.get('recovery_pending')]
+            if len(active)>1: raise ValueError('Multiple active research requests require reconciliation')
+            if not active:
+                return False
+            request = active[0]['request_id']
+            advanced = process_candidate_import_step(store, client, journal, request, dispatcher=dispatcher)
+            if advanced and store.inspect(request).get('state') == 'candidate_images_pending':
+                try:
+                    bridge = build_bridge(request, client, store, journal,
+                                          ledger_path_override=Path(journal).parent/'collector-bindings.sqlite',
+                                          progress_only=True)
+                    bridge.poll_progress()
+                except (APIError, sqlite3.Error, ValueError, KeyError):
+                    # Progress reporting may resume at the next committed gallery step.
+                    pass
+            return advanced
         host_runner=CooperativeResearchHost(gate,worker,dispatcher.tick,idle_poll_seconds=idle_poll, isolate_unknown=isolate_unknown,
-            dispatch_needed=dispatch_needed, status_provider=gated_client.queue_status)
+            dispatch_needed=dispatch_needed, status_provider=gated_client.queue_status, local_progress=local_progress,dispatch_ready=dispatch_ready)
         def locked_validation():
             if args.task_id is not None: validate_targeted_state(journal,host,args.task_id)
             if client.research_ledger_enabled:
@@ -476,11 +637,19 @@ def main():
                     try: recover_expired_original(client,active[0],with_journal.save)
                     finally: with_journal.close()
                     validate_scoped_preflight(client,None,scoped_case,worker_records(journal),scoped_identity_preflight)
+        next_browser_observation=0.0
         with ResearchService.from_host(host_runner,lock_path=lock,validate=locked_validation) as service:
             while not stop.is_set():
                 if retry_poll is not None:
                     retry_poll.tick()
                 print(service.tick(),flush=True)
+                if time.monotonic()>=next_browser_observation:
+                    next_browser_observation=time.monotonic()+15
+                    try:
+                        from .verification_browser_monitor import observe_waiting_browsers
+                        observe_waiting_browsers(Path(journal).parent/'collector-bindings.sqlite',store)
+                    except (OSError,ValueError,sqlite3.Error):
+                        print('Verification browser diagnostic unavailable',file=sys.stderr)
                 if args.mode=='once': break
                 stop.wait(5)
         return 0

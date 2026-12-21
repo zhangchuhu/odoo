@@ -3,6 +3,85 @@ from optimization_worker.research_return_bridge import ReturnBridge
 
 ID='8b4f7606-7811-4070-925d-d21cc78f13f0'
 class Tests(unittest.TestCase):
+    def test_host_poll_reports_new_checkpoints_once_without_renewing(self):
+        from contextlib import closing
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import Mock,patch
+        import sqlite3
+        from optimization_worker.card_sales_v3_checkpoints import initialize,seal_query
+        from optimization_worker.card_sales_v3_pipeline import initialize_pipeline
+        from optimization_worker.home_collection_policy import initialize_end_reason
+        from optimization_worker.research_return_bridge import build_bridge
+
+        claim=dict(id=400,snapshot_id=1,company_id=1,input_hash='hash',lease_epoch=1)
+        plan=dict(strategy='shein-home-v1',queries=['dress','skirt','gown'],result_limit=5)
+        binding=dict(plan=plan,digest='digest',collection_config={'min_sold':500})
+        record={}
+        store=Mock();store.inspect.side_effect=lambda _:record
+        client=Mock();client.research_ledger_enabled=False
+        scope=(ID,'digest',1)
+        with TemporaryDirectory() as tmp, patch('optimization_worker.host_session.worker_records',return_value=[{'claim':claim,'request_id':ID}]), patch('optimization_worker.host_session.fence') as renew:
+            path=Path(tmp)/'ledger'
+            bridge=build_bridge(ID,client,store,'journal',ledger_path_override=path)
+            with closing(sqlite3.connect(path)) as db:
+                initialize(db);initialize_pipeline(db);initialize_end_reason(db)
+                for i,q in enumerate(plan['queries']):
+                    seal_query(db,scope,i,q,fence=lambda:True)
+                db.commit()
+                record.update(state='prepared',collector_plan=binding,suggestion_selection={
+                    'queries':[dict(text=q,source='category_anchor') for q in plan['queries']]})
+                bridge.poll_progress()
+                bridge.poll_progress()
+                self.assertEqual(client.research_progress.call_count,1)
+                db.execute('INSERT INTO card_v3_pages VALUES (?,?,?,?,?,?)',(*scope,0,1,'home_complete'))
+                db.commit()
+                bridge.poll_progress()
+                self.assertEqual(client.research_progress.call_count,2)
+                self.assertEqual(client.research_progress.call_args.args[-1]['operator']['items']['search'],{'1':None})
+                record['retired']=True
+                bridge.poll_progress()
+                self.assertEqual(client.research_progress.call_count,2)
+                renew.assert_not_called()
+
+    def test_candidate_import_follows_confirmed_gallery_before_next_candidate(self):
+        from optimization_worker.research_return_bridge import next_gallery_step
+        a={'platform':'shein-us','item_id':'1','url':'https://us.shein.com/item-p-1.html'}
+        b={'platform':'shein-us','item_id':'2','url':'https://us.shein.com/item-p-2.html'}
+        pending={'candidate_import_v1':True,'result':{'candidates':[a,b]},
+                 'gallery_manifests':{'shein-us:1':{'images':['https://img.sheincdn.com/1.jpg']}},
+                 'candidate_uploads':{'shein-us:1:0':{'state':'confirmed','artifact_id':'11'}}}
+        record={'state':'candidate_images_pending','collector_pending':pending}
+        self.assertEqual(next_gallery_step(record)['stage'],'import')
+        pending['candidate_imports']={'shein-us:1':{'state':'unknown'}}
+        self.assertEqual(next_gallery_step(record)['stage'],'reconcile_import')
+        pending['candidate_imports']['shein-us:1']={'state':'confirmed','library_id':12}
+        self.assertEqual(next_gallery_step(record)['identity'],'shein-us:2')
+    def test_gallery_progress_counts_only_complete_confirmed_galleries(self):
+        from optimization_worker.research_return_bridge import gallery_progress
+        a={'platform':'shein-us','item_id':'1','url':'a'};b={'platform':'shein-us','item_id':'2','url':'b'};c={'platform':'shein-us','item_id':'3','url':'c'}
+        record={'state':'candidate_images_pending','collector_pending':{'result':{'candidates':[a,b,c]},
+                'gallery_skips':[{'identity':'shein-us:3','reason':'operator_requested'}],
+                'gallery_manifests':{'shein-us:1':{'images':['x']},'shein-us:2':{'images':['x','y']}},
+                'candidate_uploads':{'shein-us:1:0':{'state':'confirmed'},'shein-us:2:0':{'state':'confirmed'}}}}
+        self.assertEqual(gallery_progress(record),{'total':3,'completed':1,'skipped':1,'current':'shein-us:2','stage':'image','retry':0})
+
+    def test_gallery_progress_exposes_imported_and_skipped_candidates(self):
+        from optimization_worker.research_return_bridge import gallery_progress
+        a={'platform':'shein-us','item_id':'1','url':'a'};b={'platform':'shein-us','item_id':'2','url':'b'}
+        record={'state':'candidate_images_pending','collector_pending':{'candidate_import_v1':True,'result':{'candidates':[a,b]},
+                'gallery_manifests':{'shein-us:1':{'images':['x']}},'candidate_uploads':{'shein-us:1:0':{'state':'confirmed'}},
+                'candidate_imports':{'shein-us:1':{'state':'confirmed','library_id':12}},'gallery_skips':[{'identity':'shein-us:2','reason':'operator_requested'}]}}
+        progress=gallery_progress(record)
+        self.assertEqual(progress['items'],[{'identity':'shein-us:1','state':'imported','library_id':12,'reason':''},{'identity':'shein-us:2','state':'skipped','library_id':None,'reason':'operator_requested'}])
+    def test_candidate_failure_report_is_fenced_and_returns_retry_decision(self):
+        calls=[]
+        bridge=ReturnBridge(ID,lambda:{'task_type':'research.bestseller'},lambda:calls.append('fence'),
+                            {'candidate_failure':lambda claim,data:(calls.append(data) or {'decision':'retry'})})
+        data={'identity':'shein-us:1','stage':'gallery','code':'gallery_navigation_failed'}
+        self.assertEqual(bridge.call(ID,'candidate_failure',data),{'accepted':True,'failure':{'decision':'retry'}})
+        self.assertEqual(calls,['fence',data])
+        with self.assertRaises(ValueError):bridge.call(ID,'candidate_failure',dict(data,code='browser_unavailable'))
     def test_arm_verification_returns_scoped_watch(self):
         bridge=ReturnBridge(ID,lambda:{'task_type':'research.bestseller'},lambda:None,
                             {'arm_home_verification':lambda c,d:{'stage':'search'}})
@@ -21,6 +100,13 @@ class Tests(unittest.TestCase):
         bridge=ReturnBridge(ID,lambda:{'task_type':'research.bestseller'},lambda:None,
                             {'home_expansion_options':lambda c,d:{'queries':['conjunto mujer falda blusa']}})
         self.assertEqual(bridge.call(ID,'home_expansion_options',{}),{'accepted':True,'expansion':{'queries':['conjunto mujer falda blusa']}})
+    def test_shein_expansion_uses_peer_extension_origin(self):
+        from types import SimpleNamespace
+        from optimization_worker.research_return_bridge import expansion_progress_event
+        broker=SimpleNamespace(challenge={'platform':'shein-us'},anchor_origin='anchor',peer_origin='peer',window=1,session='s',tab=2)
+        self.assertEqual(expansion_progress_event(broker,ID,[])['native_origin'],'peer')
+        broker.challenge['platform']='mercado-libre-mx'
+        self.assertEqual(expansion_progress_event(broker,ID,[])['native_origin'],'anchor')
     def test_suggestion_bootstrap_requires_exact_fields_and_scoped_fence(self):
         calls=[]
         bridge=ReturnBridge(ID,lambda:{'task_type':'research.bestseller'},lambda:calls.append('fence'),
@@ -131,6 +217,15 @@ class Tests(unittest.TestCase):
             slot.write_bytes(b'image')
             self.assertEqual(read_saved_original(slot), b'image')
 
+    def test_gallery_step_skips_only_the_operator_selected_candidate(self):
+        from optimization_worker.research_return_bridge import next_gallery_step
+        candidates=[{'platform':'shein-us','item_id':str(i),'url':'https://example.test/'+str(i)} for i in (1,2,3)]
+        pending={'result':{'candidates':candidates},'gallery_skips':[{'identity':'shein-us:2','reason':'operator_requested'}],
+                 'gallery_manifests':{'shein-us:1':{'images':['https://example.test/1.jpg']}},
+                 'candidate_uploads':{'shein-us:1:0':{'state':'confirmed'}}}
+        self.assertEqual(next_gallery_step({'state':'candidate_images_pending','collector_pending':pending}),
+                         {'identity':'shein-us:3','detail_url':'https://example.test/3','stage':'manifest'})
+
     def test_gallery_status_follows_committed_receipts_across_candidates(self):
         from optimization_worker.research_return_bridge import next_gallery_step
         candidates = [{'platform': 'market', 'item_id': str(i), 'url': f'https://market.test/{i}'} for i in (1, 2)]
@@ -188,7 +283,7 @@ class Tests(unittest.TestCase):
                                             'mime_type': 'image/png', 'digest': digest}
             with patch('optimization_worker.host_session.worker_records', return_value=[{'claim':claim, 'request_id':ID}]), \
                     patch('optimization_worker.host_session.fence'), patch('optimization_worker.tab_receipt_store.TabReceiptStore') as receipts, \
-                    patch('optimization_worker.tab_receipt_supervisor.NativeSupervisor') as supervisor:
+                    patch('optimization_worker.tab_receipt_supervisor.GallerySupervisor') as supervisor:
                 receipts.return_value.resume_index.return_value = 3
                 supervisor.return_value.fresh_confirmation.return_value = True
                 bridge = build_bridge(ID, client, store, 'journal')
@@ -449,3 +544,50 @@ class BrowserGuardTests(unittest.TestCase):
             bridge=build_bridge(ID,object(),store,'journal')
             bridge.call(ID,'reconcile_image',{'identity':'one','artifact_id':'12','order':0});failed.close.assert_not_called()
             bridge.call(ID,'reconcile_image',{'identity':'two','artifact_id':'13','order':0});failed.close.assert_called_once();replacement.start.assert_called_once();upload.assert_not_called()
+
+class BoundReadBudgetTests(unittest.TestCase):
+    def test_repeated_enumeration_failure_waits_after_restart(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from optimization_worker.host_session import SessionStore
+        from optimization_worker.research_return_bridge import build_bridge
+        claim={'task_type':'research.bestseller','lease_epoch':1}
+        diag=dict(stage='binding',symptom='computer_browser_enumeration_unavailable',page_type='extension',tab_match='unknown')
+        plan=dict(strategy='shein-home-v1',queries=['a','b','c'])
+        with TemporaryDirectory() as tmp:
+            store=SessionStore(Path(tmp)/'store','fixture')
+            with store._db() as db:
+                store._put(db,dict(request_id=ID,state='prepared',collector_plan=dict(plan=plan,digest='d',collection_config=dict(min_sold=100))))
+            with patch('optimization_worker.host_session.worker_records',return_value=[dict(request_id=ID,claim=claim)]), \
+                 patch('optimization_worker.host_session.fence'),patch('optimization_worker.tab_receipt_store.TabReceiptStore.card_home_state'), \
+                 patch('optimization_worker.tab_receipt_supervisor.CardPageSupervisor') as supervisor:
+                active=supervisor.return_value
+                active.confirmed_task_target.return_value=dict(tab_id=4,window_id=2)
+                active.direct_read_action.return_value=[ID,'d',1,2,3,37,29]
+                def report():
+                    bridge=build_bridge(ID,object(),store,'journal',ledger_path_override=Path(tmp)/'db')
+                    try:
+                        return bridge.call(ID,'page_blocked',dict(code='page_unreadable',diagnostic=diag))
+                    finally:
+                        bridge.close()
+                self.assertEqual(report()['recovery']['action'],'read_bound_tab')
+                self.assertEqual(store.inspect(ID)['state'],'prepared')
+                active.direct_read_action.return_value=[ID,'d',1,2,3,38,29]
+                self.assertEqual(report()['recovery']['action'],'read_bound_tab')
+                self.assertEqual(report(),{'accepted':True})
+                self.assertEqual(store.inspect(ID)['state'],'waiting')
+
+
+class KeywordProgressTests(unittest.TestCase):
+    def test_progress_rejects_missing_sources_and_order_drift(self):
+        from optimization_worker.research_return_bridge import v4_progress_terms
+        tiers = [dict(text=str(i), source='image_fallback', audit={}) for i in range(5)]
+        selection = dict(search_tiers=tiers)
+        self.assertEqual(v4_progress_terms(selection, ['0', '1', '2', '3'])[-1],
+                         dict(text='3', source='image_fallback'))
+        with self.assertRaises(ValueError):
+            v4_progress_terms(selection, ['0', '1', '2', '4'])
+        del tiers[3]['source']
+        with self.assertRaises(ValueError):
+            v4_progress_terms(selection, ['0', '1', '2', '3'])

@@ -7,6 +7,12 @@ const REQUEST = '8ef82438-a6e9-4358-a47d-a67eb233c95c';
 const NEW_REQUEST = '5ef82438-a6e9-4358-a47d-a67eb233c95c';
 
 for (const extension of ['chrome_extension', 'shein_extension']) {
+  test(extension + ' automatic reconnect reuses popup without taking focus', async () => {
+    const {opener}=require('../'+extension+'/collector_popup.js');let focuses=0,createdOptions;
+    const windows=[];const api={runtime:{getURL:()=>BASE,getContexts:async()=>[],sendNativeMessage:async()=>({ok:true,matches:true,request_id:REQUEST,task_id:228,bound_tab_id:7})},tabs:{get:async id=>({id,windowId:10})},windows:{getAll:async()=>windows,create:async options=>{createdOptions=options;const row={id:11,type:'popup',tabs:[{url:options.url}]};windows.push(row);return row},update:async()=>{focuses++}}};
+    const open=opener(api,'native',async()=>SESSION);await open(7,{quiet:true});await open(7,{quiet:true});
+    assert.equal(createdOptions.focused,false);assert.equal(focuses,0);assert.equal(windows.length,1);
+  });
   test(extension + ' reuses the exact popup, even for concurrent opens', async () => {
     const {opener} = require('../' + extension + '/collector_popup.js');
     const windows = [{id: 10, type: 'normal', tabs: [{url: BASE + '?tab=7'}]}];

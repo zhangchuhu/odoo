@@ -4,6 +4,48 @@ from optimization_worker.home_suggestions import rank_suggestions, initial_queri
 
 
 class HomeSuggestionTests(unittest.TestCase):
+    def test_mercado_skirt_set_keeps_component_and_relaxes_features(self):
+        from optimization_worker.home_suggestions import mercado_skirt_queries
+        profile = dict(subtype='conjunto de top y falda larga', construction=['calado'],
+                       defining_features=[], query_seeds=['conjunto mujer falda'],
+                       selling_point_codes=['sleeveless','maxi_length'])
+        ranked = rank_suggestions('womens_skirt_set', [
+            dict(text='conjunto mujer', position=1), dict(text='conjunto con pantalones', position=2)], [])
+        rows = mercado_skirt_queries(ranked, profile, ['conjunto de top corto y falda larga'])
+        terms = [row['text'] for row in rows]
+        for feature in ('top corto','sin mangas','falda larga calada'):
+            self.assertIn(feature, terms[0])
+        self.assertEqual(rows[0]['observed_text'], 'conjunto mujer')
+        self.assertTrue(all('falda' in term and 'mujer' in term for term in terms))
+        self.assertTrue(any('calada' in t and 'larga' not in t for t in terms))
+        self.assertTrue(any('larga' in t and 'calada' not in t for t in terms))
+        self.assertEqual(terms[-1], 'conjunto con falda para mujer')
+        sparse = mercado_skirt_queries([], dict(profile, subtype='', query_seeds=[], construction=[],
+                                                 selling_point_codes=[]), [])
+        self.assertGreaterEqual(len(set(r['text'] for r in sparse)), 3)
+        self.assertFalse(any('calada' in r['text'] for r in sparse))
+
+    def test_progressive_shein_ends_at_category_and_audience(self):
+        from optimization_worker.home_suggestions import progressive_shein_queries
+        profile = dict(category_code='womens_skirt_set', category='women skirt set',
+                       subtype='skirt set', query_seeds=['women skirt set'],
+                       style=['romantic', 'elegant'], construction=['floral openwork lace'],
+                       defining_features=[], selling_point_codes=['puff_sleeve', 'lace'],
+                       selling_points=['puff sleeve', 'lace'])
+        observed = dict(text='women skirt set elegant', observed_text='women skirt set elegant',
+                        source='platform_suggestion', position=1)
+        for evidence in ([], [observed]):
+            rows = progressive_shein_queries(evidence, profile)
+            terms = [r['text'] for r in rows]
+            self.assertIn('floral', terms[0])
+            self.assertIn('puff sleeve', terms[0])
+            self.assertTrue(all('lace' in t for t in terms[:-1]))
+            self.assertEqual(terms[-1], 'skirt set women')
+            self.assertEqual(len(terms), len(set(terms)))
+            self.assertLessEqual(len(terms[3:]), 6)
+            self.assertGreater(len(terms), 4)
+            self.assertEqual(any(r.get('observed_text') for r in rows), bool(evidence))
+
     def test_relevance_dedup_and_observed_order(self):
         observations=[{'text':'Conjunto mujer formal','position':1},
                       {'text':'Conjunto mujer falda blusa','position':2},
@@ -12,6 +54,16 @@ class HomeSuggestionTests(unittest.TestCase):
         rows=rank_suggestions('womens_skirt_set',observations,[])
         self.assertEqual([r['text'] for r in rows],['Conjunto mujer falda blusa','Conjunto mujer formal'])
         self.assertTrue(all(r['source']=='platform_suggestion' for r in rows))
+
+    def test_titles_match_plural_category_and_reject_conflicting_components(self):
+        for category, good, bad in [
+                ('dress','Vestidos mujer','Vestidos con pantalones'),
+                ('womens_skirt_set','Conjuntos mujer faldas','Conjuntos mujer vestidos'),
+                ('blouse','Blusas mujer','Blusas con faldas'),
+                ('shoes','Zapato mujer','Zapatos con vestidos')]:
+            observed = [dict(text=text,position=n) for n,text in enumerate([bad,good],1)]
+            self.assertEqual([r['text'] for r in rank_suggestions(
+                category, observed, [], match_spanish_plurals=True)], [good])
 
     def test_real_mexico_suggestions_reject_english_pants_for_skirt_set(self):
         observations=[{'text':'Conjunto mujer elegante','position':1},{'text':'Conjunto mujer casual','position':2},
@@ -63,3 +115,39 @@ class HomeSuggestionTests(unittest.TestCase):
             rank_suggestions('womens_skirt_set',[{'text':'conjunto mujer falda https://example.test','position':1}],[])
         with self.assertRaises(ValueError):
             initial_queries('conjunto mujer falda',[],['conjunto mujer falda\nmalicious'])
+
+
+class ConstraintTests(unittest.TestCase):
+    def test_shein_adds_only_missing_profile_terms(self):
+        from optimization_worker.home_suggestions import constrained_suggestions
+        profile = dict(query_language='en-US', category_code='womens_skirt_set', category='skirt set',
+                       subtype='matching set', query_seeds=['skirt set'], style=['romantic', 'elegant'])
+        raw = ["skirt set vacation", "women's skirt set elegant", "girls skirt set"]
+        ranked = [dict(text=text, position=i, source='platform_suggestion') for i, text in enumerate(raw, 1)]
+        actual = constrained_suggestions(ranked, profile)
+        self.assertEqual([r['text'] for r in actual], ['skirt set vacation women romantic', raw[1]])
+        self.assertEqual([(r['observed_text'], r['position']) for r in actual], [(raw[0], 1), (raw[1], 2)])
+
+    def test_spanish_inflection_and_unknown_audience(self):
+        from optimization_worker.home_suggestions import constrained_suggestions
+        profile = dict(query_language='es-MX', category_code='blouse', category='blusa',
+                       subtype='blusa', query_seeds=['blusa'], style=['romántico'])
+        rows = [dict(text='blusas románticas'), dict(text='blusa de encaje')]
+        self.assertEqual([r['text'] for r in constrained_suggestions(rows, profile)],
+                         ['blusas románticas', 'blusa de encaje romántico'])
+
+class TieredQueries(unittest.TestCase):
+    def test_strict_to_broad_preserves_observed_phrase(self):
+        from optimization_worker.home_suggestions import tiered_shein_queries
+        profile=dict(selling_point_codes=['long_sleeve','midi_length'],query_seeds=['skirt set','two piece skirt set','skirt suit'])
+        rows=tiered_shein_queries([dict(text='skirt set women elegant',observed_text='skirt set',position=1,source='platform_suggestion')],profile)
+        self.assertEqual([r['added_attributes'] for r in rows],[['long sleeve','midi'],['long sleeve'],['midi'],[]])
+        self.assertTrue(all(r['observed_text']=='skirt set' for r in rows))
+
+    def test_mercado_uses_confirmed_spanish_sleeve_term(self):
+        from optimization_worker.home_suggestions import tiered_shein_queries
+        profile=dict(query_language='es-MX',category_code='womens_dress',category='vestido',subtype='vestido',
+                     style=['elegante'],selling_point_codes=['long_sleeve','midi_length'],query_seeds=['vestido'])
+        rows=tiered_shein_queries([dict(text='vestido mujer elegante',observed_text='vestido')],profile)
+        self.assertEqual([row['added_attributes'] for row in rows],
+                         [['manga larga','midi'],['manga larga'],['midi'],[]])

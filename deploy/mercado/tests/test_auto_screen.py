@@ -21,6 +21,29 @@ class ScreeningTests(unittest.TestCase):
         for key, val in [('sales_max', True), ('stock_min', -1), ('start', '2026-11-01'), ('end', self.criteria['start']), ('timezone', 'UTC'), ('sales_policy', 'net')]:
             with self.assertRaises(ValueError): self.m.parse_criteria(dict(self.criteria, **{key: val}))
 
+    def test_inventory_only_never_reads_orders_and_keeps_stock_boundary(self):
+        criteria = {'site_id': 'MLM', 'timezone': 'America/Mexico_City', 'stock_min': 51}
+        item = dict(self.product, variations=[dict(id='a', available_quantity=26),
+                                              dict(id='b', available_quantity=25)])
+        paths = []
+
+        def get(path, query=()):
+            paths.append(path)
+            if path == '/marketplace/users/9/items/search':
+                return dict(seller_id='9', paging=dict(total=1, limit=50, offset=0), results=['MLM1'])
+            self.assertEqual(path, '/marketplace/items/MLM1')
+            return item
+
+        products, orders, source = self.m.collect_shop(get, '9', criteria)
+        self.assertEqual(len(paths), 4)
+        self.assertEqual(orders, [])
+        self.assertFalse(source['orders_complete'])
+        result = self.m.screen_products(products, orders, criteria, '9', source['orders_complete'])
+        self.assertEqual(result['matches'][0]['available_quantity'], 51)
+        self.assertNotIn('sales_units', result['matches'][0])
+        products[0]['variations'][0]['available_quantity'] = 25
+        self.assertEqual(self.m.screen_products(products, [], criteria, '9', False)['matches'], [])
+
     def sized(self, sku_id, size, quantity, color='black'):
         return dict(id=sku_id, available_quantity=quantity, attribute_combinations=[dict(id='SIZE', value_name=size), dict(id='COLOR', value_name=color)])
 
@@ -114,9 +137,27 @@ class ScreeningTests(unittest.TestCase):
                 detail_calls.append(path)
                 return dict(id='MLM1', seller_id='9', site_id='MLM', title='Dress', variations=[dict(id='v1', available_quantity=20 + len(detail_calls))])
             raise AssertionError(path)
-        with self.assertRaisesRegex(ValueError, 'changed'):
+        with self.assertRaisesRegex(self.m.ScreeningCheckError, 'changed') as error:
             self.m.collect_shop(get, '9', self.criteria)
+        self.assertEqual(error.exception.code, 'product_details_changed')
+        self.assertEqual(error.exception.details, {'changed_count': 1, 'items': [{'item_id': 'MLM1', 'fields': ['variations']}]})
         self.assertEqual(len(detail_calls), 2)
+
+    def test_live_provider_accepts_tag_reordering(self):
+        tags = iter([['tag_b', 'tag_a'], ['tag_a', 'tag_b']])
+
+        def get(path, query=()):
+            if path.endswith('/items/search'):
+                return dict(seller_id='9', results=['MLM1'], paging=dict(total=1, limit=50, offset=0))
+            if path.endswith('/orders/search'):
+                return dict(results=[], paging=dict(total=0, limit=50))
+            if path == '/marketplace/items/MLM1':
+                return dict(self.product, tags=next(tags))
+            raise AssertionError(path)
+
+        products, orders, _ = self.m.collect_shop(get, '9', self.criteria)
+        self.assertEqual(products[0]['tags'], ['tag_a', 'tag_b'])
+        self.assertEqual(len(self.evaluate(products, orders)['matches']), 1)
 
     def test_live_provider_refuses_unknown_and_unsupported_pagination(self):
         for paging in ({}, {'total': 1001, 'limit': 50}, {'total': 1, 'limit': 50}):

@@ -9,10 +9,20 @@
   const popupRequest = new URL(location.href).searchParams.get('request');
   const trackPopup = globalThis.CollectorPopup?.monitor(chrome, HOST, window, target);
   let busy=false, selected=false, enabled=false, requestId=popupRequest;
+  const galleryAuto=typeof AutoGalleryOpen==='undefined'?null:AutoGalleryOpen.create();
   const status=document.getElementById("binding-status");
   const connect=document.getElementById("binding-connect");
   const identity=document.getElementById("binding-identity");
   function show(message){if(status) status.textContent=message;}
+  document.getElementById('home-watch-verification')?.addEventListener?.('click',async()=>{
+    try{
+      if(!requestId)throw Error('缺少原任务标识');
+      const tab=await chrome.tabs.get(target),session=await sessionId();
+      const result=await chrome.runtime.sendMessage({type:'shein_verification_watch_start',request_id:requestId,tab_id:target,window_id:tab.windowId,session_id:session,rearm:!selected});
+      if(result?.ok!==true)throw Error('未能建立当前商品的验证观察');
+      show('已开始核对当前商品，页面恢复后将继续原任务');
+    }catch(error){show(error.message || '验证观察失败');}
+  });
   let anchorAttempts=0, landingStarted=0;
   async function restoreGuard(state,tab) {
     if (state?.anchor_required === true && state.anchor_active !== true) throw Error('anchor_rebind_pending');
@@ -107,7 +117,17 @@
       }
       if (state.gallery_phase === true) {
         if (activate) activate.textContent = '打开当前合格商品图库';
-        if (state.gallery_binding_required === true) show('候选研究结果已入库。点击“打开当前合格商品图库”以确认本次会话的商品详情。');
+        const changed = state.gallery_identity && state.gallery_url && !tab.pendingUrl && tab.status!=='loading' &&
+          !matchesCollectorDestination(tab.url,state.gallery_url,state.gallery_identity);
+        if ((state.gallery_binding_required === true || changed) && galleryAuto) {
+          try {
+            show('正在自动打开并核验当前商品图库');
+            const product=await galleryAuto.open(()=>openBoundGallery({requestId,target,windowId:tab.windowId,session,platform:'shein-us',extract:'SHEIN_COLLECTOR_EXTRACT_DETAIL',restoreGuard,background:true}));
+            const input=document.getElementById('capture-product');if(input && input.value!==product.split(':')[1]){input.value=product.split(':')[1];input.dispatchEvent(new Event('input'));}
+            document.getElementById('capture-restore')?.click();
+            show('已核验图库商品 '+product);
+          } catch (_) {if(galleryAuto.exhausted()){enabled=false;show('商品图库连接未能恢复，任务将保留进度等待处理');}else show('正在重试当前商品图库连接');}
+        }
         return;
       }
       if (activate?.textContent === '打开当前合格商品图库') activate.textContent = '切换到已绑定任务标签';
@@ -116,7 +136,7 @@
       const challenge=response?.challenge;
       if (!challenge) return;
       const observedTab=await chrome.tabs.get(target);
-      const page=await chrome.tabs.sendMessage(target,{type:'SHEIN_COLLECTOR_EXTRACT_SEARCH',query:challenge.query,prior:[],limit:30});
+      const page=await chrome.tabs.sendMessage(target,{type:challenge.version===6?'SHEIN_COLLECTOR_EXTRACT_HOME_SEARCH':'SHEIN_COLLECTOR_EXTRACT_SEARCH',query:challenge.query,prior:[],limit:30});
       const receipt=CollectorBinding.makeReceipt(challenge,await sessionId(),observedTab,page,target,new Date().toISOString());
       const acknowledgement=await chrome.runtime.sendNativeMessage(HOST,{operation:'submit',receipt});
       CollectorGate.grant(receipt, acknowledgement?.ok === true);
@@ -147,7 +167,8 @@
     const tab = await chrome.tabs.get(target);
     const message = {...values, operation, request_id:requestId, tab_id:target, window_id:tab.windowId, session_id:await sessionId()};
     let reply = await bounded(chrome.runtime.sendNativeMessage(HOST, message), 'checkpoint_timeout',
-      operation === 'gallery_download_saved' ? 95000 : 12000);
+      operation === 'gallery_download_saved' ? 95000 :
+        operation === 'visual_photo_saved' && values.download_error === 'gallery_download_filename_mismatch' ? 20000 : 12000);
     if (reply?.error === 'checkpoint_guard_pending' && (operation === 'collector_progress' || operation === 'checkpoint_detail' || operation === 'next_candidate')) {
       const ready = await bounded(chrome.runtime.sendMessage({type:'ensure_collector_guard',
         request_id:requestId,tab_id:target,window_id:tab.windowId}), 'guard_ack_timeout');
@@ -157,13 +178,132 @@
     if (reply?.ok !== true) throw Error([reply?.error || 'checkpoint_unavailable', reply?.message].filter(Boolean).join('：'));
     return reply;
   };
-  globalThis.openCollectorCandidate = async (expectedIdentity, taskRecordId) => {
+  globalThis.confirmSheinHomePage=async(queryIndex,query)=>{
+    if(!selected || !enabled || !requestId || !Number.isInteger(queryIndex) || queryIndex<0 || queryIndex>8 || typeof query!=='string' || !query.trim())return false;
+    try {
+      const tab=await chrome.tabs.get(target),session=await sessionId();
+      const reply=await bounded(chrome.runtime.sendNativeMessage(HOST,{operation:'card_v3_page_challenge',request_id:requestId,
+        tab_id:target,window_id:tab.windowId,session_id:session,query_index:queryIndex,query,page:1}),'cards_timeout');
+      const challenge=reply?.challenge;
+      if(!challenge || challenge.platform!=='shein-us' || challenge.request_id!==requestId || challenge.query_index!==queryIndex || challenge.query!==query || challenge.page!==1 || challenge.tab_id!==target || challenge.window_id!==tab.windowId || challenge.session_id!==session || challenge.page_url!==tab.url)return false;
+      const observed=await chrome.tabs.sendMessage(target,{type:'SHEIN_COLLECTOR_EXTRACT_HOME_SEARCH',query,prior:[],limit:30});
+      const current=await chrome.tabs.get(target);
+      if(observed?.error || observed?.page_url!==tab.url || observed?.search_query!==query || !(observed.no_results || observed.observations?.length) || current.pendingUrl || current.url!==tab.url)return false;
+      const result=await bounded(chrome.runtime.sendNativeMessage(HOST,{operation:'card_v3_page_confirm',request_id:requestId,
+        tab_id:target,window_id:tab.windowId,session_id:session,receipt:{...challenge,observed_at:new Date().toISOString()}}),'cards_timeout');
+      return result?.ok===true;
+    } catch (_) {return false;}
+  };
+  globalThis.saveSheinHomeBatch=async(queryIndex,query,batchIndex,cards,prior=[])=>{
+    if(!Number.isInteger(batchIndex) || batchIndex<0 || !Array.isArray(cards) || !cards.length || !Array.isArray(prior))return false;
+    let stage='home_receipt_unconfirmed';
+    try {
+      if(!await globalThis.confirmSheinHomePage(queryIndex,query))throw Error(stage);
+      stage='home_tab_unavailable';
+      const tab=await chrome.tabs.get(target),session=await sessionId();
+      const verify=async()=>{
+        const active=await chrome.tabs.query({active:true,windowId:tab.windowId}),current=await chrome.tabs.get(target);
+        if(active.length!==1 || active[0].id!==target || current.url!==tab.url){stage='home_tab_unavailable';return false;}
+        const observed=await chrome.tabs.sendMessage(target,{type:'SHEIN_COLLECTOR_EXTRACT_HOME_SEARCH',query,prior,limit:10000});
+        if(observed?.error || observed?.page_url!==tab.url || observed?.search_query!==query || !Array.isArray(observed.observations))return false;
+        const keys=['product_id','title','is_ad','sales_text','bbox','url','thumbnail_url','card_metrics'];
+        return cards.every(card=>observed.observations.some(row=>keys.every(key=>JSON.stringify(row[key])===JSON.stringify(card[key]))));
+      };
+      stage='home_cards_changed';
+      if(!await verify())throw Error(stage);
+      stage='home_capture_failed';
+      let match;
+      for(const quality of [50,30]) {
+        const image=await chrome.tabs.captureVisibleTab(tab.windowId,{format:'jpeg',quality});
+        match=/^data:image\/jpeg;base64,([A-Za-z0-9+/]+={0,2})$/.exec(image || '');
+        if(!match)throw Error(stage);
+        if(match[1].length<850000)break;
+        if(quality===30){stage='home_capture_oversize';throw Error(stage);}
+        await new Promise(resolve=>setTimeout(resolve,650));
+      }
+      stage='home_cards_changed';
+      if(!await verify())throw Error(stage);
+      stage='home_batch_submit_unknown';
+      const reply=await bounded(chrome.runtime.sendNativeMessage(HOST,{operation:'card_v3_batch',request_id:requestId,tab_id:target,
+        window_id:tab.windowId,session_id:session,query_index:queryIndex,query,page:1,page_url:tab.url,batch_index:batchIndex,cards,screenshot:match[1]}),'cards_timeout');
+      if(reply?.ok!==true){stage='home_batch_rejected';throw Error(stage);}
+      return reply.search_complete ? reply : true;
+    } catch (_) {
+      if(stage==='home_batch_submit_unknown'){
+        const progress=await globalThis.collectorCheckpoint('collector_progress',{query_index:queryIndex}).catch(()=>null);
+        if(progress?.queries?.[queryIndex]===query && progress.search_complete)return {ok:true,search_complete:true,known_products:progress.known_products};
+        if(progress?.acknowledged && progress.next_batch_index===batchIndex+1 &&
+           cards.every((c,i)=>progress.cards?.[prior.length+i]?.product_id===c.product_id))return true;
+      }
+      throw Error(stage);
+    }
+  };
+  globalThis.finishSheinHomePage=async(queryIndex,query,noResults=false)=>{
+    for(let attempt=0;attempt<2;attempt++){
+      let stage='home_receipt_unconfirmed';
+      try {
+        if(!await globalThis.confirmSheinHomePage(queryIndex,query))throw Error(stage);
+        const tab=await chrome.tabs.get(target),session=await sessionId();
+        let partial=false;
+        for(let i=0;i<3;i++){
+          stage='home_content_unavailable';
+          const state=await chrome.tabs.sendMessage(target,noResults?{type:'SHEIN_COLLECTOR_EXTRACT_HOME_SEARCH',query,prior:[],limit:10000}:{type:'SHEIN_COLLECTOR_SCROLL'});
+          const current=await chrome.tabs.get(target);
+          if(current.pendingUrl || current.url!==tab.url)throw Error('home_page_binding_mismatch');
+          if(!state || state.error)throw Error(stage);
+          if(noResults ? state.no_results!==true : state.at_end!==true){
+            if(attempt===0 || noResults)throw Error('home_end_not_stable');
+            partial=true;break;
+          }
+        }
+        stage='home_finish_submit_unknown';
+        const reply=await bounded(chrome.runtime.sendNativeMessage(HOST,{operation:'card_v3_page_finish',request_id:requestId,tab_id:target,
+          window_id:tab.windowId,session_id:session,query_index:queryIndex,query,page:1,page_url:tab.url,
+          status:partial?'shein_partial':noResults?'end_of_results':'home_complete',next_url:null,end_checks:partial?0:3,
+          end_evidence:partial?'home_end_not_stable':noResults?'empty_results':'scroll_end'}),'cards_timeout');
+        if(reply?.ok!==true)throw Error('home_finish_rejected');
+        return true;
+      } catch(error) {
+        const code=error.message?.startsWith('home_')?error.message:stage;
+        if(code==='home_page_binding_mismatch')throw error;
+        if(code==='home_finish_submit_unknown' || code==='home_finish_rejected'){
+          const progress=await globalThis.collectorCheckpoint('collector_progress',{query_index:queryIndex}).catch(()=>null);
+          if(progress?.queries?.[queryIndex]===query && progress.query_closed===true)return true;
+        }
+        if(attempt===1)throw Error(code);
+        await new Promise(resolve=>setTimeout(resolve,700));
+      }
+    }
+  };
+  globalThis.openCollectorCandidate = async (expectedIdentity, taskRecordId, progress) => {
     if (!selected || !enabled || !requestId) throw Error('checkpoint_disconnected');
     const tab = await chrome.tabs.get(target);
-    return navigateCollectorCandidate({
+    const started=Date.now();
+    const attempt=crypto.randomUUID();
+    try { return await navigateCollectorCandidate({
       requestId, target, windowId:tab.windowId, session:await sessionId(), expectedIdentity, taskRecordId,
       platform:'shein-us', checkpoint:globalThis.collectorCheckpoint, extract:'SHEIN_COLLECTOR_EXTRACT_SEARCH',
     });
+    } catch(error) {
+      if(!progress?.primary_policy || !['candidate_navigation_redirected','candidate_navigation_timeout'].includes(error.message))throw error;
+      const landed=await chrome.tabs.get(target);
+      if(landed.id!==target || landed.windowId!==tab.windowId || landed.pendingUrl || landed.status!=='complete')throw error;
+      const status=await chrome.tabs.sendMessage(target,{type:'SHEIN_COLLECTOR_STATUS',gallery:true});
+      const fresh=await chrome.tabs.get(target);
+      if(!status || status.error || status.page_url!==landed.url || fresh.url!==landed.url ||
+         fresh.id!==target || fresh.windowId!==tab.windowId || fresh.pendingUrl)throw error;
+      const actual=collectorDetailIdentity('shein-us',landed.url);
+      if(!actual && !status.search_ready)throw error;
+      if(matchesCollectorDestination(landed.url,progress.candidate.url,expectedIdentity)){
+        const page=await chrome.tabs.sendMessage(target,{type:'SHEIN_COLLECTOR_EXTRACT_HOME_DETAIL',identity:expectedIdentity});
+        if(page?.blocked || page?.error || page?.page_url!==landed.url)throw error;
+        if(page.identity_matches && page.identity===expectedIdentity && page.title?.trim() && page.visual_bbox?.[2]>0 && page.visual_bbox?.[3]>0)
+          return activateCollectorTarget({requestId,target,windowId:tab.windowId,session:await sessionId(),
+            extract:'SHEIN_COLLECTOR_EXTRACT_SEARCH',expectedIdentity,background:true});
+      }
+      return globalThis.collectorCheckpoint('candidate_navigation_failure',{identity:expectedIdentity,stage:progress.stage,
+        code:actual===expectedIdentity?'content_unavailable':'tab_mismatch',duration_ms:Math.min(120000,Date.now()-started),attempt_id:attempt});
+    }
   };
   globalThis.stageCollectorEvidence=async evidence=>{
     if (!selected || !enabled || !requestId || !evidence || typeof evidence!=='object') return false;
@@ -215,7 +355,7 @@
   });
   if (connect) connect.addEventListener('click',()=>{
     if (busy) return;
-    anchorAttempts=0;landingStarted=0; enabled=true; show('正在连接当前任务'); tick();
+    galleryAuto?.reset();anchorAttempts=0;landingStarted=0; enabled=true; show('正在连接当前任务'); tick();
   });
   const resumeRequest=new URL(location.href).searchParams.get('resume_request');
   if (resumeRequest) {
@@ -226,5 +366,14 @@
       requestId=resumeRequest;enabled=true;await tick();
     }).catch(()=>show('请连接当前任务以恢复采集'));
   }
-  setInterval(tick,5000);
+  let autoPending=false;
+  async function autoResume() {
+    if (enabled || busy || autoPending || galleryAuto?.exhausted() || typeof AutoCollectorConnect==='undefined') return;
+    autoPending=true;
+    try { const id=await AutoCollectorConnect.consume(chrome,target,requestId);if(id){requestId=id;anchorAttempts=0;landingStarted=0;enabled=true;await tick();} }
+    catch (_) { /* A later broker-backed bootstrap retries the original task. */ }
+    finally {autoPending=false;}
+  }
+  void autoResume();
+  setInterval(async()=>{await autoResume();return tick();},5000);
 })();

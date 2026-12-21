@@ -1,0 +1,195 @@
+"""Local single-consumer product-link worker. The OS lock is released on crash."""
+import base64
+import datetime
+import fcntl
+import hashlib
+import io
+import json
+import logging
+import re
+from pathlib import Path
+import time
+
+from PIL import Image
+from . import detail_link_tabs as tabs
+from .detail_link_codex import capture, Verification, WindowUnavailable
+from .domain import canonical_hash
+from .detail_link_receipt import mercado_link_color, parse_detail_link
+from .collector_progress import CollectorProgressError
+from .direct_gallery import gallery_event
+from .gallery_download import fetch_verified_source, supported_url
+
+ROOT = Path(__file__).resolve().parent
+LOG = logging.getLogger(__name__)
+
+
+class Cancelled(Exception):
+    pass
+
+
+def checkpoint(job):
+    job.env.cr.execute('SELECT state FROM meli_optimization_detail_link WHERE id=%s FOR UPDATE', [job.id])
+    if job.env.cr.fetchone()[0] not in ('queued', 'running'):
+        raise Cancelled()
+    job.invalidate_recordset()
+
+
+def observe(job, private):
+    target = job.target
+    def check_active():
+        checkpoint(job)
+        job.env.cr.commit()
+    try:
+        data = capture(job, private, check_active)
+    except WindowUnavailable:
+        check_active()
+        LOG.info('detail_link job=%s refocus bound tab once', job.id)
+        data = capture(job, private, check_active)
+    final = parse_detail_link(data['href'])
+    if (final['platform'],final['item']) != (target['platform'],target['item']):
+        raise ValueError('商品页身份已变化')
+    if target['listing'] and data['listing'] != target['listing']:
+        raise ValueError('指定刊登未匹配')
+    if not isinstance(data['metadata'],dict) or not data['metadata'].get('title'):
+        raise ValueError('商品标题不可核对')
+    metadata = dict(data['metadata'])
+    metadata.pop('garment', None)
+    garment = job.destination == 'garment'
+    if garment:
+        if final != target or (target['platform'] != 'mercado-libre-mx' and data['listing']):
+            raise ValueError('商品或链接参数已变化，请重新核对链接')
+        requested = job.requested_garment_id
+        if requested:
+            keys = requested._identity_values()
+            if keys['platform'] != target['platform'] or keys['item_key'] != (data['listing'] or target['item']):
+                raise ValueError('重采商品与指定记录不符')
+        # Colour is only a display hint and never affects job identity.
+        hint = metadata.pop('color_name', None)
+        if isinstance(hint, str) and hint.strip() and len(hint) <= 80 and hint.isprintable():
+            metadata['color_name'] = hint.strip()
+    if target['platform'] == 'temu':
+        observation = data['observation']
+        sources = observation['images']
+        if (final != target or observation['item'] != target['item']
+                or observation['selectors'] != target['selectors']
+                or not isinstance(sources, list) or not 1 <= len(sources) <= 100
+                or not all(supported_url(src, 'temu') for src in sources)
+                or (not garment and dict(target['selectors']).get('top_gallery_url', sources[0]) != sources[0])
+                or len(set(sources)) != len(sources)):
+            raise ValueError('Temu 商品、规格或原图清单不匹配')
+        attrs = [f'{k}={v}' for k,v in target['selectors'] if k != 'top_gallery_url']
+        return sources, dict(listing='', options=attrs, scope='variant' if attrs else 'product'), metadata
+    event = gallery_event(target['platform']+':'+target['item'], data['observation'])
+    attrs = json.loads(data['observation']['variant'])[2]
+    if not garment and (expected := mercado_link_color(target)):
+        actual = metadata.get('color_name')
+        if (final != target or not isinstance(actual, str) or actual.strip().casefold() != expected.casefold()
+                or attrs):
+            raise ValueError('无法核对链接指定的固定颜色，请检查商品页颜色和规格')
+        attrs = ['Color: ' + actual.strip()]
+    if garment and 'color_name' not in metadata:
+        for label in attrs:
+            match = re.fullmatch(r'(?:Colou?r\s*[:：]|Botón \d+ de \d+, Seleccionado,)\s*(.{1,80})', label, re.I)
+            if match and match[1].strip():
+                metadata['color_name'] = match[1].strip()
+                break
+    variant = {'listing':data['listing'],'options':attrs,'scope':'variant' if attrs else 'product'}
+    return event['manifest']['images'], variant, metadata
+
+
+def collect(job, private):
+    checkpoint(job)
+    job.write({'state':'running','message':'Codex 正在操作原生 Chrome 读取商品详情与主图库'})
+    job.env.cr.commit()
+    sources, variant, metadata = observe(job, private)
+    signature = canonical_hash([variant, sources])
+    checkpoint(job)
+    images = list(job.images or []) if job.manifest == signature else []
+    job.write({'manifest':signature,'images':images,'message':f'正在保存原图 {len(images)}/{len(sources)}'})
+    job.env.cr.commit()
+    for index, source in enumerate(sources[len(images):],start=len(images)):
+        for attempt in range(3):
+            try:
+                raw = fetch_verified_source(source,job.target['platform'])
+                break
+            except CollectorProgressError as error:
+                if attempt == 2 or error.code not in ('visual_photo_source_timeout','visual_photo_source_transport'):
+                    raise
+                time.sleep(2 ** attempt)
+                checkpoint(job)
+                job.env.cr.commit()
+        with Image.open(io.BytesIO(raw)) as image:
+            width,height=image.size
+            mime=Image.MIME[image.format]
+        checkpoint(job)
+        if job.destination == 'garment':
+            pair = job.case_id._garment_stage(raw, mime)
+            refs = dict(pair, artifact_id=str(pair['artifact_id']), thumb_id=str(pair['thumb_id']))
+            digest = pair['digest']
+        else:
+            artifact = job.case_id.workbench_upload_garment(job.case_id.id,base64.b64encode(raw).decode(),mime)
+            refs = dict(artifact_id=str(artifact))
+            digest = hashlib.sha256(raw).hexdigest()
+        images.append(dict(refs, image_id=f'{job.target["item"]}:{index}',order=index,role='primary' if index==0 else 'gallery',
+                           source=source,width=width,height=height,mime_type=mime,
+                           sha256=digest,evidence_ids=['detail']))
+        job.write({'images':images,'message':f'已保存原图 {len(images)}/{len(sources)}'})
+        job.env.cr.commit()
+    checkpoint(job)
+    job._finish(variant,metadata,datetime.datetime.now(datetime.timezone.utc).isoformat())
+    job.env.cr.commit()
+
+
+def reconcile_tabs(jobs, private):
+    for job in jobs.browse(tabs.tracked(private)).exists():
+        binding = tabs.row(private,job.id)
+        release = job.state in ('done', 'cancelled', 'waiting_cos', 'waiting_color', 'superseded')
+        if binding.get('command') and (not release or binding['command'] == 'close'):
+            continue
+        if release:
+            if binding['result'] in ('closed','released'):
+                if not job.message.endswith(binding['reason']):
+                    job.write({'message':job.message.removesuffix(' · 采集页待清理')+' · '+binding['reason']})
+                job.env.cr.commit()
+                with tabs.database(private) as db:
+                    db.execute("UPDATE tabs SET result='finalized' WHERE job=? AND ticket=?", (job.id,binding['ticket']))
+            else:
+                if binding['result']=='error' and not job.message.endswith('采集页待清理'):
+                    job.write({'message':job.message+' · 采集页待清理'})
+                tabs.request(private,job,'close')
+        elif job.state=='waiting' and job.message=='请求打开验证页':
+            tabs.request(private,job,'focus')
+            job.write({'message':'正在定位原验证页'})
+        elif job.state=='waiting' and job.message=='正在定位原验证页' and binding.get('result'):
+            job.write({'message':'已打开原验证页' if binding['result']=='focused' else '原验证页无法定位，请重试'})
+
+
+def run(env, directory):
+    directory = Path(directory)
+    with (directory/'detail-link.lock').open('a') as lock:
+        try:
+            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError:
+            return
+        jobs = env['meli.optimization.detail.link']
+        while True:
+            env.invalidate_all()
+            reconcile_tabs(jobs,directory/'optimization-codex-worker')
+            job = jobs.search([('state','in',['queued','running'])],order='id',limit=1)
+            env.cr.commit()
+            if not job:
+                time.sleep(4)
+                continue
+            job = job.with_company(job.company_id)
+            try:
+                collect(job,directory/'optimization-codex-worker')
+            except Exception as err:
+                env.cr.rollback()
+                try:
+                    checkpoint(job)
+                    job.write({'state':'waiting' if isinstance(err,Verification) else 'failed',
+                               'message':str(err).splitlines()[0][:300] or '读取失败'})
+                    env.cr.commit()
+                except Cancelled:
+                    env.cr.rollback()
+                LOG.info('Detail link job %s: %s',job.id,type(err).__name__)

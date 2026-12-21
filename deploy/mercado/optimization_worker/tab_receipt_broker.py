@@ -10,6 +10,7 @@ import threading
 import fcntl
 import errno
 import secrets
+from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlsplit
 from contextlib import closing, suppress
 from datetime import datetime, timezone
@@ -31,12 +32,17 @@ class Broker:
         with closing(sqlite3.connect(self.store.path)) as db:
             receipts=[json.loads(row[0]) for row in db.execute('SELECT body FROM accepted_receipts WHERE request_id=?',(challenge['request_id'],))]
         self.query_verified=any(all(r.get(k)==challenge.get(k) for k in ('version','platform','lease_epoch','plan_digest','query_index','query')) and r.get('tab_id')==expected_tab_id and r.get('window_id')==expected_window_id and r.get('session_id')==expected_session for r in receipts)
+        self._visual_probe = None
         self._guard_lock=threading.Lock();self._guard=None;self._guard_socket=None;self._guard_last_seen=None;self._lock_fd=None;self._socket_inode=None
+        self._priority_path=Path(str(self.path)+'.g');self._priority_sock=None;self._priority_inode=None
+        self._priority_stop=threading.Event();self._priority_thread=None
+        self._priority_pool=None;self._priority_slots=threading.BoundedSemaphore(4)
         self.progress_plan = progress_plan
         self.gallery_binding = gallery_binding
         self.gallery_downloads = gallery_downloads
         self.gallery_capture = gallery_capture
         self._activation=None
+        self.last_detail_landing=None
         self._anchor_lock=threading.Lock();self._anchor_guard=None;self._anchor_seen=None
         from .window_restart_registry import WindowRestartRegistry
         self.anchor_origin=anchor_origin
@@ -63,20 +69,26 @@ class Broker:
         except (ValueError,TypeError): return None
 
     def anchor_confirm(self, event):
+        self.anchor_confirm_failure = None
         if (not self.anchor_origin or set(event)!={'operation','request_id','epoch','session_id','window_id','marker','token','native_origin'}
                 or event.get('native_origin') != self.anchor_origin or event.get('request_id') != self.challenge['request_id']
-                or event.get('epoch') != self.challenge['lease_epoch']): return False
+                or event.get('epoch') != self.challenge['lease_epoch']):
+            self.anchor_confirm_failure='request_invalid'; return False
         proof={'request':event['request_id'],'epoch':event['epoch'],'session':event['session_id'],
                'window':event['window_id'],'marker':event['marker'],'token':event['token']}
         if self.initial_tab is not None or self.tab is not None or self.candidates:
             old=self.anchor_registry.current()
-            if not old or old[2]!=event['marker']: return False
+            if not old or old[2]!=event['marker']:
+                self.anchor_confirm_failure='marker_changed'; return False
             same_anchor = old[:2] == (event['window_id'],event['session_id']) and self._anchor_matches_binding(*old[:2])
-            if not same_anchor and (not callable(self.rebind_check) or self.rebind_check() is not True): return False
-            if not self.anchor_registry.confirm(proof,lambda _:event['native_origin']==self.anchor_origin,self.fence): return False
+            if not same_anchor and (not callable(self.rebind_check) or self.rebind_check() is not True):
+                self.anchor_confirm_failure='rebind_unverified'; return False
+            if not self.anchor_registry.confirm(proof,lambda _:event['native_origin']==self.anchor_origin,self.fence):
+                self.anchor_confirm_failure=self.anchor_registry.last_rejection or 'proof_rejected'; return False
             if not same_anchor: self.rebind_requested=True
             return True
-        if not self.anchor_registry.confirm(proof,lambda _:event['native_origin']==self.anchor_origin,self.fence): return False
+        if not self.anchor_registry.confirm(proof,lambda _:event['native_origin']==self.anchor_origin,self.fence):
+            self.anchor_confirm_failure=self.anchor_registry.last_rejection or 'proof_rejected'; return False
         self.window=event['window_id'];self.session=event['session_id'];self.started=time.monotonic()
         return True
 
@@ -126,9 +138,11 @@ class Broker:
             with conn,conn.makefile('rwb') as stream:
                 while (msg:=read_message(stream)) is not None:
                     with self._anchor_lock:
-                        now=time.monotonic()
-                        ok=(msg=={'operation':'guard_ping'} and self._anchor_guard is token and self._live_anchor_connection() and self.fence() is True)
-                        if ok:self._anchor_seen=now
+                        valid=(msg=={'operation':'guard_ping'} and self._anchor_guard is token and self._live_anchor_connection())
+                    fenced=valid and self.fence() is True
+                    with self._anchor_lock:
+                        ok=(fenced and self._anchor_guard is token and self._live_anchor_connection())
+                        if ok:self._anchor_seen=time.monotonic()
                     write_message(stream,{'ok':ok})
                     if not ok:break
         except (OSError,ValueError,TypeError): pass
@@ -257,16 +271,21 @@ class Broker:
             self._activation_started_at=time.time()
             return dict(selected, detail_identity=identity, detail_url=event['detail_url'])
         index=self.challenge['query_index']
-        if self.watch_only and self.challenge.get('version')==5:
+        if self.watch_only and self.challenge.get('version') in (5,6):
             scope=tuple(self.challenge[k] for k in ('request_id','plan_digest','lease_epoch'))
             with closing(sqlite3.connect(self.store.path)) as db:
                 rows=[json.loads(row[0]) for row in db.execute('SELECT body FROM accepted_receipts WHERE request_id=? ORDER BY id DESC',(scope[0],))]
-                current=[r for r in rows if r.get('version')==5 and all(r.get(k)==self.challenge.get(k) for k in ('request_id','lease_epoch','plan_digest','platform'))
+                current=[r for r in rows if r.get('version')==self.challenge['version'] and all(r.get(k)==self.challenge.get(k) for k in ('request_id','lease_epoch','plan_digest','platform'))
                          and r.get('tab_id')==self.tab and r.get('window_id')==self.window and r.get('session_id')==self.session]
                 receipt=next((r for r in current if db.execute('''SELECT 1 FROM card_v3_pages p JOIN card_v3_queries q
                     USING(request_id,plan_digest,lease_epoch,query_index) JOIN card_v3_page_evidence e
                     USING(request_id,plan_digest,lease_epoch,query_index,page) WHERE p.request_id=? AND p.plan_digest=? AND p.lease_epoch=?
-                    AND p.query_index=? AND p.page=1 AND p.status='home_complete' AND q.query=?''',(*scope,r.get('query_index'),r.get('query'))).fetchone()),None)
+                    AND p.query_index=? AND p.page=1 AND (p.status='home_complete' OR (p.status='shein_partial' AND ?=6)) AND q.query=?''',(*scope,r.get('query_index'),self.challenge['version'],r.get('query'))).fetchone()),None)
+                if self.challenge['version']==6:
+                    from .home_collection_policy import end_reason,shein_anchor_index
+                    if end_reason(db,scope)=='sales_target_reached':
+                        anchor=shein_anchor_index(db,scope)
+                        receipt=next((r for r in current if r.get('query_index')==anchor),None)
             if receipt is None:return None
             selected['query']=receipt['query'];selected['query_index']=receipt['query_index']
         elif self.watch_only or (index>0 and not self.query_verified):
@@ -314,28 +333,40 @@ class Broker:
                         db.execute('BEGIN IMMEDIATE')
                         if self.fence() is not True: return False
                         reserve_staged_detail(db,tuple(self.challenge[k] for k in ('request_id','plan_digest','lease_epoch')),event['query'],self._activation_started_at)
+                if self.challenge['platform']=='shein-us':
+                    self.last_detail_landing=dict(identity=event['query'],tab_id=self.tab,window_id=self.window,
+                        session_id=self.session,action=event['nonce'],deadline=self._activation[1]+30)
                 self._activation = None
                 return True
             host='us.shein.com' if self.challenge['platform']=='shein-us' else 'listado.mercadolibre.com.mx'
             if not 0<=age<=10 or url.scheme!='https' or url.hostname!=host or url.port or url.username or url.password: return False
         except (ValueError,TypeError,AttributeError): return False
+        self.last_detail_landing=None
         self._activation=None
         return True
 
     def stage_evidence(self, event):
         from .collector_cli import collector_id
+        self.stage_evidence_failure=None
+        def fail(reason):
+            self.stage_evidence_failure=reason
+            return False
         fields={'operation','request_id','tab_id','window_id','session_id','evidence'}
-        if (self.gallery_binding or not isinstance(event,dict) or set(event)!=fields or event['operation']!='stage_evidence' or not self.watch_only
-                or event['request_id']!=self.challenge['request_id'] or event['tab_id']!=self.initial_tab
-                or event['window_id']!=self.window or event['session_id']!=self.session or self.fence() is not True
-                or not self.guard_alive(self.session) or not isinstance(event['evidence'],dict)
-                or event['evidence'].get('task_record_id')!=collector_id(event['request_id'])): return False
-        if self.progress_plan is not None and self.progress_plan[0].get('strategy') in ('visual-v2','card-visual-v3','card-home-v4'):
-            plan,config=self.progress_plan;v3=plan.get('strategy') in ('card-visual-v3','card-home-v4')
+        if self.gallery_binding:return fail('gallery_active')
+        if not isinstance(event,dict) or set(event)!=fields or event['operation']!='stage_evidence':return fail('request_invalid')
+        if not self.watch_only:return fail('watch_not_ready')
+        if event['request_id']!=self.challenge['request_id']:return fail('request_changed')
+        if event['tab_id']!=self.initial_tab or event['window_id']!=self.window:return fail('window_changed')
+        if event['session_id']!=self.session:return fail('session_changed')
+        if self.fence() is not True:return fail('lease_invalid')
+        if not self.guard_alive(self.session):return fail('guard_inactive')
+        if not isinstance(event['evidence'],dict) or event['evidence'].get('task_record_id')!=collector_id(event['request_id']):return fail('evidence_invalid')
+        if self.progress_plan is not None and self.progress_plan[0].get('strategy') in ('visual-v2','card-visual-v3','card-home-v4','shein-home-v1'):
+            plan,config=self.progress_plan;v3=plan.get('strategy') in ('card-visual-v3','card-home-v4','shein-home-v1')
             if v3:from .visual_v3_finalize import prepare_stage
             else:from .visual_v2_finalize import prepare_stage
             scope=getattr(self,'visual_v3_scope' if v3 else 'visual_v2_scope',None)
-            if not scope:return False
+            if not scope:return fail('scope_missing')
             try:
                 with closing(sqlite3.connect(self.store.path)) as db, db:
                     db.execute('BEGIN IMMEDIATE')
@@ -343,16 +374,27 @@ class Broker:
                     args=(db,key,scope,plan,config,collector_id(event['request_id']),datetime.now(timezone.utc).isoformat())
                     if v3:
                         verify=getattr(self,'visual_v3_verify_photo',None)
-                        if not callable(verify):return False
+                        if not callable(verify):return fail('photo_verifier_missing')
                         args+=(verify,)
                     evidence=prepare_stage(*args)
                     body=json.dumps(evidence,sort_keys=True,ensure_ascii=False,allow_nan=False,separators=(',',':'))
-                    if self.fence() is not True:return False
+                    if self.fence() is not True:return fail('lease_invalid')
                     old=db.execute('SELECT body FROM staged_evidence WHERE request_id=? AND lease_epoch=?',(event['request_id'],self.challenge['lease_epoch'])).fetchone()
-                    if old:return old[0]==body
+                    if old:return True if old[0]==body else fail('staged_conflict')
                     db.execute('INSERT INTO staged_evidence VALUES (?,?,?)',(event['request_id'],self.challenge['lease_epoch'],body))
                     return True
-            except (ValueError,TypeError,sqlite3.Error):return False
+            except (ValueError,TypeError,sqlite3.Error) as error:
+                safe={'Search screenshot mismatch':'search_screenshot_mismatch','Detail evidence mismatch':'detail_mismatch',
+                      'Detail review incomplete':'detail_review_incomplete','Visual review incomplete':'visual_review_incomplete',
+                      'Candidates not frozen':'candidates_not_frozen','Visual source evidence missing':'visual_source_missing',
+                      'Visual observation evidence missing':'visual_observation_missing',
+                      'Visual observation identity mismatch':'visual_identity_mismatch','Visual decision evidence mismatch':'visual_decision_mismatch',
+                      'SHEIN card or review evidence mismatch':'shein_evidence_mismatch',
+                      'SHEIN card or review qualification mismatch':'shein_qualification_mismatch',
+                      'Detail identity mismatch':'detail_identity_mismatch','Visual photo receipt missing':'photo_receipt_missing',
+                      'Visual photo receipt mismatch':'photo_receipt_mismatch','Visual image evidence mismatch':'image_evidence_mismatch',
+                      'Source design evidence changed':'source_design_changed','Invalid price observation':'price_invalid'}
+                return fail(safe.get(str(error),'validation_failed'))
         body=json.dumps(event['evidence'],sort_keys=True,ensure_ascii=False,allow_nan=False,separators=(',',':'))
         if len(body.encode())>900000: return False
         if self.progress_plan is not None:
@@ -449,23 +491,34 @@ class Broker:
         return self.challenge if tab_id==self.tab else None
 
     def _card_v3_identity(self,event):
-        return (self.challenge.get('version') in (4,5) and self.anchor_origin and event.get('native_origin')==self.anchor_origin
+        origin=self.peer_origin if self.challenge.get('version')==6 and self.challenge.get('platform')=='shein-us' else self.anchor_origin
+        return (self.challenge.get('version') in (4,5,6) and origin and event.get('native_origin')==origin
                 and event.get('request_id')==self.challenge['request_id'] and event.get('tab_id')==self.tab
                 and event.get('window_id')==self.window and event.get('session_id')==self.session
                 and self.query_verified and self.anchor_guard_alive() and self.fence() is True)
 
     def home_tab_missing(self,event):
+        if not isinstance(event,dict):return False
         fields={'operation','request_id','tab_id','window_id','session_id','native_origin'}
-        if (not isinstance(event,dict) or set(event)!=fields or event.get('operation')!='home_tab_missing'
-                or self.challenge.get('version')!=5 or not self.progress_plan or self.progress_plan[0].get('strategy')!='card-home-v4'
-                or self.gallery_binding or event.get('native_origin')!=self.anchor_origin
+        anchor=self.anchor_registry.current() if self.gallery_binding or self.challenge.get('version')==6 else None
+        registered_anchor=bool(anchor and event.get('native_origin')==self.anchor_origin and anchor[:2]==(event.get('window_id'),event.get('session_id')))
+        regular_origin=(self.peer_origin if self.challenge.get('version')==6 else self.anchor_origin)
+        session_ok=registered_anchor or (event.get('native_origin')==regular_origin and event.get('session_id')==self.session)
+        if (self.rebind_requested or not isinstance(event,dict) or set(event)!=fields or event.get('operation')!='home_tab_missing'
+                or self.challenge.get('version') not in (5,6) or not self.progress_plan or self.progress_plan[0].get('strategy') not in ('card-home-v4','shein-home-v1')
+                or not session_ok
                 or event.get('request_id')!=self.challenge['request_id'] or event.get('tab_id')!=self.tab
-                or event.get('window_id')!=self.window or event.get('session_id')!=self.session
+                or event.get('window_id')!=self.window
                 or not self.anchor_guard_alive() or not callable(self.rebind_check) or self.rebind_check() is not True
                 or self.fence() is not True):return False
         try:
             with closing(sqlite3.connect(self.store.path)) as db,db:
                 db.execute('BEGIN IMMEDIATE')
+                if (self.challenge.get('version')==6 and
+                        db.execute("SELECT 1 FROM sqlite_master WHERE name='home_verification_watch'").fetchone() and
+                        db.execute("SELECT 1 FROM home_verification_watch WHERE request_id=? AND lease_epoch=? AND status IN ('armed','ready')",
+                                   (self.challenge['request_id'],self.challenge['lease_epoch'])).fetchone()):
+                    return False
                 db.execute('DELETE FROM confirmed_task_tabs WHERE request_id=? AND plan_digest=? AND lease_epoch=? AND tab_id=?',
                            (self.challenge['request_id'],self.challenge['plan_digest'],self.challenge['lease_epoch'],self.tab))
                 if self.fence() is not True:raise ValueError('Active lease required')
@@ -481,7 +534,9 @@ class Broker:
             from .card_sales_v3_pipeline import initialize_pipeline,progress
             with closing(sqlite3.connect(self.store.path)) as db,db:
                 initialize(db);initialize_pipeline(db)
-                result=progress(db,(event['request_id'],self.challenge['plan_digest'],self.challenge['lease_epoch']))
+                shein=self.challenge.get('version')==6
+                result=progress(db,(event['request_id'],self.challenge['plan_digest'],self.challenge['lease_epoch']),
+                                **({'homepage_only':True,'platform':'shein-us','threshold':self.progress_plan[1]['min_sold']} if shein else {}))
                 if not self.anchor_guard_alive() or self.fence() is not True:return None
                 return result
         except (ValueError,TypeError,sqlite3.Error):return None
@@ -502,7 +557,7 @@ class Broker:
                 or not self._card_v3_identity(event) or event['query_index']!=self.challenge['query_index']
                 or event['query']!=self.challenge['query'] or type(event['page']) is not int
                 or event['page']!=abs(getattr(self,'requested_page',event['page']))):return None
-        if self.progress_plan and self.progress_plan[0].get('strategy')=='card-home-v4' and event['page']!=1:return None
+        if self.progress_plan and self.progress_plan[0].get('strategy') in ('card-home-v4','shein-home-v1') and event['page']!=1:return None
         try:
             from .card_sales_v3_receipts import PageReceiptGuard
             with closing(sqlite3.connect(self.store.path)) as db,db:
@@ -511,7 +566,7 @@ class Broker:
                 keys=('request_id','plan_digest','lease_epoch','query_index','query','tab_id','window_id','session_id')
                 expected=dict(request_id=event['request_id'],plan_digest=self.challenge['plan_digest'],lease_epoch=self.challenge['lease_epoch'],
                               query_index=event['query_index'],query=event['query'],tab_id=self.tab,window_id=self.window,session_id=self.session)
-                matches=[row for row in rows if row.get('version')==self.challenge['version'] and row.get('platform')=='mercado-libre-mx' and all(row.get(k)==expected[k] for k in keys)]
+                matches=[row for row in rows if row.get('version')==self.challenge['version'] and row.get('platform')==self.challenge['platform'] and all(row.get(k)==expected[k] for k in keys)]
                 if not matches or (self.challenge['version']==4 and len(matches)!=1):return None
                 return PageReceiptGuard(db).issue_for_page(matches[-1],event['page'],fence=self.fence)
         except (ValueError,TypeError,KeyError,sqlite3.Error):return None
@@ -532,17 +587,17 @@ class Broker:
             return confirmed
         except (ValueError,TypeError,KeyError,sqlite3.Error):return False
 
-    def save_card_v3_batch(self,event):
+    def save_card_v3_batch(self,event,*,return_progress=False):
         fields={'operation','request_id','tab_id','window_id','session_id','query_index','query','page','page_url','batch_index','cards','screenshot','native_origin'}
         if (not isinstance(event,dict) or set(event)!=fields or event['operation']!='card_v3_batch'
-                or self.challenge.get('version') not in (4,5) or not self.anchor_origin or event['native_origin']!=self.anchor_origin
+                or not self._card_v3_identity(event)
                 or event['request_id']!=self.challenge['request_id'] or event['tab_id']!=self.tab
                 or event['window_id']!=self.window or event['session_id']!=self.session
                 or event['query_index']!=self.challenge['query_index'] or event['query']!=self.challenge['query']
                 or type(event['page']) is not int or not 1<=event['page']<=3 or event['page']!=getattr(self,'requested_page',event['page']) or not isinstance(event['cards'],list)
                 or not 1<=len(event['cards'])<=100 or not self.query_verified or not self.anchor_guard_alive() or self.fence() is not True):
             return False
-        if self.progress_plan and self.progress_plan[0].get('strategy')=='card-home-v4' and event['page']!=1:return False
+        if self.progress_plan and self.progress_plan[0].get('strategy') in ('card-home-v4','shein-home-v1') and event['page']!=1:return False
         try:
             import base64,hashlib,io
             from PIL import Image
@@ -566,24 +621,42 @@ class Broker:
                               tab_id=self.tab,window_id=self.window,session_id=self.session)
                 if not self._fresh_card_v3_proofs(db,expected):return False
                 scope=(event['request_id'],self.challenge['plan_digest'],self.challenge['lease_epoch'])
-                append_page_batch(db,scope,event['query_index'],event['page'],event['batch_index'],event['cards'],fence=self.fence)
+                append_page_batch(db,scope,event['query_index'],event['page'],event['batch_index'],event['cards'],fence=self.fence,platform=self.challenge['platform'])
                 key=(*scope,event['query_index'],event['page'],event['batch_index'])
                 old=db.execute('SELECT screenshot_sha,screenshot_file,width,height FROM card_v3_batch_evidence WHERE request_id=? AND plan_digest=? AND lease_epoch=? AND query_index=? AND page=? AND batch_index=?',key).fetchone()
                 evidence=(screenshot_sha,screenshot_file,width,height)
                 if old and old!=evidence:raise ValueError('Batch screenshot changed')
                 if not old:db.execute('INSERT INTO card_v3_batch_evidence VALUES (?,?,?,?,?,?,?,?,?,?)',(*key,*evidence))
+                complete=False
+                if self.progress_plan and self.progress_plan[0].get('strategy')=='shein-home-v1':
+                    from .home_collection_policy import shein_known_count,record_end_reason
+                    from .card_sales_v3_pipeline import initialize_pipeline,freeze_queue
+                    config=self.progress_plan[1]
+                    target=config.get('sales_known_target',100)
+                    known=shein_known_count(db,scope)
+                    if known>=target:
+                        initialize_pipeline(db)
+                        freeze_queue(db,scope,plan_exhausted=False,fence=self.fence,homepage_only=True,
+                                     platform='shein-us',threshold=config['min_sold'],sales_known_target=target)
+                        record_end_reason(db,scope,'sales_target_reached',fence=self.fence)
+                        complete=True
                 if not self.anchor_guard_alive() or self.fence() is not True:raise ValueError('Lost browser guard')
+            if complete:
+                self.done=True
+                if return_progress:return dict(ok=True,search_complete=True,known_products=known)
             return True
         except (ValueError,TypeError,sqlite3.Error,OSError):return False
 
     def finish_card_v3_page(self,event):
         fields={'operation','request_id','tab_id','window_id','session_id','query_index','query','page','page_url','status','next_url','end_checks','end_evidence','native_origin'}
-        home=bool(self.progress_plan and self.progress_plan[0].get('strategy')=='card-home-v4')
+        home=bool(self.progress_plan and self.progress_plan[0].get('strategy') in ('card-home-v4','shein-home-v1'))
+        partial=bool(home and self.progress_plan[0].get('strategy')=='shein-home-v1' and isinstance(event,dict)
+                     and event.get('status')=='shein_partial' and event.get('end_evidence')=='home_end_not_stable' and event.get('end_checks')==0)
         if (not isinstance(event,dict) or set(event)!=fields or event['operation']!='card_v3_page_finish'
                 or not self._card_v3_identity(event) or event['query_index']!=self.challenge['query_index'] or event['query']!=self.challenge['query']
-                or type(event['page']) is not int or not 1<=event['page']<=3 or event['page']!=getattr(self,'requested_page',event['page']) or type(event['end_checks']) is not int or event['end_checks']<3):return False
+                or type(event['page']) is not int or not 1<=event['page']<=3 or event['page']!=getattr(self,'requested_page',event['page']) or type(event['end_checks']) is not int or (not partial and event['end_checks']<3)):return False
         if home:
-            if event['page']!=1 or event['next_url'] is not None or (event['status'],event['end_evidence']) not in (('home_complete','scroll_end'),('end_of_results','empty_results')):return False
+            if event['page']!=1 or event['next_url'] is not None or (not partial and (event['status'],event['end_evidence']) not in (('home_complete','scroll_end'),('end_of_results','empty_results'))):return False
         elif (event['status'] not in ('has_next','end_of_results','page_limit') or
                 (event['status']=='has_next' and event['end_evidence']!='next_link') or
                 (event['status']=='end_of_results' and event['end_evidence'] not in ('disabled_next','empty_results')) or
@@ -600,10 +673,14 @@ class Broker:
                 count=db.execute('SELECT count(*) FROM card_v3_batches WHERE request_id=? AND plan_digest=? AND lease_epoch=? AND query_index=? AND page=?',(*scope,event['query_index'],event['page'])).fetchone()[0]
                 if not count and event['end_evidence']!='empty_results':return False
                 if count and event['end_evidence']=='empty_results':return False
-                if home:
+                if partial:
+                    db.execute('INSERT INTO card_v3_pages VALUES (?,?,?,?,?,?)',(*scope,event['query_index'],1,'shein_partial'))
+                    db.execute('INSERT INTO card_v3_page_evidence VALUES (?,?,?,?,?,?,?,?,?)',
+                               (*scope,event['query_index'],1,event['page_url'],matches[-1]['nonce'],event['end_evidence'],0))
+                elif home:
                     from .home_collection_checkpoint import finish_homepage
                     data=dict(url=event['page_url'],receipt_nonce=matches[-1]['nonce'],end_checks=event['end_checks'],no_results=not count)
-                    finish_homepage(db,scope,event['query_index'],data,fence=self.fence,verify=lambda _:bool(matches) and self.anchor_guard_alive())
+                    finish_homepage(db,scope,event['query_index'],data,fence=self.fence,verify=lambda _:bool(matches) and self.anchor_guard_alive(),platform=self.challenge['platform'])
                 else:
                     finish_page(db,scope,event['query_index'],event['page'],event['status'],next_url=event['next_url'],fence=self.fence)
                     key=(*scope,event['query_index'],event['page'])
@@ -699,6 +776,26 @@ class Broker:
                 and (not self.anchor_origin or self._anchor_connected()) and self.fence() is True
                 and (not self.gallery_binding or self.gallery_binding.ready(self)))
 
+    def verify_visual_page(self, identity, variant, sources):
+        if (self.challenge.get('platform') != 'shein-us' or not self.watch_only
+                or not self.guard_alive(self.session)):
+            return False
+        probe = dict(nonce=secrets.token_hex(16), identity=identity, variant=variant, sources=sources, event=threading.Event(), matched=False)
+        with self._guard_lock:
+            if self._visual_probe is not None or self._guard is None:
+                return False
+            token = self._guard
+            self._visual_probe = probe
+        try:
+            if not probe['event'].wait(GUARD_TIMEOUT_SECONDS):
+                return False
+            with self._guard_lock:
+                matched = self._guard is token and probe['matched']
+            return matched and self.guard_alive(self.session)
+        finally:
+            with self._guard_lock:
+                self._visual_probe = None
+
     def _guard_loop(self, conn, token):
         try:
             conn.settimeout(None)
@@ -709,9 +806,26 @@ class Broker:
                     with self._guard_lock:
                         now=time.monotonic()
                         age=now-self._guard_last_seen if self._guard_last_seen is not None else -1
-                        ok=(msg=={'operation':'guard_ping'} and self._guard is token and 0<=age<=GUARD_TIMEOUT_SECONDS and self.fence() is True)
-                        if ok: self._guard_last_seen=now
-                    write_message(stream,{'ok':ok})
+                        probe = self._visual_probe
+                        proof = (probe is not None and isinstance(msg,dict)
+                                 and set(msg)=={'operation','nonce','matched'} and msg['operation']=='visual_page_checked'
+                                 and msg['nonce']==probe['nonce'] and type(msg['matched']) is bool)
+                        valid=((msg=={'operation':'guard_ping'} or proof) and self._guard is token and 0<=age<=GUARD_TIMEOUT_SECONDS)
+                    fenced=valid and self.fence() is True
+                    with self._guard_lock:
+                        now=time.monotonic();age=now-self._guard_last_seen if self._guard_last_seen is not None else -1
+                        ok=(fenced and self._guard is token and 0<=age<=GUARD_TIMEOUT_SECONDS)
+                        response = {'ok':ok}
+                        if ok:
+                            self._guard_last_seen=now
+                            if probe is not None and self._visual_probe is probe:
+                                if proof:
+                                    probe['matched']=msg['matched']
+                                    probe['event'].set()
+                                elif not probe.get('sent'):
+                                    response['visual_probe']={key:probe[key] for key in ('nonce','identity','variant','sources')}
+                                    probe['sent']=True
+                    write_message(stream,response)
                     if not ok: break
         except (OSError,ValueError,TypeError): pass
         finally:
@@ -719,6 +833,7 @@ class Broker:
                 if self._guard is token: self._guard=None;self._guard_socket=None;self._guard_last_seen=None
 
     def __enter__(self):
+        self._priority_stop.clear()
         parent=self.path.parent; info=parent.lstat()
         if not self.path.is_absolute() or parent.is_symlink() or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode)!=0o700: raise ValueError('Private socket required')
         lock_path=parent/(self.path.name+'.lock')
@@ -749,23 +864,63 @@ class Broker:
             self.sock=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
             self.sock.bind(str(self.path));bound=self.path.lstat();self._socket_inode=(bound.st_dev,bound.st_ino)
             os.chmod(self.path,0o600);self.sock.listen(16);self.sock.settimeout(.2)
+            if os.path.lexists(self._priority_path):
+                old=self._priority_path.lstat()
+                if not stat.S_ISSOCK(old.st_mode) or old.st_uid!=os.getuid() or stat.S_IMODE(old.st_mode)!=0o600:raise ValueError('Unsafe priority socket')
+                with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as probe:
+                    probe.settimeout(.5)
+                    try:probe.connect(str(self._priority_path))
+                    except OSError as exc:
+                        if exc.errno!=errno.ECONNREFUSED:raise ValueError('Priority socket state uncertain') from exc
+                    else:raise ValueError('Priority socket already running')
+                current=self._priority_path.lstat()
+                if (old.st_dev,old.st_ino)!=(current.st_dev,current.st_ino):raise ValueError('Priority socket changed')
+                self._priority_path.unlink()
+            self._priority_sock=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
+            self._priority_sock.bind(str(self._priority_path));bound=self._priority_path.lstat();self._priority_inode=(bound.st_dev,bound.st_ino)
+            os.chmod(self._priority_path,0o600);self._priority_sock.listen(8);self._priority_sock.settimeout(.2)
+            self._priority_pool=ThreadPoolExecutor(max_workers=4,thread_name_prefix='collector-guard')
+            self._priority_thread=threading.Thread(target=self._serve_priority,daemon=True);self._priority_thread.start()
         except BaseException:
+            if self._priority_sock:self._priority_sock.close();self._priority_sock=None
+            if self._priority_pool:self._priority_pool.shutdown(wait=True)
+            self._remove_priority_socket()
             if self.sock: self.sock.close();self.sock=None
             self._remove_own_socket()
             os.close(self._lock_fd);self._lock_fd=None
             raise
         return self
 
+    def _serve_priority(self):
+        while not self._priority_stop.is_set():
+            try:conn,_=self._priority_sock.accept()
+            except socket.timeout:continue
+            except OSError:break
+            if not self._priority_slots.acquire(blocking=False):conn.close();continue
+            try:self._priority_pool.submit(self._serve_priority_client,conn)
+            except RuntimeError:self._priority_slots.release();conn.close()
+
+    def _serve_priority_client(self,conn):
+        try:
+            with suppress(BrokenPipeError,ConnectionResetError,TimeoutError):self._serve_client(conn,guard_only=True)
+        finally:self._priority_slots.release()
+
     def serve_once(self):
         try: conn,_=self.sock.accept()
         except socket.timeout: return False
         # A timed-out Chrome caller can close the socket before the reply.
         # Isolate that connection, including any buffered flush on close.
-        with suppress(BrokenPipeError, ConnectionResetError, TimeoutError):
-            self._serve_client(conn)
+        started=time.monotonic()
+        try:
+            with suppress(BrokenPipeError, ConnectionResetError, TimeoutError):
+                self._serve_client(conn)
+        finally:
+            elapsed=round((time.monotonic()-started)*1000)
+            if elapsed>=250:
+                trace_native(self.path.parent/'collector-window-trace.jsonl','broker_cycle','broker_processed',self.challenge.get('request_id'),elapsed_ms=elapsed)
         return True
 
-    def _serve_client(self, conn):
+    def _serve_client(self, conn, *, guard_only=False):
         with conn:
             conn.settimeout(5)
             with conn.makefile('rwb') as stream:
@@ -773,6 +928,9 @@ class Broker:
                 try:
                     message=read_message(stream)
                     op=message.get('operation') if isinstance(message,dict) else None
+                    if guard_only and self._priority_stop.is_set():return True
+                    if guard_only and op not in ('guard_open','anchor_guard_open'):
+                        write_message(stream,{'ok':False});return True
                     trace_native(self.path.parent/'collector-window-trace.jsonl',op,'broker_received',self.challenge.get('request_id'))
                     if isinstance(message,dict) and set(message)=={'operation','tab_id','window_id','session_id'} and message.get('operation')=='binding_status':
                         target=self.tab
@@ -787,6 +945,8 @@ class Broker:
                                 'guard_active':guard_required and (not self.anchor_origin or anchor_active) and self._tab_guard_connected(self.session)}
                         if self.gallery_binding and fenced:
                             result.update(gallery_phase=True,gallery_binding_required=bool(matches and not gallery_ready))
+                            if gallery_ready and self.challenge['platform']=='shein-us':
+                                result['gallery_identity'],result['gallery_url']=self.gallery_binding.confirmed
                         if matches and getattr(self, 'task_id', None) is not None:
                             result['task_id'] = self.task_id
                         if fenced and self.anchor_origin:
@@ -796,6 +956,8 @@ class Broker:
                         return True
                     elif isinstance(message,dict) and message.get('operation')=='anchor_guard_open':
                         token=self.open_anchor_guard(message)
+                        if guard_only and self._priority_stop.is_set() and token:
+                            self.close_anchor_guard(token);token=None
                         trace_native(self.path.parent/'collector-window-trace.jsonl',op,'broker_result',self.challenge.get('request_id'),code='ok' if token else self.anchor_guard_failure or 'rejected')
                         try:
                             write_message(stream,{'ok':bool(token)})
@@ -814,6 +976,7 @@ class Broker:
                             and type(target) is int and type(message['tab_id']) is int and message['tab_id']==target and message['window_id']==self.window and message['session_id']==self.session and self.fence() is True)
                         expired_socket=None
                         with self._guard_lock:
+                            if guard_only and self._priority_stop.is_set():ok=False
                             if self._guard is not None and self._guard_last_seen is not None and time.monotonic()-self._guard_last_seen>GUARD_TIMEOUT_SECONDS:
                                 expired_socket=self._guard_socket;self._guard=None;self._guard_socket=None;self._guard_last_seen=None
                             if self._guard is not None: ok=False
@@ -846,6 +1009,21 @@ class Broker:
                             result=offer
                         else:
                             result={'ok':True,'token':offer,'epoch':self.challenge['lease_epoch'],'platform':self.challenge['platform']} if offer else {'ok':False}
+                            if offer and self.challenge['platform']=='shein-us':
+                                if self.gallery_binding:
+                                    target=self.gallery_binding.target()
+                                    if target:
+                                        result['target_url']=target[1]
+                                elif self.reconcile:
+                                    with closing(sqlite3.connect(self.store.path)) as db:
+                                        rows=db.execute('SELECT body FROM accepted_receipts WHERE request_id=? ORDER BY id DESC',
+                                                        (self.challenge['request_id'],))
+                                        keys=('platform','request_id','lease_epoch','plan_digest','query','query_index')
+                                        for (body,) in rows:
+                                            receipt=json.loads(body)
+                                            if all(receipt.get(k)==self.challenge.get(k) for k in keys):
+                                                result['target_url']=receipt['url']
+                                                break
                         code = ('task_tab_reused' if 'bound_tab_id' in result else 'ok') if result['ok'] else result.get('error','rejected')
                         trace_native(self.path.parent/'collector-window-trace.jsonl',op,'broker_result',self.challenge.get('request_id'),code=code)
                     elif isinstance(message,dict) and message.get('operation')=='task_tab_confirm':
@@ -858,7 +1036,7 @@ class Broker:
                     elif isinstance(message,dict) and message.get('operation')=='anchor_confirm':
                         accepted=self.anchor_confirm(message)
                         result={'ok':accepted,'rebind_required':bool(accepted and self.rebind_requested)}
-                        code='rebind_required' if result['rebind_required'] else ('ok' if accepted else 'rejected')
+                        code='rebind_required' if result['rebind_required'] else ('ok' if accepted else 'rejected_'+(self.anchor_confirm_failure or 'unknown'))
                         trace_native(self.path.parent/'collector-window-trace.jsonl',op,'broker_result',self.challenge.get('request_id'),code=code)
                     elif isinstance(message,dict) and message.get('operation')=='activation_challenge':
                         result={'challenge':self.issue_activation(message)}
@@ -871,6 +1049,10 @@ class Broker:
                     elif op in ('visual_photo_start','visual_photo_saved'):
                         if not getattr(self,'visual_photo',None):
                             raise CollectorProgressError('visual_photo_unavailable','本次任务未启用候选首图')
+                        if message.get('download_error') == 'gallery_download_filename_mismatch':
+                            trace_native(self.path.parent/'collector-window-trace.jsonl', op, 'broker_result',
+                                         self.challenge['request_id'], code='gallery_download_filename_mismatch',
+                                         message='Chrome 未使用签发文件名，尝试读取已核验原图地址')
                         result=self.visual_photo(self,message)
                     elif op in ('gallery_download_next','gallery_download_saved'):
                         if not self.gallery_binding or not self.gallery_downloads:
@@ -881,18 +1063,21 @@ class Broker:
                             raise CollectorProgressError('gallery_phase_invalid','当前任务未进入图库恢复阶段')
                         result=self.gallery_binding.handle(self,message)
                     elif self.gallery_binding and op in ('stage_evidence','submit','poll','watch','observe_tab','recover_receipt',
-                                                        'query_cards_complete','visual_v2_batch','visual_v2_finish','card_v3_page_challenge','card_v3_page_confirm','card_v3_batch','card_v3_page_finish','card_v3_progress','collector_progress','checkpoint_detail','next_candidate','seal_expansion'):
+                                                        'query_cards_complete','visual_v2_batch','visual_v2_finish','card_v3_page_challenge','card_v3_page_confirm','card_v3_batch','card_v3_page_finish','card_v3_progress','collector_progress','checkpoint_detail','candidate_navigation_failure','next_candidate','seal_expansion'):
                         result={'ok':False,'error':'gallery_phase_invalid'}
                     elif op == 'home_tab_missing':
                         result={'ok':self.home_tab_missing(message)}
-                    elif op in ('collector_progress', 'checkpoint_detail', 'next_candidate', 'gallery_capture', 'seal_expansion'):
+                    elif op in ('collector_progress', 'checkpoint_detail', 'candidate_navigation_failure', 'next_candidate', 'gallery_capture', 'seal_expansion'):
                         result = handle_progress(self, message)
+                        if op=='candidate_navigation_failure' and result.get('decision')=='wait':
+                            self.wait_for_navigation(message)
                     elif op == 'card_v3_page_challenge':
                         result={'challenge':self.issue_card_v3_page(message)}
                     elif op == 'card_v3_page_confirm':
                         result={'ok':self.confirm_card_v3_page(message)}
                     elif op == 'card_v3_batch':
-                        result={'ok':self.save_card_v3_batch(message)}
+                        saved=self.save_card_v3_batch(message,return_progress=True)
+                        result=saved if isinstance(saved,dict) else {'ok':saved}
                     elif op == 'card_v3_page_finish':
                         result={'ok':self.finish_card_v3_page(message)}
                     elif op == 'card_v3_progress':
@@ -905,6 +1090,8 @@ class Broker:
                         result={'ok':self.complete_query_cards(message)}
                     elif isinstance(message,dict) and message.get('operation')=='stage_evidence':
                         result={'ok':self.stage_evidence(message)}
+                        if not result['ok']:
+                            trace_native(self.path.parent/'collector-window-trace.jsonl','stage_evidence','broker_result',self.challenge.get('request_id'),code='stage_'+(self.stage_evidence_failure or 'unknown'))
                     elif isinstance(message,dict) and message.get('operation')=='select_window':
                         accepted=self.select_window(message)
                         result={'ok':accepted,'error':'session_changed_reopen'} if self.rebind_requested else {'ok':accepted}
@@ -915,7 +1102,7 @@ class Broker:
                     elif isinstance(message,dict) and message.get('operation')=='observe_tab': result={'ok':self.observe(message)}
                     elif isinstance(message,dict) and set(message)=={'operation','receipt'} and message['operation']=='submit' and not self.conflict and message['receipt'].get('tab_id')==self.tab and (self.session is None or message['receipt'].get('session_id')==self.session) and (self.initial_tab is not None or (message['receipt'].get('tab_id'),message['receipt'].get('session_id')) in self.candidates):
                         self.store.accept(message['receipt'],self.fence,reconcile=self.reconcile);self.query_verified=True;result={'ok':True}
-                        if self.challenge.get('version') in (4,5) and getattr(self,'requested_page',1)==0:self.done=True
+                        if self.challenge.get('version') in (4,5,6) and getattr(self,'requested_page',1)==0:self.done=True
                     else: result={'ok':False}
                 except CollectorProgressError as error:
                     result = {'ok': False, 'error': error.code, 'message': str(error)}
@@ -925,7 +1112,7 @@ class Broker:
                 if op in ('gallery_capture','gallery_binding_challenge','gallery_binding_confirm','gallery_download_next',
                           'gallery_download_saved','visual_photo_start','visual_photo_saved'):
                     trace_native(self.path.parent/'collector-window-trace.jsonl', op, 'broker_result',
-                                 self.challenge['request_id'], code='ok' if result.get('ok') else result.get('error', 'rejected'),
+                                 self.challenge['request_id'], code=result.get('source_method', 'ok') if result.get('ok') else result.get('error', 'rejected'),
                                  message=result.get('message', ''))
                 try: write_message(stream,result)
                 except OSError: pass
@@ -936,7 +1123,18 @@ class Broker:
         except FileNotFoundError: return
         if self._socket_inode==(current.st_dev,current.st_ino) and stat.S_ISSOCK(current.st_mode): self.path.unlink()
 
+    def _remove_priority_socket(self):
+        try:current=self._priority_path.lstat()
+        except FileNotFoundError:return
+        if self._priority_inode==(current.st_dev,current.st_ino) and stat.S_ISSOCK(current.st_mode):self._priority_path.unlink()
+
     def __exit__(self,*args):
+        self._priority_stop.set()
+        if self._priority_sock:self._priority_sock.close()
+        if self._priority_thread:
+            self._priority_thread.join(20)
+            if self._priority_thread.is_alive():raise RuntimeError('Priority broker did not stop')
+        if self._priority_pool:self._priority_pool.shutdown(wait=True)
         with self._anchor_lock:self._anchor_guard=None;self._anchor_seen=None
         with self._guard_lock:
             self._guard=None;self._guard_last_seen=None
@@ -945,5 +1143,6 @@ class Broker:
             try: guarded.shutdown(socket.SHUT_RDWR)
             except OSError: pass
         if self.sock: self.sock.close()
+        self._remove_priority_socket()
         self._remove_own_socket()
         if self._lock_fd is not None: os.close(self._lock_fd);self._lock_fd=None

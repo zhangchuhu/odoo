@@ -1,4 +1,13 @@
 /** @odoo-module **/
+export function collectionSubmission(source) {
+    const form = {...source};
+    for (const key of ['min_sold','min_reviews','min_rating','result_limit']) form[key] = Number(form[key]);
+    if (form.platform === 'shein-us') form.strategy = 'shein-home-v1';
+    else delete form.strategy;
+    if (form.platform !== 'shein-us' || !form.garment?.trim()) delete form.garment;
+    if (form.platform !== 'shein-us' || !form.search_audience) delete form.search_audience;
+    return form;
+}
 export function visibleCollectionTasks(tasks, detail) {
     if (!detail?.collection || detail.collection_started !== false) return tasks;
     const workflow = new Set(['product.facts', 'research.keywords', 'research.bestseller']);
@@ -48,12 +57,14 @@ export function imagePlanRows(plan, tasks) {
     if (!Array.isArray(indices) || !Array.isArray(targets) || !indices.length || indices.length !== targets.length
         || indices.some(i => !Number.isSafeInteger(i) || i < 0) || new Set(indices).size !== indices.length
         || targets.some(id => typeof id !== 'string' || !id) || new Set(targets).size !== targets.length) return null;
-    return indices.map((libraryIndex, i) => {
+    const rows = indices.map((libraryIndex, i) => {
         const targetId = targets[i];
         const matches = (tasks || []).filter(t => String(t.target_artifact_id) === targetId && t.snapshot_id === plan.snapshot_id);
         const task = matches.sort((a,b) => b.id - a.id).find(t => t.state === 'succeeded') || matches[0] || null;
         return {libraryIndex, targetId, task};
-    }).sort((a,b) => a.libraryIndex - b.libraryIndex);
+    });
+    // Mixed submissions preview the operator's order. Keep the original library order for old plans.
+    return plan.selection_version === 2 ? rows : rows.sort((a,b) => a.libraryIndex - b.libraryIndex);
 }
 
 export function imagePlanGroups(tasks, artifacts, snapshotId) {
@@ -68,11 +79,17 @@ export function imagePlanGroups(tasks, artifacts, snapshotId) {
             const selected = rows ? rows.map(row => row.task) : group.tasks;
             const total = selected.length;
             const completed = selected.filter(t => t?.state === 'succeeded').length;
-            const skipped = selected.filter(t => t?.state === 'skipped').length;
+            const skipped = selected.filter(t => t?.state === 'skipped' && !sizeChartReviewWaiting(t)).length;
             const failed = selected.filter(t => ['failed','cancelled'].includes(t?.state)).length;
             const done = completed + skipped + failed;
             const summary = done < total ? '处理中' : failed ? '部分失败' : completed ? '已完成' : '已结束，无可用图片';
-            return {...group, planId, rows, total, completed, skipped, failed, done, summary};
+            const references = rows && payload.selection_version === 2 && Array.isArray(payload.source_manifest)
+                ? payload.source_manifest.map(row => ({
+                    id:row.artifact_id,anchor:row.artifact_id === payload.anchor_artifact_id,
+                    source:row.origins.map(origin => origin.snapshot_id ? '商品原图' : '公司图 ' + origin.color_name).join(' / '),
+                })) : [];
+            return {...group, planId, rows, total, completed, skipped, failed, done, summary,
+                references, targetColor:payload?.target_color};
         });
 }
 
@@ -143,6 +160,10 @@ export function filterLibraryRows(rows, filters = {}) {
     });
 }
 
+export function libraryGalleryLabel(state) {
+    return ({primary_only:'仅主图', complete:'完整图库'})[state] || '';
+}
+
 export function libraryMetadataOrigin(origin) {
     return ({import_frozen:'采集时归档', legacy_backfill:'历史记录补显'})[origin] || '未知';
 }
@@ -171,16 +192,19 @@ export function groupImageTasks(tasks) {
         const counted = [...current.values()];
         group.total = counted.length;
         group.completed = counted.filter(task => task.state === 'succeeded').length;
-        group.skipped = counted.filter(task => task.state === 'skipped').length;
+        group.skipped = counted.filter(task => task.state === 'skipped' && !sizeChartReviewWaiting(task)).length;
     }
     return groups;
 }
 export function imageReviewWaiting(task) {
     return task?.task_type === 'image.generate' && task.state === 'running' && task.status_detail?.code === 'host_review_required';
 }
+function sizeChartReviewWaiting(task) {
+    return task.status_detail?.code === 'size_chart_review_required';
+}
 export function workbenchLocation(value) {
     value = value && typeof value === 'object' && !Array.isArray(value) ? value : {};
-    const section = ['cases','batches','collections','library','shipping'].includes(value.section) ? value.section : 'cases';
+    const section = ['cases','batches','collections','library','shipping','garments','tokens'].includes(value.section) ? value.section : 'cases';
     const caseId = ['cases','collections'].includes(section) && Number.isSafeInteger(value.caseId) && value.caseId > 0 ? value.caseId : null;
     const tabs = ['snapshot','facts','tasks','titles','research','gallery','images','proposals','activity','effects','audit'];
     const tab = caseId && tabs.includes(value.tab) ? value.tab : 'snapshot';
@@ -194,4 +218,80 @@ export function workbenchListPosition(value) {
     return {query:text('query'),page:Number.isSafeInteger(value.page) && value.page >= 0 ? Math.min(value.page,100000) : 0,
         batch:Number.isSafeInteger(batch) && batch > 0 ? batch : '',
         status:text('status'),shop:text('shop'),site:text('site')};
+}
+
+export function garmentScope() {
+    return {
+        filters:{query:'', platform:'', dateFrom:'', dateTo:''}, applied:{},
+        page:0, limit:20, total:0, rows:[], detail:null, selected:[], zoom:null,
+    };
+}
+export function garmentPrice({price, currency}) {
+    if (price == null || price === '') return '未知';
+    return currency && /^[\d.,\s]+$/.test(price) ? `${price} ${currency}` : String(price);
+}
+
+// Only case-local IDs from the frozen usage may be used for QC image requests.
+export function garmentUsage(task) {
+    const usage = task?.usage;
+    if (!Array.isArray(usage?.selected_reference_ids)) return null;
+    const report = task.result?.visual_qc?.report || task.status_detail?.review_evidence?.report;
+    const color = report?.checks?.find(check => check.name === 'color_material');
+    const wrongColor = [report?.comparison_report, report?.skill_report].some(row =>
+        row?.primary_defect === 'wrong_color' || row?.critical_defects?.includes('wrong_color'));
+    const roles = {structure_only:'仅结构与细节', color_anchor:'同色依据', same_color:'同色参考'};
+    const reasons = {size_chart:'尺码表', unusable:'图片不可用', limit:'超过上限', less_relevant:'构图匹配度较低'};
+    return {
+        used:usage.selected_reference_ids.map(id => ({id,role:roles[usage.roles[id]]})),
+        excluded:Object.entries(usage.excluded).map(([id,reason]) =>
+            ({id,reason:Object.hasOwn(reasons,reason) ? reasons[reason] : reason})),
+        target:usage.target_color, observed:color?.observed_color, status:color?.status || 'unknown', wrongColor,
+    };
+}
+
+const sortNames = {popular:'Most Popular', rated:'Top Rated', recommend:'Recommend', default:'默认排序'};
+const partNames = {category:'类别',garment_kind:'款型',silhouette:'轮廓',fit:'版型',collar:'领型',length:'裙长',
+    sleeve_length:'袖长',sleeve_shape:'袖型',closure:'门襟',texture:'面料纹理',cutout:'镂空',belt:'腰带',
+    waist:'腰线',pattern:'图案',decoration:'装饰',style:'风格'};
+const points = n => Number.isInteger(n) ? (n/10000).toFixed(2) : '未提供';
+
+export function rankedTaskVisible(task, snapshotId) {
+    return task.task_type === 'research.bestseller' && !!snapshotId && task.snapshot_id === snapshotId
+        && !!(task.result?.ranked || task.status_detail?.ranking_progress);
+}
+
+export function rankingProgressText(p) {
+    const stage = p.phase === 'gallery' ? '名单已冻结' : '暂定入选';
+    return '第 '+p.term+'/9 词 · '+sortNames[p.sort]+' · 去重达标 '+p.unique_count+' 件 · 已评 '+p.evaluated_count+
+        '/100 · 未评 '+p.unreviewed_count+' · 合格 '+p.qualified_count+' · '+stage+' '+Math.min(p.qualified_count,p.k)+'/'+p.k+
+        ' · 第 '+p.k+' 名视觉分 '+points(p.kth_visual)+' · 入选最低视觉分 '+points(p.min_selected_visual)+
+        ' · 剩余 '+p.budget_seconds_left+' 秒';
+}
+
+export function rankingDetails(row) {
+    const score = row.ranking;
+    if (!score) return {summary:'未评分'};
+    const groups = {match:[],difference:[],unknown:[]};
+    for (const [key,part] of Object.entries(score.parts)) {
+        if (partNames[key]) groups[part.status]?.push(partNames[key]);
+    }
+    const replaced = row.import_order && row.import_order < row.original_rank;
+    return {
+        summary:'排名 '+row.original_rank+' · 视觉 '+points(score.visual)+' · 综合 '+points(score.total)+
+            (row.import_order ? ' · '+(replaced?'递补':'入选')+'第 '+row.import_order+' 件' : ''),
+        details:['首次命中第 '+(row.query_index+1)+' 词 · '+sortNames[row.sort_code],
+            '销量下限 '+(row.sold_lower_bound ?? '未提供')+' · 评论下限 '+(row.review_lower_bound ?? '未提供'),
+            '匹配 '+(groups.match.join('、')||'无'),'差异 '+(groups.difference.join('、')||'无'),
+            '未知 '+(groups.unknown.join('、')||'无'),replaced?'前序商品已跳过，按原排名顺延。':''].filter(Boolean).join(' · ')
+    };
+}
+
+export function searchGroupRows(data) {
+    if (data?.version !== 5 || !Array.isArray(data.rows)) return [];
+    const names = {exact:"精准", similar:"相似款", expand:"扩展", fallback:"兜底"};
+    const states = {not_generated:"未生成", not_run:"未执行", active:"采集中", completed:"已完成"};
+    const reasons = {missing_core:"缺少核心特征", insufficient_features:"特征不足",
+        missing_style:"缺少可靠风格", missing_audience:"缺少适用人群", duplicate:"搜索词重复", early_stop:"已提前结束"};
+    return data.rows.map(row => ({...row, name:names[row.group],
+        label:[states[row.status], reasons[row.reason]].filter(Boolean).join(" · ")}));
 }

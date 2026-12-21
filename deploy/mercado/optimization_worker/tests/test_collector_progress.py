@@ -14,6 +14,89 @@ from optimization_worker.tests.test_collector_import import fixture
 
 
 class CandidateCheckpointTests(unittest.TestCase):
+    def test_binding_diagnostics_distinguish_extension_and_anchor(self):
+        event=dict(self.event,operation='collector_progress',query_index=0)
+        with self.assertRaises(CollectorProgressError) as error:
+            handle_progress(self.broker,dict(event,native_origin='incorrect'))
+        self.assertIn('采集扩展身份',str(error.exception))
+        self.broker.anchor_guard_alive=lambda:False
+        with self.assertRaises(CollectorProgressError) as error:
+            handle_progress(self.broker,event)
+        self.assertIn('任务窗口连接',str(error.exception))
+    def test_shein_home_guard_accepts_extended_query_indices(self):
+        from optimization_worker.collector_progress import guarded_query_index_allowed
+        self.assertTrue(guarded_query_index_allowed(6, 0))
+        self.assertTrue(guarded_query_index_allowed(6, 1))
+        self.assertTrue(guarded_query_index_allowed(6, 5))
+        self.assertTrue(guarded_query_index_allowed(6, 8))
+        self.assertFalse(guarded_query_index_allowed(6, 9))
+        self.assertFalse(guarded_query_index_allowed(1, 5))
+    def test_shein_home_freezes_when_suggestions_exhausted(self):
+        from optimization_worker.card_sales_v3_checkpoints import initialize,seal_query
+        from optimization_worker.card_sales_v3_pipeline import initialize_pipeline
+        self.challenge.update(version=6,platform='shein-us');self.plan.update(platform='shein-us',strategy='shein-home-v1')
+        self.broker=self.reopen();self.broker.query_verified=True
+        self.broker.progress_plan=(self.plan,{'platform':'shein-us','min_sold':500,'min_reviews':20,'min_rating':4.1,'result_limit':5})
+        self.broker.home_expansion_candidates=lambda used:[]
+        with sqlite3.connect(self.ledger) as db:
+            initialize(db);initialize_pipeline(db)
+            for i,q in enumerate(self.plan['queries']):
+                seal_query(db,self.key,i,q,fence=lambda:True)
+                db.execute('INSERT INTO card_v3_pages VALUES (?,?,?,?,?,?)',(*self.key,i,1,'home_complete'))
+        result=handle_progress(self.broker,dict(self.event,operation='seal_expansion',queries=[]))
+        self.assertTrue(result['finished'])
+    def test_shein_home_detail_uses_card_sales_and_task_review_threshold(self):
+        from optimization_worker.card_sales_v3_checkpoints import initialize,seal_query,append_page_batch
+        from optimization_worker.card_sales_v3_pipeline import initialize_pipeline,freeze_queue
+        self.challenge.update(version=6,platform='shein-us')
+        self.plan.update(platform='shein-us',strategy='shein-home-v1')
+        self.broker=self.reopen();self.broker.query_verified=True
+        config={'platform':'shein-us','min_sold':500,'min_reviews':20,'min_rating':4.1,'result_limit':5}
+        self.broker.progress_plan=(self.plan,config)
+        with sqlite3.connect(self.ledger) as db:
+            initialize(db);initialize_pipeline(db)
+            for i,q in enumerate(self.plan['queries']):
+                seal_query(db,self.key,i,q,fence=lambda:True)
+                if i==0:
+                    card=dict(query=q,product_id='123',url='https://us.shein.com/example-p-123.html',rank=1,sales_text='500+ sold')
+                    append_page_batch(db,self.key,i,1,0,[card],fence=lambda:True,platform='shein-us')
+                db.execute('INSERT INTO card_v3_pages VALUES (?,?,?,?,?,?)',(*self.key,i,1,'home_complete'))
+            freeze_queue(db,self.key,plan_exhausted=True,fence=lambda:True,homepage_only=True,platform='shein-us',threshold=500)
+        self.assertEqual(checked_detail_identity(self.broker,'https://us.shein.com/example-p-123.html'),'shein-us:123')
+        self.assertIsNone(checked_detail_identity(self.broker,'https://us.shein.com/example-p-124.html'))
+        detail=dict(self.data['details'][0],identity='shein-us:123',product_id='123',detail_url='https://us.shein.com/example-p-123.html',sold_display=None,reviews_display='21')
+        result=handle_progress(self.broker,dict(self.event,native_origin='peer',operation='checkpoint_detail',detail_index=0,detail=detail,sales_only=True))
+        self.assertEqual(result['sales_screen'],'threshold_met')
+    def test_card_first_then_shared_navigation_budget(self):
+        from optimization_worker.card_sales_v3_pipeline import initialize_pipeline
+        from uuid import uuid4
+        self.plan['strategy']='shein-home-v1'
+        self.broker.shein_collection_policy='primary-v1'
+        self.broker.visual_v3_scope='test-scope'
+        with closing(sqlite3.connect(self.ledger)) as db,db:
+            initialize_pipeline(db)
+            db.execute('INSERT INTO card_v3_meta VALUES (?,?,?,NULL)',self.key)
+            for ordinal,metrics in enumerate([{'reviews_display':'2'},{'rating_display':'4.8','reviews_display':'100'},{},{}]):
+                pid=str(100+ordinal)
+                card=dict(product_id=pid,title='Dress',sales_text='600 sold',url=f'https://us.shein.com/dress-p-{pid}.html',card_metrics=metrics)
+                db.execute('INSERT INTO card_v3_queue VALUES (?,?,?,?,?,?)',(*self.key,ordinal,pid,json.dumps(card)))
+            db.execute('CREATE TABLE visual_photos(scope TEXT,ordinal INTEGER,sha TEXT)')
+        next_event=dict(self.event,operation='next_candidate')
+        result=handle_progress(self.broker,next_event)
+        self.assertEqual((result['stage'],result['candidate']['identity'],result['metric_source']),('visual','shein-us:101','search_card'))
+        failure=dict(self.event,operation='candidate_navigation_failure',identity='shein-us:101',stage='visual',code='tab_mismatch',
+                     duration_ms=30000,attempt_id=str(uuid4()))
+        self.assertEqual(handle_progress(self.broker,failure)['decision'],'retry')
+        self.assertEqual(handle_progress(self.broker,failure)['decision'],'retry')
+        self.assertEqual(handle_progress(self.broker,dict(failure,attempt_id=str(uuid4())))['decision'],'skipped')
+        result=handle_progress(self.broker,next_event)
+        self.assertEqual((result['stage'],result['candidate']['identity']),('detail','shein-us:102'))
+        second=dict(failure,stage='detail',identity='shein-us:102',attempt_id=str(uuid4()))
+        self.assertEqual(handle_progress(self.broker,second)['decision'],'wait')
+        self.assertEqual(handle_progress(self.broker,next_event)['candidate']['identity'],'shein-us:102')
+        self.broker.guard_alive=lambda session:False
+        with self.assertRaises(CollectorProgressError):handle_progress(self.broker,second)
+
     def test_home_expands_only_evidenced_suggestions_and_freezes_when_exhausted(self):
         from optimization_worker.card_sales_v3_checkpoints import initialize,seal_query
         from optimization_worker.card_sales_v3_pipeline import initialize_pipeline
@@ -495,3 +578,68 @@ class CandidateCheckpointTests(unittest.TestCase):
         self.assertTrue(self.broker.confirm_activation(confirm))
         with closing(sqlite3.connect(self.ledger)) as db:
             self.assertEqual(db.execute('SELECT identity FROM staged_detail_reservations').fetchone()[0],'shein-us:1')
+
+
+class SheinOperatorProgressTests(unittest.TestCase):
+    def test_report_uses_active_scope_and_preserves_unknown_times(self):
+        from optimization_worker.card_sales_v3_pipeline import initialize_pipeline
+        from optimization_worker.collector_progress import shein_operator_progress
+
+        key = ('request','plan',2)
+        with closing(sqlite3.connect(':memory:')) as db:
+            initialize_pipeline(db)
+            for epoch, pid in [(1,'99'), (2,'101'), (2,'102')]:
+                failures = [{'decision':'retry'}] if pid=='101' else [{'decision':'skipped'}]
+                db.execute('INSERT INTO card_v3_details VALUES (?,?,?,?,?,?)',
+                           ('request','plan',epoch,int(pid),pid,json.dumps({'visual_failures':failures})))
+            current = 'shein-us:101'
+            report = shein_operator_progress(db,key,'scope',{},'visual',current,'active')
+            self.assertTrue(report['retry'])
+            self.assertEqual(report['items']['detail'],{current:None,'shein-us:102':None})
+            self.assertEqual(report['items']['skipped'],{'shein-us:102':None})
+            self.assertEqual(report,shein_operator_progress(db,key,'scope',{},'visual',current,'active'))
+
+    def test_primary_receipts_and_skips_are_visible_before_gallery_stage(self):
+        from optimization_worker.card_sales_v3_pipeline import initialize_pipeline
+        from optimization_worker.collector_progress import shein_operator_progress
+        record = {'primary_imports': {
+            'shein-us:1': {'state':'confirmed', 'receipt':{'library_id':7}},
+            'shein-us:2': {'state':'skipped'}, 'shein-us:3': {'state':'needs_detail'},
+            'shein-us:4': {'state':'unknown'}}}
+        with closing(sqlite3.connect(':memory:')) as db:
+            initialize_pipeline(db)
+            items = shein_operator_progress(db, ('req','digest',1), 'scope', record,
+                                            'visual', '', 'active')['items']
+        self.assertEqual(items['imported'], {'shein-us:1':None})
+        self.assertEqual(items['skipped'], {'shein-us:2':None})
+
+    def test_legacy_pages_and_frozen_candidate_survive_loss_of_live_status(self):
+        from optimization_worker.card_sales_v3_checkpoints import initialize
+        from optimization_worker.card_sales_v3_pipeline import initialize_pipeline
+        from optimization_worker.collector_progress import shein_operator_progress
+
+        key = ('request','plan',8)
+        with closing(sqlite3.connect(':memory:')) as db:
+            initialize(db)
+            initialize_pipeline(db)
+            db.execute('INSERT INTO card_v3_meta VALUES (?,?,?,?)',(*key,500))
+            db.execute('INSERT INTO card_v3_pages VALUES (?,?,?,?,?,?)',(*key,0,1,'home_complete'))
+            for i,pid in enumerate(['101','102','103']):
+                db.execute('INSERT INTO card_v3_queue VALUES (?,?,?,?,?,?)',(*key,i,pid,'{}'))
+            def position(stage='search',current=''):
+                report=shein_operator_progress(db,key,'scope',{},stage,current,'recovering')
+                self.assertEqual(report['items']['search'],{'1':None})
+                return report['stage'], report['current']
+            self.assertEqual(position(),('detail','shein-us:101'))
+            for i,pid in enumerate(['101','102']):
+                db.execute('INSERT INTO card_v3_details VALUES (?,?,?,?,?,?)',
+                           (*key,i,pid,json.dumps(dict(identity=pid,status='threshold_met'))))
+                db.execute('INSERT INTO card_v3_detail_observations VALUES (?,?,?,?,?)',
+                           (*key,i,json.dumps(dict(identity='shein-us:'+pid))))
+            self.assertEqual(position(),('visual','shein-us:101'))
+            db.execute('INSERT INTO card_v3_visual VALUES (?,?,?,?,?,?)',(*key,0,'101','{}'))
+            self.assertEqual(position(),('search',''))
+            db.execute('INSERT INTO card_v3_visual_evidence VALUES (?,?,?,?,?)',
+                       (*key,0,json.dumps(dict(identity='101'))))
+            self.assertEqual(position(),('visual','shein-us:102'))
+            self.assertEqual(position('manifest','shein-us:103'),('manifest','shein-us:103'))

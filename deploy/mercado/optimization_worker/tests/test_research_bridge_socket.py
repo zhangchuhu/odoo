@@ -6,6 +6,26 @@ from pathlib import Path
 from optimization_worker.research_bridge_socket import Server, send
 
 class Tests(unittest.TestCase):
+    def test_captcha_diagnostic_reaches_scoped_bridge(self):
+        seen=[]
+        class Bridge:
+            request_id='bound'
+            def call(self,request,op,data):seen.append((op,data));return {'accepted':True}
+        with tempfile.TemporaryDirectory() as tmp:
+            with Server(Path(tmp)/'s',Bridge()) as server:
+                thread=threading.Thread(target=server.serve_once);thread.start()
+                self.assertEqual(send(server.path,{'operation':'captcha_attempt_diagnostic','data':{'action_id':'a','event':'action_started'}}),{'accepted':True})
+                thread.join(2)
+        self.assertEqual(seen,[('captcha_attempt_diagnostic',{'action_id':'a','event':'action_started'})])
+    def test_candidate_failure_decision_reaches_child(self):
+        class Bridge:
+            request_id='bound'
+            def call(self, request, op, data): return {'accepted':True,'failure':{'decision':'retry'}}
+        with tempfile.TemporaryDirectory() as tmp:
+            with Server(Path(tmp)/'s',Bridge()) as server:
+                thread=threading.Thread(target=server.serve_once);thread.start()
+                self.assertEqual(send(server.path,{'operation':'candidate_failure','data':{}}),{'accepted':True,'failure':{'decision':'retry'}})
+                thread.join(2)
     def test_diagnostics_only_record_operation_and_outcome(self):
         events=[]
         class Bridge:
@@ -17,8 +37,41 @@ class Tests(unittest.TestCase):
                 self.assertEqual(send(server.path,{'operation':'page_blocked','data':{'code':'private-value'}}),{'accepted':True})
                 thread.join(2)
         self.assertEqual(events,[('page_blocked',True)])
+
+    def test_visual_rejection_returns_safe_diagnostic(self):
+        class Bridge:
+            request_id='bound'
+            def call(self,request,op,data):raise ValueError('Existing visual decision conflicts with current candidate')
+        with tempfile.TemporaryDirectory() as tmp:
+            with Server(Path(tmp)/'s',Bridge()) as server:
+                thread=threading.Thread(target=server.serve_once);thread.start()
+                result=send(server.path,{'operation':'submit_visual_verdict','data':{}})
+                thread.join(2)
+                self.assertEqual(result,{'accepted':False,'code':'visual_decision_conflict'})
+
+    def test_search_diagnostic_records_the_stage_and_known_interruption_reason(self):
+        events = []
+        class Bridge:
+            request_id = 'bound'
+            def call(self, request, op, data):
+                return {'accepted': True, 'step': {'stage': 'interrupted', 'reason': 'read_failure',
+                                                   'query': 'private-value'}}
+        with tempfile.TemporaryDirectory() as tmp:
+            with Server(Path(tmp)/'s', Bridge(), on_event=lambda op, accepted: events.append((op, accepted))) as server:
+                thread = threading.Thread(target=server.serve_once)
+                thread.start()
+                send(server.path, {'operation': 'search_next', 'data': {}})
+                thread.join(2)
+        self.assertEqual(events, [('search_next', True), ('search_next:stage_interrupted', True),
+                                  ('search_next:reason_read_failure', True)])
     def test_home_protocol_responses_reach_the_child(self):
         responses = {
+            'search_next': {'accepted':True,'step':{'stage':'search'}},
+            'search_term_pending': {'accepted':True,'step':{'stage':'awaiting_term'}},
+            'search_term_save': {'accepted':True,'step':{'stage':'detail'}},
+            'search_save': {'accepted':True,'step':{'stage':'detail'}},
+            'detail_next': {'accepted':True,'step':{'stage':'detail'}},
+            'detail_save': {'accepted':True,'step':{'stage':'visual','saved':'threshold_met'}},
             'seal_suggestions': {'accepted': True, 'selection': {'queries': [{'query': 'a'}, {'query': 'b'}, {'query': 'c'}]}},
             'home_expansion_options': {'accepted': True, 'expansion': {'queries': ['d']}},
             'reserve_captcha_attempt': {'accepted': True, 'captcha': {'attempt': 1}},

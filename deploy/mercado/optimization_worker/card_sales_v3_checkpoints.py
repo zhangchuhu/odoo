@@ -24,6 +24,41 @@ def initialize(db):
         PRIMARY KEY(request_id,plan_digest,lease_epoch,query_index,page))''')
 
 
+def blocked_search_progress(ledger_path, request_id, epoch):
+    """Summarize the last search page without copying card content into diagnostics."""
+    import sqlite3
+    from contextlib import closing
+
+    try:
+        uri = ledger_path.resolve().as_uri() + '?mode=ro'
+        with closing(sqlite3.connect(uri, uri=True, timeout=0.2)) as db:
+            db.execute('BEGIN')
+            last = db.execute(
+                'SELECT plan_digest, query_index, page FROM card_v3_batches '
+                'WHERE request_id=? AND lease_epoch=? ORDER BY rowid DESC LIMIT 1',
+                (request_id, epoch)).fetchone()
+            if last is None:
+                return {'status': 'no_saved_batch'}
+            digest, query_index, page = last
+            seen, known = set(), set()
+            count = 0
+            for batch, body in db.execute(
+                    'SELECT batch_index, body FROM card_v3_batches WHERE request_id=? '
+                    'AND plan_digest=? AND lease_epoch=? AND query_index=? AND page=? ORDER BY batch_index',
+                    (request_id, digest, epoch, query_index, page)):
+                previous = len(seen)
+                for card in json.loads(body):
+                    seen.add(card['product_id'])
+                    if card['sales_status'] == 'known':
+                        known.add(card['product_id'])
+                count += 1
+            return dict(status='observed', query_index=query_index, page=page, batches=count,
+                        last_batch=batch, distinct_products=len(seen), sales_known=len(known),
+                        last_batch_new=len(seen) - previous)
+    except (sqlite3.Error, OSError, ValueError, KeyError, TypeError):
+        return {'status': 'checkpoint_unavailable'}
+
+
 def _fence(fence):
     if not callable(fence) or fence() is not True:raise ValueError('Active lease required')
 
@@ -56,15 +91,17 @@ def _page_ready(db,scope,index,page):
     return q[0]
 
 
-def append_page_batch(db,scope,index,page,batch_index,cards,*,fence):
+def append_page_batch(db,scope,index,page,batch_index,cards,*,fence,platform='mercado-libre-mx',append_round=False):
     from .collector_import import _identity
     _fence(fence);query=_page_ready(db,scope,index,page)
+    if platform not in ('mercado-libre-mx','shein-us'):raise ValueError('Invalid platform')
+    if platform=='shein-us' and page!=1:raise ValueError('SHEIN homepage required')
     if type(batch_index) is not int or batch_index<0 or not isinstance(cards,list) or not cards:raise ValueError('Invalid card batch')
     if any(not isinstance(c,dict) or c.get('query')!=query or not isinstance(c.get('product_id'),str) or not c['product_id']
            or type(c.get('rank')) is not int or c['rank']<1 for c in cards):
         raise ValueError('Invalid card')
     for card in cards:
-        try:pid,_=_identity(card.get('url'),'mercado-libre-mx')
+        try:pid,_=_identity(card.get('url'),platform)
         except (TypeError,ValueError,AttributeError) as exc:raise ValueError('Invalid card URL') from exc
         if pid!=card['product_id']:raise ValueError('Card identity mismatch')
     key=(*scope,index,page)
@@ -73,7 +110,9 @@ def append_page_batch(db,scope,index,page,batch_index,cards,*,fence):
     if batch_index<len(rows):
         if rows[batch_index]!=(batch_index,body):raise ValueError('Confirmed batch cannot change')
         return
-    if _frozen(db,scope):raise ValueError('Candidate plan already frozen')
+    if _frozen(db,scope) and not (append_round and db.execute(
+            'SELECT max(query_index) FROM shein_search_rounds WHERE request_id=? AND plan_digest=? AND lease_epoch=?',scope).fetchone()==(index,)):
+        raise ValueError('Candidate plan already frozen')
     if batch_index!=len(rows) or db.execute('SELECT 1 FROM card_v3_pages WHERE request_id=? AND plan_digest=? AND lease_epoch=? AND query_index=? AND page=?',key).fetchone():raise ValueError('Invalid page progress')
     _fence(fence);db.execute('INSERT INTO card_v3_batches VALUES (?,?,?,?,?,?,?)',(*key,batch_index,body))
 

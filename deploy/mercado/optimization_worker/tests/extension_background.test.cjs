@@ -10,16 +10,20 @@ function startWorker(challenge) {
   const session = {};
   let tabCreated;
   const chrome = {
-    tabs: {onCreated: {addListener(handler) { tabCreated = handler; }}},
+    alarms: {create() {}, onAlarm: {addListener() {}}},
+    tabs: {onActivated:{addListener() {}}, onUpdated:{addListener() {}}, onCreated: {addListener(handler) { tabCreated = handler; }}},
     runtime: {
+      getURL: file => 'chrome-extension://test/' + file,
       onMessage: {addListener() {}},
       onMessageExternal: {addListener() {}},
       async sendNativeMessage(host, message) {
+        // The independent detail window poll is idle in these tab-binding tests.
+        if (message.operation === 'detail_tab_poll') return {};
         calls.push(message);
         return message.operation === 'watch' ? {challenge} : {ok:true};
       },
     },
-    storage: {session: {
+    storage: {local: {async get() { return {detailWindowMarker: 'a'.repeat(32)}; }}, session: {
       async get(k) { return {[k]:session[k]}; },
       async set(values) { Object.assign(session, values); },
     }},

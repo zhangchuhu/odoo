@@ -85,6 +85,19 @@ class NativeGalleryTests(unittest.TestCase):
         self.assertEqual(stored['detail_url'],self.url)
         self.assertEqual(Path(stored['screenshot_path']).read_bytes(),self.raw)
 
+    def test_versioned_order_evidence_accepts_no_screenshot_and_is_immutable(self):
+        event={k:v for k,v in self.event.items() if k!='screenshot'}
+        event['gallery_evidence']={'version':'gallery_evidence_v2','platform':self.platform,'identity':self.identity,
+            'variant':'verified-variant','photos':[{'order':i,'thumbnail':url,'source':url} for i,url in enumerate(self.images)]}
+        receipt=handle_progress(self.broker,event)
+        self.assertTrue(receipt['ok']);self.assertEqual(receipt['image_count'],2)
+        self.assertEqual(handle_progress(self.broker,event),receipt)
+        saved=self.store.inspect(self.rid)['collector_pending']['gallery_manifests'][self.identity]
+        self.assertEqual(saved['gallery_evidence'],event['gallery_evidence'])
+        self.assertNotIn('screenshot_path',saved)
+        conflict=dict(event,gallery_evidence=dict(event['gallery_evidence'],variant='other'))
+        with self.assertRaises(CollectorProgressError):handle_progress(self.broker,conflict)
+
     def test_fences_target_origin_candidate_order_image_hosts_and_frame(self):
         cases = [
             ({'request_id':'other'},'checkpoint_binding_invalid'),

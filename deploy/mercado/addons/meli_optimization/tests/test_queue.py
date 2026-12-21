@@ -7,8 +7,72 @@ from odoo.tests import TransactionCase, tagged
 from odoo.exceptions import AccessError, ValidationError
 
 
+def legacy_image_task(snapshot):
+    """Give queue-only scenarios real case-local image and plan references."""
+    from ..domain import canonical_hash
+
+    case = snapshot.case_id
+    artifacts = snapshot.env['meli.optimization.artifact']
+    data = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGgAAACEAIHJde6SAAAAAElFTkSuQmCC')
+    image = artifacts.create(dict(case_id=case.id, data=base64.b64encode(data), mime_type='image/png',
+                                  digest=hashlib.sha256(data).hexdigest()))
+    refs = [str(image.id)]
+    payload = dict(case_id=case.id, snapshot_id=snapshot.id, operation='garment_swap',
+                   source_artifact_ids=refs, target_artifact_ids=refs)
+    plan = artifacts.create(dict(case_id=case.id, payload=payload, digest=canonical_hash(payload)))
+    return snapshot.env['meli.optimization.task'].create(dict(case_id=case.id, snapshot_id=snapshot.id,
+        task_type='image.generate', payload=dict(schema_version='1', source_artifact_ids=refs,
+                                                target_artifact_id=refs[0], generation_plan_id=str(plan.id))))
+
+
 @tagged('post_install', '-at_install')
 class OptimizationQueueCase(TransactionCase):
+    def test_size_chart_preview_replaces_only_verified_slot(self):
+        from io import BytesIO
+        from PIL import Image
+        from ..domain import canonical_hash
+
+        ui = self.env['meli.optimization.case']
+        detail = ui.workbench_create({'shop': 'test', 'item_id': 'SIZE-CHART', 'title': 'Test'})
+        case_id, snapshot_id = detail['id'], detail['snapshot']['id']
+        artifacts = self.env['meli.optimization.artifact']
+        images = []
+        for color in ('white', 'brown', 'blue'):
+            stream = BytesIO()
+            Image.new('RGB', (50, 60), color).save(stream, 'PNG')
+            data = stream.getvalue()
+            images.append(artifacts.create({'case_id': case_id, 'data': base64.b64encode(data),
+                                            'mime_type': 'image/png', 'digest': hashlib.sha256(data).hexdigest()}))
+        reference, model, target = map(str, [image.id for image in images])
+        plan_payload = {'case_id': case_id, 'snapshot_id': snapshot_id, 'operation': 'garment_swap',
+                        'source_artifact_ids': [reference, model], 'target_artifact_ids': [target]}
+        plan = artifacts.create({'case_id': case_id, 'mime_type': 'application/json',
+                                 'payload': plan_payload, 'digest': canonical_hash(plan_payload)})
+        payload = {'schema_version': '1', 'generation_plan_id': str(plan.id),
+                   'source_artifact_ids': [reference, model], 'target_artifact_id': target}
+        task = self.env['meli.optimization.task'].browse(ui.workbench_task(case_id, 'image.generate', payload))
+        claim = task.claim(['image.generate'])
+        token, epoch = claim['lease_token'], claim['lease_epoch']
+        task.checkpoint(token, epoch, 'intent', {'request_id': 'chart-draft', 'state': 'unknown'})
+        task.checkpoint(token, epoch, 'no-dispatch', {'request_id': 'chart-draft', 'state': 'failed'})
+        values = {'reference_id': reference, 'model_id': model, 'unit': None, 'sizes': ['CH', 'M'],
+                  'measurements': {'vest_chest': ['90', '94'], 'trouser_waist': ['80', 'unreadable']}}
+        evidence = {key: payload[key] for key in ('generation_plan_id', 'source_artifact_ids', 'target_artifact_id')}
+        evidence.update(input_hash=canonical_hash(payload), snapshot_id=snapshot_id, chart_text=['Guía de tallas'],
+                        size_chart_draft={'issue': 'size_labels_unclear', 'values': None},
+                        artifact_digests={str(image.id): image.digest for image in images})
+        task.skip(token, epoch, 'skip', {'code': 'size_chart_review_required', 'message': '尺码表待核对',
+                                        'request_id': 'chart-draft', 'evidence': evidence})
+        preview = ui.workbench_size_chart(case_id, task.id, values)
+        self.assertEqual(preview['report']['columns'], {'vest_chest': ['90', '94']})
+        with self.assertRaises(ValidationError):
+            ui.workbench_size_chart(case_id, task.id, values, 'old-preview')
+        saved = ui.workbench_size_chart(case_id, task.id, values, preview['review_digest'])
+        self.assertEqual(ui.workbench_size_chart(case_id, task.id, values, preview['review_digest']), saved)
+        self.assertEqual(task.state, 'skipped')
+        proposal = ui.workbench_image_plan_propose(case_id, plan.id, [saved['task_id']])
+        self.assertEqual(proposal['payload']['desired_value'][0]['artifact_id'], str(saved['artifact_id']))
+
     def test_image_skip_requires_resolved_request_and_is_idempotent(self):
         ui = self.env['meli.optimization.case']
         detail = ui.workbench_create({'shop':'test','item_id':'SKIP-IMAGE','title':'Test'})
@@ -196,18 +260,52 @@ class OptimizationQueueCase(TransactionCase):
         user=self.env['res.users'].create({'name':'Card progress worker','login':'card-progress-worker','company_id':self.env.company.id,'company_ids':[(6,0,self.env.company.ids)],'group_ids':[(6,0,[self.env.ref('meli_optimization.group_research_worker').id])]})
         worker=task.with_user(user);claim=worker.claim(['research.bestseller']);token,epoch=claim['lease_token'],claim['lease_epoch']
         worker.checkpoint(token,epoch,'initial',{'request_id':'card-progress-request','state':'unknown'})
-        detail={'known_products':110,'completed_pages':[1,1,1] if strategy=='card-home-v4' else [3,2,1],'selected_per_query':[30,None,None],
+        detail={'known_products':110,'completed_pages':[1,1,1] if strategy in ('card-home-v4','shein-home-v1') else [3,2,1],'selected_per_query':[30,None,None],
                 'threshold_met':4,'supplemental':2,'excluded':1,'visual_required':6,'visual_done':3,
                 'visual_threshold_passed':2,'visual_supplemental_passed':1}
         p={'stage':'visual','queries':1,'reviewed':7,'qualified':2,'target':5,'card_v3':detail}
-        if strategy=='card-home-v4':
-            p['strategy']='card-home-v4';p['end_reason']=None;p['search_terms']=[{'text':'conjunto mujer falda','source':'category_anchor'},
+        if strategy=='shein-home-v1':
+            detail.update(reviews_met=4,reviews_below=2,reviews_unknown=1)
+        if strategy in ('card-home-v4','shein-home-v1'):
+            p['strategy']=strategy;p['end_reason']=None;p['search_terms']=[{'text':'conjunto mujer falda','source':'category_anchor'},
                 {'text':'conjunto mujer falda blusa','source':'platform_suggestion'},{'text':'conjunto mujer falda elegante','source':'image_fallback'}]
         worker.research_progress(token,epoch,'card-progress-request',p)
         self.assertEqual(task.status_detail['card_v3']['supplemental'],2)
+        if strategy=='shein-home-v1':
+            current='shein-us:1234'
+            timings={current:'2026-01-01T10:00:00Z','shein-us:1235':None}
+            operator=dict(stage='detail',current=current,retry=False,connection='active',
+                          items=dict(detail=timings,visual={},skipped={},imported={}))
+            worker.research_progress(token,epoch,'card-progress-request',dict(p,operator=operator))
+            first=task.research_operator_progress
+            self.assertEqual(first['counts']['detail'],2)
+            self.assertEqual(first['latest']['identity'],current)
+            worker.heartbeat(token,epoch)
+            self.assertTrue(task.research_heartbeat_at)
+            self.assertEqual(task.research_operator_progress,first)
+            operator.update(current='',connection='recovering')
+            operator['items']['detail']={current:None}
+            worker.research_progress(token,epoch,'card-progress-request',dict(p,operator=operator))
+            self.assertEqual(task.research_operator_progress['counts'],first['counts'])
+            self.assertEqual(task.research_operator_progress['latest'],first['latest'])
+
         with self.assertRaises(ValidationError):worker.research_progress(token,epoch,'card-progress-request',dict(p,card_v3=dict(detail,completed_pages=[4])))
         if strategy=='card-home-v4':
             with self.assertRaises(ValidationError):worker.research_progress(token,epoch,'card-progress-request',dict(p,card_v3=dict(detail,completed_pages=[2,1,1])))
+            gallery={'total':4,'completed':2,'skipped':1,'current':'mercado-libre-mx:MLM1','stage':'manifest','retry':1}
+            worker.research_progress(token,epoch,'card-progress-request',dict(p,gallery=gallery))
+            self.assertEqual(task.status_detail['gallery'],gallery)
+            self.assertIn('图库采集',task.status_detail['message'])
+            with self.assertRaises(ValidationError):worker.research_progress(token,epoch,'card-progress-request',dict(p,gallery=dict(gallery,completed=4)))
+            items=[{'identity':'mercado-libre-mx:MLM1','state':'imported','library_id':1,'reason':''},
+                   {'identity':'mercado-libre-mx:MLM2','state':'imported','library_id':2,'reason':''},
+                   {'identity':'mercado-libre-mx:MLM3','state':'skipped','library_id':None,'reason':'operator_requested'},
+                   {'identity':'mercado-libre-mx:MLM4','state':'processing','library_id':None,'reason':''}]
+            worker.research_progress(token,epoch,'card-progress-request',dict(p,gallery=dict(gallery,items=items)))
+            self.assertEqual(task.research_gallery_progress['items'],items)
+
+    def test_shein_progress_preserves_confirmed_work_across_heartbeat_and_replay(self):
+        self.test_card_v3_progress_keeps_supplemental_separate('shein-home-v1')
 
     def test_home_progress_keeps_supplemental_separate_and_rejects_second_page(self):
         self.test_card_v3_progress_keeps_supplemental_separate('card-home-v4')
@@ -347,8 +445,7 @@ class OptimizationQueueCase(TransactionCase):
     def test_best_of_budget_is_visible_but_not_passed(self):
         case = self.env['meli.optimization.case'].create({'name':'test','batch_id':self.env['meli.optimization.batch'].create({'name':'test'}).id})
         snap = self.env['meli.optimization.snapshot'].create({'case_id':case.id,'payload':{}})
-        task = self.env['meli.optimization.task'].create({'case_id':case.id,'snapshot_id':snap.id,'task_type':'image.generate',
-            'payload':{'schema_version':'1','source_artifact_ids':['1'],'target_artifact_id':'2','generation_plan_id':'3'}})
+        task = legacy_image_task(snap)
         data=base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGgAAACEAIHJde6SAAAAAElFTkSuQmCC')
         image=self.env['meli.optimization.artifact'].create({'case_id':case.id,'data':base64.b64encode(data),'mime_type':'image/png','digest':hashlib.sha256(data).hexdigest()})
         claim=task.claim(['image.generate']); token,epoch=claim['lease_token'],claim['lease_epoch']
@@ -382,8 +479,7 @@ class OptimizationQueueCase(TransactionCase):
     def test_color_uncertainty_visible_without_replacing_review(self):
         case = self.env['meli.optimization.case'].create({'name':'color','batch_id':self.env['meli.optimization.batch'].create({'name':'color'}).id})
         snap = self.env['meli.optimization.snapshot'].create({'case_id':case.id,'payload':{}})
-        task = self.env['meli.optimization.task'].create({'case_id':case.id,'snapshot_id':snap.id,'task_type':'image.generate',
-            'payload':{'schema_version':'1','source_artifact_ids':['1'],'target_artifact_id':'2','generation_plan_id':'3'}})
+        task = legacy_image_task(snap)
         claim=task.claim(['image.generate']); token,epoch=claim['lease_token'],claim['lease_epoch']
         task.checkpoint(token,epoch,'intent',{'request_id':'original','state':'unknown'})
         task.host_progress(token,epoch,'original','color_required',review_seq=1)
@@ -397,8 +493,7 @@ class OptimizationQueueCase(TransactionCase):
     def test_host_review_resume_preserves_original_request_and_lease(self):
         case = self.env['meli.optimization.case'].create({'name':'test','batch_id':self.env['meli.optimization.batch'].create({'name':'test'}).id})
         snap = self.env['meli.optimization.snapshot'].create({'case_id':case.id,'payload':{}})
-        task = self.env['meli.optimization.task'].create({'case_id':case.id,'snapshot_id':snap.id,'task_type':'image.generate',
-            'payload':{'schema_version':'1','source_artifact_ids':['1'],'target_artifact_id':'2','generation_plan_id':'3'}})
+        task = legacy_image_task(snap)
         claim = task.claim(['image.generate']); token, epoch = claim['lease_token'], claim['lease_epoch']
         task.checkpoint(token, epoch, 'intent', {'request_id':'request-1','state':'unknown'})
         task._set({'status_detail': {'code':'host_resume_requested','request_id':'request-1','message':'legacy'}})

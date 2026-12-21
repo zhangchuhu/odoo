@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "externally_connectable": {"ids": ["*"]},
   "name": "Mercado Libre 运营中心绑定版采集器",
-  "version": "0.1.0",
+  "version": "0.2.6",
   "permissions": [
     "activeTab",
     "alarms",
@@ -18,9 +18,14 @@
   ],
   "action": {
     "default_title": "Mercado Libre 运营中心绑定版",
-    "default_popup": "collector.html"
+    "default_popup": "popup_entry.html"
   },
   "content_scripts": [
+    {
+      "matches": ["https://www.temu.com/*"],
+      "js": ["temu_detail.js", "detail_link_panel.js"],
+      "run_at": "document_idle"
+    },
     {
       "matches": [
         "https://www.mercadolibre.com.mx/*",
@@ -29,7 +34,10 @@
       ],
       "js": [
         "gallery_visible.js",
+        "direct_gallery.js",
         "home_suggestions.js",
+        "detail_link_read.js",
+        "detail_link_panel.js",
         "content.js"
       ],
       "run_at": "document_idle"

@@ -6,6 +6,8 @@ import threading
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
+from io import BytesIO
 
 from PIL import Image
 
@@ -61,6 +63,26 @@ class VisualCandidateTests(unittest.TestCase):
             initialize_pipeline(db)
         self.assertEqual(self.review.status(self.store,self.root),{'state':'no_pending_visual'})
 
+    def test_host_fallback_reads_only_the_persisted_visual_source(self):
+        ticket = self.review.native(self.broker, dict(self.event, operation='visual_photo_start',
+            detail=self.detail, photo=1, source=self.source, variant='pink'), self.store, self.downloads)
+        stream = BytesIO()
+        Image.new('RGB', (600, 800), 'pink').save(stream, format='PNG')
+        raw = stream.getvalue()
+        event = dict(self.event, operation='visual_photo_saved', receipt=ticket['receipt'],
+                     download_error='gallery_download_filename_mismatch')
+        with patch('optimization_worker.gallery_download.fetch_verified_source', return_value=raw) as fetch:
+            with self.assertRaises(ValueError):
+                self.review.native(self.broker, dict(event, source='https://http2.mlstatic.com/unrelated.jpg'),
+                                   self.store,self.downloads)
+            fetch.assert_not_called()
+            photo = self.review.native(self.broker,event,self.store,self.downloads)
+            fetch.assert_called_once_with(self.source,'mercado-libre-mx')
+            self.assertEqual(photo['sha256'],hashlib.sha256(raw).hexdigest())
+            self.assertEqual(photo['source_method'],'host_verified_source')
+            self.assertEqual(self.review.native(self.broker,event,self.store,self.downloads)['sha256'],photo['sha256'])
+            self.assertEqual(fetch.call_count,1)
+
     def test_download_vision_and_socket_write_survive_browser_switch(self):
         start = dict(self.event,operation='visual_photo_start',detail=self.detail,photo=1,source=self.source,variant='selected-pink')
         ticket = self.review.native(self.broker,start,self.store,self.downloads)
@@ -93,7 +115,7 @@ class VisualCandidateTests(unittest.TestCase):
             self.assertTrue(receipt['accepted'])
             self.assertEqual(receipt,call(request))
             request['data']['features']=['different cut']
-            self.assertEqual(call(request),{'accepted':False})
+            self.assertEqual(call(request),{'accepted':False,'code':'visual_decision_conflict'})
         with sqlite3.connect(self.ledger) as db:
             self.assertEqual(db.execute('SELECT COUNT(*) FROM collector_details').fetchone()[0],1)
             self.assertEqual(db.execute('SELECT COUNT(*) FROM visual_verdicts').fetchone()[0],1)

@@ -81,6 +81,68 @@ class CardSalesTests(unittest.TestCase):
         self.assertEqual(assess_visual(source,dict(candidate,category='dress'),[],[],[],[])['level'],'reject')
         self.assertEqual(assess_visual(source,dict(candidate,components=None),[],[],[],[])['level'],'review')
 
+    def test_primary_policy_requires_visible_matching_structure(self):
+        source=dict(category='skirt_set',components=['top','skirt'],length='long',shoulders='regular',structure='two_piece',silhouette='a_line',fit='loose',sleeve_length='short')
+        def level(candidate):
+            return assess_visual(source,candidate,['floral'],['stripes'],[],[],strict=True)['level']
+        self.assertEqual(level(source),'competitor')
+        self.assertEqual(level(dict(source,structure=None)),'review')
+        self.assertEqual(level(dict(source,length='short')),'reject')
+        self.assertEqual(level(dict(source,category='dress')),'reject')
+
+    def test_skirt_set_rules_keep_top_length_separate_from_sleeves(self):
+        source = dict(category='womens_skirt_set', components='cropped top and skirt', length='long skirt',
+                      shoulders='covered', structure='two_piece', silhouette='a_line', fit='fitted', sleeve_length='long sleeve')
+
+        def assess(**changes):
+            return assess_visual(source, dict(source, **changes), ['lace'], ['lace'], [], [],
+                                 strict=True, rules_version='skirt-set-v2')
+
+        self.assertEqual(assess(components='long sleeve cropped top and skirt')['level'], 'highly_similar')
+        uncertain = assess(components='long sleeve top and skirt')
+        self.assertEqual(uncertain['level'], 'review')
+        self.assertIn('top_length_unverified', uncertain['reason_codes'])
+        self.assertNotIn('components', uncertain['differences'])
+        wrong_length = assess(components='hip-length top and skirt')
+        self.assertEqual(wrong_length['level'], 'reject')
+        self.assertIn('top_length_mismatch', wrong_length['reason_codes'])
+        wrong_set = assess(components='vest, knit top and skirt')
+        self.assertEqual(wrong_set['level'], 'reject')
+        self.assertIn('components_mismatch', wrong_set['reason_codes'])
+
+    def test_skirt_length_has_no_effect_on_new_skirt_set_verdict_or_ranking(self):
+        source = dict(category='womens_skirt_set', components='cropped top and skirt', length='midi',
+                      shoulders='covered', structure='two_piece', silhouette='straight', fit='fitted', sleeve_length='long')
+        def assess(length, version='skirt-set-v3', **changes):
+            return assess_visual(source, dict(source, length=length, **changes), ['lace'], ['lace'], [], [],
+                                 strict=True, rules_version=version)
+        expected = assess('midi')
+        self.assertEqual(expected['level'], 'highly_similar')
+        self.assertNotIn('skirt_length', expected['matches'])
+        labels = ['midi skirt', 'ankle-length']
+        result = assess_visual(source, source, labels, labels, labels, labels, rules_version='skirt-set-v3')
+        self.assertEqual((result['secondary_matches'], result['style_matches']), (0, 0))
+        for length in ('mini', 'maxi', None):
+            self.assertEqual(assess(length), expected)
+        self.assertEqual(assess('mini', sleeve_length='short')['level'], 'reject')
+        self.assertEqual(assess('mini', 'skirt-set-v2')['reason_codes'], ['skirt_length_mismatch'])
+
+    def test_current_skirt_set_ignores_both_lengths(self):
+        source = dict(category='womens_skirt_set', components='cropped top and skirt', length='midi',
+                      shoulders='covered', structure='two_piece', silhouette='straight', fit='fitted', sleeve_length='long')
+        labels = ['cropped top', 'midi skirt', 'lace']
+        def result(**changes):
+            return assess_visual(source, dict(source, **changes), labels, labels, labels, labels,
+                                 rules_version='skirt-set-v4')
+        baseline = result()
+        self.assertEqual((baseline['secondary_matches'], baseline['style_matches']), (1, 1))
+        self.assertFalse({'top_length', 'skirt_length'} & set(baseline['matches']))
+        for components in ('hip length top and skirt', 'top and skirt'):
+            for length in ('mini', None):
+                self.assertEqual(result(components=components, length=length), baseline)
+        self.assertEqual(result(sleeve_length='short')['level'], 'reject')
+        self.assertEqual(result(components='top and pants')['level'], 'reject')
+
     def test_no_features_cannot_be_invented_as_confirmed_similarity(self):
         source=dict(category='dress',components={'status':'not_applicable','value':None},length='long',shoulders=None,structure='one_piece',silhouette=None,fit=None,sleeve_length=None)
         candidate=dict(source,length=None)

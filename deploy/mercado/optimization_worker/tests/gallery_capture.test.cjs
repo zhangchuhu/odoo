@@ -83,6 +83,115 @@ for (const [directory, platform, item, product, cdn] of [
     assert.throws(()=>appendImage(first,page,2,2), /冲突/);
   });
 
+  if (platform === 'shein-us') test('SHEIN rejects a saved draft whose order differs from the visible gallery', async () => {
+    const a='https://img.ltwebstatic.com/a_thumbnail_900x.webp';
+    const b='https://img.ltwebstatic.com/b_thumbnail_900x.webp';
+    const c='https://img.ltwebstatic.com/c_thumbnail_900x.webp';
+    const order=['https://img.ltwebstatic.com/b_thumbnail_220x293.webp','https://img.ltwebstatic.com/a_thumbnail_220x293.webp','https://img.ltwebstatic.com/c_thumbnail_220x293.webp'];
+    const wrong={identity,detail_url:product,variant:JSON.stringify([product,[],['红色']]),total:3,images:[a,b]};
+    assert.throws(()=>appendImage(wrong,{...page,photoOrder:order,rows:[{url:c}]},3,3),/顺序/);
+    const api=setup();api.tabs.sendMessage=async()=>({...page,photoOrder:order});
+    await assert.rejects(submitGallery(api,binding,{...wrong,images:[a,b,c]},async()=>{throw Error('must not submit');},async()=>binding),/顺序/);
+  });
+
+  if (platform === 'shein-us') test('SHEIN matches a visible thumbnail to the corresponding original image', () => {
+    const original='https://img.ltwebstatic.com/p/abc.webp';
+    const observed={...page,rows:[{url:original}],photoOrder:['https://img.ltwebstatic.com/p/abc_thumbnail_220x293.webp']};
+    assert.deepEqual(appendImage(null,observed,1,1).images,[original]);
+  });
+
+  if (platform === 'shein-us') test('SHEIN submits ordered evidence without taking a screenshot',async()=>{
+    const {submitGalleryV2}=require('../shein_extension/gallery_capture.js');
+    const api=setup();
+    api.tabs.get=async id=>({id,windowId:binding.window_id,url:product,active:false});
+    api.tabs.query=async()=>assert.fail('background evidence must only reference the owned tab');
+    api.tabs.sendMessage=async id=>{
+      assert.equal(id,binding.tab_id);
+      api.tabs.onActivated.emit({windowId:binding.window_id,tabId:999});
+      return {...page,sourceArea:'viewer',photoOrder:[source]};
+    };
+    api.tabs.captureVisibleTab=async()=>{throw Error('screenshot must not be called');};
+    const draft=appendImage(null,page,1,1),hash='a'.repeat(64);
+    const result=await submitGalleryV2(api,binding,draft,async(op,event)=>{
+      assert.equal(op,'gallery_capture');assert.equal(event.screenshot,undefined);
+      assert.equal(event.gallery_evidence.version,'gallery_evidence_v2');
+      assert.deepEqual(event.gallery_evidence.photos,[{order:0,thumbnail:source,source}]);
+      return {ok:true,identity,image_count:1,evidence_version:'gallery_evidence_v2',evidence_sha256:hash};
+    },async()=>binding);
+    assert.equal(result.confirmed,hash);
+  });
+
+  if (platform === 'mercado-libre-mx') test('Mercado submits ordered evidence without taking a screenshot',async()=>{
+    const {submitGalleryV2}=require('../chrome_extension/gallery_capture.js');
+    const api=setup();api.tabs.sendMessage=async()=>({...page,sourceArea:'viewer',photoOrder:[source]});
+    api.tabs.captureVisibleTab=async()=>{throw Error('screenshot must not be called');};
+    const draft=appendImage(null,page,1,1),hash='a'.repeat(64);
+    const result=await submitGalleryV2(api,binding,draft,async(op,event)=>{
+      assert.equal(op,'gallery_capture');assert.equal(event.screenshot,undefined);
+      assert.equal(event.gallery_evidence.version,'gallery_evidence_v2');
+      assert.deepEqual(event.gallery_evidence.photos,[{order:0,thumbnail:source,source}]);
+      return {ok:true,identity,image_count:1,evidence_version:'gallery_evidence_v2',evidence_sha256:hash};
+    },async()=>binding);
+    assert.equal(result.confirmed,hash);
+  });
+
+  test(platform+' rejects a gallery that changes between the two pre-submit observations',async()=>{
+    const {submitGalleryV2}=require('../'+directory+'/gallery_capture.js');
+    const api=setup();let reads=0;
+    api.tabs.sendMessage=async()=>({...page,sourceArea:'viewer',photoOrder:[++reads===1?source:cdn+'/different.jpg']});
+    const draft=appendImage(null,page,1,1);let called=false;
+    await assert.rejects(submitGalleryV2(api,binding,draft,async()=>{called=true;},async()=>binding),/顺序|变化/);
+    assert.equal(called,false);
+  });
+
+  if (platform === 'mercado-libre-mx') test('Mercado exposes order only when every labeled photo thumbnail is visible',()=>{
+    const thumb=(n,url)=>({visible:true,getAttribute:()=>`Imagen ${n} de 2`,querySelector:()=>({complete:true,currentSrc:url})});
+    const buttons=[thumb(1,cdn+'/a-V.webp'),thumb(2,cdn+'/b-V.webp')];
+    const gallery={visible:true,querySelectorAll:q=>q==='img'?[img(source)]:q==='button[aria-label]'?buttons:[]};
+    const d={querySelectorAll:q=>q.startsWith('.ui-pdp-gallery')?[gallery]:[]};
+    assert.deepEqual(readVisibleGallery(platform,d,el=>el.visible).photoOrder,[cdn+'/a-V.webp',cdn+'/b-V.webp']);
+    buttons[1].visible=false;
+    assert.equal(readVisibleGallery(platform,d,el=>el.visible).photoOrder,undefined);
+  });
+
+  if (platform === 'shein-us') test('SHEIN never accepts an image when visible order is unavailable', () => {
+    assert.throws(()=>appendImage(null,{...page,sourceArea:'gallery'},1,1),/无法核验.*顺序/);
+    assert.throws(()=>appendImage(null,{...page,sourceArea:'viewer'},1,1),/无法核验.*顺序/);
+  });
+
+  if (platform === 'shein-us') test('SHEIN reads the complete visible photo list and excludes video', () => {
+    const photo=url=>({visible:true,querySelector:q=>q==='.thumbs-video'?null:{complete:true,currentSrc:url}});
+    const video={visible:true,querySelector:q=>q==='.thumbs-video'?{}:null};
+    const list={visible:true,querySelectorAll:()=>[video,photo(cdn+'/a_thumbnail_220x293.webp'),photo(cdn+'/b_thumbnail_220x293.webp')]};
+    const base=doc([img(source)]), original=base.querySelectorAll;
+    base.querySelectorAll=q=>q==='ul.big-picture__thumbs'?[list]:q==='.big-picture'?[{visible:true,querySelectorAll:()=>[img(source)]}]:original(q);
+    assert.deepEqual(readVisibleGallery(platform,base,el=>el.visible).photoOrder,[cdn+'/a_thumbnail_220x293.webp',cdn+'/b_thumbnail_220x293.webp']);
+    list.querySelectorAll=()=>[video,{...photo(cdn+'/a_thumbnail_220x293.webp'),visible:false}];
+    assert.equal(readVisibleGallery(platform,base,el=>el.visible).photoOrder,undefined);
+  });
+
+  if (platform === 'shein-us') test('SHEIN reads the open photo viewer instead of the obscured underlying gallery', () => {
+    const large=img(cdn+'/viewer.jpg'), underlying=img(cdn+'/underlying.jpg');
+    const viewer={visible:true,querySelectorAll:q=>q==='img'?[large]:[]};
+    const base=doc([underlying]), original=base.querySelectorAll;
+    base.querySelectorAll=q=>q==='.big-picture'?[viewer]:original(q);
+    const observed=readVisibleGallery(platform,base,el=>el.visible);
+    assert.equal(observed.sourceArea,'viewer');
+    assert.equal(observed.rows[0].url,cdn+'/viewer.jpg');
+  });
+
+  if (platform === 'shein-us') test('reset archives an unconfirmed draft and never removes a confirmed manifest', async () => {
+    const {resetUnconfirmedGallery}=require('../shein_extension/gallery_capture.js');
+    const key='verified-gallery:req:'+identity, state={[key]:{identity,images:[source],total:2}};
+    const api={storage:{local:{get:async k=>({[k]:state[k]}),set:async o=>Object.assign(state,o),remove:async k=>delete state[k]}}};
+    await resetUnconfirmedGallery(api,binding,identity,'nonce');
+    assert.equal(state[key],undefined);
+    assert.deepEqual(state['verified-gallery-backup:req:'+identity+':nonce'].images,[source]);
+    state[key]={identity,images:[source],total:1,confirmed:'receipt'};
+    await assert.rejects(resetUnconfirmedGallery(api,binding,identity,'other'),/已确认/);
+    assert.equal(state[key].confirmed,'receipt');
+  });
+
   test(platform+' confirms the scoped host receipt and preserves its first screenshot hash on replay', async () => {
     const api=setup();
     const draft=appendImage(null,page,1,1);

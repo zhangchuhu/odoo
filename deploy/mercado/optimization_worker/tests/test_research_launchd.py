@@ -4,6 +4,22 @@ from pathlib import Path
 from optimization_worker.research_launchd import service_environment, plist_bytes, install_launch_agent, scoped_identity_preflight
 
 class ResearchLaunchdTest(unittest.TestCase):
+    def test_scoped_launcher_defaults_to_v4_and_respects_rollback(self):
+        import os
+        from unittest.mock import patch
+        key = 'SHEIN_DRESS_V4_SNAPSHOTS'
+        paths = ('/repo', '/private', '/home/user')
+        with patch.dict(os.environ, {key: '42,43', 'UNRELATED_SETTING': 'hidden'}, clear=True):
+            env = service_environment(self.values, *paths, scoped=True)
+            self.assertEqual(env.get(key), '42,43')
+            self.assertNotIn('UNRELATED_SETTING', env)
+            self.assertNotIn(key, service_environment(self.values, *paths))
+            del os.environ[key]
+            self.assertEqual(service_environment(self.values, *paths, scoped=True)[key], 'all')
+            for setting in ('off', ''):
+                os.environ[key] = setting
+                self.assertEqual(service_environment(self.values, *paths, scoped=True)[key], setting)
+
     def test_queued_retry_requires_explicit_proof_for_target_task(self):
         from unittest.mock import Mock
         client = Mock()
@@ -102,3 +118,37 @@ class ResearchLaunchdTest(unittest.TestCase):
             home=Path(tmp); (home/'Library').mkdir(); d=home/'Library/LaunchAgents'; d.mkdir()
             (d/'local.odoo.optimization-research-host.plist').symlink_to(home/'victim')
             with self.assertRaises((ValueError,PermissionError,OSError)): install_launch_agent(home,b'x')
+
+
+class V5LaunchTest(unittest.TestCase):
+    def test_scope(self):
+        import os, plistlib
+        from unittest.mock import patch
+        from optimization_worker.research_launchd import SOURCE_KEYS
+        key='SHEIN_FOUR_GROUP_SNAPSHOTS'
+        values=dict.fromkeys(SOURCE_KEYS,'value')
+        values['ODOO_OPTIMIZATION_URL']='http://127.0.0.1:8069'
+        for value,expected in [('all','all'),('123','off'),('off','off')]:
+            with patch.dict(os.environ,{key:value}):
+                self.assertEqual(service_environment(values,'/r','/p','/h',scoped=True).get(key),expected)
+                self.assertNotIn(key,service_environment(values,'/r','/p','/h'))
+                self.assertEqual(plistlib.loads(plist_bytes('/r','/p',scoped=True))['EnvironmentVariables'][key],expected)
+
+
+class AutoRoundLaunchTest(unittest.TestCase):
+    def test_scope(self):
+        import os
+        import plistlib
+        from unittest.mock import patch
+        from optimization_worker.research_launchd import SOURCE_KEYS
+        values = dict.fromkeys(SOURCE_KEYS, 'test')
+        values['ODOO_OPTIMIZATION_URL'] = 'http://127.0.0.1:8069'
+        key = 'SHEIN_AUTO_ROUND_SUBMIT'
+        for raw in ('v5', 'off', '', 'all'):
+            with patch.dict(os.environ, {key:raw}, clear=True):
+                expected = 'v5' if raw == 'v5' else 'off'
+                env = service_environment(values, '/repo', '/state', '/home', scoped=True)
+                self.assertEqual(env.get(key), expected)
+                self.assertNotIn(key, service_environment(values, '/repo', '/state', '/home'))
+                doc = plistlib.loads(plist_bytes('/repo', '/state', scoped=True))
+                self.assertEqual(doc['EnvironmentVariables'][key], expected)

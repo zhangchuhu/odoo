@@ -46,7 +46,7 @@ class Client:
         if not path.startswith('/') or path.startswith('//') or '?' in path or '#' in path:
             raise ValueError('Invalid API path')
         data = None if body is None else json.dumps(body, allow_nan=False).encode()
-        limit = 12 * 1024 * 1024 if path.endswith(('/artifacts', '/research-artifacts')) else 256 * 1024
+        limit = 12 * 1024 * 1024 if path.endswith(('/artifacts', '/research-artifacts', '/candidate-import')) else 256 * 1024
         if data is not None and len(data) > limit:
             raise ValueError('Request exceeds bound')
         request = urllib.request.Request(self.base_url + path, data=data, method=method,
@@ -79,6 +79,20 @@ class Client:
             raise ValueError('Invalid queue precheck')
         return value['claimable']
 
+    def import_research_candidate(self, claim, request_id, payload):
+        return self.request('POST','/internal/meli-optimization/tasks/%s/candidate-import' % _id(claim['id']),
+                            {'lease_token':claim['lease_token'],'lease_epoch':claim['lease_epoch'],'request_id':request_id,'payload':payload})
+
+    def research_candidate_import_status(self, claim, request_id, identity, variant_key=None):
+        return self.request('POST','/internal/meli-optimization/tasks/%s/candidate-import-status' % _id(claim['id']),
+                            {'lease_token':claim['lease_token'],'lease_epoch':claim['lease_epoch'],'request_id':request_id,'identity':identity,
+                             **({'variant_key':variant_key} if variant_key is not None else {})})
+
+    def recover_research_candidate(self, claim, request_id, identity, variant_key=None):
+        return self.request('POST', '/internal/meli-optimization/tasks/%s/candidate-import/recovery' % _id(claim['id']),
+                            dict(lease_token=claim['lease_token'], lease_epoch=claim['lease_epoch'],
+                                 request_id=request_id, identity=identity, variant_key=variant_key))
+
     def retry_unknown_research_batch(self):
         return self.request('POST', '/internal/meli-optimization/research-retry-unknown', {'limit': 50})
 
@@ -91,7 +105,7 @@ class Client:
             {'task_id': task_id, 'lease_epoch': epoch, 'request_id': request_id})
 
     def continue_registered_research(self, claim, request_id, intent_id, *, evidence_artifact_id=None,
-                                     evidence_digest=None, confirmed_images=None):
+                                     evidence_digest=None, confirmed_images=None, captcha_verified=False, browser_verified=False):
         body = {
             'task_id': claim['id'], 'request_id': request_id, 'intent_id': intent_id,
             **{k: claim[k] for k in ('lease_token', 'lease_epoch', 'snapshot_id', 'input_hash')}}
@@ -99,6 +113,13 @@ class Client:
             if not self.research_ledger_enabled or None in (evidence_artifact_id,evidence_digest,confirmed_images):
                 raise ValueError('Complete scoped gallery recovery proof required')
             body.update(evidence_artifact_id=evidence_artifact_id,evidence_digest=evidence_digest,confirmed_images=confirmed_images)
+        if captcha_verified:
+            if captcha_verified is not True or 'confirmed_images' not in body:raise ValueError('Verified gallery proof required')
+            body['captcha_verified']=True
+        if browser_verified:
+            if browser_verified is not True or captcha_verified or 'confirmed_images' not in body:
+                raise ValueError('Verified browser and gallery receipts required')
+            body['browser_verified']=True
         return self.request('POST', '/internal/meli-optimization/continue-registered-research', body)
 
     def retry_unknown_tasks(self, task_types):
@@ -109,8 +130,24 @@ class Client:
                             {'limit': 50, 'task_types': list(task_types)})
 
     def heartbeat(self, claim):
-        return self.request('POST', '/internal/meli-optimization/tasks/%s/heartbeat' % claim['id'],
-                            {k: claim[k] for k in ('lease_token', 'lease_epoch')})
+        path = '/internal/meli-optimization/tasks/%s/heartbeat' % claim['id']
+        body = {k: claim[k] for k in ('lease_token', 'lease_epoch')}
+        try:
+            return self.request('POST', path, body)
+        except APIError as exc:
+            if exc.status == 404 and self.research_ledger_enabled:
+                # Odoo serves a routing 404 for *all* endpoints while the database
+                # is disconnected after sleep. Never treat this as a renewal.
+                try:
+                    self.has_claimable_research()
+                except APIError as probe:
+                    if probe.status == 404 or probe.transient:
+                        raise APIError(0) from None
+                else:
+                    # Connectivity may have returned between the two requests.
+                    # Only the identical heartbeat can renew or reject this token.
+                    return self.request('POST', path, body)
+            raise
 
     def recover_lease(self, claim, request_id, recovery_intent_id):
         return self.request('POST', '/internal/meli-optimization/tasks/%s/recover-lease' % claim['id'],

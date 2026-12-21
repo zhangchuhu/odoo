@@ -5,6 +5,39 @@ from pathlib import Path
 from optimization_worker.research_service import ResearchService
 
 class Tests(unittest.TestCase):
+    def test_new_claim_before_session_creation_has_no_gallery_work(self):
+        from optimization_worker.host_session import SessionStore
+        from optimization_worker.research_service import process_candidate_import_step
+        with tempfile.TemporaryDirectory() as directory:
+            store = SessionStore(Path(directory) / "host.sqlite", "test")
+            self.assertFalse(process_candidate_import_step(store, None, None, "new-request"))
+
+    def test_only_existing_gallery_uses_screenshot_free_readiness(self):
+        from optimization_worker.research_service import research_dispatch_ready
+        calls=[]
+        full=lambda:calls.append('full') or False
+        gallery=lambda:calls.append('gallery') or True
+        self.assertTrue(research_dispatch_ready({'action':'collect_candidate_images','state':'candidate_images_pending'},full,gallery))
+        self.assertFalse(research_dispatch_ready({'action':'browse_research','state':'prepared'},full,gallery))
+        self.assertEqual(calls,['gallery','full'])
+    def test_completed_gallery_import_is_processed_without_browser_dispatch(self):
+        from unittest.mock import patch
+        from optimization_worker.research_service import process_candidate_import_step
+        record={'state':'candidate_images_pending','collector_pending':{'candidate_import_v1':True,'result':{'candidates':[{'platform':'shein-us','item_id':'1','url':'https://us.shein.com/a-p-1.html'}]},'gallery_manifests':{'shein-us:1':{'images':['x']}},'candidate_uploads':{'shein-us:1:0':{'state':'confirmed'}}}}
+        store=type('Store',(),{'inspect':lambda self,request:record})()
+        rows=[{'request_id':'r','claim':{'id':1},'done':False}]
+        with patch('optimization_worker.host_session.worker_records',return_value=rows),patch('optimization_worker.host_session.fence') as fence,patch('optimization_worker.candidate_image_upload.import_candidate') as imported:
+            self.assertTrue(process_candidate_import_step(store,object(),'journal','r'))
+            self.assertEqual(imported.call_args.args[3],'shein-us:1')
+    def test_finished_imports_finalize_without_reopening_browser(self):
+        from unittest.mock import patch
+        from optimization_worker.research_service import process_candidate_import_step
+        record={'state':'candidate_images_pending','collector_pending':{'candidate_import_v1':True,'result':{'candidates':[]}}}
+        store=type('Store',(),{'inspect':lambda self,request:record})()
+        rows=[{'request_id':'r','claim':{'id':1},'done':False}]
+        with patch('optimization_worker.host_session.worker_records',return_value=rows),patch('optimization_worker.host_session.fence'),patch('optimization_worker.candidate_image_upload.finish') as finish:
+            self.assertTrue(process_candidate_import_step(store,object(),'journal','r'))
+            self.assertTrue(finish.called)
     def test_capability_diagnostics_emit_only_failed_kinds_on_change(self):
         from optimization_worker.research_service import CapabilityDiagnostics
         from optimization_worker.research_capability_probe import ProbeResult

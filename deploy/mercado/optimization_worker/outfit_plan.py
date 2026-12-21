@@ -38,14 +38,66 @@ def _render_required(codes):
                 remaining.remove(code)
     return rendered + [_render(code) for code in remaining]
 
-def validate_and_render(plan, source_ids, digests, inventory=None, tentative=False):
+def _adapt_selection(selection, plan, evidence, source_ids, digests):
+    from .color_guard import ColorUncertain, validate_garment_colors
+    if (source_ids != selection['source_artifact_ids']
+            or digests != {row['artifact_id']: row['digest'] for row in selection['source_manifest']}):
+        raise ValueError('Frozen source evidence changed')
+    usable = [ref for ref in source_ids if evidence[ref]['information_score']
+              and not set(evidence[ref]['roles']) & {'unusable', 'size_chart'}]
+    anchor = selection['anchor_artifact_id']
+    if not usable or (anchor is not None and anchor not in usable):
+        raise ColorUncertain('请重选有效服装图和同色依据')
+    selected = plan['selected_reference_ids']
+    if not selected or not set(selected) <= set(usable):
+        raise ValueError('Only usable references may be selected')
+    if anchor and anchor not in selected:
+        selected[:] = selected[:8] + [anchor]
+    angle = plan['classification']
+    if angle in ANGLES[:5]:
+        def rank(ref):
+            observation = evidence[ref]
+            view = observation['angle']
+            distance = abs(ANGLES.index(view) - ANGLES.index(angle)) if view in ANGLES[:5] else 5
+            return distance, -observation['information_score']
+        if rank(selected[0]) != min(map(rank, usable)):
+            raise ValueError('Select the most informative closest-angle reference first')
+    validate_garment_colors(selection, plan)
+
+
+def garment_usage(selection, plan, target):
+    from .domain import validate_garment_usage
+    selected = plan['selected_reference_ids']
+    anchor = selection['anchor_artifact_id']
+    roles, excluded = {}, {}
+    for row in plan['source_evidence']:
+        ref = row['source_id']
+        if ref in selected:
+            roles[ref] = ('color_anchor' if ref == anchor else 'same_color'
+                          if row.get('observed_color') == selection['target_color'] else 'structure_only')
+        else:
+            reason = ('size_chart' if 'size_chart' in row['roles'] else 'unusable'
+                      if 'unusable' in row['roles'] or not row['information_score'] else
+                      row.get('excluded_reason') or ('limit' if len(selected) == 9 else 'less_relevant'))
+            excluded[ref] = reason
+    usage = dict(generation_plan_id=selection['generation_plan_id'], target_artifact_id=target,
+                 target_color=selection['target_color'], anchor_artifact_id=anchor, roles=roles,
+                 selected_reference_ids=selected, excluded=excluded,
+                 digests={row['artifact_id']: row['digest'] for row in selection['source_manifest']
+                          if row['artifact_id'] in selected})
+    validate_garment_usage(selection, usage, target)
+    return usage
+
+
+def validate_and_render(plan, source_ids, digests, inventory=None, tentative=False, *, selection=None):
+    plan = copy.deepcopy(plan)
     if not isinstance(plan, dict) or not isinstance(source_ids, list) or not source_ids or any(not isinstance(s,str) or not s for s in source_ids) or len(set(source_ids)) != len(source_ids):
         raise ValueError('Invalid sources')
     angle = plan.get('classification')
     if angle not in ANGLES and not (angle == 'infographic' and (tentative or inventory is not None)):
         raise ValueError('Infographic inventory or target angle unavailable')
     selected = plan.get('selected_reference_ids')
-    if not isinstance(selected, list) or not 1 <= len(selected) <= 9 or any(not isinstance(s,str) for s in selected) or len(set(selected)) != len(selected) or not set(selected) <= set(source_ids):
+    if not isinstance(selected, list) or not (0 if selection else 1) <= len(selected) <= 9 or any(not isinstance(s,str) for s in selected) or len(set(selected)) != len(selected) or not set(selected) <= set(source_ids):
         raise ValueError('Invalid reference selection')
     if not isinstance(digests, dict) or set(digests) != set(source_ids) or any(not isinstance(v,str) or not SHA.fullmatch(v) for v in digests.values()) or len({digests[s] for s in selected}) != len(selected):
         raise ValueError('Invalid or duplicate source digests')
@@ -57,7 +109,9 @@ def validate_and_render(plan, source_ids, digests, inventory=None, tentative=Fal
         roles=e.get('roles')
         if e.get('angle') not in (*ANGLES, 'infographic') or not isinstance(roles,list) or not roles or any(not isinstance(r,str) for r in roles) or len(set(roles))!=len(roles) or any(r not in ROLES and not (r.startswith('instance:') and (r[9:] in INSTANCES or (inventory is not None and r[9:] in inventory['garment_instances']) or (tentative and bool(r[9:].strip()) and len(r[9:]) <= 4096))) for r in roles) or type(e.get('information_score')) is not int or not 0 <= e['information_score'] <= 100:
             raise ValueError('Invalid source observation')
-    if any(set(by_id[s]['roles']) & {'unusable','size_chart'} or by_id[s]['information_score'] == 0 for s in selected):
+    if selection:
+        _adapt_selection(selection, plan, by_id, source_ids, digests)
+    elif any(set(by_id[s]['roles']) & {'unusable','size_chart'} or by_id[s]['information_score'] == 0 for s in selected):
         raise ValueError('Selected reference is unusable')
     facts=plan.get('garment_facts')
     if not isinstance(facts,dict) or set(facts) != {'required','forbidden'} or any(not isinstance(facts[k],list) for k in facts):
@@ -65,6 +119,10 @@ def validate_and_render(plan, source_ids, digests, inventory=None, tentative=Fal
     codes=facts['required']+facts['forbidden']
     if not codes or len(codes)>64 or any(not isinstance(c,str) or not CODE.fullmatch(c) for c in codes) or len(set(codes))!=len(codes):
         raise ValueError('Invalid fact codes')
+    if selection:
+        # The frozen target and its confirmed anchor own all color instructions.
+        for key in ('required', 'forbidden'):
+            facts[key] = [c for c in facts[key] if not re.search('colou?r', c.split(':', 1)[0])]
     instances=plan.get('garment_instances')
     if not isinstance(instances,list) or not 1<=len(instances)<=12 or any(not isinstance(v,str) or v not in INSTANCES for v in instances) or len(set(instances))!=len(instances):
         raise ValueError('Invalid garment instances')
@@ -77,4 +135,11 @@ def validate_and_render(plan, source_ids, digests, inventory=None, tentative=Fal
             'Constraints: Keep Image 1 identity, face, body, skin, hair, hands, feet, pose, accessories, carried objects, shoes, background, lighting, shadows, and color grade unchanged. Remove every remnant of original clothing. Match folds, occlusion, perspective, highlights, reflections, and shadows. Do not invent openings, straps, bows, slits, decoration, logos, text, or accessories. Preserve infographic text and layout verbatim when applicable.')
     if inventory is not None:
         prompt += '\nPreserve these literal visual elements as data: ' + json.dumps(inventory, ensure_ascii=False)
-    return copy.deepcopy(plan), prompt
+    if selection:
+        anchor = selection['anchor_artifact_id']
+        color = json.dumps(selection['target_color'], ensure_ascii=False)
+        basis = f'Image {selected.index(anchor) + 2}' if anchor else 'the verified garment references'
+        prompt += (f'\nRequired garment color (literal data): {color}. Match only the garment in {basis}. '
+                   'Use differently colored references for construction and details only, never for color. '
+                   'Ignore background color and conflicting color observations.')
+    return plan, prompt
