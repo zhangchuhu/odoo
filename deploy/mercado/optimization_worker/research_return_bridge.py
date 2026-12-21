@@ -215,6 +215,35 @@ def read_saved_original(path):
         return raw
 
 
+def _sort_context(db, scope, policy, terms, now):
+    """Attest only an already issued round. Never advance or recover a search."""
+    from .ranked_rounds import child, pool, WHERE
+    data = pool.state(db, scope)
+    if (not data.get('active_sort') or data['policy'] != policy or data.get('frozen')
+            or 'tick' not in data or data.get('phase') != 'search'):
+        return None
+    elapsed = data['elapsed'] + max(0, now - data['tick'])
+    if elapsed >= policy['budget'] + data.get('extension', 0):
+        return None
+    index, code, query = data['active_sort']
+    if (index != data['term'] or not 0 <= index < len(terms) or terms[index]['text'] != query
+            or code not in ('popular', 'rated') or code not in policy['sorts']):
+        return None
+    key = child(scope, code)
+    rows = db.execute('SELECT term_id,query_index,start_batch,confirmed,reason FROM shein_term_runs'
+                      + WHERE + " AND (reason IS NULL OR reason='pending_recovery')", key).fetchmany(2)
+    if len(rows) != 1:
+        return None
+    token, issued, start, offset, reason = rows[0]
+    if issued != index or reason or not 0 <= start <= offset or not re.fullmatch('[0-9a-f]{64}', token):
+        return None
+    prefix = db.execute('SELECT batch_index FROM shein_direct_search_reads_v1' + WHERE
+                        + ' AND query_index=? ORDER BY batch_index', (*key, index)).fetchall()
+    if len(prefix) != offset or any(row != (i,) for i, row in enumerate(prefix)):
+        return None
+    return dict(term_id=token, query_index=index, sort_code=code, offset=offset, lease_epoch=scope[2])
+
+
 class ReturnBridge:
     def __init__(self, request_id, claim_loader, fence, handlers, write_guard=None):
         if not isinstance(request_id,str) or not _UUID.fullmatch(request_id): raise ValueError('Invalid request')
@@ -938,6 +967,34 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
             return direct_search(c,{})
         return step
 
+    def active_sort_context(c, record):
+        import sqlite3
+        import time
+        from contextlib import closing
+        from .domain import canonical_hash
+        item = record['collector_plan']
+        policy = item.get('ranked_policy') or {}
+        if (policy.get('platform') != 'shein-us' or record.get('retired')
+                or record.get('state') != 'prepared' or item.get('request_id') != request_id
+                or any(item.get(k) != c[k] for k in ('snapshot_id', 'company_id', 'input_hash'))
+                or item.get('digest') != canonical_hash({k:v for k,v in item.items() if k != 'digest'})
+                or not ledger_path.is_file()):
+            return None
+        scope = (request_id, item['digest'], c['lease_epoch'])
+        terms = (record.get('suggestion_selection') or {}).get('search_tiers', [])
+        renew(c)
+        with closing(sqlite3.connect(ledger_path.resolve().as_uri()+'?mode=ro', uri=True, timeout=1)) as db:
+            db.execute('BEGIN')
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='ranked_state'").fetchone():
+                return None
+            if not db.execute('SELECT 1 FROM ranked_state WHERE request=? AND plan=? AND epoch=?',scope).fetchone():
+                return None
+            context = _sort_context(db, scope, policy, terms, time.time())
+        latest = store.inspect(request_id)
+        if (context and claim() == c and latest.get('state') == 'prepared' and not latest.get('retired')
+                and latest.get('collector_plan') == item):
+            return context
+
     def binding_status(c,data):
         nonlocal last_progress
         current_record = store.inspect(request_id)
@@ -949,6 +1006,9 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
             status = {'anchor_required': False, 'gallery_step': None}
             if current_record.get('collector_plan'):
                 status['next_operation'] = 'search_next'
+                context = active_sort_context(c, current_record)
+                if context:
+                    status['sort_context'] = context
             elif selection:
                 status.update(next_operation='plan', queries=selection['queries'])
                 if selection.get('search_term_version')==5:

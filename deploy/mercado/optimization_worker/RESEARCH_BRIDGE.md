@@ -458,7 +458,7 @@ BLIND_LABELS=/本地路径/labels.json 读取，输出含初始三词加权同�
 
 仅当 search_next 或分片保存返回 visual_batch 时，调用 visual_batch_next({})，在同一次判断中查看源图和每个 path，按各自 identity 独立记录。visual_batch_save 提交 batch_id 和 items，保留每件 identity、receipt_id、photo_sha256、submission_id，去掉 path，加入 features 对象和 differences 可见差异字符串数组，禁止填分。按 next_stage 再取批次或 search_next。超时先核对状态。round_end 遵守上方 round_submission 分流规则。不能用旧版逐件回执或提前下载图库。
 
-若返回 sort_code，核对 0.6.0 以上绑定版、完整 fragment 和两端 controls-v1、native-sort-v2。仅在 ready 点「开始原生排序」一次，准备上限 5 秒。扩展只负责监听、验证和采集。已选中零点击。仅本次直接回执 grant=true、native_active 与新 attempt 授权 Codex 操作一次。核对原标签、词、首页和当前值。若菜单关闭，原生悬停、原生展开或允许的视觉箭头点击三选一。300 毫秒后复读，最多观察 2 秒。唯一精确目标仅选一次。90 秒后禁止新动作，不得超过任务或租约截止。只读复核，不补点。仅已切换而后台仍为 native_active 可点「仅复核排序」。扩展在 20 秒内核实列表刷新稳定后自动采集，保留每个分片的 sort_proof。未确认时先对账再按 page_blocked 规则报告。仅在完整菜单明确缺少该选项且未开始采集时，使用 search_term_save，reason 填 sort_unavailable，menu_labels 填完整可见选项，batches 为空，first_batch 与 final_count 填 0。登录、验证码、超时、扩展旧版不得填缺项。所有排序均缺失则暂停。
+若返回 sort_code，核对 SHEIN 0.7.0、完整 fragment 和两端 controls-v1、visual-native-v1、native-sort-v3。每词串行完成 Most Popular 和 Top Rated。收到前一页终包确认后才进入下一页。排序不设独立倒计时，计入任务总预算。新绑定 SHEIN 任务 55 分钟停止新轮次或评分批次，60 分钟总预算。旧任务沿用绑定值。
 
 #### 试运行与验收
 
@@ -549,8 +549,8 @@ first. Never refresh or repeat a capture with an unknown result.
 
 ### SHEIN 排序原生接管的视觉定位
 
-仅当 Worker 设置 `SHEIN_VISUAL_NATIVE_SORT=1` 且当前绑定弹窗核实 0.6.0 以上后台和内容脚本均有 `controls-v1` 与 `visual-native-v1` 时，可在本次刚成功的原生接管中使用。限定美国站首页搜索的 popular 和 rated。原生控件可精确执行时优先使用。须在弹窗直接看到「本次原生操作已授权」和新 attempt。历史预留或操作结果不确定时只复核。90 秒截止后仅刷新状态。
+仅在 SHEIN_VISUAL_NATIVE_SORT=1 时开始新排序。授权前、每次网页鼠标动作及 beginVerified 前调用 binding_status 核对 binding.sort_context 与当前步骤及租约一致。失效立即停止，同一未启动 attempt 尽力 cancelNative。只有 ready 时可点一次开始原生排序，只有初次直接返回 grant=true 且 native_active 才允许操作。已选中零点击。重开弹窗只复核。
 
-按 tests/fixtures/shein_native_runbook.md 先验证当前会话的原图坐标。仅开放已实测的 macOS Chrome 2× 默认缩放与恒等映射，无法核实则只用控件。校准计入任务耗时。不得在业务页校准。仅用当前窗口新截图定位箭头和菜单目标文字。每次点击前核实原标签、词、页、焦点、缩放、遮挡和时间。控件和坐标共享一次展开和一次选择。动作后重读控件树。展开后重新取图，在确认菜单归属且目标唯一时选择。不得保存定位图、控件树或坐标。原始 90 秒不续期。
+按 tests/fixtures/shein_native_runbook.md 验证当前窗口原图坐标。仅开放已实测的 macOS Chrome 2×、90% 或 100% 缩放。用新截图定位，窗口鼠标点箭头一次，或独立校准的同标签鼠标悬停一次。菜单已开时跳过展开。用新图点击唯一目标文字一次。无法核实就停止。禁止保存定位图、坐标或控件树。只有 verified 后由 Codex 重新核对当前任务并点一次「开始已核验首页采集」。只有 collecting 时检查采集进度。
 
 确认未选择时，无法校准或目标不明确，选择 visual_uncalibrated 或 visual_ambiguous，报告 sort_native_unavailable。未展开选 visual_menu_unopened，报告 sort_native_menu_unopened。点「未选择，记录阻塞」只记录失败。选择可能已发生时只能 CHECK。visual_arrow、visual_option、visual_both 只描述点击方式。扩展仍须确认原词、首页、排序和列表稳定刷新才可采集。

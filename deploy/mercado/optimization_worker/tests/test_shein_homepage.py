@@ -21,6 +21,7 @@ def prompt(quick=False, mx=False, gallery=False):
     return direct_collection_prompt(action).split('任务数据：', 1)[0]
 
 
+@patch.dict(os.environ, SHEIN_VISUAL_NATIVE_SORT="1")
 class SearchInstructions(unittest.TestCase):
     def test_extension_identity_and_context(self):
         manifest = json.loads((Path(__file__).parents[1]/'shein_extension/manifest.json').read_text())
@@ -28,7 +29,7 @@ class SearchInstructions(unittest.TestCase):
             text = prompt(quick)
             self.assertIn(manifest['name'], text)
             self.assertIn('「'+manifest['action']['default_title']+'」', text)
-            self.assertIn('0.6.0', text)
+            self.assertIn('0.7.0', text)
             self.assertIn('collector.html', text)
             self.assertIn('不选择 Collect SHEIN evidence', text)
             self.assertLess(text.index('sort_label'), text.index('开始原生排序'))
@@ -58,7 +59,7 @@ class SearchInstructions(unittest.TestCase):
         text = prompt()
         for token in ('sort_native_menu_unopened', 'sort_unconfirmed', 'sort_refresh_unconfirmed',
                       'term_marker_mismatch', 'homepage_controls_missing', 'search_term_pending',
-                      'search_term_save', '最多一次', '原生控件', '20 秒'):
+                      'search_term_save', '最多一次', 'beginVerified', 'binding.sort_context'):
             self.assertIn(token, text)
 
     def test_terminal_receipt_can_supply_next_sort(self):
@@ -74,6 +75,7 @@ class SearchInstructions(unittest.TestCase):
         self.assertTrue('原文件重定向' in text)
 
 class SortHandoff(unittest.TestCase):
+    @patch.dict(os.environ, SHEIN_VISUAL_NATIVE_SORT="1")
     def test_native_only(self):
         for quick in (True, False):
             text = prompt(quick)
@@ -81,8 +83,8 @@ class SortHandoff(unittest.TestCase):
             for old in ('切换排序并采集首页','交给原生控件','needs_native','can_take_over'):
                 self.assertNotIn(old,text)
             self.assertLess(text.index('native_active'), text.index('仅复核排序'))
-            for token in ('native-sort-v2', 'grant=true', 'controls-v1', 'attempt',
-                          'sort_action_unconfirmed', 'hover_unavailable', '90 秒', '300 毫秒', '2 秒'):
+            for token in ('native-sort-v3', 'grant=true', 'controls-v1', 'attempt',
+                          'sort_action_unconfirmed', 'cancelNative', 'lease_epoch', 'beginVerified'):
                 self.assertIn(token, text)
             self.assertNotIn('否则点击组合框', text)
 
@@ -90,11 +92,13 @@ class SortHandoff(unittest.TestCase):
     def test_visual_native_only_after_grant(self):
         for quick in (False,True):
             text=prompt(quick)
-            self.assertNotIn('禁止截图判位',text)
+            for obsolete in ('remaining_ms','原始 90 秒','最多观察 2 秒','准备最多 5 秒','每一步优先','仅用控件'):
+                self.assertNotIn(obsolete,text)
+            self.assertIn('每次网页鼠标动作',text)
             self.assertLess(text.index('native_active'),text.index('click([x,y])'))
-            for token in ('visual-native-v1','0.6.0','新截图','不得重选','remaining_ms',
+            for token in ('visual-native-v1','0.7.0','新截图','不得重选','binding.sort_context',
                           '未选择，记录阻塞','visual_uncalibrated','visual_menu_unopened',
-                          'visual_ambiguous','visual_both','本次原生操作已授权','macOS Chrome 2× 默认缩放','恒等映射','原图','不得补点','已展开不点触发器'):
+                          'visual_ambiguous','visual_both','本次原生操作已授权','macOS Chrome 2×','恒等映射','原图','不得补点','已展开不点触发器'):
                 self.assertIn(token,text)
             for other in (prompt(quick,mx=True),prompt(quick,gallery=True)):
                 self.assertNotIn('visual-native-v1',other)
@@ -104,5 +108,39 @@ class SortHandoff(unittest.TestCase):
     def test_no_screenshot_navigation(self):
         for quick in (True, False):
             text = prompt(quick)
-            for token in ('禁止截图判位', '已展开不点触发器', '菜单消失', '只读复核', '不得重选'):
+            for token in ('暂停新排序','sort_native_unavailable','只读复核'):
                 self.assertIn(token, text)
+
+class SortBinding(unittest.TestCase):
+    def test_only_active_run_is_attested(self):
+        import sqlite3
+        from contextlib import closing
+        from test_homepage_flow import Flow
+        for quick in (False,True):
+            flow=Flow()
+            self.addCleanup(flow.doCleanups)
+            case=flow.make('global-pool-v2',quick=quick)
+            status=lambda:case.bridge.call(case.id,'binding_status',{})['binding'].get('sort_context')
+            self.assertIsNone(status())
+            a=case.step()
+            def expected(step):
+                return dict(term_id=step['term_id'], query_index=step['query_index'],
+                            sort_code=step['sort_code'], offset=step['batch_index'],
+                            lease_epoch=case.claim['lease_epoch'])
+            self.assertEqual(status(),expected(a))
+            epoch=case.claim['lease_epoch']
+            with patch.dict(case.claim, lease_epoch=epoch+1):
+                self.assertIsNone(status())
+            with patch('time.time',return_value=10**11):
+                self.assertIsNone(status())
+            b=flow.send(case,a,600)
+            self.assertEqual(status(),expected(b))
+            self.assertNotEqual(a['term_id'],b['term_id'])
+            with closing(sqlite3.connect(case.path)) as db,db:
+                db.execute('UPDATE shein_term_runs SET confirmed=1 WHERE term_id=?',(b['term_id'],))
+            self.assertIsNone(status())
+            with case.store._db() as db:
+                row=case.store._get(db,case.id)
+                row['retired']=True
+                case.store._put(db,row)
+            self.assertIsNone(status())
