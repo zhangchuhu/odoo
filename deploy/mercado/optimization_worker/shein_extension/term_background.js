@@ -296,9 +296,11 @@
     const resume=sorted && resumable(s,b);
     if(resume)s=null;
     if(s && (s.query!==b.query || (!b.ack && s.offset!==b.offset)))throw Error('term_binding_conflict');
-    if(sorted && ['status','start','takeOver','verifyAndStart','reportNativeBlocked'].includes(m.action)){
+    if(sorted && !['export','finishSaved'].includes(m.action)){
+      if(!SheinSortSession.actions.includes(m.action)||m.mode!==SheinSortSession.mode)
+        throw Error('sort_extension_upgrade_required');
       const result={protocol:'homepage-continuous-v1',...(s?status(s):{state:'ready'})};
-      if(s&&m.action!=='status')return result;
+      if(s&&m.action!=='status')throw Error('term_binding_conflict');
       return {...result,...await sorting.action(m,tab,b,resume)};
     }
     if(m.action==='status')return {protocol:b.fullPage||s?.fullPage?'homepage-continuous-v1':(b.viewport!=null||s?.viewport!=null)?'homepage-batch-v1':'continuous-v1',...(s?status(s):{state:'ready'})};
@@ -343,8 +345,9 @@
     void collect(s);return status(s);
   }
   chrome.runtime.onMessage.addListener((m,sender,respond)=>{
-    if(m?.type==='SHEIN_SORT_RESERVE' && sender.id===chrome.runtime.id && sender.tab){
-      lock(()=>sorting.reserve(m,sender)).then(ok=>respond({ok}),()=>respond({ok:false}));
+    if(m?.type==='SHEIN_SORT_RESERVE'){respond({ok:false});return false;}
+    if(m?.type==='SHEIN_SORT_OBSERVED' && sender.id===chrome.runtime.id && sender.tab){
+      lock(()=>sorting.observed(m,sender)).then(ok=>respond({ok}),()=>respond({ok:false}));
       return true;
     }
     if(m?.type==='SHEIN_SORT_PROBE' && sender.id===chrome.runtime.id &&

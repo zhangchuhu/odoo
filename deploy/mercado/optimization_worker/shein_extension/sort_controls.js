@@ -78,6 +78,8 @@ globalThis.SheinSortControls=(()=>{
         p.proof=proof;
         return result('verified','',proof);
       }
+      // A verified page may be reused for the next bound sort or a committed pause.
+      if(pending?.proof&&pending.key!==key)pending=null;
       const combo=guard.control(document),before=guard.snapshot(code);
       if(m.type!=='SHEIN_SORT_ARM'||pending||!combo||!enabled(combo)||!before.code||
         guard.busy()||document.readyState!=='complete'||(!before.nodes.length&&!env.empty()))

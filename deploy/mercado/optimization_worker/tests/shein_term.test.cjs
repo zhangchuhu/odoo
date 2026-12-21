@@ -81,7 +81,7 @@ function worker(db,tab,respondToTab,files,platform="SHEIN"){
       if(!listener({type:'SHEIN_SORT_PROBE'},sender,resolve))resolve(null);
     });
   },switchAway(){activeTab={id:99};},action(action){
-    return new Promise(resolve=>listener({type:platform+'_TERM_ACTION',action,id,tab:tab.id},
+    return new Promise(resolve=>listener({type:platform+'_TERM_ACTION',action,id,tab:tab.id,mode:'native-sort-v2'},
       {id:'extension',url:chrome.runtime.getURL('popup_entry.html')},resolve));
   }};
 }
