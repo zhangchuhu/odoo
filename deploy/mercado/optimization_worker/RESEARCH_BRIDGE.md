@@ -3,10 +3,10 @@
 ## Dual-platform card-only-v1 snapshots
 
 For sorted SHEIN search, verify the enabled extension name, load path, ID
-and version (at least 0.5.0) in Chrome extension details. Use only the matching
+and version (at least 0.5.4) in Chrome extension details. Use only the matching
 SHEIN 运营中心绑定版 action. The ordinary collector.html panel is also present
 in the current version. Never infer an outdated extension from this panel.
-Only open the action after verifying query, first page, selected sort and
+Only open the action after verifying query, first page and
 the exact term fragment. Use the same search protocol in both selection modes.
 
 Use the task's Chrome tab and the platform popup for the batch protocol.
@@ -110,7 +110,7 @@ after acknowledgement. Never use suggestion fallback for an access block.
 
 Start on the selected platform's verified search results tab. Use the source reference, real search suggestions and sealed plan as below. Follow the Worker term, URL fragment, protocol-specific popup controls and exact exported packet filename. Reconcile an interrupted export against that term's last confirmed batch. Do not register a dedicated browser window for this mode. Search actions and receipt checks follow the continuous-search section below using the current platform's extension.
 
-For `homepage-continuous-v1`, apply the exact term fragment and click **采集当前首页** once. Stay on page one while the extension scrolls and saves screenshots. Import all exported shards in sequence. On Mercado the Worker also unlocks card visual review for a partial homepage after two attempts without progress at the same checkpoint. Follow its returned stage. On a search retry use the exact new fragment to restore the anchor. A partial homepage is recorded separately from an evidenced end or empty page. Follow round_end and gallery instructions below.
+For `homepage-continuous-v1`, apply the exact term fragment and click **切换排序并采集首页** once for sorted SHEIN or **采集当前首页** for an unsorted step. Stay on page one while the extension scrolls and saves screenshots. Import all exported shards in sequence. On Mercado the Worker also unlocks card visual review for a partial homepage after two attempts without progress at the same checkpoint. Follow its returned stage. On a search retry use the exact new fragment to restore the anchor. A partial homepage is recorded separately from an evidenced end or empty page. Follow round_end and gallery instructions below.
 
 For a Worker step with protocol `homepage-batch-v1`, verify the popup reports the same protocol. Apply the exact fragment on the verified results tab and click **读取本批卡片** once. The extension positions the viewport, saves one screenshot and exports the batch. Submit the exact downloaded packet and acknowledge its terminal receipt as described below. A terminal packet receipt releases only that viewport's cache. Follow the returned stage before moving the page again. Only a new search step authorizes another viewport. Reusing a fragment reuses the same position. Preserve progress and report an interrupted stage. At `round_end` follow the handoff below.
 
@@ -458,7 +458,7 @@ BLIND_LABELS=/本地路径/labels.json 读取，输出含初始三词加权同�
 
 仅当 search_next 或分片保存返回 visual_batch 时，调用 visual_batch_next({})，在同一次判断中查看源图和每个 path，按各自 identity 独立记录。visual_batch_save 提交 batch_id 和 items，保留每件 identity、receipt_id、photo_sha256、submission_id，去掉 path，加入 features 对象和 differences 可见差异字符串数组，禁止填分。按 next_stage 再取批次或 search_next。超时先核对状态。round_end 遵守上方 round_submission 分流规则。不能用旧版逐件回执或提前下载图库。
 
-若返回 sort_code，使用 0.5.0 或更高版本，按 sort_label 通过可见菜单切换，重新核对第一页、实际选中项、原词，再设置完整 fragment。扩展检查刷新，必须保留每个分片的 sort_proof。仅在完整菜单明确缺少该选项且未开始采集时，使用 search_term_save，reason 填 sort_unavailable，menu_labels 填完整可见选项，batches 为空，first_batch 与 final_count 填 0。登录、验证码、超时、扩展旧版不得填缺项。所有排序均缺失则暂停。
+若返回 sort_code，核对 0.5.4 以上绑定版、完整 fragment 和 controls-v1。由扩展先切换再验证。只在 needs_native 和 can_take_over=true 时接管一次，核实 native_active 与新 attempt。通过 Chrome 原生控件树先读当前值，已选中不点。菜单关闭时优先悬停，300 毫秒后复读并观察至 2 秒，仍明确关闭才原生展开一次。禁止截图定位。只选一次精确目标项，60 秒后不再发起新动作。回弹窗复核，未知结果只能 CHECK，禁止补点。扩展确认目标值与列表刷新后自动采集，保留每个分片的 sort_proof。未确认时先对账再按 page_blocked 规则报告。仅在完整菜单明确缺少该选项且未开始采集时，使用 search_term_save，reason 填 sort_unavailable，menu_labels 填完整可见选项，batches 为空，first_batch 与 final_count 填 0。登录、验证码、超时、扩展旧版不得填缺项。所有排序均缺失则暂停。
 
 #### 试运行与验收
 

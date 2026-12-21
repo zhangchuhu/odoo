@@ -26,10 +26,10 @@ class SearchInstructions(unittest.TestCase):
             text = prompt(quick)
             self.assertIn(manifest['name'], text)
             self.assertIn('「'+manifest['action']['default_title']+'」', text)
-            self.assertIn('0.5.0', text)
+            self.assertIn('0.5.4', text)
             self.assertIn('collector.html', text)
             self.assertIn('不选择 Collect SHEIN evidence', text)
-            self.assertLess(text.index('sort_label'), text.index('采集当前首页'))
+            self.assertLess(text.index('sort_label'), text.index('切换排序并采集首页'))
             for other in (prompt(quick,mx=True),prompt(quick,gallery=True)):
                 for token in ('Most Popular','Top Rated','Sort By',manifest['name']):
                     self.assertNotIn(token, other)
@@ -54,7 +54,7 @@ class SearchInstructions(unittest.TestCase):
 
     def test_menu_and_inactive_marker_do_not_authorize_capture(self):
         text = prompt()
-        for token in ('sort_menu_unopened', 'sort_unconfirmed', 'sort_refresh_unconfirmed',
+        for token in ('sort_native_menu_unopened', 'sort_unconfirmed', 'sort_refresh_unconfirmed',
                       'term_marker_mismatch', 'homepage_controls_missing', 'search_term_pending',
                       'search_term_save', '最多一次', '原生控件', '20 秒'):
             self.assertIn(token, text)
@@ -70,3 +70,21 @@ class SearchInstructions(unittest.TestCase):
         text = bridge_instructions(search=True)
         self.assertTrue('小型控制消息' in text)
         self.assertTrue('原文件重定向' in text)
+
+class SortHandoff(unittest.TestCase):
+    def test_extension_runs_before_native(self):
+        for quick in (True, False):
+            text = prompt(quick)
+            self.assertLess(text.index('完整 fragment'), text.index('切换排序并采集首页'))
+            self.assertLess(text.index('切换排序并采集首页'), text.index('交给原生控件'))
+            self.assertLess(text.index('native_active'), text.index('复核排序并继续'))
+            for token in ('needs_native', 'can_take_over', 'controls-v1', 'attempt',
+                          'sort_action_unconfirmed', 'hover_unavailable', '60 秒', '300 毫秒', '2 秒'):
+                self.assertIn(token, text)
+            self.assertNotIn('否则点击组合框', text)
+
+    def test_no_screenshot_navigation(self):
+        for quick in (True, False):
+            text = prompt(quick)
+            for token in ('禁止截图判位', '已展开不点触发器', '菜单消失', '只读复核', '不得重选'):
+                self.assertIn(token, text)

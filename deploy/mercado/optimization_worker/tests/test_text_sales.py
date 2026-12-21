@@ -62,4 +62,4 @@ class ModeBoundaries(unittest.TestCase):
             self.assertNotIn('prepare_suggestions', text)
             self.assertEqual('visual_batch_next' in text, not quick)
             self.assertEqual('本地排名' in text, quick)
-            self.assertLess(text.index('采集当前首页'),text.index('本地排名' if quick else 'visual_batch_next'))
+            self.assertLess(text.index('切换排序并采集首页'),text.index('本地排名' if quick else 'visual_batch_next'))
