@@ -3,6 +3,12 @@ from .domain import canonical_hash, homepage_selection as hp, visual_ranking as 
 from .visual_v2_rules import _value
 
 
+SHEIN_BUDGET_SECONDS = 60 * 60
+MERCADO_BUDGET_SECONDS = 30 * 60
+GALLERY_RESERVE_SECONDS = 5 * 60
+HOMEPAGE_RESUME_SECONDS = 30 * 60
+
+
 class HomepageUnavailable(ValueError):
     """The immutable snapshot does not authorize this target category."""
 
@@ -60,8 +66,10 @@ def freeze_homepage_policy(record, claim, source):
         value = vr.normalize_features({field:primary.get(field)}, role='source')[field]['value']
         if field in normalized and value and value != normalized[field]['value']:
             raise ValueError('source_review_required: ' + field)
+    budget = SHEIN_BUDGET_SECONDS if platform == 'shein-us' else MERCADO_BUDGET_SECONDS
     return dict(settings, profile=profile, company=claim['company_id'], snapshot=claim['snapshot_id'],
                 **({'rules_version': plan['visual_rules_version']} if plan.get('visual_rules_version') else {}),
                 task=claim['id'], k=config['result_limit'], min_sold=config['min_sold'],
                 source=normalized, design=plan['design_profile'], sha=plan['viewed_source_sha256'],
-                terms=canonical_hash(selection['search_tiers']), soft=1500, budget=1800)
+                terms=canonical_hash(selection['search_tiers']),
+                soft=budget - GALLERY_RESERVE_SECONDS, budget=budget)

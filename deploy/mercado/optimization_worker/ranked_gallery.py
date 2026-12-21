@@ -1,6 +1,7 @@
 """Freeze ranking once. Gallery progress is always derived from durable receipts."""
 from . import ranked_pool as pool
 from .domain import canonical_hash, visual_ranking as vr
+from .homepage_policy import HOMEPAGE_RESUME_SECONDS
 
 
 def route(order,k,receipts):
@@ -80,7 +81,7 @@ def heartbeat(db,scope,marker,now,*,fence,waiting=False):
                 if data.get('phase')=='gallery':
                     data['extension'] = max(data.get('extension',0),data['elapsed']-data['policy']['budget'])+300
                 else:
-                    data['extension'] = data.get('extension',0) + data['policy']['budget']
+                    data['extension'] = data.get('extension',0) + HOMEPAGE_RESUME_SECONDS
             data['resume_marker'] = marker
             pool.put(db,scope,data)
         return data['elapsed'] >= data['policy']['budget'] + data.get('extension',0)

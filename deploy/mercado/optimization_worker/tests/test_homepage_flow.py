@@ -197,6 +197,46 @@ class Flow(unittest.TestCase):
         rows=ranked_pool.items(case.db,key)
         self.assertEqual([r['first_seen'] for r in rows],list(range(1,51)))
 
+    def test_shein_search_leaves_five_minutes_for_gallery(self):
+        from optimization_worker import ranked_pool
+        for quick in (False, True):
+            for elapsed, expected in ((3299, 'search'), (3300, 'paused')):
+                with self.subTest(quick=quick, elapsed=elapsed):
+                    case = self.make('global-pool-v2', quick=quick)
+                    first = case.step()
+                    key = (case.id, case.store.inspect(case.id)['collector_plan']['digest'],
+                           case.claim['lease_epoch'])
+                    with case.db:
+                        saved = ranked_pool.state(case.db, key)
+                        saved.pop('tick', None)
+                        ranked_pool.put(case.db, key, dict(saved, elapsed=elapsed))
+                    next_step = self.send(case, first, 1500)
+                    self.assertEqual(next_step['stage'], expected)
+                    if expected == 'search':
+                        self.assertEqual(next_step['sort_code'], 'rated')
+                    else:
+                        self.assertEqual(next_step['reason'], 'ranked_budget_exhausted')
+
+    def test_shein_gallery_shares_one_hour_and_resumes_once(self):
+        from optimization_worker import ranked_gallery, ranked_pool
+        for quick in (False, True):
+            with self.subTest(quick=quick):
+                case = self.make('global-pool-v2', quick=quick)
+                case.step()
+                key = (case.id, case.store.inspect(case.id)['collector_plan']['digest'],
+                       case.claim['lease_epoch'])
+                with case.db:
+                    saved = ranked_pool.state(case.db, key)
+                    saved.update(phase='gallery', elapsed=3299, tick=1000)
+                    ranked_pool.put(case.db, key, saved)
+                    def expired(now, marker=None):
+                        return ranked_gallery.heartbeat(case.db, key, marker, now, fence=lambda: True)
+                    self.assertFalse(expired(1300))
+                    self.assertTrue(expired(1301))
+                    self.assertFalse(expired(1301, 'resume'))
+                    self.assertFalse(expired(1600, 'resume'))
+                    self.assertTrue(expired(1601, 'resume'))
+
     def test_resume_after_43(self):
         from optimization_worker import ranked_pool
         case,key = self.global_case([50])
@@ -210,7 +250,7 @@ class Flow(unittest.TestCase):
                 self.assertEqual(case.step()['stage'],'visual_batch')
         with case.db:
             state=ranked_pool.state(case.db,key)
-            ranked_pool.put(case.db,key,dict(state,elapsed=1501))
+            ranked_pool.put(case.db,key,dict(state,elapsed=3301))
         self.assertEqual(case.step()['stage'],'paused')
         new=self.recover(case)
         target=(new['request_id'],new['collector_plan']['digest'],2)
@@ -321,7 +361,7 @@ class Flow(unittest.TestCase):
         key = (case.id,record['collector_plan']['digest'],case.claim['lease_epoch'])
         with sqlite3.connect(case.path) as db:
             state = ranked_pool.state(db,key)
-            state['elapsed'] = 1501
+            state['elapsed'] = 3301
             ranked_pool.put(db,key,state)
         self.assertEqual(case.step()['stage'],'paused')
         before = case.store.inspect(case.id)
@@ -369,7 +409,7 @@ class Flow(unittest.TestCase):
         key=(case.id,case.store.inspect(case.id)['collector_plan']['digest'],case.claim['lease_epoch'])
         with sqlite3.connect(case.path) as db:
             state=ranked_pool.state(db,key)
-            ranked_pool.put(db,key,dict(state,elapsed=1501))
+            ranked_pool.put(db,key,dict(state,elapsed=3301))
         with patch('optimization_worker.gallery_download.fetch_verified_source',return_value=self.jpeg):
             case.bridge.call(case.id,'visual_batch_next',{})
         self.assertEqual(case.store.inspect(case.id).get('reason'),'homepage_budget_exhausted')

@@ -2,6 +2,7 @@
 import json
 import re
 from .domain import canonical_hash, visual_ranking as vr, homepage_selection as hp
+from .homepage_policy import HOMEPAGE_RESUME_SECONDS
 
 
 def freeze_policy(record, claim, settings):
@@ -112,7 +113,7 @@ def recover(db,old,new,policy,*,fence,resume_budget=False):
         checked(row)
     if (resume_budget and hp.enabled(policy)
             and data['elapsed'] >= policy['soft'] + data.get('extension',0)):
-        data['extension'] = data.get('extension',0) + policy['budget']
+        data['extension'] = data.get('extension',0) + HOMEPAGE_RESUME_SECONDS
         data['phase'] = ('gallery' if data.get('frozen') else 'search') if hp.global_pool.text_sales(policy) else ('visual_batch' if 'expected' in data else 'search')
     data.pop('tick',None)
     data.pop('reservation',None)

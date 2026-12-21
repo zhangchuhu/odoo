@@ -41,11 +41,13 @@ class Handoff(unittest.TestCase):
         self.assertEqual(route(),dict(stage='finished',success_ids=list('ABCD')))
 
     def test_resume_once(self):
-        db=setup(version=hp.VERSION,soft=1500,budget=1800)
-        self.addCleanup(db.close)
-        s=pool.state(db,SCOPE)
-        s['elapsed']=1510
-        pool.put(db,SCOPE,s)
-        for _ in range(2):
-            heartbeat(db,SCOPE,'retry',3000,fence=LIVE)
-        self.assertEqual(pool.state(db,SCOPE)['extension'],1800)
+        for soft, budget in ((1500, 1800), (3300, 3600)):
+            with self.subTest(budget=budget):
+                db = setup(version=hp.VERSION, soft=soft, budget=budget)
+                self.addCleanup(db.close)
+                state = pool.state(db, SCOPE)
+                state['elapsed'] = soft + 10
+                pool.put(db, SCOPE, state)
+                for _ in range(2):
+                    heartbeat(db, SCOPE, 'retry', 3000, fence=LIVE)
+                self.assertEqual(pool.state(db, SCOPE)['extension'], 1800)

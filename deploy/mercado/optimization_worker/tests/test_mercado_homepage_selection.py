@@ -130,6 +130,9 @@ class MercadoHomepage(unittest.TestCase):
             from optimization_worker.home_suggestion_bootstrap import available_expansion
             record = case.store.inspect(case.id)
             plan = record['collector_plan']['plan']
+            if ranked:
+                policy = record['collector_plan']['ranked_policy']
+                self.assertEqual((policy['soft'], policy['budget']), (1500, 1800))
             self.assertEqual(record['suggestion_selection'].get('search_term_version'), 5)
             self.assertEqual(len(plan['queries']), 4)
             self.assertEqual(plan['queries'][2:], ['vestido mujer fiesta', 'vestido mujer'])
