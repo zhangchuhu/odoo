@@ -62,6 +62,8 @@ def service_environment(values, root, private, home, *, scoped=False):
     if scoped:
         result['SHEIN_FOUR_GROUP_SNAPSHOTS']=four_group_scope()
         result['SHEIN_AUTO_ROUND_SUBMIT']=auto_round_scope()
+        if os.environ.get('SHEIN_VISUAL_NATIVE_SORT') == '1':
+            result['SHEIN_VISUAL_NATIVE_SORT'] = '1'
         result['OPTIMIZATION_RESEARCH_LEDGER_V1']='1'
         for key,default in [('SNAPSHOTS','off'),('BATCH','1'),('SORTS','single')]:
             name='SHEIN_RANKED_'+key
@@ -77,6 +79,8 @@ def plist_bytes(root, private, *, scoped=False):
     if scoped:
         variables['SHEIN_FOUR_GROUP_SNAPSHOTS']=four_group_scope()
         variables['SHEIN_AUTO_ROUND_SUBMIT']=auto_round_scope()
+        if os.environ.get('SHEIN_VISUAL_NATIVE_SORT') == '1':
+            variables['SHEIN_VISUAL_NATIVE_SORT'] = '1'
         variables['OPTIMIZATION_RESEARCH_SCOPED']='1'
         for name in ('SHEIN_RANKED_SNAPSHOTS','SHEIN_RANKED_BATCH','SHEIN_RANKED_SORTS'):
             if name in os.environ:
@@ -162,6 +166,7 @@ def main():
     if scoped:
         print('SHEIN_FOUR_GROUP_SNAPSHOTS='+environment['SHEIN_FOUR_GROUP_SNAPSHOTS']+' revision=1',file=sys.stderr,flush=True)
         print('SHEIN_AUTO_ROUND_SUBMIT='+environment['SHEIN_AUTO_ROUND_SUBMIT'], file=sys.stderr, flush=True)
+        print('SHEIN_VISUAL_NATIVE_SORT='+environment.get('SHEIN_VISUAL_NATIVE_SORT','0'), file=sys.stderr, flush=True)
     os.execve(python,[python,'-m','optimization_worker.research_service','loop'],environment)
 
 if __name__=='__main__':

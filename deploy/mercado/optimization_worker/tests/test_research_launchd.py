@@ -152,3 +152,22 @@ class AutoRoundLaunchTest(unittest.TestCase):
                 self.assertNotIn(key, service_environment(values, '/repo', '/state', '/home'))
                 doc = plistlib.loads(plist_bytes('/repo', '/state', scoped=True))
                 self.assertEqual(doc['EnvironmentVariables'][key], expected)
+
+
+class VisualNativeLaunchTest(unittest.TestCase):
+    def test_visual_click_requires_explicit_scoped_opt_in(self):
+        import os
+        import plistlib
+        from unittest.mock import patch
+        from optimization_worker.research_launchd import SOURCE_KEYS
+        values = dict.fromkeys(SOURCE_KEYS, 'test')
+        values['ODOO_OPTIMIZATION_URL'] = 'http://127.0.0.1:8069'
+        key = 'SHEIN_VISUAL_NATIVE_SORT'
+        for raw in ('1', '0', 'yes', None):
+            with self.subTest(raw=raw), patch.dict(os.environ, {key: raw} if raw else {}, clear=True):
+                for scoped in (False, True):
+                    configured = plistlib.loads(plist_bytes('/repo', '/state', scoped=scoped))
+                    runtime = service_environment(values, '/repo', '/state', '/home', scoped=scoped)
+                    expected = '1' if scoped and raw == '1' else None
+                    self.assertEqual(configured['EnvironmentVariables'].get(key), expected)
+                    self.assertEqual(runtime.get(key), expected)
