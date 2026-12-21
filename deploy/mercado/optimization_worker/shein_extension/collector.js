@@ -413,7 +413,7 @@
     if (!ready) return;
     const readiness=element('sortReadiness');
     if(readiness)chrome.runtime.sendMessage({type:'SHEIN_SORT_PROBE'}).then(bg=>{
-      readiness.textContent=bg?.page==='controls-v1'&&bg.mode==='native-sort-v3'&&bg.page_mode===bg.mode?
+      readiness.textContent=bg?.page==='controls-v1'&&bg.mode==='native-sort-v4'&&bg.page_mode===bg.mode?
         '后台 '+bg.mode+' '+bg.version+' '+bg.sort_capability+' '+(bg.visual_capability||'')+
         ' · 当前页 '+bg.page_mode+' '+bg.page+' '+(bg.page_visual_capability||'视觉定位不可用'):'排序脚本未就绪';
     }).catch(()=>{readiness.textContent='排序脚本未就绪';});

@@ -38,7 +38,7 @@ with sync_playwright() as pw:
                         page.add_script_tag(path=str(ext / (name+'.js')))
                     def run(kind):
                         return page.evaluate("""([type,code])=>SheinSortControls.run({
-                            type,code,mode:'native-sort-v3',id:'a'.repeat(64),query:'dress',attempt:'fixture',offset:0,document_id:'doc'},
+                            type,code,mode:'native-sort-v4',id:'a'.repeat(64),query:'dress',attempt:'fixture',offset:0,document_id:'doc'},
                             {documentId:'doc',visibleQuery:()=>'dress',blocked:()=>false,
                              empty:()=>false,notify:()=>{}})""", [kind,code])
                     result = run('SHEIN_SORT_ARM')
@@ -90,7 +90,7 @@ with sync_playwright() as pw:
                               ('de'[n]*64)+'~dress~0~homepage~sort='+code)
                     popup.goto(popup_url)
                     status = popup.get_by_role('status')
-                    status.filter(has_text='native-sort-v3').wait_for()
+                    status.filter(has_text='native-sort-v4').wait_for()
                     assert popup.locator('#startTerm,#takeOverTerm').count()==0
                     legacy=popup.evaluate('''async () => {
                       const [tab]=await chrome.tabs.query({active:true,currentWindow:true});

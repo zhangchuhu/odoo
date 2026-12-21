@@ -2,12 +2,19 @@
 // All writes run under shein-term-action. ARM only reads the page; CHECK
 // completes asynchronously, even if Chrome closes the original popup.
 globalThis.SheinSortSession=(()=>{
-  const mode='native-sort-v3',capability='controls-v1';
+  const mode='native-sort-v4',capability='controls-v1';
   const open=new Set(['arming','native_active','verifying','verified']);
-  const failures=new Set(['visual_uncalibrated','visual_ambiguous','visual_menu_unopened',
-    'control_unavailable','menu_unopened','menu_lost']);
-  const actions=['status','startNative','beginVerified','cancelNative','verifyOnly','reportNativeBlocked'];
-  const keyOf=b=>'sort:'+b.id+':'+b.offset+':'+b.sort;
+  const actions=['status','attach'];
+  async function context(api,phase,tab,b,doc){
+    const result=await bounded(api.runtime.sendNativeMessage('local.odoo.collector_binding',{
+      operation:'shein_sort_context',phase,tab_id:tab.id,window_id:tab.windowId,
+      document_id:doc,term_id:b.id,offset:b.offset,sort_code:b.sort
+    }));
+    if(!result?.ok||result.protocol!==mode||
+       result.next!==({attach:'armed',before_begin:'begin',resume:'resume'})[phase])
+      throw Error('sort_binding_conflict');
+  }
+  const keyOf=b=>'sort:v4:'+b.id+':'+b.offset+':'+b.sort;
   function visualCapabilities(cap){
     const visual_capability='visual-native-v1';
     return {mode,page_mode:cap?.mode===mode?mode:null,visual_capability,
@@ -142,9 +149,9 @@ globalThis.SheinSortSession=(()=>{
     }
     async function start(tab,b,cap,key,since){
       const keys=local.getKeys?await local.getKeys():Object.keys(await local.get(null));
-      if(keys.some(k=>k.startsWith('sort:'+b.id+':')))throw Error('sort_binding_conflict');
+      if(keys.some(k=>k.startsWith('sort:v4:'+b.id+':')))throw Error('sort_binding_conflict');
       const all=await session.get(null);
-      if(Object.entries(all).some(([k,v])=>k.startsWith('sort:')&&k!==key&&
+      if(Object.entries(all).some(([k,v])=>k.startsWith('sort:v4:')&&k!==key&&
         ((v.term_id===b.id&&(v.target!==b.sort||v.state!=='collecting'))||
          (v.tab===tab.id&&open.has(v.state)&&v.document_id===cap.document_id))))throw Error('sort_binding_conflict');
       const s={mode,term_id:b.id,offset:b.offset,target:b.sort,marker:new URL(tab.url).hash,
@@ -178,7 +185,7 @@ globalThis.SheinSortSession=(()=>{
       const cap=await inspect(tab,b),key=keyOf(b);
       if(m.action!=='status'&&(m.document_id!==cap.document_id||m.offset!==b.offset||
          m.target!==b.sort||m.window!==tab.windowId||m.query!==b.query))throw Error('sort_binding_conflict');
-      let s=await load(key),grant=false;
+      let s=await load(key),next='waiting';
       if(resume==='same'&&(!s||s.state==='collecting')){
         if(cap.selected!==b.sort)s={state:'unknown',reason:'sort_action_unconfirmed'};
         else s=null;
@@ -191,42 +198,24 @@ globalThis.SheinSortSession=(()=>{
         diagnostics(s,cap);
         if(cap.sort_attempt!==s.attempt)await stop(key,s,'sort_action_unconfirmed');
       }
-      if(m.action==='startNative'&&!s){
+      if(m.action==='attach'&&!s){
+        await context(api,'attach',tab,b,cap.document_id);
         s=await start(tab,b,cap,key,since);
-        grant=s.state==='native_active';
-      }else if(['cancelNative','beginVerified'].includes(m.action)){
-        if(!s?.attempt||s.attempt!==m.attempt)throw Error('sort_action_unconfirmed');
-        if(m.action==='cancelNative'&&open.has(s.state)&&!s.begin_count)
-          await stop(key,s,'sort_cancelled','blocked');
-        if(m.action==='beginVerified'&&s.state==='verified')await capture(key,s,b);
-      }else if(m.action==='status'&&s?.state==='verifying'){
-        check(key,s,b);
-      }else if(m.action==='verifyOnly'||m.action==='reportNativeBlocked'){
-        if(s?.state!=='native_active'||s.attempt!==m.attempt)throw Error('sort_action_unconfirmed');
-        if(m.action==='verifyOnly'){
-          if(cap.selected!==b.sort||cap.native_pending!==false)throw Error('sort_action_unconfirmed');
-          await verify(key,s,b,false,cap.selected_at??null);
-        }else{
-          diagnostics(s,cap);
-          if(m.native_result?.endsWith('menu_unopened')&&s.menu_seen)throw Error('sort_action_unconfirmed');
-          if(!failures.has(m.native_result)||cap.native_pending!==true||cap.selected!==s.selected)
-            throw Error('sort_action_unconfirmed');
-          s.native_result=m.native_result;
-          await stop(key,s,m.native_result.endsWith('menu_unopened')?
-            'sort_native_menu_unopened':'sort_native_unavailable','blocked');
-        }
+        if(s.state==='native_active')next='switch';
       }
+      if(s?.state==='collecting')next='collecting';
+      if(['unknown','blocked'].includes(s?.state))next='blocked';
       const {marker,session:ignored,...safe}=s||{state:'ready',document_id:cap.document_id};
-      return {sort_capability:capability,...visualCapabilities(cap),grant,
+      return {sort_capability:capability,...visualCapabilities(cap),next,
         sort_state:{...safe,term_id:b.id,offset:b.offset,target:b.sort,selected:cap.selected,
           elapsed_ms:s?.elapsed_ms??(s?.since?Math.max(0,Date.now()-s.since):0)}};
     }
     // A toolbar popup keeps its parent window. Switching windows revokes
-    // outstanding grants even when the original window later regains focus.
+    // outstanding attempts even when the original window later regains focus.
     function invalidateWhere(invalid){
       void lock(async()=>{
         for(const [key,s] of Object.entries(await session.get(null))){
-          if(!key.startsWith('sort:')||s.mode!==mode||!open.has(s.state)||!invalid(s))continue;
+          if(!key.startsWith('sort:v4:')||s.mode!==mode||!open.has(s.state)||!invalid(s))continue;
           if((await load(key))?.attempt===s.attempt)await stop(key,s,'window_unavailable');
         }
       }).catch(()=>{});
@@ -237,5 +226,5 @@ globalThis.SheinSortSession=(()=>{
     api.tabs.onRemoved?.addListener(id=>invalidateWhere(s=>s.tab===id));
     return {action,observed};
   }
-  return {create,visualCapabilities,mode,actions};
+  return {create,context,visualCapabilities,mode,actions};
 })();

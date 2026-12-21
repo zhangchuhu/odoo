@@ -81,7 +81,7 @@ function worker(db,tab,respondToTab,files,platform="SHEIN"){
       if(!listener({type:'SHEIN_SORT_PROBE'},sender,resolve))resolve(null);
     });
   },switchAway(){activeTab={id:99};},action(action){
-    return new Promise(resolve=>listener({type:platform+'_TERM_ACTION',action,id,tab:tab.id,mode:'native-sort-v3'},
+    return new Promise(resolve=>listener({type:platform+'_TERM_ACTION',action,id,tab:tab.id,mode:'native-sort-v4'},
       {id:'extension',url:chrome.runtime.getURL('popup_entry.html')},resolve));
   }};
 }
@@ -335,7 +335,7 @@ test('probe identifies both visual endpoints and rejects unknown page capabiliti
   const probe=()=>w.probe(12,'browser-session');
   assert.equal((await probe()).page_visual_capability,null);
   assert.equal((await probe()).page_mode,null);
-  cap.mode='native-sort-v3';
+  cap.mode='native-sort-v4';
   assert.equal((await probe()).page_mode,cap.mode);
   cap.visual_capability='visual-native-v1';
   const s=await probe();

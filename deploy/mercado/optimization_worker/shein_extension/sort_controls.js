@@ -26,7 +26,7 @@ globalThis.SheinSortControls=(()=>{
     return target([...menu.querySelectorAll('[role=option],[role=menuitem],[role=menuitemradio],li')]
       .filter(visible),label);
   }
-  const mode='native-sort-v3';
+  const mode='native-sort-v4';
   // The browser owns all input. An event only requests verification, never capture.
   let generation=0;
   function clear(){

@@ -300,8 +300,9 @@
       if(!SheinSortSession.actions.includes(m.action)||m.mode!==SheinSortSession.mode)
         throw Error('sort_extension_upgrade_required');
       const result={protocol:'homepage-continuous-v1',...(s?status(s):{state:'ready'})};
-      if(s&&m.action!=='status')throw Error('term_binding_conflict');
-      return {...result,...await sorting.action(m,tab,b,resume)};
+      // A committed batch or running collection is only ever inspected.
+      const action=s?{...m,action:'status'}:m;
+      return {...result,...await sorting.action(action,tab,b,resume)};
     }
     if(m.action==='status')return {protocol:b.fullPage||s?.fullPage?'homepage-continuous-v1':(b.viewport!=null||s?.viewport!=null)?'homepage-batch-v1':'continuous-v1',...(s?status(s):{state:'ready'})};
     if(active.has(b.id))return status(s);

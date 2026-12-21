@@ -28,7 +28,7 @@ function fixture({open=false,focus=false,wrong=false,duplicate=false,selected=fa
     URL,Event,getComputedStyle:()=>({}),setTimeout};
   for(const script of ['term_collection','sort_guard','sort_controls'])
     vm.runInNewContext(fs.readFileSync(require.resolve('../shein_extension/'+script+'.js'),'utf8'),ctx);
-  const msg={id,query:'dress',offset:0,code:'popular',attempt:'one',document_id:'doc',mode:'native-sort-v3',type:'SHEIN_SORT_ARM'};
+  const msg={id,query:'dress',offset:0,code:'popular',attempt:'one',document_id:'doc',mode:'native-sort-v4',type:'SHEIN_SORT_ARM'};
   const run=changes=>ctx.SheinSortControls.run({...msg,...changes},{documentId:'doc',blocked:()=>false,
     visibleQuery:()=> 'dress',empty:()=>false,notify:()=>notes.push(1),timeoutMs:550});
   return {notes,clicks,run,ctx,events,opt,input,attrs,combo,show(){open=true;attrs['aria-expanded']='true';},redraw(){link.isConnected=false;link={...link,isConnected:true};},
