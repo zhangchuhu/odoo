@@ -126,8 +126,8 @@ def private_config(path):
         if fd is not None: os.close(fd)
 
 def forward(sock_path, value, *, origin=None):
-    if value.get('operation') not in ('binding_status','poll','submit','watch','observe_tab','select_window','recover_receipt','stage_evidence','seal_expansion','gallery_binding_challenge','gallery_binding_confirm','gallery_download_next','gallery_download_saved','visual_photo_start','visual_photo_saved','gallery_capture','query_cards_complete','visual_v2_batch','visual_v2_finish','card_v3_page_challenge','card_v3_page_confirm','card_v3_batch','card_v3_page_finish','card_v3_progress','home_tab_missing','collector_progress','checkpoint_detail','candidate_navigation_failure','next_candidate','activation_challenge','activation_confirm','anchor_challenge','anchor_confirm','task_tab_challenge','task_tab_confirm','peer_challenge','peer_confirm'): raise ValueError('Unknown operation')
-    if value.get('operation') in ('gallery_binding_challenge','gallery_binding_confirm','gallery_download_next','gallery_download_saved','visual_photo_start','visual_photo_saved','gallery_capture','visual_v2_batch','visual_v2_finish','card_v3_page_challenge','card_v3_page_confirm','card_v3_batch','card_v3_page_finish','card_v3_progress','home_tab_missing','collector_progress','checkpoint_detail','candidate_navigation_failure','next_candidate','seal_expansion','anchor_challenge','anchor_confirm','task_tab_challenge','task_tab_confirm','peer_challenge','peer_confirm') or (value.get('operation')=='query_cards_complete' and value.get('exhausted') is True):
+    if value.get('operation') not in ('shein_sort_context','binding_status','poll','submit','watch','observe_tab','select_window','recover_receipt','stage_evidence','seal_expansion','gallery_binding_challenge','gallery_binding_confirm','gallery_download_next','gallery_download_saved','visual_photo_start','visual_photo_saved','gallery_capture','query_cards_complete','visual_v2_batch','visual_v2_finish','card_v3_page_challenge','card_v3_page_confirm','card_v3_batch','card_v3_page_finish','card_v3_progress','home_tab_missing','collector_progress','checkpoint_detail','candidate_navigation_failure','next_candidate','activation_challenge','activation_confirm','anchor_challenge','anchor_confirm','task_tab_challenge','task_tab_confirm','peer_challenge','peer_confirm'): raise ValueError('Unknown operation')
+    if value.get('operation') in ('shein_sort_context','gallery_binding_challenge','gallery_binding_confirm','gallery_download_next','gallery_download_saved','visual_photo_start','visual_photo_saved','gallery_capture','visual_v2_batch','visual_v2_finish','card_v3_page_challenge','card_v3_page_confirm','card_v3_batch','card_v3_page_finish','card_v3_progress','home_tab_missing','collector_progress','checkpoint_detail','candidate_navigation_failure','next_candidate','seal_expansion','anchor_challenge','anchor_confirm','task_tab_challenge','task_tab_confirm','peer_challenge','peer_confirm') or (value.get('operation')=='query_cards_complete' and value.get('exhausted') is True):
         if not isinstance(origin,str) or 'native_origin' in value: raise ValueError('Native origin required')
         value=dict(value,native_origin=origin)
     s=os.lstat(sock_path)
@@ -308,6 +308,15 @@ def main():
     if len(sys.argv)<2 or not validate_origin(sys.argv[1],config.get('extension_ids',config.get('extension_id'))): raise ValueError('Unauthorized extension origin')
     while (value:=read_message(sys.stdin.buffer)) is not None:
         op=value.get('operation'); req=value.get('request_id'); trace=private/'collector-window-trace.jsonl'
+        if op == 'shein_sort_context':
+            response = {'ok': False, 'reason': 'sort_context_unavailable'}
+            if sys.argv[1] == 'chrome-extension://' + str(config.get('peer_extension_id')) + '/':
+                try:
+                    response = forward(private/'shein-sort.sock', value, origin=sys.argv[1])
+                except (ValueError, OSError):
+                    pass
+            write_message(sys.stdout.buffer,response)
+            continue
         if op in ('detail_tab_poll','detail_tab_ack'):
             from .detail_link_tabs import exchange
             authorized = sys.argv[1] == 'chrome-extension://' + str(config.get('anchor_extension_id')) + '/'

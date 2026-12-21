@@ -231,6 +231,9 @@ def bind_plan(store, request_id, claim, plan, *, recovery=False, restored_policy
             dict(record,collector_plan=binding,ranked_source=ranked_source),claim,os.environ)
         if policy:
             binding['ranked_policy']=policy
+        from .shein_sort_context import MODE, applies
+        if applies(record):
+            binding['sort_protocol'] = MODE
         binding['digest']=canonical_hash(binding)
         if record.get('collector_plan') and record['collector_plan']!=binding:raise ValueError('Collector plan is immutable')
         record['collector_plan'] = binding

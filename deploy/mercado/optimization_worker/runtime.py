@@ -282,6 +282,15 @@ class Worker:
                 if kind != 'product.facts' and kind not in self.providers:
                     return status('wait', 'capability_missing', 'No configured provider for ' + kind)
                 record['context'] = prepare(self.client, claim)
+                if kind == 'research.bestseller':
+                    from .shein_sort_context import applies, current_task, MODE
+                    if applies(record):
+                        history = [json.loads(row[0]) for row in journal.db.execute(
+                            'SELECT record FROM runs WHERE id GLOB ?', (str(claim['id'])+':*',))]
+                        prior = [r for r in history if r['request_id'] != record['request_id']]
+                        if not current_task(claim, prior) and record.get('sort_protocol') != MODE:
+                            return status('wait','legacy_sort_unsupported','该任务使用旧版排序流程，请新建采集任务')
+                        record['sort_protocol'] = MODE
                 save()
                 if kind == 'product.facts' and kind not in self.providers:
                     record['output'] = product_facts(record['context'])

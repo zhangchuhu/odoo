@@ -261,6 +261,9 @@ def restore_card_v3_checkpoint(ledger,store,runs,client,request_id,claim,renew):
                 or any(prior.get(k)!=claim.get(k) for k in ('id','company_id','snapshot_id','input_hash','task_type'))):continue
         try:
             record=store.inspect(rid);binding=record.get('collector_plan') or {};signed=dict(binding);digest=signed.pop('digest',None);plan=binding.get('plan') or {}
+            from .shein_sort_context import MODE, applies
+            if applies(target) and binding and binding.get('sort_protocol') != MODE:
+                raise ValueError('legacy_sort_unsupported')
             manual_pause=(record.get('state')=='waiting' and record.get('reason') in ('captcha_required','login_required','page_unreadable','browser_unavailable','homepage_budget_exhausted','homepage_evidence_expired')
                           and record.get('resume_state')=='prepared')
             recoverable=record.get('state')=='prepared' or manual_pause or (record.get('state')=='unknown' and record.get('resume_state')=='prepared')

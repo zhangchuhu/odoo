@@ -1110,7 +1110,14 @@ class Dispatcher:
                         self._telemetry(request, checkpoint, 'round', f'{index}:{name}', bridge_started)
                     if hasattr(bridge, 'on_round_event'):
                         bridge.on_round_event = trace_round
-                    with Server(Path(directory)/'socket', bridge,on_event=trace_bridge) as server:
+                    from .shein_sort_context import serial_server
+                    def trace_sort(event):
+                        if search_diag:
+                            sort_diag.active = True
+                        with suppress(sqlite3.Error):
+                            self._telemetry(request,checkpoint,'extension_sort',event,bridge_started)
+                    with (Server(Path(directory)/'socket', bridge,on_event=trace_bridge) as server,
+                          serial_server(server,bridge,trace_sort) as serve_once):
                         bridge.save_directory = directory
                         env['OPTIMIZATION_RETURN_SOCKET'] = str(server.path)
                         env['TMPDIR'] = directory
@@ -1149,7 +1156,7 @@ class Dispatcher:
                             poll=getattr(bridge,'poll_progress',None)
                             next_poll=0
                             while not stop.is_set():
-                                server.serve_once()
+                                serve_once()
                                 if callable(poll) and not stop.is_set() and time.monotonic()>=next_poll:
                                     try:
                                         poll()

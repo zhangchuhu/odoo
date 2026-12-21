@@ -1503,6 +1503,15 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
     if progress_only:
         return bridge
     bridge._close=lambda: supervisor.close() if supervisor is not None else None
+    from .shein_sort_context import MODE, applies
+    if callable(getattr(store,'inspect',None)) and applies(store.inspect(request_id)):
+        def sort_lookup():
+            current = store.inspect(request_id)
+            binding = current.get('collector_plan') or {}
+            if binding.get('sort_protocol') == MODE and binding.get('search_group_digest'):
+                return active_sort_context(claim(), current)
+        bridge.sort_private = private
+        bridge.sort_lookup = sort_lookup
     if getattr(client, 'research_ledger_enabled', False) is True:
         active_claim = claim()
         if active_claim['lease_epoch'] > 1 and store.inspect(request_id).get('ranked_transfer',{}).get('phase')=='applied':
