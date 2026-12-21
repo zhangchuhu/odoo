@@ -26,6 +26,7 @@ from urllib.parse import urlsplit
 
 from .chrome_connection import native_chrome_instructions
 from .collection_model import collection_model_args
+from .shein_sort_diagnostics import MAX_CAPTURE_EVENT, SortDiagnostics, sort_events as _sort_events
 from .gallery_diagnostics import browser_event, browser_error, error_text, tool_failed
 
 
@@ -99,14 +100,6 @@ def _agent_stop_signals(message):
     if any(word in text for word in ('验证码','captcha')):signals.append('captcha_reported')
     if any(word in text for word in ('登录失效','需要登录','sign in','login required')):signals.append('login_reported')
     return signals or ['unclassified']
-
-
-def _sort_events(message):
-    # Only explicit milestones, no free-form browser or agent content.
-    if not isinstance(message, str):
-        return []
-    return re.findall(r'^SHEIN_SORT:(screenshot|located|expand_sent|select_sent|verified|'
-                      r'begin_sent|first_batch|terminal)$', message[:8192], re.MULTILINE)[:8]
 
 
 def _agent_message_topics(message):
@@ -973,6 +966,7 @@ class Dispatcher:
                 and (payload.get('collection_config') or {}).get('platform') == 'shein-us'):
             search_diag = SearchDiagnostics()
         events = {'tool_failure':False, 'turn_failure':False, 'binding_unavailable':False, 'child_timeout':False}
+        sort_diag = SortDiagnostics() if search_diag else None
         def invoke():
             overrides = ['-c', self.config['mcp_override']] if self.config else []
             if 'OPTIMIZATION_RETURN_SOCKET' in env:
@@ -988,24 +982,50 @@ class Dispatcher:
                 with os.fdopen(err_read,'rb') as reader:
                     while reader.read(4096): stderr_seen.set()
             err_thread=threading.Thread(target=drain_stderr,daemon=True);err_thread.start()
+            def observe_sort(signal, item):
+                if sort_diag:
+                    try:
+                        receipt = sort_diag.receipt(signal, item)
+                        if receipt:
+                            self._telemetry(request,checkpoint,*receipt,started)
+                    except Exception:
+                        # A malformed image must never interrupt draining the child process.
+                        self._telemetry(request,checkpoint,'sort_capture','diagnostic_error',started)
+
             def drain():
                 active_calls = {}
                 # Inspect only bounded structural fields; discard all raw messages.
                 with os.fdopen(read_fd, 'rb') as reader:
                     while True:
-                        line = reader.readline(65537)
+                        limit = MAX_CAPTURE_EVENT if sort_diag and sort_diag.active else 65536
+                        line = reader.readline(limit + 1)
                         if not line: break
-                        if len(line)>65536 or not line.endswith(b'\n'):
+                        if len(line)>limit or not line.endswith(b'\n'):
                             # Drain a single oversized event. Never parse its tail as a new event.
-                            reason = 'oversize' if len(line)>65536 else 'incomplete'
+                            reason = 'oversize' if len(line)>limit else 'incomplete'
                             while line and not line.endswith(b'\n'):
                                 line = reader.readline(65537)
+                            if sort_diag and sort_diag.active and any(
+                                    name == 'getScreenshot' for name, _ in active_calls.values()):
+                                self._telemetry(request,checkpoint,'sort_capture','event_' + reason,started)
+                                active_calls.clear()
                             try: self._telemetry(request,checkpoint,'event_dropped',reason,started)
                             except sqlite3.Error: pass
                             continue
                         try: event = json.loads(line)
-                        except (ValueError, UnicodeDecodeError): continue
+                        except (ValueError, UnicodeDecodeError, RecursionError): continue
                         if not isinstance(event,dict): continue
+                        if len(line) > 65536:
+                            # Large lines may only supply passive screenshot evidence.
+                            large = event.get('item')
+                            if event.get('type') == 'item.completed' and isinstance(large, dict):
+                                signal = browser_event('item.completed', large, active_calls)
+                                if signal and signal[1].split(':')[0] in ('getScreenshot','getAXStateAndScreenshot','screenshot'):
+                                    self._telemetry(request,checkpoint,*signal,started)
+                                    observe_sort(signal, large)
+                                    continue
+                            self._telemetry(request,checkpoint,'event_dropped','oversize',started)
+                            continue
                         kind=event.get('type')
                         if kind in ('thread.started','turn.started','turn.completed','turn.failed','error','item.started','item.completed'):
                             try: self._telemetry(request,checkpoint,'codex_event',kind.replace('.','_'),started)
@@ -1018,6 +1038,7 @@ class Dispatcher:
                         if signal:
                             try: self._telemetry(request,checkpoint,*signal,started)
                             except sqlite3.Error: pass
+                            observe_sort(signal, item)
                         if events.get('captcha_active'):
                             signal=_captcha_tool_signal(kind,item)
                             if signal:
@@ -1028,6 +1049,8 @@ class Dispatcher:
                             if kind == 'item.completed':
                                 try:
                                     for event in _sort_events(message):
+                                        if sort_diag:
+                                            sort_diag.observe(event)
                                         self._telemetry(request,checkpoint,'agent_shein_sort',event,started)
                                     for signal in _agent_stop_signals(message): self._telemetry(request,checkpoint,'agent_stop_signal',signal,started)
                                     for topic in _agent_message_topics(message): self._telemetry(request,checkpoint,'agent_message_topic',topic,started)
@@ -1075,6 +1098,10 @@ class Dispatcher:
                     def trace_bridge(operation,accepted):
                         if accepted and search_diag:
                             search_diag.receipt(operation)
+                            if operation.startswith('binding_status:sort_q'):
+                                sort_diag.active = True
+                            elif operation in ('search_term_save','page_blocked','search_term_pending'):
+                                sort_diag.observe('terminal')
                         if accepted and operation=='reserve_captcha_attempt':events['captcha_active']=True
                         if accepted and operation=='page_blocked':events['captcha_active']=False
                         try:self._telemetry(request,checkpoint,'bridge',operation+(':'+'ok' if accepted else ':'+'rejected'),bridge_started)

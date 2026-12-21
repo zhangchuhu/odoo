@@ -566,6 +566,8 @@ export PYTHONPATH="$PWD/deploy/mercado"
 
 仅在 SHEIN_VISUAL_NATIVE_SORT=1 时开始新排序。授权前、每次网页鼠标动作及 beginVerified 前调用 binding_status 核对 binding.sort_context 与当前步骤及租约一致。失效立即停止，同一未启动 attempt 尽力 cancelNative。只有 ready 时可点一次开始原生排序，只有初次直接返回 grant=true 且 native_active 才允许操作。已选中零点击。重开弹窗只复核。
 
-按 tests/fixtures/shein_native_runbook.md 验证当前窗口原图坐标。仅开放已实测的 macOS Chrome 2×、90% 或 100% 缩放。用新截图定位，窗口鼠标点箭头一次，或独立校准的同标签鼠标悬停一次。菜单已开时跳过展开。用新图点击唯一目标文字一次。无法核实就停止。禁止保存定位图、坐标或控件树。只有 verified 后由 Codex 重新核对当前任务并点一次「开始已核验首页采集」。只有 collecting 时检查采集进度。
+在 macOS Chrome 2× 普通窗口、90% 或 100% 缩放下直接使用当前应用窗口最新原图。无需另开测试页。单独执行 `await app.getScreenshot()`，确认确实看到本轮清晰图像后才可定位。只点击唯一箭头一次，菜单已开则跳过。展开后重新取图，原生点击唯一目标文字一次。无法核实就停止。禁止保存定位图、坐标或控件树。只有 verified 后由 Codex 重新核对当前任务并点一次「开始已核验首页采集」。只有 collecting 时检查采集进度。
 
-确认未选择时，无法校准或目标不明确，选择 visual_uncalibrated 或 visual_ambiguous，报告 sort_native_unavailable。未展开选 visual_menu_unopened，报告 sort_native_menu_unopened。点「未选择，记录阻塞」只记录失败。选择可能已发生时只能 CHECK。visual_arrow、visual_option、visual_both 只描述点击方式。扩展仍须确认原词、首页、排序和列表稳定刷新才可采集。
+每一步按任务提示输出独立的 `SHEIN_SORT:` 标记。工具返回、图像解码、模型看见图片、定位按钮、实际点击、展开菜单和扩展验证分别记录。没有观察结果的步骤保持未知。点击回执不能证明菜单已展开。菜单展开也不能证明排序已切换。
+
+确认未选择时，缺图或目标不明确选 visual_ambiguous，报告 sort_native_unavailable。未展开选 visual_menu_unopened，报告 sort_native_menu_unopened。点「未选择，记录阻塞」只记录失败。选择可能已发生时只能 CHECK。visual_arrow、visual_option、visual_both 只描述点击方式。扩展仍须确认原词、首页、排序和列表稳定刷新才可采集。

@@ -33,6 +33,11 @@ class SearchInstructions(unittest.TestCase):
             self.assertIn('collector.html', text)
             self.assertIn('不选择 Collect SHEIN evidence', text)
             self.assertLess(text.index('sort_label'), text.index('开始原生排序'))
+            for token in ('校准','恒等映射','shein_native_hit_test','visual_uncalibrated','2原图像素'):
+                self.assertNotIn(token, text)
+            for token in ('await app.getScreenshot()', 'model_visible', 'model_missing', 'button_found',
+                          'expand_start', 'menu_open', 'select_start', 'verify_mismatch', 'verified'):
+                self.assertIn(token, text)
             for other in (prompt(quick,mx=True),prompt(quick,gallery=True)):
                 for token in ('Most Popular','Top Rated','Sort By',manifest['name']):
                     self.assertNotIn(token, other)
@@ -97,8 +102,8 @@ class SortHandoff(unittest.TestCase):
             self.assertIn('每次网页鼠标动作',text)
             self.assertLess(text.index('native_active'),text.index('click([x,y])'))
             for token in ('visual-native-v1','0.7.0','新截图','不得重选','binding.sort_context',
-                          '未选择，记录阻塞','visual_uncalibrated','visual_menu_unopened',
-                          'visual_ambiguous','visual_both','本次原生操作已授权','macOS Chrome 2×','恒等映射','原图','不得补点','已展开不点触发器'):
+                          '未选择，记录阻塞','visual_menu_unopened',
+                          'visual_ambiguous','visual_both','本次原生操作已授权','macOS Chrome 2×','原图','不得补点','已展开不点触发器'):
                 self.assertIn(token,text)
             for other in (prompt(quick,mx=True),prompt(quick,gallery=True)):
                 self.assertNotIn('visual-native-v1',other)

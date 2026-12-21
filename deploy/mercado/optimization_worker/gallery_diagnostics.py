@@ -92,13 +92,32 @@ def bridge_detail(operation, message, response):
         return
     data, binding, failure = (message.get('data'), response.get('binding'), response.get('failure'))
     if operation == 'binding_status' and isinstance(binding, dict):
+        context = binding.get('sort_context')
+        if isinstance(context, dict):
+            index, code = context.get('query_index'), context.get('sort_code')
+            if type(index) is int and 0 <= index < 4 and code in ('popular', 'rated'):
+                return f'sort_q{index}_{code}'
         step = binding.get('gallery_step')
         stage = step.get('stage') if isinstance(step, dict) else None
         if stage in ('manifest', 'image', 'reconcile_image', 'import', 'reconcile_import', 'paused', 'finish', 'complete'):
             return 'gallery_' + stage
     if not isinstance(data, dict):
         return
+    if operation == 'search_term_save':
+        batches = data.get('batches')
+        if isinstance(batches, list) and batches and isinstance(batches[0], dict):
+            proof = batches[0].get('sort_proof')
+            if isinstance(proof, dict):
+                sort, refresh = proof.get('sort_code'), proof.get('refresh')
+                if sort in ('popular', 'rated') and refresh in ('initial', 'loaded', 'changed', 'replaced'):
+                    return f'sort_proof_{sort}_{refresh}'
     code = data.get('code')
+    if operation == 'page_blocked' and code == 'page_unreadable':
+        diagnostic = data.get('diagnostic')
+        symptom = diagnostic.get('symptom') if isinstance(diagnostic, dict) else None
+        if symptom in ('sort_native_unavailable','sort_native_menu_unopened','sort_action_unconfirmed',
+                       'sort_unconfirmed','sort_refresh_unconfirmed'):
+            return symptom
     if operation == 'page_blocked' and code in ('browser_unavailable', 'login_required', 'captcha_required', 'page_unreadable'):
         return code
     if (operation == 'candidate_failure' and code in ('gallery_not_available', 'gallery_navigation_failed',

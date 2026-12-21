@@ -4,23 +4,29 @@ from pathlib import Path
 
 
 _VISUAL_HANDOFF = (
-    '仅限已校准的 macOS Chrome 2× 普通窗口，90% 或 100% 页面缩放。'
+    '仅限 macOS Chrome 2× 普通窗口，90% 或 100% 页面缩放。'
     '每次网页鼠标动作前和 beginVerified 前都重新调用 binding_status({})，须与授权前相同且与最新步骤一致。'
     '等待、滚动或页面变化后废弃旧图，核对窗口、标签、词、标记、页码、焦点、缩放和遮挡，重新取图。'
-    '直接从 getScreenshot 新截图识别 Sort By、当前值、箭头和菜单。禁止用控件编号定位、试点或盲按键。'
-    '按工具要求在动作后 getAXState 核实状态，避免反复扫描整页。截图失败或位置不确定就停手。'
-    '已达目标零点击，已展开不点触发器。未展开仅在同标签原生 move 和该标签截图已独立校准时优先悬停一次。'
-    '否则只用已校准应用窗口原图 click([x,y]) 点箭头内部一次，避开输入框和边框。不得混用窗口和标签坐标。'
-    '全程串行，一次展开、一次选择，动作前记为已用，工具报错不得补点。仅悬停可展开但无法操作则停手。'
-    '只获焦不算展开。菜单打开保持活动，先不回弹窗。只按展开后的新截图点击同一菜单中唯一可见、'
-    '可用、无遮挡且完整匹配的目标文字中心一次，禁止按行号推算。动画或加载中按状态变化复核，禁止空转。'
-    '菜单消失、验证页、用户干预或失焦立即停手。确认未选择时，校准失败选 visual_uncalibrated，'
-    '目标不唯一选 visual_ambiguous，稳定且明确未展开选 visual_menu_unopened，点「未选择，记录阻塞」一次。'
-    '前两种报 sort_native_unavailable，后者报 sort_native_menu_unopened。'
+    '排序诊断用独立消息，每个事件一行 SHEIN_SORT:事件名，只报实际观察，不在网页输入，不输出坐标或页面内容。'
+    '每次取图前报告 SHEIN_SORT:capture_start，单独调用 await app.getScreenshot() 让工具直接返回图片。'
+    '只有本轮实际看到清晰的新截图才报告 model_visible。仅有工具成功、字节、文字或控件树时报告 model_missing，'
+    '图像空白、模糊、被遮挡或无法读图时报告 model_unreadable。未看到可用图立即停手。'
+    '按原图识别 Sort By、当前值、箭头，报告 button_found、button_missing 或 button_ambiguous。'
+    '禁止用控件编号定位、试点或盲按键。按工具要求在动作后 getAXState 核实状态。'
+    '已达目标零点击并报告 already_selected，已展开不点触发器。仅用同一应用窗口的最新截图原图坐标 click([x,y])。'
+    '未展开先报告 expand_start，再单独用原生鼠标点唯一箭头内部一次，避开输入框和边框，报告 expand_sent 或 expand_failed。'
+    '全程串行，一次展开、一次选择，动作前记为已用，工具报错不得补点。'
+    '新图明确可见菜单选项才报告 menu_open。只获焦不算展开。稳定未开报 menu_closed，无法核实报 menu_unknown。'
+    '菜单打开保持活动，先不回弹窗。按展开后的新截图确认目标，报告 option_found、option_missing 或 option_ambiguous。'
+    '仅当目标唯一、可见、可用、无遮挡且文字完整匹配时报告 select_start，单独原生点击文字中心一次，'
+    '报告 select_sent 或 select_failed。禁止按行号推算。动画或加载中按状态变化复核，禁止空转。'
+    '菜单消失、验证页、用户干预或失焦立即停手。确认未选择时，缺图或目标不明确选 visual_ambiguous，'
+    '稳定且明确未展开选 visual_menu_unopened，点「未选择，记录阻塞」一次。'
+    '前者报 sort_native_unavailable，后者报 sort_native_menu_unopened。'
     '选择后看新图核对实际值，再回原弹窗核实 attempt。两次视觉点击记 visual_both。'
-    '动作和观察分开，依次输出单行阶段标记 SHEIN_SORT:screenshot、SHEIN_SORT:located、'
-    'SHEIN_SORT:expand_sent、SHEIN_SORT:select_sent、SHEIN_SORT:verified、SHEIN_SORT:begin_sent、'
-    'SHEIN_SORT:first_batch、SHEIN_SORT:terminal。只输出实际发生的阶段，未观察到的保留 unknown。'
+    '扩展复核等待报 verify_pending，值不符报 verify_mismatch，列表未刷新报 verify_stale，无法确认报 verify_unknown。'
+    '仅扩展确认同一 attempt 已 verified 才报告 SHEIN_SORT:verified，包含原已选中路径。'
+    '按实际进展报告 begin_sent、first_batch，结束或阻塞时报告 terminal。诊断标记不能作为授权或采集凭证。'
 )
 
 
@@ -29,14 +35,6 @@ def instructions() -> str:
         return ('SHEIN 视觉鼠标开关关闭，暂停新排序，禁止开始、展开、选择或启动采集。'
                 '只读复核已有回执，保留未决操作。无在途写入时以 search 阶段 page_unreadable、'
                 'symptom=sort_native_unavailable 报告暂停。')
-    calibration = Path(__file__).resolve().parent / 'tests/fixtures/shein_native_hit_test.html'
-    targeting = (
-        '使用前核实已校准的原图恒等映射。若本会话尚未校准，仅在绑定前使用同一窗口独立标签，'
-        f'粘贴并核对本地地址 {calibration.as_uri()} 后打开，禁止向搜索引擎提交路径。'
-        '仅在离线底板内用三个非共线点校准，另两个点每轴误差不得超过2原图像素。'
-        '点击中心距边界至少4原图像素。关闭测试标签，重核原窗口及标签。'
-        '窗口、显示器、缩放或尺寸变化即作废。无法确认则停止，禁止在业务页校准，禁止保存或上传定位图、坐标或控件树。'
-    )
     extension = Path(__file__).resolve().with_name('shein_extension')
     return (
         '以 search_next 或 search_term_save 最新有效回执为准。仅在 protocol=homepage-continuous-v1、stage=search 且带 sort_code 时按以下流程操作。非终止分片先对账和续传，不得重新触发采集。仅已暂停、已导出前缀全部确认且无在途分片时，按最新 search_next 的批号和锚点从断点续采。终止回执直接给出新排序或新词时按新步骤核验。'
@@ -50,7 +48,7 @@ def instructions() -> str:
         '同词续采先核对原任务标签。已触发采集或回执不明先只读查状态，禁止重触发。'
         '在 SHEIN 美国站核对搜索标题与 query 和第 1 页。词或页错误时用原词重新定位最多一次。'
         '通过 cua.getApp("Google Chrome") 读取当前普通窗口的原生控件树，核对标签和地址栏。'
-        f'{targeting}禁止估点、按屏幕倍数猜坐标、盲按方向键、拼排序 URL 或重复刷新。'
+        '禁止保存或上传定位图、坐标或控件树。禁止估点、按屏幕倍数猜坐标、盲按方向键、拼排序 URL 或重复刷新。'
         '在同一结果标签保留路径与查询参数，只替换为最新步骤的完整 fragment。'
         '打开已核实的扩展，检查后台及当前页均显示 native-sort-v3、homepage-continuous-v1、controls-v1、visual-native-v1、term_id、offset 和目标 sort_label。'
         '普通 collector.html 只读就绪提示不代表任务就绪。不点连接或 Begin collection。'

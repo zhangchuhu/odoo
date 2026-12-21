@@ -1,7 +1,18 @@
-# Chrome 原生排序校准
+# SHEIN 原生排序诊断
 
-在独立 Chrome 窗口打开本目录的 shein_native_hit_test.html。仅读取当前窗口和实时原图，不保存截图或坐标。确认应用输入单位，在无副作用的底板上用 A、B、C 确认比例和偏移，D、E 独立校验。原图中两个校验点每轴误差不得超过 2 像素。校准环境、窗口、显示器、尺寸或缩放变化后作废。无法核实就禁用视觉点击。不能从网页 CSS 像素或 Retina 倍数推算工具坐标。
+在当前任务的 macOS Chrome 普通窗口使用实时原图。禁止另开测试页、试点、猜测位置、复用旧图或保存截图。只在同一排序授权有效时，按最新原图点击箭头和目标文字各至多一次。已选中时不点，菜单已开时跳过箭头。动作不明时只读复核。
 
-点 Start sort test。每轮点击 click 重置，读取新截图，按工具要求检查动作后的状态。原生点击箭头内部，核实菜单后用新图点击目标文字。两种排序各跑三次，耗时只作诊断，要求展开与选择各一次、误点和输入框聚焦为零。分别检查单点输入框、delayed、overlay 和 hoverOnly。菜单关闭时不能选项，遮挡时不能点。仅悬停场景是否触发展开取决于原生输入行为。
+在 Worker 的 invocation_telemetry 中按 request_id、checkpoint 和 id 顺序查看以下事件。binding_status:sort_q0_popular:ok 表示第一个词的 Most Popular，rated 对应 Top Rated。
 
-2026-12-21 在本机 macOS Chrome 独立窗口实测，页面缩放 90% 和 100% 均通过五点校准，校验误差显示 0.00。窗口截图与应用鼠标使用同一原图像素空间。两个缩放下两种目标各三轮，均一次展开、一次选择，无误点。输入框只获得焦点，延迟 2.5 秒后展开，遮挡与重复目标均停手。应用接口无独立 move，原生窗口鼠标点箭头能使 hoverOnly 展开一次。缩放改变会使结果失效。未认证标签页 move 或其他显示环境，线上排序须另验。
+| 来源 | 记录 | 含义 |
+| --- | --- | --- |
+| browser_start / browser_end | getScreenshot、click | 原生工具调用、状态和耗时 |
+| sort_capture | image_decoded、image_invalid、no_image、tool_failed、result_unknown、image_too_large、event_oversize、event_incomplete | Worker 能否从工具回执解码图片 |
+| agent_shein_sort | model_visible、model_missing、model_unreadable | 模型报告本次看到清晰图片、没看到图片或图像不可读 |
+| agent_shein_sort | button_found、button_missing、button_ambiguous | 箭头是否唯一可定位 |
+| sort_mouse | expand 或 select 加 returned、failed、unknown | 对应原生点击的工具回执 |
+| agent_shein_sort | menu_open、menu_closed、menu_unknown | 新图核实展开结果 |
+| agent_shein_sort | option_found、option_missing、option_ambiguous | 选项定位 |
+| agent_shein_sort | already_selected、verified、verify_pending、verify_mismatch、verify_stale、verify_unknown | 模型报告初始状态或扩展复核结果 |
+
+接收分片后，bridge 的 search_term_save:sort_proof_popular_changed:ok 等记录标识已接收的排序与刷新证据。缺少标记表示未知。图片回执可能被 CLI 裁剪，模型自报也无法独立证明图像传输。结合相邻的 native-sort-v3 回执和首批 search_term_save 核对。诊断无法推进采集或替代授权。
