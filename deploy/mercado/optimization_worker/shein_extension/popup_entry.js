@@ -10,7 +10,7 @@
     status.setAttribute('role','status');
     const sorted=term.fullPage && ['popular','rated'].includes(term.sort);
     const mode='native-sort-v2';
-    let attempt,licensed,timer,busy=false,closed=false;
+    let attempt,documentId,licensed,timer,busy=false,closed=false;
     const outcome=document.createElement('select');
     if(sorted){
       outcome.setAttribute('aria-label','未选择原因');
@@ -32,7 +32,7 @@
         s.tab===tab.id&&s.window===tab.windowId&&s.attempt&&s.remaining_ms>0&&s.deadline>Date.now();
       if(!active||licensed!==s.attempt)licensed=null;
       if(action==='startNative'&&active&&result.grant===true)licensed=s.attempt;
-      attempt=s.attempt;
+      attempt=s.attempt;documentId=s.document_id;
       const visual=result.visual_capability==='visual-native-v1'&&result.page_visual_capability==='visual-native-v1';
       outcome.hidden=!active;
       for(const option of outcome.options)if(option.value.startsWith('visual_'))option.disabled=!visual;
@@ -61,6 +61,7 @@
       busy=true;
       try{
         const send=a=>chrome.runtime.sendMessage({type:'SHEIN_TERM_ACTION',mode,action:a,attempt,
+          document_id:documentId,window:tab.windowId,query:term.query,offset:term.offset,target:term.sort,
           native_result:outcome.value,id:term.id,tab:tab.id});
         let result=await send(action);
         if(result?.error)throw Error(result.error);
@@ -71,7 +72,10 @@
           if(!compatible)throw Error('扩展后台版本不匹配，请重新加载 SHEIN 采集扩展。');
         }
         if(sorted)render(result,action);
-        else status.textContent=JSON.stringify(result);
+        else {
+          if(action==='status')for(const button of Object.values(buttons))button.disabled=false;
+          status.textContent=JSON.stringify(result);
+        }
       }catch(e){
         licensed=null;
         for(const [name,button] of Object.entries(buttons))button.disabled=name!=='status';

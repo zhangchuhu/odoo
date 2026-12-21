@@ -4,7 +4,7 @@
 <div hidden role="combobox" aria-label="Sort By">Sort By Recommend</div>
 <div id="sort" role="combobox" aria-controls="choices" aria-expanded="false" aria-label="Sort By">Sort By <input readonly value="Recommend"></div>
 <div role="listbox" id="choices" hidden><button role="option">Most Popular</button><button role="option">Top Rated</button></div>
-<main class="product-list-v2__section"><div class="product-list"><div class="bs-product-card product-list__item"><a href="/dress-p-123.html">Dress</a></div></div></main>
+<main class="product-list-v2__section"><div class="product-list"><div class="bs-product-card product-list__item"><a href="/dress-p-123.html">Dress</a></div></div></main><nav aria-label="Pagination Navigation"><span aria-current="page">1</span></nav>
 <script>
 const combo=document.getElementById('sort'), menu=document.getElementById('choices');
 const input=combo.querySelector('input'), mode=new URL(location.href).searchParams.get('mode');
@@ -18,13 +18,14 @@ if (mode==='nativeClick') {
 }
 combo.onclick=e=>{
   counts.trigger++;input.focus();
-  if(mode==='click'||(mode==='nativeClick'&&e.isTrusted&&e.target.tagName==='BUTTON'))openMenu();
+  if(mode==='click'||mode==='noRefresh'||(mode==='nativeClick'&&e.isTrusted&&e.target.tagName==='BUTTON'))openMenu();
 };
 combo.onmouseenter=()=>{if(mode==='hover'||mode==='delay')setTimeout(openMenu,mode==='delay'?800:0);};
 menu.onclick=e=>{
   counts.selected++;
   input.value=e.target.innerText;
   combo.setAttribute('aria-expanded','false');menu.hidden=true;
+  if(mode==='noRefresh')return;
   setTimeout(()=>{document.querySelector('.bs-product-card').innerHTML='<a href="/dress-p-456.html">New dress</a>';},450);
 };
 </script>

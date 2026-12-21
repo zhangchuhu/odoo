@@ -16,3 +16,10 @@ if(process.env.SHEIN_FIXTURE_PY)test('isolated Chrome input and extension integr
   console.log(r.stdout);
   assert.equal(r.status,0,r.stderr);
 });
+
+test('sort code has no page activation primitive',()=>{
+  for(const name of ['sort_controls','sort_guard','sort_session']){
+    const source=fs.readFileSync(path.join(__dirname,'../shein_extension',name+'.js'),'utf8');
+    assert.doesNotMatch(source,/\.click\s*\(|dispatchEvent|\.selected\s*=[^=]|\.value\s*=[^=]|SHEIN_SORT_PREPARE/);
+  }
+});

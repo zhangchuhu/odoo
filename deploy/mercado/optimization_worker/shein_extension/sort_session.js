@@ -35,9 +35,14 @@ globalThis.SheinSortSession=(()=>{
     const get=async(store,key)=>(await store.get(key))[key];
     async function persist(key,s){
       // Leave a tombstone across extension reload. No URL or page data on disk.
-      const {mode,attempt,owner,term_id,offset,target,state,phase,since,deadline,selection_state,reason}=s;
-      await local.set({[key]:{mode,attempt,owner,term_id,offset,target,state,phase,since,deadline,selection_state,reason}});
+      const fields=['mode','attempt','owner','term_id','offset','target','state','phase','since','deadline',
+        'selection_state','reason','elapsed_ms','begin_count','expand_input','menu_seen','refresh','native_result'];
+      await local.set({[key]:Object.fromEntries(fields.filter(k=>k in s).map(k=>[k,s[k]]))});
       await session.set({[key]:s});
+    }
+    function diagnostics(s,cap){
+      s.expand_input=cap.expand_input==='observed'?'observed':s.expand_input||'unknown';
+      s.menu_seen=s.menu_seen===true||cap.menu_seen===true;
     }
     async function stop(key,s,reason,state='unknown'){
       s.state=state;s.reason=reason;s.elapsed_ms=Date.now()-s.since;
@@ -70,8 +75,11 @@ globalThis.SheinSortSession=(()=>{
     async function settle(key,b,attempt,r){
       const s=await load(key);
       if(s?.state!=='verifying'||s.attempt!==attempt)return;
+      let refreshMissing=false;
       try{
         const tab=await api.tabs.get(s.tab),cap=await inspect(tab,b);
+        diagnostics(s,cap);
+        refreshMissing=cap.selected===b.sort&&r?.reason==='sort_timeout';
         if(!await matches(s,tab,cap)||!remaining(s)||r?.attempt!==s.attempt||
           r.document_id!==s.document_id||cap.selected!==b.sort)throw Error();
         const p=r.proof;
@@ -87,7 +95,7 @@ globalThis.SheinSortSession=(()=>{
         await session.set({[key]:s});
         await local.remove(key);
       }catch{
-        await stop(key,s,r?.reason==='sort_timeout'?'sort_refresh_unconfirmed':'sort_action_unconfirmed');
+        await stop(key,s,refreshMissing?'sort_refresh_unconfirmed':'sort_action_unconfirmed');
       }
     }
     async function verify(key,s,b,initial=false){
@@ -106,8 +114,10 @@ globalThis.SheinSortSession=(()=>{
       if(m.mode!==mode||sender.frameId!==0||!b?.fullPage||b.id!==m.id||b.offset!==m.offset||
          b.sort!==m.code||b.query!==m.query||new URL(sender.url).origin!=='https://us.shein.com')return false;
       const key=keyOf(b),s=await load(key);
-      if(s?.state!=='native_active'||s.attempt!==m.attempt||s.document_id!==m.document_id||
-        !remaining(s)||!await matches(s,tab,await inspect(tab,b))||!remaining(s))return false;
+      if(s?.state!=='native_active'||s.attempt!==m.attempt||s.document_id!==m.document_id||!remaining(s))return false;
+      const cap=await inspect(tab,b);
+      if(!await matches(s,tab,cap)||!remaining(s))return false;
+      diagnostics(s,cap);
       await verify(key,s,b);
       return true;
     }
@@ -135,6 +145,7 @@ globalThis.SheinSortSession=(()=>{
         const current=await bounded(inspect(tab,b),remaining(s));
         if(!await matches(s,tab,current)||!remaining(s)||!s.selected||
            s.selected!==r.selected||s.selected!==current.selected)throw Error();
+        diagnostics(s,current);
         if(r.state==='already_selected'&&s.selected===b.sort)await verify(key,s,b,true);
         else if(r.state==='armed'&&s.selected!==b.sort&&current.native_pending===true){
           transition(s,'native_active');s.selection_state='reserved';
@@ -147,6 +158,8 @@ globalThis.SheinSortSession=(()=>{
       const since=Date.now();
       if(!actions.includes(m.action)||m.mode!==mode)throw Error('sort_extension_upgrade_required');
       const cap=await inspect(tab,b),key=keyOf(b);
+      if(m.action!=='status'&&(m.document_id!==cap.document_id||m.offset!==b.offset||
+         m.target!==b.sort||m.window!==tab.windowId||m.query!==b.query))throw Error('sort_binding_conflict');
       let s=await load(key),grant=false;
       if(resume&&s?.state==='collecting'&&cap.selected===b.sort){
         // IndexedDB has a committed zero-batch pause. Revalidate without input.
@@ -155,6 +168,7 @@ globalThis.SheinSortSession=(()=>{
       if(s&&(!await matches(s,tab,cap))){
         s={state:'unknown',reason:'sort_action_unconfirmed'};
       }else if(s&&limits[s.state]&&!remaining(s)){
+        diagnostics(s,cap);
         await stop(key,s,s.state==='verifying'&&cap.selected===b.sort?
           'sort_refresh_unconfirmed':'sort_action_unconfirmed');
       }
@@ -167,6 +181,8 @@ globalThis.SheinSortSession=(()=>{
           if(cap.selected!==b.sort||cap.native_pending!==false)throw Error('sort_action_unconfirmed');
           await verify(key,s,b);
         }else{
+          diagnostics(s,cap);
+          if(m.native_result?.endsWith('menu_unopened')&&s.menu_seen)throw Error('sort_action_unconfirmed');
           if(!failures.has(m.native_result)||cap.native_pending!==true||cap.selected!==s.selected)
             throw Error('sort_action_unconfirmed');
           s.native_result=m.native_result;
@@ -174,7 +190,7 @@ globalThis.SheinSortSession=(()=>{
             'sort_native_menu_unopened':'sort_native_unavailable','blocked');
         }
       }
-      const {marker,session:ignored,...safe}=s||{state:'ready'};
+      const {marker,session:ignored,...safe}=s||{state:'ready',document_id:cap.document_id};
       return {sort_capability:capability,...visualCapabilities(cap),grant,
         sort_state:{...safe,term_id:b.id,offset:b.offset,target:b.sort,selected:cap.selected,
           remaining_ms:s?remaining(s):null}};

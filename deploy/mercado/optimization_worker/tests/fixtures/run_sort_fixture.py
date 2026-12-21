@@ -1,4 +1,5 @@
 """Exercise only intercepted, local fixture pages in a fresh Chrome for Testing profile."""
+import base64
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from playwright.sync_api import sync_playwright
@@ -20,7 +21,7 @@ with sync_playwright() as pw:
                 page = context.pages[0]
                 page.set_default_timeout(4000)
                 for mode, code in [('legacy','popular'), ('click','popular'), ('click','rated'),
-                                   ('hover','popular'), ('delay','rated'), ('selected','popular')]:
+                                   ('hover','popular'), ('delay','rated'), ('selected','popular'), ('noRefresh','rated')]:
                     page.goto('about:blank')
                     page.mouse.move(1, 1)
                     page.goto('https://us.shein.com/pdsearch/dress/?mode='+mode+
@@ -52,6 +53,9 @@ with sync_playwright() as pw:
                     else:
                         assert result['state']=='already_selected', result
                     result = run('SHEIN_SORT_CHECK')
+                    if mode=='noRefresh':
+                        assert result['state']=='unknown' and result['reason']=='sort_timeout',result
+                        continue
                     assert result['state']=='verified' and result['selected']==code, result
                     counts = page.evaluate('counts')
                     expected = int(mode!='selected')
@@ -61,6 +65,15 @@ with sync_playwright() as pw:
                 # Open the production popup document as a background tab. All messages and
                 # storage go through the installed extension in this disposable profile.
                 worker = context.service_workers[0]
+                # Opening an extension document directly does not grant activeTab.
+                # Supply a real local screenshot and capture downloads in this profile only.
+                worker.evaluate('''() => {
+                  globalThis.packets=[];
+                  chrome.downloads.download=async ({url})=>{
+                    packets.push(JSON.parse(atob(url.split(',')[1])).data);
+                    return packets.length;
+                  };
+                }''')
                 popup = context.new_page()
                 popup.set_default_timeout(4500)
                 popup.on('pageerror',lambda e:print(e,flush=True))
@@ -73,6 +86,13 @@ with sync_playwright() as pw:
                     popup.goto(popup_url)
                     status = popup.get_by_role('status')
                     status.filter(has_text='native-sort-v2').wait_for()
+                    assert popup.locator('#startTerm,#takeOverTerm').count()==0
+                    legacy=popup.evaluate('''async () => {
+                      const [tab]=await chrome.tabs.query({active:true,currentWindow:true});
+                      return chrome.runtime.sendMessage({type:'SHEIN_TERM_ACTION',action:'start',
+                        id:SheinTerm.binding(tab.url).id,tab:tab.id});
+                    }''')
+                    assert legacy['error']=='sort_extension_upgrade_required'
                     popup.locator('#startNativeTerm').evaluate('button=>button.click()')
                     status.filter(has_text='本次原生操作已授权').wait_for()
                     popup.wait_for_timeout(1200)
@@ -83,12 +103,23 @@ with sync_playwright() as pw:
                     assert '本次原生操作已授权' not in status.inner_text()
                     assert not popup.locator('#startNativeTerm').is_visible()
                     popup.goto('about:blank')
+                    image=base64.b64encode(page.screenshot(type='jpeg')).decode()
+                    worker.evaluate("image=>{chrome.tabs.captureVisibleTab=async()=> 'data:image/jpeg;base64,'+image}",image)
                     page.get_by_role('button',name='Expand').click()
                     page.get_by_role('option',name='Most Popular' if code=='popular' else 'Top Rated').click()
                     page.get_by_text('New dress').wait_for()
                     popup.goto(popup_url)
                     status.filter(has_text='collecting').wait_for()
                     assert page.evaluate('counts')==dict(trigger=1,selected=1)
+                    try:
+                        status.filter(has_text='"exported":true').wait_for(timeout=10000)
+                    except Exception:
+                        raise AssertionError(status.inner_text())
+                    packets=worker.evaluate('packets')
+                    assert len(packets)==n+1, len(packets)
+                    last=packets[-1]
+                    assert last['reason']=='end' and last['final_count']==1, str(last)[:250]
+                    assert last['batches'][0]['sort_proof']['sort_code']==code
                     print('native popup auto verification',scale,code,flush=True)
             finally:
                 context.close()

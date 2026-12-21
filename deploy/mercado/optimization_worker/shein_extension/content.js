@@ -384,7 +384,7 @@
         documentId ||= crypto.randomUUID();
         if(message.type==='SHEIN_SORT_CAPABILITIES'){
           sendResponse({mode:SheinSortControls.mode,document_id:documentId,sort_capability:'controls-v1',visual_capability:'visual-native-v1',
-            native_pending:SheinSortControls.nativePending(),selected:SheinSort.readSort(document),
+            ...SheinSortControls.diagnostics(),native_pending:SheinSortControls.nativePending(),selected:SheinSort.readSort(document),
             blocked:!!detectBlockingWall()});
           return false;
         }

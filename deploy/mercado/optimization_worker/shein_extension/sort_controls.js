@@ -28,11 +28,20 @@ globalThis.SheinSortControls=(()=>{
   }
   const mode='native-sort-v2';
   // The browser owns all input. An event only requests verification, never capture.
+  function diagnostics(){
+    const p=pending;
+    if(!p)return {};
+    try{if(menuFor(p.combo))p.menuSeen=true;}catch{p.menuSeen=true;}
+    return {menu_seen:!!p.menuSeen,expand_input:p.expandInput||'unknown'};
+  }
   function captureNative(event){
     const p=pending;
     if(!p?.native || !event.isTrusted || Date.now()>=p.until)return;
     const {combo,code}=p;
     try{
+      if(event.type==='pointerdown'&&(combo===event.target||combo.contains(event.target)))
+        p.expandInput='observed';
+      diagnostics();
       if(event.type==='keydown'&&!['Enter',' '].includes(event.key))return;
       if(combo.tagName==='SELECT'){
         if(event.type!=='change'||event.target!==combo||guard.readSort(document)!==code)return;
@@ -47,6 +56,7 @@ globalThis.SheinSortControls=(()=>{
       // arrives after the selection, so use the stable ARM baseline for it.
       if(latest.code && latest.code!==code)p.before=latest;
       p.native=false;
+      p.observer?.disconnect();
       p.notify();
     }catch{} // ambiguous or unrelated input leaves the attempt unconfirmed
   }
@@ -94,10 +104,16 @@ globalThis.SheinSortControls=(()=>{
       if(native&&(combo.tagName==='SELECT'||combo.getAttribute('aria-expanded')==='true'||menuFor(combo))&&
         !item(combo,guard.labels[code]))throw Error('sort_ambiguous');
       pending={key,combo,code,before:native?before:null,native,expected,notify:env.notify,until:Date.now()+90000};
+      diagnostics();
+      if(native&&typeof MutationObserver!=='undefined'){
+        const observer=pending.observer=new MutationObserver(diagnostics);
+        observer.observe(combo,{attributes:true,attributeFilter:['aria-expanded'],childList:true,subtree:true});
+        setTimeout(()=>observer.disconnect(),90000);
+      }
       return result(native?'armed':'already_selected');
     }catch(e){
       return result(checking?'unknown':'blocked',e.message);
     }
   }
-  return {run,mode,nativePending:()=>pending?.native===true&&guard.control(document)===pending.combo};
+  return {run,mode,diagnostics,nativePending:()=>pending?.native===true&&guard.control(document)===pending.combo};
 })();

@@ -334,6 +334,9 @@ test('probe identifies both visual endpoints and rejects unknown page capabiliti
   const w=worker(databaseFixture(),tab,()=>cap,new Map());
   const probe=()=>w.probe(12,'browser-session');
   assert.equal((await probe()).page_visual_capability,null);
+  assert.equal((await probe()).page_mode,null);
+  cap.mode='native-sort-v2';
+  assert.equal((await probe()).page_mode,cap.mode);
   cap.visual_capability='visual-native-v1';
   const s=await probe();
   assert.equal(s.visual_capability,'visual-native-v1');

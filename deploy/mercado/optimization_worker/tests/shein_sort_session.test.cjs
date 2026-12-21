@@ -21,7 +21,7 @@ function fixture(){
   function lock(fn){const r=chain.then(fn);chain=r.catch(()=>{});return r;}
   const create=()=>SheinSortSession.create(api,async()=>'session',lock,async(...args)=>started.push(args));
   let session=create();
-  const act=(action='startNative',native_result,extra={})=>lock(()=>session.action({mode,action,attempt:api.arm?.attempt,native_result,...extra},tab,b));
+  const act=(action='startNative',native_result,extra={})=>lock(()=>session.action({mode,action,document_id:'doc',offset:0,target:'popular',window:2,query:'dress',attempt:api.arm?.attempt,native_result,...extra},tab,b));
   const observe=(frameId=0)=>lock(()=>session.observed(api.arm,{tab,frameId,url:tab.url}));
   const reply=async(refresh='changed',reason)=>{
     const {m,resolve}=requests[0];cap.selected='popular';
@@ -91,4 +91,36 @@ test('verify only uses an existing observed selection',async()=>{
   assert.ok(!(await f.act('verifyOnly')).grant);
   await assert.rejects(f.act('verifyOnly'));
   await f.reply();assert.equal(f.started.length,1);
+});
+test('verified value without refresh and absent selection are distinct',async()=>{
+  for(const selected of ['recommend','popular']){
+    const f=fixture();await f.act();await f.observe();
+    const send=f.api.tabs.sendMessage;
+    f.api.tabs.sendMessage=(t,m)=>{f.cap.selected=selected;return send(t,m);};
+    await f.reply(null,'sort_timeout');
+    const s=(await f.act('status')).sort_state;
+    assert.equal(s.reason,selected==='popular'?'sort_refresh_unconfirmed':'sort_action_unconfirmed');
+    assert.equal(s.begin_count,0);assert.equal(s.selection_state,'observed');
+  }
+});
+test('blocked report cannot claim unopened when menu was observed',async()=>{
+  const f=fixture();await f.act();f.cap.menu_seen=true;
+  await assert.rejects(f.act('reportNativeBlocked','menu_unopened'));
+  const s=(await f.act('reportNativeBlocked','visual_ambiguous')).sort_state;
+  assert.equal(s.reason,'sort_native_unavailable');assert.equal(s.menu_seen,true);
+  assert.equal(s.expand_input,'unknown');assert.equal(s.begin_count,0);
+});
+test('native menu failure records observed input separately',async()=>{
+  const f=fixture();await f.act();f.cap.expand_input='observed';f.cap.menu_seen=false;
+  const s=(await f.act('reportNativeBlocked','menu_unopened')).sort_state;
+  assert.equal(s.reason,'sort_native_menu_unopened');assert.equal(s.expand_input,'observed');
+  assert.ok(!(await f.act()).grant);
+});
+test('popup must start the same document, term offset and sort it inspected',async()=>{
+  for(const changed of [{document_id:'new'},{offset:1},{target:'rated'},{window:3},{query:'shoe'}]){
+    const f=fixture();
+    const r=await f.act('status');assert.equal(r.sort_state.document_id,'doc');
+    await assert.rejects(f.act('startNative',null,changed));
+    assert.ok(!f.api.arm);
+  }
 });
