@@ -1,14 +1,6 @@
 "use strict";
 
 (() => {
-  const readiness=globalThis.document?.getElementById?.('sortReadiness');
-  if(readiness)void (async()=>{
-    const [tab]=await chrome.tabs.query({active:true,currentWindow:true});
-    if(!tab?.url?.startsWith('https://us.shein.com/'))return;
-    const bg=await chrome.runtime.sendMessage({type:'SHEIN_SORT_PROBE'});
-    const page=await chrome.tabs.sendMessage(tab.id,{type:'SHEIN_SORT_CAPABILITIES'});
-    readiness.textContent='后台 '+bg.version+' '+bg.sort_capability+' · 当前页 '+(page?.sort_capability||'未就绪');
-  })().catch(()=>{readiness.textContent='排序脚本未就绪';});
   const RECORD_ID = /^rec[A-Za-z0-9_-]+$/;
   const CATEGORY_CODES = new Set(["dress", "formal_gown", "jumpsuit", "overalls", "womens_pants_set", "womens_shorts_set", "womens_skirt_set", "womens_suit", "top", "blouse", "shirt", "vest", "blazer", "jacket", "coat", "sweater", "cardigan", "pants", "shorts", "skirt", "shoes"]);
   const DETAIL_KEYS = [
@@ -419,6 +411,11 @@
 
   ensureDedicatedWindow().then((ready) => {
     if (!ready) return;
+    const readiness=element('sortReadiness');
+    if(readiness)chrome.runtime.sendMessage({type:'SHEIN_SORT_PROBE'}).then(bg=>{
+      readiness.textContent=bg?.page==='controls-v1'?
+        '后台 '+bg.version+' '+bg.sort_capability+' · 当前页 '+bg.page:'排序脚本未就绪';
+    }).catch(()=>{readiness.textContent='排序脚本未就绪';});
     element("setup").addEventListener("submit", async (event) => {
       event.preventDefault();
       try {

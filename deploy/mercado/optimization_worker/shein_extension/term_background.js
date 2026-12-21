@@ -346,8 +346,20 @@
       lock(()=>sorting.reserve(m,sender)).then(ok=>respond({ok}),()=>respond({ok:false}));
       return true;
     }
-    if(m?.type==='SHEIN_SORT_PROBE' && sender.id===chrome.runtime.id && sender.url===chrome.runtime.getURL('collector.html')){
-      respond({sort_capability:'controls-v1',version:chrome.runtime.getManifest().version});return false;
+    if(m?.type==='SHEIN_SORT_PROBE' && sender.id===chrome.runtime.id &&
+       sender.url?.startsWith(chrome.runtime.getURL('collector.html')+'?')){
+      // The dedicated collector is its own window. Its active tab is not the storefront.
+      const params=new URL(sender.url).searchParams;
+      const target=Number(params.get('tab'));
+      (async()=>{
+        if(!Number.isSafeInteger(target)||target<=0||params.get('popup_session')!==await sessionId())return null;
+        const tab=await chrome.tabs.get(target);
+        if(tab.id!==target||!tab.active||!tab.url?.startsWith('https://us.shein.com/'))return null;
+        const page=await chrome.tabs.sendMessage(target,{type:'SHEIN_SORT_CAPABILITIES'});
+        if(!page?.document_id||(await chrome.tabs.get(target)).url!==tab.url)return null;
+        return {sort_capability:'controls-v1',version:chrome.runtime.getManifest().version,page:page.sort_capability};
+      })().then(respond,()=>respond(null));
+      return true;
     }
     if(m?.type!=='SHEIN_TERM_ACTION'||sender.id!==chrome.runtime.id||sender.url!==chrome.runtime.getURL('popup_entry.html'))return false;
     lock(()=>action(m)).then(respond,e=>respond({error:e.message}));

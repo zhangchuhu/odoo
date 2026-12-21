@@ -65,7 +65,7 @@ function worker(db,tab,respondToTab,files,platform="SHEIN"){
     tabs:{get:async()=>tab,query:async()=>[activeTab],onUpdated:event,onActivated:event,
       sendMessage:async(_id,msg)=>respondToTab(msg),captureVisibleTab:async()=>'data:image/jpeg;base64,YQ=='},
     downloads:{download:async({filename,url})=>{files.set(filename,JSON.parse(Buffer.from(url.split(',')[1],'base64')));}},
-    runtime:{id:'extension',getURL:p=>'chrome-extension://extension/'+p,onMessage:{addListener(fn){listener=fn;}}},
+    runtime:{id:'extension',getManifest:()=>({version:'0.5.4'}),getURL:p=>'chrome-extension://extension/'+p,onMessage:{addListener(fn){listener=fn;}}},
   };
   const context=vm.createContext({chrome,Blob,URL,TextEncoder,crypto:require('node:crypto').webcrypto,
     indexedDB:db,IDBKeyRange:{bound:(a,b)=>[a,b]},navigator:{locks:{request:(_key,fn)=>fn()}},
@@ -75,7 +75,12 @@ function worker(db,tab,respondToTab,files,platform="SHEIN"){
   for(const file of ['term_collection',...(platform==='SHEIN'?['sort_session']:[]),'term_background']){
     vm.runInContext(fs.readFileSync(path.join(__dirname,(platform==='SHEIN'?'../shein_extension':'../chrome_extension'),file+'.js'),'utf8'),context);
   }
-  return {switchAway(){activeTab={id:99};},action(action){
+  return {probe(target,session){
+    return new Promise(resolve=>{
+      const sender={id:'extension',url:chrome.runtime.getURL('collector.html')+'?tab='+target+'&popup_session='+session};
+      if(!listener({type:'SHEIN_SORT_PROBE'},sender,resolve))resolve(null);
+    });
+  },switchAway(){activeTab={id:99};},action(action){
     return new Promise(resolve=>listener({type:platform+'_TERM_ACTION',action,id,tab:tab.id},
       {id:'extension',url:chrome.runtime.getURL('popup_entry.html')},resolve));
   }};
@@ -313,4 +318,13 @@ test('zero-batch pause is resumable after checking the current document',async()
   db.stores.terms.set(JSON.stringify(id),{id,query:'dress',sort:'popular',offset:0,count:0,paused:'window_unavailable'});
   assert.equal((await w.action('start')).error,'sort_extension_upgrade_required');
   assert.equal(files.size,0);
+});
+test('dedicated collector probes its original SHEIN tab, never the popup tab',async()=>{
+  const seen=[],tab={id:12,active:true,url:'https://us.shein.com/'};
+  const w=worker(databaseFixture(),tab,m=>{
+    seen.push(m.type);return {sort_capability:'controls-v1',document_id:'doc'};
+  },new Map());
+  assert.ok(!(await w.probe(12,'stale'))?.page);
+  assert.equal((await w.probe(12,'browser-session'))?.page,'controls-v1');
+  assert.deepEqual(seen,['SHEIN_SORT_CAPABILITIES']);
 });
