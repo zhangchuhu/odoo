@@ -283,15 +283,17 @@ def available_expansion(store,request_id,claim,db,used,*,fence):
     if (record.get('retired') or not validate_bootstrap(draft,claim,request_id) or not isinstance(selection,dict)
             or not isinstance(selection.get('profile'),dict)):
         raise ValueError('Current suggestion selection required')
+    from .shein_four_groups import SOURCE_ONLY
+    if selection.get('generation_mode') != SOURCE_ONLY or selection.get('search_term_version') != 5:
+        scope=(request_id,draft['digest'],claim['lease_epoch'])
+        verified={(r['prefix'],r['evidence_sha256']) for r in reads(db,scope) if r['state']=='observed'}
+        rows=observations(db,scope)
+        if any((r['prefix'],r['evidence_sha256']) not in verified for r in rows):raise ValueError('Suggestion observation lacks matching read evidence')
     if selection.get('search_term_version') == 5:
         from .shein_four_groups import verified_queries
         if tuple(used)!=verified_queries(record,claim) or fence() is not True:
             raise ValueError('V5 expansion forbidden')
         return []
-    scope=(request_id,draft['digest'],claim['lease_epoch'])
-    verified={(r['prefix'],r['evidence_sha256']) for r in reads(db,scope) if r['state']=='observed'}
-    rows=observations(db,scope)
-    if any((r['prefix'],r['evidence_sha256']) not in verified for r in rows):raise ValueError('Suggestion observation lacks matching read evidence')
     seen = {_normalized(q) for q in used}
     if selection.get('search_term_version') == 4:
         validate_v4_selection(selection, record, claim)

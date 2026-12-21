@@ -208,3 +208,15 @@ class LaunchMode(unittest.TestCase):
                 self.assertTrue(rows[-1]['text'])
                 texts = [r['text'] for r in rows if r['text']]
                 self.assertEqual(len(texts), len(set(texts)))
+
+
+class LegacyEvidence(unittest.TestCase):
+    def test_legacy_v5_observations_still_require_matching_read(self):
+        from optimization_worker.home_suggestion_bootstrap import available_expansion
+        case = v5case(self)
+        selection = case.seal(observed=True)
+        used = [q['text'] for q in selection['queries']]
+        self.assertEqual(available_expansion(case.store, case.id, case.claim, case.db, used, fence=lambda:True), [])
+        case.db.execute("DELETE FROM home_suggestion_reads WHERE request_id=?", (case.id,))
+        with self.assertRaisesRegex(ValueError, 'matching read evidence'):
+            available_expansion(case.store, case.id, case.claim, case.db, used, fence=lambda:True)
