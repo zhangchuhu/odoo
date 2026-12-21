@@ -549,8 +549,8 @@ first. Never refresh or repeat a capture with an unknown result.
 
 ### SHEIN 排序原生接管的视觉定位
 
-仅当 Worker 设置 `SHEIN_VISUAL_NATIVE_SORT=1` 且当前绑定弹窗核实 0.5.5 以上后台和内容脚本均有 `controls-v1` 与 `visual-native-v1` 时，可在本次刚成功的原生接管中使用。限定美国站首页搜索的 popular 和 rated。原生控件可精确执行时优先使用。历史预留或操作结果不确定时只复核。
+仅当 Worker 设置 `SHEIN_VISUAL_NATIVE_SORT=1` 且当前绑定弹窗核实 0.5.5 以上后台和内容脚本均有 `controls-v1` 与 `visual-native-v1` 时，可在本次刚成功的原生接管中使用。限定美国站首页搜索的 popular 和 rated。原生控件可精确执行时优先使用。须在弹窗直接看到「本次接管成功」和新 attempt。历史预留或操作结果不确定时只复核。60 秒截止后仅刷新状态。
 
-按 tests/fixtures/shein_native_runbook.md 先验证当前会话的原图坐标。校准计入任务耗时。不得在业务页校准。仅用当前窗口新截图定位箭头和菜单目标文字。每次点击前核实原标签、词、页、焦点、缩放、遮挡和时间。控件和坐标共享一次展开和一次选择。动作后重读控件树。展开后重新取图，在确认菜单归属且目标唯一时选择。不得保存定位图、控件树或坐标。原始 60 秒不续期。
+按 tests/fixtures/shein_native_runbook.md 先验证当前会话的原图坐标。仅开放已实测的 macOS Chrome 2× 默认缩放与恒等映射，无法核实则只用控件。校准计入任务耗时。不得在业务页校准。仅用当前窗口新截图定位箭头和菜单目标文字。每次点击前核实原标签、词、页、焦点、缩放、遮挡和时间。控件和坐标共享一次展开和一次选择。动作后重读控件树。展开后重新取图，在确认菜单归属且目标唯一时选择。不得保存定位图、控件树或坐标。原始 60 秒不续期。
 
 确认未选择时，无法校准或目标不明确，选择 visual_uncalibrated 或 visual_ambiguous，报告 sort_native_unavailable。未展开选 visual_menu_unopened，报告 sort_native_menu_unopened。点「未选择，记录阻塞」只记录失败。选择可能已发生时只能 CHECK。visual_arrow、visual_option、visual_both 只描述点击方式。扩展仍须确认原词、首页、排序和列表稳定刷新才可采集。

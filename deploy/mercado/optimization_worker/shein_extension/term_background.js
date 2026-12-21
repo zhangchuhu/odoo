@@ -280,10 +280,10 @@
   const resumable=(s,b)=>s && !s.reason && !s.acknowledged && b.offset===s.count &&
     s.query===b.query && s.sort===b.sort && !active.has(b.id) &&
     (s.offset===b.offset || (s.paused && s.prefix_exported===s.count && s.offset<b.offset));
-  const sorting=SheinSortSession.create(chrome,sessionId,lock,async(tab,b,doc)=>{
+  const sorting=SheinSortSession.create(chrome,sessionId,lock,async(tab,b,doc,deadline)=>{
     const old=await read('terms',b.id);
     if(active.has(b.id)||(old&&!resumable(old,b)))throw Error('term_binding_conflict');
-    await begin(tab,b,null,doc);
+    await begin(tab,b,null,doc,deadline);
   });
   async function action(m){
     const tab=await chrome.tabs.get(m.tab);
@@ -331,11 +331,12 @@
     if(s && (s.tab!==tab.id || s.window!==tab.windowId || s.url!==tab.url))throw Error('window_unavailable');
     return begin(tab,b,s);
   }
-  async function begin(tab,b,s,sortDocument){
+  async function begin(tab,b,s,sortDocument,deadline){
     if(!s)s={sort:b.sort,fullPage:b.fullPage,viewport:b.viewport,anchor:b.anchor,anchorY:b.anchorY,id:b.id,query:b.query,offset:b.offset,count:b.offset,tab:tab.id,window:tab.windowId,url:tab.url,
       products:{},excluded:Object.fromEntries(b.seen.map(id=>[id,true])),remaining:b.remaining,stalls:0,bottom:0,last_added:Date.now(),reason:null};
     const session=await sessionId();
     if(s.session && s.session!==session)throw Error('browser_session_changed_export_saved');
+    if(sortDocument&&!(Date.now()<deadline))throw Error('sort_action_unconfirmed');
     if(sortDocument)s.sortDocument=sortDocument;
     s.session=session;s.paused=null;delete s.last_error;delete s.diagnostic;errors.delete(s.id);await save(s);active.add(s.id);
     watched.set(s.id,{tab:s.tab,window:s.window,epoch:0});

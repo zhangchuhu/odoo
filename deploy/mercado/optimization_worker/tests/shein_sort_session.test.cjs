@@ -153,3 +153,20 @@ test('initial proof cannot start after native handoff',async()=>{
   assert.equal(f.started.length,0);
   assert.equal((await f.act('status')).sort_state.state,'unknown');
 });
+
+test('expired CHECK cannot begin capture or dispatch another action',async t=>{
+  let now=10000;t.mock.method(Date,'now',()=>now);
+  const f=fixture(),n=await handoff(f);
+  now+=60001;
+  await assert.rejects(f.act('verifyAndStart',n.attempt),/sort_action_unconfirmed/);
+  assert.equal(f.requests.length,1);
+  assert.equal(f.started.length,0);
+});
+test('late proof cannot start collection after the original deadline',async t=>{
+  let now=10000;t.mock.method(Date,'now',()=>now);
+  const f=fixture(),n=await handoff(f);
+  now+=59999;await f.act('verifyAndStart',n.attempt);
+  now+=5000;await f.reply('verified',1);
+  assert.equal(f.started.length,0);
+  assert.equal((await f.act('status')).sort_state.remaining_ms,0);
+});

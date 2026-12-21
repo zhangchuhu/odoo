@@ -93,7 +93,7 @@ class SortHandoff(unittest.TestCase):
             self.assertLess(text.index('native_active'),text.index('click([x,y])'))
             for token in ('visual-native-v1','0.5.5','新截图','不得重选','remaining_ms',
                           '未选择，记录阻塞','visual_uncalibrated','visual_menu_unopened',
-                          'visual_ambiguous','visual_both','原图','不得补点','已展开不点触发器'):
+                          'visual_ambiguous','visual_both','本次接管成功','macOS Chrome 2× 默认缩放','恒等映射','原图','不得补点','已展开不点触发器'):
                 self.assertIn(token,text)
             for other in (prompt(quick,mx=True),prompt(quick,gallery=True)):
                 self.assertNotIn('visual-native-v1',other)

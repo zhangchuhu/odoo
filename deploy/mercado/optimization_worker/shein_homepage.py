@@ -15,9 +15,9 @@ _CONTROL_HANDOFF = (
 )
 
 _VISUAL_HANDOFF = (
-    '已达目标零点击，已展开不点触发器。只允许在本次亲自接管成功的新 native_active 中操作，'
+    '已达目标零点击，已展开不点触发器。只允许在弹窗明确显示「本次接管成功」的新 native_active 中操作，'
     '读到历史 reserved、unknown 或工具回包不明只能复核。按弹窗 remaining_ms 扣除已耗时间，'
-    '原始60 秒、任务预算及租约取最早截止，无法核实剩余时间时停手。'
+    '原始60 秒、任务预算及租约取最早截止，无法核实剩余时间时停手。过期仅刷新状态，不点复核排序并继续。'
     '每一步优先用明确可操作的原生控件。仅工具确实提供同标签原生悬停时可先悬停一次，否则记 hover_unavailable。'
     '仅当原生控件缺少唯一可执行动作、已确认视觉能力与坐标系时，才用当前 Chrome 应用的 getAXStateAndScreenshot '
     '获取控件树和新截图，用窗口原图坐标 click([x,y])。仅限排序箭头和目标选项。'
@@ -40,11 +40,11 @@ def instructions() -> str:
     calibration = Path(__file__).resolve().parent / 'tests/fixtures/shein_native_hit_test.html'
     targeting = (
         '视觉接管仅限 0.5.5 及以上的 SHEIN 美国站首页 popular/rated，要求任务弹窗后台和当前页均显示 controls-v1 和 visual-native-v1。'
-        '缺少任一能力只用原生控件。新会话若无工具明示的原图同坐标契约和已验证环境，'
+        '缺少任一能力只用原生控件。只放行已实测的 macOS Chrome 2× 默认缩放，须核实窗口原图到点击为恒等映射。新会话若无工具明示的原图同坐标契约，'
         f'仅在排序开始前且尚无活动绑定时，在同窗口独立标签打开离线校准页 {calibration.as_uri()}。'
-        '仅在安全底板内取三个非共线点验证原图与原生点击映射，另两个点每轴误差不得超过2原图像素。'
+        '仅在安全底板内取三个非共线点验证恒等映射，另两个点每轴误差不得超过2原图像素。'
         '点击中心距边界至少4原图像素。校准后关闭测试标签，重核原窗口及标签。'
-        '窗口、显示器、缩放、尺寸变化即作废。校准不可行则仅用控件。禁止在业务页校准，禁止保存或上传定位图、坐标或控件树。'
+        '窗口、显示器、缩放、尺寸变化即作废。非恒等、环境未核实或校准不可行则仅用控件。禁止在业务页校准，禁止保存或上传定位图、坐标或控件树。'
         if visual else '禁止截图判位。'
     )
     extension = Path(__file__).resolve().with_name('shein_extension')
@@ -70,7 +70,7 @@ def instructions() -> str:
         '仅 ready 且无未决动作点击「切换排序并采集首页」一次。preparing、verifying 只刷新状态。'
         '由扩展操作 Sort By，已选中不点。操作开始满 60 秒禁止新点击，只读核对，不增加任务预算。'
         '只有 needs_native 且 can_take_over=true、确认扩展已停止且未选择、无未决写入，'
-        '才点「交给原生控件」一次。核实 native_active、新 attempt、目标、term 与未开始采集。'
+        '才点「交给原生控件」一次。核实「本次接管成功」（0.5.5 以上）、native_active、新 attempt、目标、term 与未开始采集。'
         '不得重复接管或并发。关闭弹窗后重读原标签和 Sort By 当前值、角色、可用性、展开状态和菜单归属。'
         f'{_VISUAL_HANDOFF if visual else _CONTROL_HANDOFF}'
         '点击后结果不明或 unknown 只读复核，不得重选。核实 attempt 后点「复核排序并继续」一次。'

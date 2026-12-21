@@ -5,7 +5,11 @@ globalThis.SheinSortSession=(()=>{
   const failures=new Set(['visual_uncalibrated','visual_ambiguous','visual_menu_unopened']);
   const outcomes=new Set(['hover_unavailable','hover_opened','hover_no_menu','expand_opened','menu_lost',
     'visual_arrow','visual_option','visual_both']);
-  const remaining=s=>s ? Math.max(0,60000-(Date.now()-s.since)) : null;
+  function remaining(s){
+    if(!s)return null;
+    const elapsed=Date.now()-s.since;
+    return Number.isFinite(elapsed)&&elapsed>=0?Math.max(0,60000-elapsed):0;
+  }
   const canTakeOver=(s,cap)=>s?.state==='needs_native'&&s.owner==='extension'&&
     s.document_id===cap.document_id&&s.selection_state==='none'&&cap.native_pending!==false&&
     !!cap.selected&&s.selected===cap.selected&&cap.selected!==s.target&&remaining(s)>0;
@@ -71,7 +75,7 @@ globalThis.SheinSortSession=(()=>{
           s.session!==await sessionId()||s.marker!==new URL(tab.url).hash||
           r?.attempt!==s.attempt||r.document_id!==s.document_id)throw Error();
         const cap=await inspect(tab,b);
-        if(cap.document_id!==s.document_id)throw Error();
+        if(cap.document_id!==s.document_id||!remaining(s))throw Error();
         s.selected=cap.selected;
         if(r.state==='needs_native'&&s.state==='preparing'&&s.selection_state==='none'&&cap.selected!==b.sort){
           s.state='needs_native';s.reason=r.reason==='focus_only'?'focus_only':'sort_menu_unopened';await save(key,s);return;
@@ -88,7 +92,8 @@ globalThis.SheinSortSession=(()=>{
         s.phase='capture';s.state='collecting';s.selection_state='observed';s.reason='';s.refresh=p.refresh;
         s.elapsed_ms=Date.now()-s.since;
         await persist(key,s);
-        await begin(tab,b,s.document_id);
+        if(!remaining(s))throw Error('sort_action_unconfirmed');
+        await begin(tab,b,s.document_id,s.since+60000);
         await local.remove(key);
       }catch{
         s.state='unknown';s.selection_state='unknown';
@@ -119,8 +124,8 @@ globalThis.SheinSortSession=(()=>{
         return {sort_capability:capability,sort_state:{term_id:b.id,target:b.sort,offset:b.offset,state:'unknown',
           reason:'sort_action_unconfirmed',can_take_over:false,remaining_ms:0}};
       }
-      const expired=s&&Date.now()-s.since>=60000;
-      if(s&&active.has(s.state)&&expired&&(!s.checked||Date.now()-s.checked>22000)){
+      const expired=s&&!remaining(s);
+      if(s&&active.has(s.state)&&expired){
         s.state='unknown';s.reason='sort_action_unconfirmed';await save(key,s);
       }
       if(m.action==='start'&&!s){
@@ -141,7 +146,7 @@ globalThis.SheinSortSession=(()=>{
         s.reason=m.native_result==='visual_menu_unopened'?'sort_native_menu_unopened':'sort_native_unavailable';
         await save(key,s);
       }else if(m.action==='verifyAndStart'){
-        if(!s||!['native_active','unknown'].includes(s.state)||s.attempt!==m.attempt||
+        if(!s||expired||!['native_active','unknown'].includes(s.state)||s.attempt!==m.attempt||
           s.selection_state==='none')throw Error('sort_action_unconfirmed');
         s.phase='verify';
         if(s.owner==='native')s.native_result=outcomes.has(m.native_result)?m.native_result:'unknown';

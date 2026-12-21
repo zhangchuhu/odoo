@@ -22,10 +22,23 @@
     const labels=term.ack?{ack:'确认 Worker 回执',status:'刷新状态'}:
       {...(sorted?{start:'切换排序并采集首页',takeOver:'交给原生控件',reportNativeBlocked:'未选择，记录阻塞',verifyAndStart:'复核排序并继续'}:
         {start:term.fullPage?'采集当前首页':term.viewport!=null?'读取本批卡片':'开始连续采集'}),export:'导出已保存批次',finishSaved:'原标签已关闭，结束并补交',status:'刷新状态'};
+    let busy=false;
     const act=async action=>{
+      if(busy)return;
+      busy=true;
       try{
         const result=await chrome.runtime.sendMessage({type:'SHEIN_TERM_ACTION',action,attempt,native_result:outcome.value,id:term.id,tab:tab.id});
-        if(sorted && !result?.error && action!=='status')return act('status');
+        // Only the direct reply to this popup's click grants a fresh handoff.
+        const receipt=result?.sort_state;
+        const fresh=action==='takeOver'&&!!attempt&&receipt?.state==='native_active'&&
+          receipt.owner==='native'&&receipt.selection_state==='reserved'&&receipt.remaining_ms>0&&
+          !!receipt.attempt&&receipt.attempt!==attempt&&receipt.tab===tab.id&&receipt.window===tab.windowId&&
+          receipt.term_id===term.id&&receipt.offset===term.offset&&receipt.target===term.sort&&
+          result.protocol==='homepage-continuous-v1';
+        if(sorted&&!result?.error&&action!=='status'&&!fresh){
+          busy=false;
+          return await act('status');
+        }
         if(result?.error){status.textContent=result.error;return;}
         if(action==='status'){
           const compatible=(term.ack ? ['homepage-continuous-v1','homepage-batch-v1','continuous-v1'].includes(result?.protocol) : result?.protocol===(term.fullPage?'homepage-continuous-v1':term.viewport!=null?'homepage-batch-v1':'continuous-v1'));
@@ -39,7 +52,7 @@
           const label=code=>({popular:'Most Popular',rated:'Top Rated',recommend:'Recommend'})[code]||'未知';
           const allowed={start:s?.state==='ready'&&result.count===undefined,takeOver:s?.can_take_over,
             reportNativeBlocked:!!attempt&&s.state==='native_active'&&s.remaining_ms>0,
-            verifyAndStart:attempt&&['native_active','unknown'].includes(s?.state),status:true,
+            verifyAndStart:attempt&&s.remaining_ms>0&&['native_active','unknown'].includes(s?.state),status:true,
             export:result.count>term.offset&&!result.running,finishSaved:result.count>term.offset&&!result.running&&!result.reason};
           for(const [name,allow] of Object.entries(allowed)){
             const button=document.getElementById(name+'Term');
@@ -58,10 +71,13 @@
             result.page_visual_capability==='visual-native-v1'&&result.sort_capability==='controls-v1';
           for(const option of outcome.options)if(option.value.startsWith('visual_'))option.disabled=!visual;
           const readiness=visual?'后台及当前页 controls-v1 visual-native-v1':'视觉定位不可用';
-          status.textContent=readiness+' · 目标 '+label(term.sort)+' · 当前 '+label(s?.selected)+' · 阶段 '+(s?.state||'未核实')+time+
+          const handoff=fresh?' · 本次接管成功':
+            ['native_active','unknown'].includes(s?.state)?' · 仅复核，勿重新点击页面':'';
+          status.textContent=readiness+handoff+' · 目标 '+label(term.sort)+' · 当前 '+label(s?.selected)+' · 阶段 '+(s?.state||'未核实')+time+
             ' · 已存批数 '+(result.count??term.offset)+' · '+JSON.stringify(result);
         }else status.textContent=JSON.stringify(result);
       }catch(e){status.textContent=e.message;}
+      finally{busy=false;}
     };
     for(const [action,label] of Object.entries(labels)){
       const button=document.createElement('button');
