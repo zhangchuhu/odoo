@@ -37,21 +37,25 @@ with sync_playwright() as pw:
                         page.add_script_tag(path=str(ext / (name+'.js')))
                     def run(kind):
                         return page.evaluate("""([type,code])=>SheinSortControls.run({
-                            type,code,id:'a'.repeat(64),query:'dress',attempt:'fixture',offset:0,document_id:'doc'},
+                            type,code,mode:'native-sort-v2',id:'a'.repeat(64),query:'dress',attempt:'fixture',offset:0,document_id:'doc'},
                             {documentId:'doc',visibleQuery:()=>'dress',blocked:()=>false,
-                             empty:()=>false,reserve:async()=>true,timeoutMs:2000})""", [kind,code])
-                    result = run('SHEIN_SORT_PREPARE')
-                    if mode in ('hover','delay'):
-                        assert result['state']=='needs_native', result
-                        before = page.evaluate('counts.trigger')
-                        combo.hover()
-                        page.get_by_role('option', name='Most Popular' if code=='popular' else 'Top Rated').click()
-                        assert page.evaluate('counts.trigger') == before
-                        result = run('SHEIN_SORT_CHECK')
+                             empty:()=>false,notify:()=>{},timeoutMs:2000})""", [kind,code])
+                    result = run('SHEIN_SORT_ARM')
+                    assert page.evaluate('counts')==dict(trigger=0,selected=0)
+                    if mode!='selected':
+                        assert result['state']=='armed', result
+                        if mode in ('hover','delay'):
+                            combo.hover()
+                        else:
+                            combo.click()
+                        page.get_by_role('option',name='Most Popular' if code=='popular' else 'Top Rated').click()
+                    else:
+                        assert result['state']=='already_selected', result
+                    result = run('SHEIN_SORT_CHECK')
                     assert result['state']=='verified' and result['selected']==code, result
                     counts = page.evaluate('counts')
                     expected = int(mode!='selected')
-                    assert counts == dict(trigger=expected,selected=expected), counts
+                    assert counts == dict(trigger=int(mode=='click'),selected=expected), counts
                     assert result['proof']['refresh']==('replaced' if expected else 'initial')
                     print(scale, mode, code, counts, flush=True)
                 # Open the production popup document as a background tab. All messages and
@@ -63,67 +67,28 @@ with sync_playwright() as pw:
                 page.bring_to_front()
                 popup_url = worker.url.rsplit('/', 1)[0] + '/popup_entry.html'
                 for n, code in enumerate(('popular', 'rated')):
-                    url = ('https://us.shein.com/pdsearch/dress/?mode=click#codex-term='+
-                           ('bc'[n]*64)+'~dress~0~homepage~sort='+code)
-                    page.goto(url)
-                    popup.goto(popup_url)
-                    popup.locator('#startTerm').wait_for(state='visible')
-                    popup.locator('#startTerm').evaluate('button=>button.click()')
-                    popup.get_by_role('status').filter(has_text='preparing').wait_for()
-                    popup.goto('about:blank')
-                    page.get_by_text('New dress').wait_for()
-                    popup.goto(popup_url)
-                    status = popup.get_by_role('status')
-                    for _ in range(18):
-                        if '"phase":"capture"' in status.inner_text():
-                            break
-                        popup.locator('#statusTerm').evaluate('button=>button.click()')
-                        popup.wait_for_timeout(200)
-                    else:
-                        raise AssertionError(status.inner_text())
-                    assert page.evaluate('counts.selected')==n+1
-                    print('popup / background / content capture gate', scale, code, flush=True)
-                # First click is synthetic and only focuses the input. A native arrow
-                # followed by a trusted option click must pass through the actual popup CHECK.
-                for n, code in enumerate(('popular', 'rated')):
                     page.goto('about:blank')
                     page.goto('https://us.shein.com/pdsearch/dress/?mode=nativeClick#codex-term='+
                               ('de'[n]*64)+'~dress~0~homepage~sort='+code)
                     popup.goto(popup_url)
                     status = popup.get_by_role('status')
-                    status.filter(has_text='后台及当前页 controls-v1 visual-native-v1').wait_for()
-                    def press(action):
-                        popup.locator('#'+action+'Term').evaluate('button=>button.click()')
-                    press('start')
-                    for _ in range(32):
-                        if popup.locator('#takeOverTerm').is_visible():
-                            break
-                        popup.wait_for_timeout(150)
-                        press('status')
-                    else:
-                        raise AssertionError(status.inner_text())
-                    press('takeOver')
-                    status.filter(has_text='native_active').wait_for()
-                    assert '本次接管成功' in status.inner_text(), status.inner_text()
-                    assert 'remaining_ms' in status.inner_text()
+                    status.filter(has_text='native-sort-v2').wait_for()
+                    popup.locator('#startNativeTerm').evaluate('button=>button.click()')
+                    status.filter(has_text='本次原生操作已授权').wait_for()
+                    popup.wait_for_timeout(1200)
+                    assert '本次原生操作已授权' in status.inner_text()
+                    assert page.evaluate('counts')==dict(trigger=0,selected=0)
+                    popup.reload()
+                    status.filter(has_text='仅复核，勿重新点击页面').wait_for()
+                    assert '本次原生操作已授权' not in status.inner_text()
+                    assert not popup.locator('#startNativeTerm').is_visible()
                     popup.goto('about:blank')
                     page.get_by_role('button',name='Expand').click()
                     page.get_by_role('option',name='Most Popular' if code=='popular' else 'Top Rated').click()
+                    page.get_by_text('New dress').wait_for()
                     popup.goto(popup_url)
-                    status.filter(has_text='native_active').wait_for()
-                    assert '本次接管成功' not in status.inner_text()
-                    assert '仅复核' in status.inner_text()
-                    popup.get_by_label('原生操作结果').select_option('visual_both')
-                    press('verifyAndStart')
-                    for _ in range(24):
-                        if '"phase":"capture"' in status.inner_text():
-                            break
-                        popup.wait_for_timeout(150)
-                        press('status')
-                    else:
-                        raise AssertionError(status.inner_text())
-                    assert '"native_result":"visual_both"' in status.inner_text()
-                    assert page.evaluate('counts')==dict(trigger=2,selected=1)
-                    print('native popup handoff', scale, code, flush=True)
+                    status.filter(has_text='collecting').wait_for()
+                    assert page.evaluate('counts')==dict(trigger=1,selected=1)
+                    print('native popup auto verification',scale,code,flush=True)
             finally:
                 context.close()

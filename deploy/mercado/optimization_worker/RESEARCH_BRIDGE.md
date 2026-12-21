@@ -110,7 +110,7 @@ after acknowledgement. Never use suggestion fallback for an access block.
 
 Start on the selected platform's verified search results tab. Use the source reference, real search suggestions and sealed plan as below. Follow the Worker term, URL fragment, protocol-specific popup controls and exact exported packet filename. Reconcile an interrupted export against that term's last confirmed batch. Do not register a dedicated browser window for this mode. Search actions and receipt checks follow the continuous-search section below using the current platform's extension.
 
-For `homepage-continuous-v1`, apply the exact term fragment and click **切换排序并采集首页** once for sorted SHEIN or **采集当前首页** for an unsorted step. Stay on page one while the extension scrolls and saves screenshots. Import all exported shards in sequence. On Mercado the Worker also unlocks card visual review for a partial homepage after two attempts without progress at the same checkpoint. Follow its returned stage. On a search retry use the exact new fragment to restore the anchor. A partial homepage is recorded separately from an evidenced end or empty page. Follow round_end and gallery instructions below.
+For `homepage-continuous-v1`, apply the exact term fragment and click **开始原生排序** once for sorted SHEIN or **采集当前首页** for an unsorted step. Stay on page one while the extension scrolls and saves screenshots. Import all exported shards in sequence. On Mercado the Worker also unlocks card visual review for a partial homepage after two attempts without progress at the same checkpoint. Follow its returned stage. On a search retry use the exact new fragment to restore the anchor. A partial homepage is recorded separately from an evidenced end or empty page. Follow round_end and gallery instructions below.
 
 For a Worker step with protocol `homepage-batch-v1`, verify the popup reports the same protocol. Apply the exact fragment on the verified results tab and click **读取本批卡片** once. The extension positions the viewport, saves one screenshot and exports the batch. Submit the exact downloaded packet and acknowledge its terminal receipt as described below. A terminal packet receipt releases only that viewport's cache. Follow the returned stage before moving the page again. Only a new search step authorizes another viewport. Reusing a fragment reuses the same position. Preserve progress and report an interrupted stage. At `round_end` follow the handoff below.
 
@@ -458,7 +458,7 @@ BLIND_LABELS=/本地路径/labels.json 读取，输出含初始三词加权同�
 
 仅当 search_next 或分片保存返回 visual_batch 时，调用 visual_batch_next({})，在同一次判断中查看源图和每个 path，按各自 identity 独立记录。visual_batch_save 提交 batch_id 和 items，保留每件 identity、receipt_id、photo_sha256、submission_id，去掉 path，加入 features 对象和 differences 可见差异字符串数组，禁止填分。按 next_stage 再取批次或 search_next。超时先核对状态。round_end 遵守上方 round_submission 分流规则。不能用旧版逐件回执或提前下载图库。
 
-若返回 sort_code，核对 0.5.4 以上绑定版、完整 fragment 和 controls-v1。由扩展先切换再验证。只在 needs_native 和 can_take_over=true 时接管一次，核实 native_active 与新 attempt。通过 Chrome 原生控件树先读当前值，已选中不点。菜单关闭时优先悬停，300 毫秒后复读并观察至 2 秒，仍明确关闭才原生展开一次。默认禁止截图定位。仅当本次 Worker 指令明确允许时，按下述受限规则执行。只选一次精确目标项，60 秒后不再发起新动作。回弹窗复核，未知结果只能 CHECK，禁止补点。扩展确认目标值与列表刷新后自动采集，保留每个分片的 sort_proof。未确认时先对账再按 page_blocked 规则报告。仅在完整菜单明确缺少该选项且未开始采集时，使用 search_term_save，reason 填 sort_unavailable，menu_labels 填完整可见选项，batches 为空，first_batch 与 final_count 填 0。登录、验证码、超时、扩展旧版不得填缺项。所有排序均缺失则暂停。
+若返回 sort_code，核对 0.6.0 以上绑定版、完整 fragment 和两端 controls-v1、native-sort-v2。仅在 ready 点「开始原生排序」一次，准备上限 5 秒。扩展只负责监听、验证和采集。已选中零点击。仅本次直接回执 grant=true、native_active 与新 attempt 授权 Codex 操作一次。核对原标签、词、首页和当前值。若菜单关闭，原生悬停、原生展开或允许的视觉箭头点击三选一。300 毫秒后复读，最多观察 2 秒。唯一精确目标仅选一次。90 秒后禁止新动作，不得超过任务或租约截止。只读复核，不补点。仅已切换而后台仍为 native_active 可点「仅复核排序」。扩展在 20 秒内核实列表刷新稳定后自动采集，保留每个分片的 sort_proof。未确认时先对账再按 page_blocked 规则报告。仅在完整菜单明确缺少该选项且未开始采集时，使用 search_term_save，reason 填 sort_unavailable，menu_labels 填完整可见选项，batches 为空，first_batch 与 final_count 填 0。登录、验证码、超时、扩展旧版不得填缺项。所有排序均缺失则暂停。
 
 #### 试运行与验收
 
@@ -549,8 +549,8 @@ first. Never refresh or repeat a capture with an unknown result.
 
 ### SHEIN 排序原生接管的视觉定位
 
-仅当 Worker 设置 `SHEIN_VISUAL_NATIVE_SORT=1` 且当前绑定弹窗核实 0.5.5 以上后台和内容脚本均有 `controls-v1` 与 `visual-native-v1` 时，可在本次刚成功的原生接管中使用。限定美国站首页搜索的 popular 和 rated。原生控件可精确执行时优先使用。须在弹窗直接看到「本次接管成功」和新 attempt。历史预留或操作结果不确定时只复核。60 秒截止后仅刷新状态。
+仅当 Worker 设置 `SHEIN_VISUAL_NATIVE_SORT=1` 且当前绑定弹窗核实 0.6.0 以上后台和内容脚本均有 `controls-v1` 与 `visual-native-v1` 时，可在本次刚成功的原生接管中使用。限定美国站首页搜索的 popular 和 rated。原生控件可精确执行时优先使用。须在弹窗直接看到「本次原生操作已授权」和新 attempt。历史预留或操作结果不确定时只复核。90 秒截止后仅刷新状态。
 
-按 tests/fixtures/shein_native_runbook.md 先验证当前会话的原图坐标。仅开放已实测的 macOS Chrome 2× 默认缩放与恒等映射，无法核实则只用控件。校准计入任务耗时。不得在业务页校准。仅用当前窗口新截图定位箭头和菜单目标文字。每次点击前核实原标签、词、页、焦点、缩放、遮挡和时间。控件和坐标共享一次展开和一次选择。动作后重读控件树。展开后重新取图，在确认菜单归属且目标唯一时选择。不得保存定位图、控件树或坐标。原始 60 秒不续期。
+按 tests/fixtures/shein_native_runbook.md 先验证当前会话的原图坐标。仅开放已实测的 macOS Chrome 2× 默认缩放与恒等映射，无法核实则只用控件。校准计入任务耗时。不得在业务页校准。仅用当前窗口新截图定位箭头和菜单目标文字。每次点击前核实原标签、词、页、焦点、缩放、遮挡和时间。控件和坐标共享一次展开和一次选择。动作后重读控件树。展开后重新取图，在确认菜单归属且目标唯一时选择。不得保存定位图、控件树或坐标。原始 90 秒不续期。
 
 确认未选择时，无法校准或目标不明确，选择 visual_uncalibrated 或 visual_ambiguous，报告 sort_native_unavailable。未展开选 visual_menu_unopened，报告 sort_native_menu_unopened。点「未选择，记录阻塞」只记录失败。选择可能已发生时只能 CHECK。visual_arrow、visual_option、visual_both 只描述点击方式。扩展仍须确认原词、首页、排序和列表稳定刷新才可采集。

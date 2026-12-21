@@ -28,10 +28,10 @@ class SearchInstructions(unittest.TestCase):
             text = prompt(quick)
             self.assertIn(manifest['name'], text)
             self.assertIn('「'+manifest['action']['default_title']+'」', text)
-            self.assertIn('0.5.4', text)
+            self.assertIn('0.6.0', text)
             self.assertIn('collector.html', text)
             self.assertIn('不选择 Collect SHEIN evidence', text)
-            self.assertLess(text.index('sort_label'), text.index('切换排序并采集首页'))
+            self.assertLess(text.index('sort_label'), text.index('开始原生排序'))
             for other in (prompt(quick,mx=True),prompt(quick,gallery=True)):
                 for token in ('Most Popular','Top Rated','Sort By',manifest['name']):
                     self.assertNotIn(token, other)
@@ -74,26 +74,27 @@ class SearchInstructions(unittest.TestCase):
         self.assertTrue('原文件重定向' in text)
 
 class SortHandoff(unittest.TestCase):
-    def test_extension_runs_before_native(self):
+    def test_native_only(self):
         for quick in (True, False):
             text = prompt(quick)
-            self.assertLess(text.index('完整 fragment'), text.index('切换排序并采集首页'))
-            self.assertLess(text.index('切换排序并采集首页'), text.index('交给原生控件'))
-            self.assertLess(text.index('native_active'), text.index('复核排序并继续'))
-            for token in ('needs_native', 'can_take_over', 'controls-v1', 'attempt',
-                          'sort_action_unconfirmed', 'hover_unavailable', '60 秒', '300 毫秒', '2 秒'):
+            self.assertLess(text.index('完整 fragment'), text.index('开始原生排序'))
+            for old in ('切换排序并采集首页','交给原生控件','needs_native','can_take_over'):
+                self.assertNotIn(old,text)
+            self.assertLess(text.index('native_active'), text.index('仅复核排序'))
+            for token in ('native-sort-v2', 'grant=true', 'controls-v1', 'attempt',
+                          'sort_action_unconfirmed', 'hover_unavailable', '90 秒', '300 毫秒', '2 秒'):
                 self.assertIn(token, text)
             self.assertNotIn('否则点击组合框', text)
 
     @patch.dict(os.environ, {'SHEIN_VISUAL_NATIVE_SORT':'1'})
-    def test_native_visual_handoff_only_after_extension(self):
+    def test_visual_native_only_after_grant(self):
         for quick in (False,True):
             text=prompt(quick)
             self.assertNotIn('禁止截图判位',text)
             self.assertLess(text.index('native_active'),text.index('click([x,y])'))
-            for token in ('visual-native-v1','0.5.5','新截图','不得重选','remaining_ms',
+            for token in ('visual-native-v1','0.6.0','新截图','不得重选','remaining_ms',
                           '未选择，记录阻塞','visual_uncalibrated','visual_menu_unopened',
-                          'visual_ambiguous','visual_both','本次接管成功','macOS Chrome 2× 默认缩放','恒等映射','原图','不得补点','已展开不点触发器'):
+                          'visual_ambiguous','visual_both','本次原生操作已授权','macOS Chrome 2× 默认缩放','恒等映射','原图','不得补点','已展开不点触发器'):
                 self.assertIn(token,text)
             for other in (prompt(quick,mx=True),prompt(quick,gallery=True)):
                 self.assertNotIn('visual-native-v1',other)

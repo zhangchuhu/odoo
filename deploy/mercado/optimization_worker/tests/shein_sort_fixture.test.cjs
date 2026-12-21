@@ -5,7 +5,7 @@ test('isolated sort fixture has no production host grants or live assets',()=>{
   assert.doesNotMatch(html,/https?:|<script[^>]+src/i);
   const manifest=require('../shein_extension/manifest.json');
   assert.deepEqual(manifest.host_permissions,['https://us.shein.com/*']);
-  assert.equal(manifest.version,'0.5.6');
+  assert.equal(manifest.version,'0.6.0');
   const scripts=manifest.content_scripts[0].js;
   assert.ok(scripts.indexOf('sort_controls.js')>scripts.indexOf('sort_guard.js'));
   assert.ok(scripts.indexOf('content.js')>scripts.indexOf('sort_controls.js'));
