@@ -29,11 +29,12 @@ class Integration(unittest.TestCase):
                     self.assertFalse((root/SOCKET).exists())
                 with patch.dict('os.environ', SHEIN_VISUAL_NATIVE_SORT='1'), serial_server(control,bridge,events.append) as serve:
                     def send(step, phase='attach', op='shein_sort_context'):
-                        msg = dict(MSG,term_id=step['term_id'],sort_code=step['sort_code'],phase=phase,operation=op)
+                        msg = dict(MSG,fragment=step['fragment'],term_id=step['term_id'],sort_code=step['sort_code'],phase=phase,operation=op)
                         result = worker.submit(native.forward,root/SOCKET,msg,origin=ORIGIN)
                         serve()
                         return result.result()
                     first = case.step()
+                    self.assertFalse(send(dict(first,fragment=first['fragment']+'~at=15'))['ok'])
                     self.assertEqual(send(first)['next'],'armed')
                     self.assertFalse(send(first,'begin','shein_sort_event')['ok'])
                     self.assertTrue(send(first,'switch','shein_sort_event')['ok'])

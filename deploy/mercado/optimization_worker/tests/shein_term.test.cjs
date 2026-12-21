@@ -61,6 +61,7 @@ function worker(db,tab,respondToTab,files,platform="SHEIN"){
   let listener,activeTab=tab;
   const event={addListener(){}};
   const chrome={
+    windows:{getLastFocused:async()=>({id:tab.windowId,focused:true,type:'normal'})},
     storage:{session:{get:async()=>({})},local:{get:async()=>({})}},
     tabs:{get:async()=>tab,query:async()=>[activeTab],onUpdated:event,onActivated:event,
       sendMessage:async(_id,msg)=>respondToTab(msg),captureVisibleTab:async()=>'data:image/jpeg;base64,YQ=='},

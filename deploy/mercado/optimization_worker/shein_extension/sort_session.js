@@ -5,10 +5,15 @@ globalThis.SheinSortSession=(()=>{
   const mode='native-sort-v4',capability='controls-v1';
   const open=new Set(['arming','native_active','verifying','verified']);
   const actions=['status','attach'];
+  async function ensureFocused(api,tab){
+    const focused=await api.windows.getLastFocused();
+    if(!focused.focused||focused.id!==tab.windowId||focused.type!=='normal')
+      throw Error('window_unavailable');
+  }
   async function context(api,phase,tab,b,doc){
     const result=await bounded(api.runtime.sendNativeMessage('local.odoo.collector_binding',{
       operation:'shein_sort_context',phase,tab_id:tab.id,window_id:tab.windowId,
-      document_id:doc,term_id:b.id,offset:b.offset,sort_code:b.sort
+      fragment:new URL(tab.url).hash,document_id:doc,term_id:b.id,offset:b.offset,sort_code:b.sort
     }));
     if(!result?.ok||result.protocol!==mode||
        result.next!==({attach:'armed',before_begin:'begin',resume:'resume'})[phase])
@@ -20,6 +25,15 @@ globalThis.SheinSortSession=(()=>{
     return {mode,page_mode:cap?.mode===mode?mode:null,visual_capability,
       page_visual_capability:cap?.sort_capability===capability&&
         cap.visual_capability===visual_capability?visual_capability:null};
+  }
+  async function uniqueTab(api,tab,b){
+    const marked=(await api.tabs.query({url:'https://us.shein.com/*'})).filter(t=>{
+      const parsed=SheinTerm.binding(t.url);
+      return parsed?.id===b.id&&!parsed.ack&&parsed.offset===b.offset;
+    });
+    const saved=(await api.storage.session.get('source:'+keyOf(b)))['source:'+keyOf(b)];
+    if(marked.length!==1||marked[0].id!==tab.id||
+       (saved&&(saved.tab!==tab.id||saved.window!==tab.windowId)))throw Error('sort_binding_conflict');
   }
   function transition(s,state){s.phase=s.state=state;}
   // Transport protection only. Never resend an input or start command.
@@ -50,7 +64,7 @@ globalThis.SheinSortSession=(()=>{
       try{
         await api.runtime.sendNativeMessage('local.odoo.collector_binding',{
           operation:'shein_sort_event',phase,tab_id:s.tab,window_id:s.window,document_id:s.document_id,
-          term_id:s.term_id,sort_code:s.target,offset:s.offset
+          fragment:s.marker,term_id:s.term_id,sort_code:s.target,offset:s.offset
         });
       }catch{} // Events have no authority and are never retried.
     }
@@ -64,6 +78,7 @@ globalThis.SheinSortSession=(()=>{
       }
     }
     async function inspect(tab,b){
+      await ensureFocused(api,tab);
       const [now]=await api.tabs.query({active:true,lastFocusedWindow:true});
       const binding=SheinTerm.binding(tab.url);
       if(!tab.active||now?.id!==tab.id||now.windowId!==tab.windowId||now.url!==tab.url||
@@ -138,7 +153,9 @@ globalThis.SheinSortSession=(()=>{
     }
     async function capture(key,s,b){
       try{
-        await context(api,'before_begin',{id:s.tab,windowId:s.window},b,s.document_id);
+        const source=await api.tabs.get(s.tab);
+        await uniqueTab(api,source,b);
+        await context(api,'before_begin',source,b,s.document_id);
         const current=await load(key);
         if(current?.revision!==s.revision||current.attempt!==s.attempt||current.state!=='verified')throw Error();
         const r=await bounded(api.tabs.sendMessage(s.tab,request(s,b,'SHEIN_SORT_RECHECK')));
@@ -206,16 +223,22 @@ globalThis.SheinSortSession=(()=>{
       }catch{await stop(key,s,'sort_action_unconfirmed');}
       return s;
     }
-    async function action(m,tab,b,resume=false){
+    async function action(m,tab,b,resume=false,continueSaved){
       const since=Date.now();
       if(!actions.includes(m.action)||m.mode!==mode)throw Error('sort_extension_upgrade_required');
       const cap=await inspect(tab,b),key=keyOf(b);
       if(m.action!=='status'&&(m.document_id!==cap.document_id||m.offset!==b.offset||
          m.target!==b.sort||m.window!==tab.windowId||m.query!==b.query))throw Error('sort_binding_conflict');
       let s=await load(key),next='waiting';
-      if(resume==='same'&&(!s||s.state==='collecting')){
-        if(cap.selected!==b.sort)s={state:'unknown',reason:'sort_action_unconfirmed'};
-        else s=null;
+      if(resume==='same'){
+        if(s?.state!=='collecting'||s.begin_count!==1||cap.selected!==b.sort||
+           !await matches(s,tab,cap)||s.attempt!==cap.sort_attempt)
+          s={state:'unknown',reason:'sort_action_unconfirmed'};
+        else if(m.action==='attach'){
+          await uniqueTab(api,tab,b);
+          await context(api,'resume',tab,b,cap.document_id);
+          await continueSaved?.(s);
+        }
       }
       if(s&&(!await matches(s,tab,cap))){
         s={state:'unknown',reason:'sort_action_unconfirmed'};
@@ -226,6 +249,7 @@ globalThis.SheinSortSession=(()=>{
         if(cap.sort_attempt!==s.attempt)await stop(key,s,'sort_action_unconfirmed');
       }
       if(m.action==='attach'&&!s){
+        await uniqueTab(api,tab,b);
         await context(api,'attach',tab,b,cap.document_id);
         s=await start(tab,b,cap,key,since);
         if(s.state==='native_active'){await trace(s,'switch');next='switch';}
@@ -253,5 +277,5 @@ globalThis.SheinSortSession=(()=>{
     api.tabs.onRemoved?.addListener(id=>invalidateWhere(s=>s.tab===id));
     return {action,observed,stable:(m,sender)=>observed(m,sender,true)};
   }
-  return {create,context,visualCapabilities,mode,actions};
+  return {create,context,ensureFocused,uniqueTab,keyOf,visualCapabilities,mode,actions};
 })();

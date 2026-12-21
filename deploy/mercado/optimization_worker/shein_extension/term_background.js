@@ -5,7 +5,7 @@
   const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
   const errors=new Map();
   const watched=new Map();
-  const pauseErrors=new Set(['window_unavailable','verification_required','capture_permission_required']);
+  const pauseErrors=new Set(['sort_context_unavailable','window_unavailable','verification_required','capture_permission_required']);
   let dbPromise;
   function database(){
     if(!dbPromise)dbPromise=new Promise((resolve,reject)=>{
@@ -45,6 +45,7 @@
         const reader=new FileReader();reader.onload=()=>resolve(reader.result);
         reader.onerror=()=>reject(reader.error);reader.readAsDataURL(blob);
       });
+      if(s.sortDocument&&watched.has(s.id))await confirmBatch(s);
       await chrome.downloads.download({url:data,filename:'shein-term-'+s.id+'-'+packet.data.first_batch+'.json',saveAs:false,conflictAction:'overwrite'});
     }
     delete s.last_error;
@@ -60,12 +61,28 @@
   chrome.tabs.onActivated.addListener(info=>{
     for(const watch of watched.values())if(watch.window===info.windowId)watch.epoch++;
   });
-  chrome.tabs.onUpdated.addListener((id,change)=>{
+  chrome.windows?.onFocusChanged?.addListener(id=>{
+    for(const watch of watched.values())if(watch.window!==id)watch.focusLost=true;
+  });
+  chrome.tabs.onUpdated.addListener((id,change,tab)=>{
+    const b=change.url&&binding(change.url);
+    if(b?.fullPage&&b.sort&&tab?.active){
+      // Record the first browser-observed owner before the toolbar popup can attach.
+      void lock(async()=>{
+        const key='source:'+SheinSortSession.keyOf(b);
+        if(!(await chrome.storage.session.get(key))[key])
+          await chrome.storage.session.set({[key]:{tab:id,window:tab.windowId}});
+      }).catch(()=>{});
+    }
     if(change.status==='loading'||change.url){
       for(const watch of watched.values())if(watch.tab===id)watch.epoch++;
     }
   });
   async function bound(s){
+    if(s.sortDocument){
+      if(watched.get(s.id)?.focusLost)throw Error('window_unavailable');
+      await SheinSortSession.ensureFocused(chrome,{windowId:s.window});
+    }
     const [tab]=await chrome.tabs.query({active:true,windowId:s.window});
     if(tab?.id!==s.tab||tab.url!==s.url)throw Error('window_unavailable');
   }
@@ -174,21 +191,22 @@
       await delay(limits.delay);
     }
   }
+  async function confirmBatch(s){
+    if(!s.sortDocument)return;
+    const tab={id:s.tab,windowId:s.window,url:s.url};
+    const b=binding(s.url);
+    try{
+      await SheinSortSession.uniqueTab(chrome,tab,b);
+      await SheinSortSession.context(chrome,'resume',tab,b,s.sortDocument);
+    }catch{throw Error('sort_context_unavailable');}
+    await bound(s);
+  }
   async function collect(s){
     try {
       let needsRestore=true;
       while(!s.reason){
         let view;
         try {
-          if(s.sortDocument && s.count>s.offset){
-            // One check at a batch boundary, never before each mouse action.
-            try{
-              await SheinSortSession.context(chrome,'resume',{id:s.tab,windowId:s.window},
-                {id:s.id,offset:s.offset,sort:s.sort},s.sortDocument);
-            }catch{
-              s.paused='sort_context_unavailable';await save(s);return;
-            }
-          }
           if(s.fullPage){
             view=await retry(async()=>{
               let result=needsRestore ? await restore(s) : await capture(s);
@@ -222,6 +240,7 @@
               throw Error('scroll_failed');
             return result;
           });
+          await confirmBatch(s);
         } catch(e){
           if(pauseErrors.has(e.message)){s.paused=e.message;await save(s);return;}
           if(s.fullPage)s.diagnostic={code:diagnosticCodes.has(e.message)?e.message:'unreadable',...s.viewportState};
@@ -303,6 +322,7 @@
     const sorted=b.fullPage && b.sort && !b.ack;
     // Keep the old prefix intact until the continuation is verified and begin() commits.
     const resume=sorted&&resumable(s,b)?(s.offset===b.offset?'same':'prefix'):false;
+    const saved=s;
     if(resume)s=null;
     if(s && (s.query!==b.query || (!b.ack && s.offset!==b.offset)))throw Error('term_binding_conflict');
     if(sorted && !['export','finishSaved'].includes(m.action)){
@@ -311,7 +331,14 @@
       const result={protocol:'homepage-continuous-v1',...(s?status(s):{state:'ready'})};
       // A committed batch or running collection is only ever inspected.
       const action=s?{...m,action:'status'}:m;
-      return {...result,...await sorting.action(action,tab,b,resume)};
+      const continueSaved=async attempt=>{
+        if(!saved||saved.sortDocument!==attempt.document_id||saved.tab!==tab.id||saved.window!==tab.windowId||
+           saved.url!==tab.url||saved.count!==saved.offset||!resumable(saved,b)||
+           await read('batches',[saved.id,saved.offset]))throw Error('term_binding_conflict');
+        await bound(saved);
+        await begin(tab,b,saved,saved.sortDocument);
+      };
+      return {...result,...await sorting.action(action,tab,b,resume,continueSaved)};
     }
     if(m.action==='status')return {protocol:b.fullPage||s?.fullPage?'homepage-continuous-v1':(b.viewport!=null||s?.viewport!=null)?'homepage-batch-v1':'continuous-v1',...(s?status(s):{state:'ready'})};
     if(active.has(b.id))return status(s);

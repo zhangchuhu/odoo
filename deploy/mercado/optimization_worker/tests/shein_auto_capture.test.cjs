@@ -62,3 +62,23 @@ test('restart during starting does not dispatch a second begin',async()=>{
   for(const store of Object.values(f.api.storage))await store.set({[key]:s});
   f.restart();assert.equal((await f.act()).next,'blocked');assert.equal(f.started.length,0);
 });
+
+test('duplicate marker on another tab never arms',async()=>{
+  const f=fixture();
+  f.api.tabs.query=async q=>q.active?[f.tab]:[f.tab,{...f.tab,id:22}];
+  await assert.rejects(f.act());assert.ok(!f.api.arm);
+});
+test('window loses focus after last capture',async()=>{
+  const f=fixture();f.api.windows={getLastFocused:async()=>({id:33,focused:true})};
+  await assert.rejects(SheinSortSession.ensureFocused(f.api,f.tab));
+});
+test('same offset must resume the persisted attempt without another arm or begin',async()=>{
+  const f=fixture();f.cap.selected='popular';await f.act();await f.reply('initial');
+  const original=f.api.arm.attempt;
+  f.restart();
+  const r=await f.act('attach',null,{},'same');
+  assert.equal(r.next,'collecting');
+  assert.equal(f.api.arm.attempt,original);
+  assert.deepEqual(f.api.calls,['attach','before_begin','resume']);
+  assert.equal(f.started.length,1);
+});

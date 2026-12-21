@@ -4,8 +4,8 @@ from optimization_worker.shein_sort_context import SortGate, MODE, current_task,
 PEER = 'a'*32
 ORIGIN = 'chrome-extension://' + PEER + '/'
 CLAIM = dict(id=21, company_id=7, input_hash='fixed', lease_epoch=1, snapshot_id=3)
-CONTEXT = dict(term_id='b'*64, sort_code='popular', offset=0, lease_epoch=1, query_index=0)
-MSG = dict(operation='shein_sort_context', phase='attach', tab_id=1, window_id=2, document_id='doc',
+CONTEXT = dict(fragment='#issued',term_id='b'*64, sort_code='popular', offset=0, lease_epoch=1, query_index=0)
+MSG = dict(fragment='#issued',operation='shein_sort_context', phase='attach', tab_id=1, window_id=2, document_id='doc',
            term_id='b'*64, sort_code='popular', offset=0)
 
 
@@ -26,7 +26,7 @@ class SortTest(unittest.TestCase):
         def send(origin=ORIGIN, **update):
             return gate.handle(dict(MSG, native_origin=origin, **update))
         for change in (dict(origin=''),dict(phase='before_begin'),dict(sort_code='rated'),
-                       dict(term_id='bad'),dict(offset=False),dict(tab_id=0),dict(extra=1)):
+                       dict(fragment='#forged'),dict(term_id='bad'),dict(offset=False),dict(tab_id=0),dict(extra=1)):
             self.assertFalse(send(**change)['ok'])
         self.assertEqual(send()['next'],'armed')
         self.assertEqual(send()['next'],'status')
@@ -38,3 +38,19 @@ class SortTest(unittest.TestCase):
         self.assertFalse(send(phase='resume')['ok'])
         ctx.clear()
         self.assertFalse(send()['ok'])
+
+    def test_resume_same_receipt_after_dispatcher_restart(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as root:
+            def gate():
+                return SortGate(lambda: CONTEXT, PEER, receipt=Path(root)/'start')
+            msg = dict(MSG,native_origin=ORIGIN)
+            original = gate()
+            self.assertTrue(original.handle(msg)['ok'])
+            self.assertTrue(original.handle(dict(msg,phase='before_begin'))['ok'])
+            again = gate()
+            self.assertFalse(again.handle(dict(msg,phase='resume',tab_id=44))['ok'])
+            self.assertTrue(again.handle(dict(msg,phase='resume'))['ok'])
+            self.assertEqual(again.handle(msg)['next'],'status')
+            self.assertFalse(again.handle(dict(msg,phase='before_begin'))['ok'])

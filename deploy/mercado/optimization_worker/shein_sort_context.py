@@ -1,5 +1,7 @@
 """Serial, request-scoped SHEIN sort check. No browser input or general bridge RPC."""
 from contextlib import contextmanager
+import json
+import tempfile
 import os
 import re
 import select
@@ -29,12 +31,28 @@ def current_task(claim, history):
 
 
 class SortGate:
-    def __init__(self, lookup, peer, trace=lambda event: None):
+    def __init__(self, lookup, peer, trace=lambda event: None, receipt=None):
         self.lookup, self.peer, self.trace = lookup, peer, trace
         self.bound = None
         self.started = False
         self.prefix = ''
         self.seen = set()
+        self.receipt = receipt
+        if receipt and receipt.exists():
+            with receipt.open() as handle:
+                self.bound = tuple(json.load(handle))
+            if len(self.bound) != 7:
+                raise ValueError('Invalid sort start receipt')
+            self.started = True
+
+    def save_start(self, identity):
+        # Single serial search. Keep only the last start; no page text or lease secrets.
+        if self.receipt:
+            with tempfile.NamedTemporaryFile('w',dir=self.receipt.parent,delete=False) as temp:
+                json.dump(identity,temp)
+                temp.flush()
+                os.fsync(temp.fileno())
+            os.replace(temp.name,self.receipt)
 
     def record(self, step):
         if step not in self.seen:
@@ -49,8 +67,7 @@ class SortGate:
         if (not isinstance(self.peer, str) or not re.fullmatch('[a-p]{32}', self.peer)
                 or m.get('native_origin') != 'chrome-extension://' + self.peer + '/'
                 or set(m) != {'operation','native_origin','phase','tab_id','window_id','document_id',
-                              'term_id','offset','sort_code'}
-
+                              'term_id','offset','sort_code','fragment'}
                 or any(type(m[k]) is not int or m[k] < 1 for k in ('tab_id','window_id'))
                 or type(m['offset']) is not int or not isinstance(m['document_id'], str)
                 or not 0 < len(m['document_id']) <= 128):
@@ -67,7 +84,7 @@ class SortGate:
         if m['operation'] != 'shein_sort_context' or m['phase'] not in ('attach','before_begin','resume'):
             return reject
         ctx = self.lookup()
-        if not ctx or any(ctx[k] != m[k] for k in ('term_id','offset','sort_code')):
+        if not ctx or any(ctx[k] != m[k] for k in ('term_id','offset','sort_code','fragment')):
             return reject
         identity = (ctx['term_id'], ctx['offset'], ctx['sort_code'], ctx['lease_epoch'],
                     m['tab_id'], m['window_id'], m['document_id'])
@@ -86,6 +103,7 @@ class SortGate:
         elif m['phase'] == 'before_begin':
             if self.started:
                 return reject
+            self.save_start(identity)
             self.started = True
             step = 'begin'
         elif not self.started:
@@ -122,7 +140,7 @@ def serial_server(server, bridge, trace):
         return
     private = bridge.sort_private
     peer = private_config(private / 'collector-native.json')['peer_extension_id']
-    with SortServer(private / SOCKET, SortGate(lookup, peer, trace)) as sort:
+    with SortServer(private / SOCKET, SortGate(lookup, peer, trace, private/'shein-sort-start.json')) as sort:
         def serve():
             ready, _, _ = select.select([server.sock, sort.sock], [], [], 1)
             for sock in ready:

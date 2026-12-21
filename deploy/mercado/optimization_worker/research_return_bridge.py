@@ -854,8 +854,12 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
             report=card_progress_report(c,record,binding,state,queries,None,'',snapshot=db)
         publish_card_progress(c,report)
 
+    issued_fragment = None
+
     def direct_search(c, data):
+        nonlocal issued_fragment
         step = search_step(c, data)
+        issued_fragment = step.get('fragment') if step.get('stage') == 'search' else None
         if not progress_only and step.get('stage') == 'paused':
             from .domain import homepage_selection as hp
             policy = store.inspect(request_id)['collector_plan'].get('ranked_policy')
@@ -1509,7 +1513,9 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
             current = store.inspect(request_id)
             binding = current.get('collector_plan') or {}
             if binding.get('sort_protocol') == MODE and binding.get('search_group_digest'):
-                return active_sort_context(claim(), current)
+                ctx = active_sort_context(claim(), current)
+                if ctx and issued_fragment:
+                    return dict(ctx, fragment=issued_fragment)
         bridge.sort_private = private
         bridge.sort_lookup = sort_lookup
     if getattr(client, 'research_ledger_enabled', False) is True:
