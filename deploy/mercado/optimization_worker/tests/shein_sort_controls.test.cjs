@@ -31,7 +31,7 @@ function fixture({open=false,focus=false,wrong=false,duplicate=false,selected=fa
   const msg={id,query:'dress',offset:0,code:'popular',attempt:'one',document_id:'doc',type:'SHEIN_SORT_PREPARE'};
   const run=changes=>ctx.SheinSortControls.run({...msg,...changes},{documentId:'doc',blocked:()=>false,
     visibleQuery:()=> 'dress',empty:()=>false,reserve:async()=>true,menuMs:60,timeoutMs:550});
-  return {clicks,run,ctx,redraw(){link.isConnected=false;link={...link,isConnected:true};},
+  return {clicks,run,ctx,events,opt,input,attrs,combo,show(){open=true;attrs['aria-expanded']='true';},redraw(){link.isConnected=false;link={...link,isConnected:true};},
     native(){open=true;attrs['aria-expanded']='true';
       for(const fn of events.click)fn({target:opt,isTrusted:true});
       input.value='Most Popular';}};
@@ -68,4 +68,23 @@ test('lost verified reply can be checked again without another click',async()=>{
   const again=await f.run({type:'SHEIN_SORT_CHECK',attempt:'two'});
   assert.equal(again.state,'verified');assert.deepEqual(again.proof,first.proof);
   assert.deepEqual(f.clicks,['open','select']);
+});
+
+test('focus is not selection and a trusted child captures the before snapshot once',async()=>{
+  const f=fixture({focus:true});await f.run();
+  const send=target=>f.events.click.forEach(fn=>fn({target,isTrusted:true}));
+  send(f.input);
+  assert.equal(f.ctx.SheinSortControls.nativePending(),true);
+  f.show();send({innerText:'Most Popular'});
+  assert.equal(f.ctx.SheinSortControls.nativePending(),true);
+  const child={};f.opt.contains=node=>node===child;send(child);
+  assert.equal(f.ctx.SheinSortControls.nativePending(),false);
+  f.input.value='Most Popular';f.redraw();
+  assert.equal((await f.run({type:'SHEIN_SORT_CHECK'})).state,'verified');
+});
+test('a vanished menu cannot authorize the same-document check',async()=>{
+  const f=fixture({focus:true});await f.run();
+  f.events.click.forEach(fn=>fn({target:f.opt,isTrusted:true}));
+  f.input.value='Most Popular';f.redraw();
+  assert.equal((await f.run({type:'SHEIN_SORT_CHECK'})).state,'unknown');
 });

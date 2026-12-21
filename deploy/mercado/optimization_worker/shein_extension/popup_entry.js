@@ -14,12 +14,13 @@
     if(sorted){
       outcome.setAttribute('aria-label','原生操作结果');
       outcome.hidden=true;
-      for(const value of ['unknown','hover_unavailable','hover_opened','hover_no_menu','expand_opened','menu_lost'])
+      for(const value of ['unknown','hover_unavailable','hover_opened','hover_no_menu','expand_opened','menu_lost',
+        'visual_arrow','visual_option','visual_both','visual_uncalibrated','visual_ambiguous','visual_menu_unopened'])
         outcome.add(new Option(value,value));
       panel.append(outcome);
     }
     const labels=term.ack?{ack:'确认 Worker 回执',status:'刷新状态'}:
-      {...(sorted?{start:'切换排序并采集首页',takeOver:'交给原生控件',verifyAndStart:'复核排序并继续'}:
+      {...(sorted?{start:'切换排序并采集首页',takeOver:'交给原生控件',reportNativeBlocked:'未选择，记录阻塞',verifyAndStart:'复核排序并继续'}:
         {start:term.fullPage?'采集当前首页':term.viewport!=null?'读取本批卡片':'开始连续采集'}),export:'导出已保存批次',finishSaved:'原标签已关闭，结束并补交',status:'刷新状态'};
     const act=async action=>{
       try{
@@ -37,13 +38,23 @@
           outcome.hidden=s?.state!=='native_active';
           const label=code=>({popular:'Most Popular',rated:'Top Rated',recommend:'Recommend'})[code]||'未知';
           const allowed={start:s?.state==='ready'&&result.count===undefined,takeOver:s?.can_take_over,
+            reportNativeBlocked:!!attempt&&s.state==='native_active'&&s.remaining_ms>0,
             verifyAndStart:attempt&&['native_active','unknown'].includes(s?.state),status:true,
             export:result.count>term.offset&&!result.running,finishSaved:result.count>term.offset&&!result.running&&!result.reason};
           for(const [name,allow] of Object.entries(allowed)){
             const button=document.getElementById(name+'Term');
             button.hidden=!allow;button.disabled=!allow;
           }
-          status.textContent='目标 '+label(term.sort)+' · 当前 '+label(s?.selected)+' · 阶段 '+(s?.state||'未核实')+
+          const report=document.getElementById('reportNativeBlockedTerm');
+          const verify=document.getElementById('verifyAndStartTerm');
+          outcome.onchange=()=>{
+            const failed=['visual_uncalibrated','visual_ambiguous','visual_menu_unopened'].includes(outcome.value);
+            report.disabled=report.hidden||!failed;
+            verify.disabled=verify.hidden||(!outcome.hidden&&failed);
+          };
+          outcome.onchange();
+          const time=s?.remaining_ms==null?'':' · 剩余 '+Math.floor(s.remaining_ms/1000)+' 秒（刷新时）';
+          status.textContent='目标 '+label(term.sort)+' · 当前 '+label(s?.selected)+' · 阶段 '+(s?.state||'未核实')+time+
             ' · 已存批数 '+(result.count??term.offset)+' · '+JSON.stringify(result);
         }else status.textContent=JSON.stringify(result);
       }catch(e){status.textContent=e.message;}

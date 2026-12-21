@@ -2,6 +2,13 @@
 // All transitions run under the term lock. The page interaction itself never holds it.
 globalThis.SheinSortSession=(()=>{
   const capability='controls-v1';
+  const failures=new Set(['visual_uncalibrated','visual_ambiguous','visual_menu_unopened']);
+  const outcomes=new Set(['hover_unavailable','hover_opened','hover_no_menu','expand_opened','menu_lost',
+    'visual_arrow','visual_option','visual_both']);
+  const remaining=s=>s ? Math.max(0,60000-(Date.now()-s.since)) : null;
+  const canTakeOver=(s,cap)=>s?.state==='needs_native'&&s.owner==='extension'&&
+    s.document_id===cap.document_id&&s.selection_state==='none'&&cap.native_pending!==false&&
+    !!cap.selected&&s.selected===cap.selected&&cap.selected!==s.target&&remaining(s)>0;
   const keyOf=b=>'sort:'+b.id+':'+b.offset+':'+b.sort;
   const active=new Set(['preparing','verifying','native_active','needs_native']);
   function create(api,sessionId,lock,begin){
@@ -105,7 +112,7 @@ globalThis.SheinSortSession=(()=>{
         s.marker!==new URL(tab.url).hash)){
         if(!['status','start'].includes(m.action))throw Error('sort_action_unconfirmed');
         return {sort_capability:capability,sort_state:{term_id:b.id,target:b.sort,offset:b.offset,state:'unknown',
-          reason:'sort_action_unconfirmed',can_take_over:false}};
+          reason:'sort_action_unconfirmed',can_take_over:false,remaining_ms:0}};
       }
       const expired=s&&Date.now()-s.since>=60000;
       if(s&&active.has(s.state)&&expired&&(!s.checked||Date.now()-s.checked>22000)){
@@ -117,15 +124,22 @@ globalThis.SheinSortSession=(()=>{
         await claimOwner(key,s,'extension');
         dispatch(key,s,b);
       }else if(m.action==='takeOver'){
-        if(!s||s.state!=='needs_native'||s.attempt!==m.attempt||s.document_id!==cap.document_id||
-          s.selection_state!=='none'||expired)throw Error('sort_action_unconfirmed');
+        if(!canTakeOver(s,cap)||s.attempt!==m.attempt)throw Error('sort_action_unconfirmed');
         await claimOwner(key,s,'native');
+      }else if(m.action==='reportNativeBlocked'){
+        // Only a still-armed page can attest that no matching selection was observed.
+        if(s?.state!=='native_active'||s.owner!=='native'||s.selection_state!=='reserved'||
+           s.attempt!==m.attempt||s.document_id!==cap.document_id||cap.native_pending!==true||
+           !cap.selected||cap.selected!==s.selected||cap.selected===s.target||expired||
+           !failures.has(m.native_result))throw Error('sort_action_unconfirmed');
+        s.state='blocked';s.native_result=m.native_result;
+        s.reason=m.native_result==='visual_menu_unopened'?'sort_native_menu_unopened':'sort_native_unavailable';
+        await save(key,s);
       }else if(m.action==='verifyAndStart'){
         if(!s||!['native_active','unknown'].includes(s.state)||s.attempt!==m.attempt||
           s.selection_state==='none')throw Error('sort_action_unconfirmed');
         s.phase='verify';
-        const outcomes=['hover_unavailable','hover_opened','hover_no_menu','expand_opened','menu_lost'];
-        if(s.owner==='native')s.native_result=outcomes.includes(m.native_result)?m.native_result:'unknown';
+        if(s.owner==='native')s.native_result=outcomes.has(m.native_result)?m.native_result:'unknown';
         const changed=s.document_id!==cap.document_id;
         s.document_id=cap.document_id;s.state='verifying';s.checked=Date.now();s.attempt=crypto.randomUUID();
         await persist(key,s);dispatch(key,s,b,true,changed);
@@ -133,7 +147,7 @@ globalThis.SheinSortSession=(()=>{
       const view=s||{state:'ready',term_id:b.id,offset:b.offset,target:b.sort};
       const {marker,session:ignored,...safe}=view;
       return {sort_capability:capability,sort_state:{...safe,selected:cap.selected,
-        can_take_over:view.state==='needs_native'&&view.document_id===cap.document_id&&!expired}};
+        remaining_ms:remaining(s),can_take_over:canTakeOver(s,cap)}};
     }
     return {action,reserve:reserveSelection};
   }

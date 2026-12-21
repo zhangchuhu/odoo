@@ -38,8 +38,9 @@ globalThis.SheinSortControls=(()=>{
     const option=item(combo,guard.labels[code]);
     if(!option || (event.target!==option&&!option.contains(event.target)))return;
     if(event.type==='keydown'&&!['Enter',' '].includes(event.key))return;
-    if(guard.readSort(document)!==code&&!guard.busy())pending.before=guard.snapshot(code);
     pending.native=false;
+    const current=guard.readSort(document);
+    if(current&&current!==code&&guard.control(document)===combo&&!guard.busy())pending.before=guard.snapshot(code);
   }
   for(const name of ['pointerdown','click','keydown'])document.addEventListener(name,captureNative,true);
   async function run(m,env){
@@ -121,5 +122,5 @@ globalThis.SheinSortControls=(()=>{
       return result(uncertain?'unknown':'blocked',e.message);
     }
   }
-  return {run};
+  return {run,nativePending:()=>pending?.native===true&&!pending.before&&guard.control(document)===pending.combo};
 })();

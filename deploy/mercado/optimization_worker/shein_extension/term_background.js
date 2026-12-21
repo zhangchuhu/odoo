@@ -296,7 +296,7 @@
     const resume=sorted && resumable(s,b);
     if(resume)s=null;
     if(s && (s.query!==b.query || (!b.ack && s.offset!==b.offset)))throw Error('term_binding_conflict');
-    if(sorted && ['status','start','takeOver','verifyAndStart'].includes(m.action)){
+    if(sorted && ['status','start','takeOver','verifyAndStart','reportNativeBlocked'].includes(m.action)){
       const result={protocol:'homepage-continuous-v1',...(s?status(s):{state:'ready'})};
       if(s&&m.action!=='status')return result;
       return {...result,...await sorting.action(m,tab,b,resume)};

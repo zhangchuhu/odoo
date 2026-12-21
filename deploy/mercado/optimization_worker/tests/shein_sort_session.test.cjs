@@ -12,7 +12,7 @@ function fixture(){
     cap:{sort_capability:'controls-v1',document_id:'doc',selected:'recommend'}};
   const create=()=>SheinSortSession.create(api,async()=>'session',fn=>fn(),async(...args)=>started.push(args));
   let session=create();
-  const act=(action='start',attempt)=>session.action({action,attempt},tab,b);
+  const act=(action='start',attempt,native_result)=>session.action({action,attempt,native_result},tab,b);
   const reserve=(i=0)=>session.reserve({...requests[i].m,phase:'select'},{tab,frameId:0});
   const reply=async(state,i=0)=>{
     const {m,resolve}=requests[i];api.cap.selected=state==='verified'?'popular':'recommend';
@@ -71,4 +71,53 @@ test('a different sort or offset cannot reuse an unresolved term after session l
   const session=SheinSortSession.create(f.api,async()=>'new',fn=>fn(),async()=>assert.fail('capture'));
   await assert.rejects(session.action({action:'start'},f.tab,SheinTerm.binding(f.tab.url)),/conflict/);
   assert.equal(f.requests.length,1);
+});
+
+async function handoff(f){
+  const {sort_state:s}=await f.act();
+  await f.reply('needs_native');
+  f.api.cap.native_pending=true;
+  return (await f.act('takeOver',s.attempt)).sort_state;
+}
+test('one native handoff per attempt and blocked outcome survives popup close',async()=>{
+  const f=fixture();
+  assert.equal((await f.act('status')).sort_state.remaining_ms,null);
+  const n=await handoff(f);
+  await assert.rejects(f.act('takeOver',n.attempt));
+  await assert.rejects(f.act('reportNativeBlocked',n.attempt,'visual_both'));
+  await assert.rejects(f.act('reportNativeBlocked','wrong','visual_ambiguous'));
+  const s=(await f.act('reportNativeBlocked',n.attempt,'visual_menu_unopened')).sort_state;
+  assert.equal(s.state,'blocked');assert.equal(s.reason,'sort_native_menu_unopened');
+  assert.equal(s.selection_state,'reserved');assert.equal(s.attempt,n.attempt);
+  f.restart();
+  assert.equal((await f.act('status')).sort_state.native_result,'visual_menu_unopened');
+  await assert.rejects(f.act('verifyAndStart',n.attempt));assert.equal(f.started.length,0);
+});
+test('lost reply permits check only after possible selection',async()=>{
+  const f=fixture(), n=await handoff(f);
+  f.api.cap.native_pending=false;
+  f.restart();
+  await assert.rejects(f.act('reportNativeBlocked',n.attempt,'visual_ambiguous'));
+  await f.act('verifyAndStart',n.attempt,'visual_both');
+  await assert.rejects(f.act('verifyAndStart',n.attempt,'visual_both'));
+  assert.equal(f.requests[1].m.type,'SHEIN_SORT_CHECK');
+  assert.equal((await f.act('status')).sort_state.native_result,'visual_both');
+  assert.equal(f.started.length,0);
+});
+test('expired handoff does not renew since',async t=>{
+  let now=10000;t.mock.method(Date,'now',()=>now);
+  const f=fixture(), n=await handoff(f);
+  now+=41000;
+  assert.equal((await f.act('status')).sort_state.remaining_ms,19000);
+  now+=19000;
+  const s=(await f.act('status')).sort_state;
+  assert.equal(s.remaining_ms,0);assert.equal(s.since,n.since);
+  await assert.rejects(f.act('reportNativeBlocked',n.attempt,'visual_uncalibrated'));
+  assert.equal(s.can_take_over,false);
+});
+test('changed current value invalidates takeover',async()=>{
+  const f=fixture(), s=(await f.act()).sort_state;
+  await f.reply('needs_native');f.api.cap.selected='popular';
+  assert.equal((await f.act('status')).sort_state.can_take_over,false);
+  await assert.rejects(f.act('takeOver',s.attempt));
 });
