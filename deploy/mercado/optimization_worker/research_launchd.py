@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 from .shein_round_submit import auto_round_scope
+from .shein_four_groups import MODE_ENV, configured_mode
 
 SOURCE_KEYS = {'ODOO_API_KEY','ODOO_OPTIMIZATION_URL','OPTIMIZATION_JOURNAL','OPTIMIZATION_HOST_SESSION'}
 LABEL = 'local.odoo.optimization-research-host'
@@ -61,6 +62,7 @@ def service_environment(values, root, private, home, *, scoped=False):
         'OPTIMIZATION_USE_LIVE_ADAPTERS':'1','OPTIMIZATION_PROBE_CASE_ID':'229'}
     if scoped:
         result['SHEIN_FOUR_GROUP_SNAPSHOTS']=four_group_scope()
+        result[MODE_ENV] = configured_mode()
         result['SHEIN_AUTO_ROUND_SUBMIT']=auto_round_scope()
         if os.environ.get('SHEIN_VISUAL_NATIVE_SORT') == '1':
             result['SHEIN_VISUAL_NATIVE_SORT'] = '1'
@@ -78,6 +80,7 @@ def plist_bytes(root, private, *, scoped=False):
     variables={'PATH':'/opt/homebrew/bin:/usr/bin:/bin','PYTHONPATH':str(root/'deploy/mercado')}
     if scoped:
         variables['SHEIN_FOUR_GROUP_SNAPSHOTS']=four_group_scope()
+        variables[MODE_ENV] = configured_mode()
         variables['SHEIN_AUTO_ROUND_SUBMIT']=auto_round_scope()
         if os.environ.get('SHEIN_VISUAL_NATIVE_SORT') == '1':
             variables['SHEIN_VISUAL_NATIVE_SORT'] = '1'
@@ -164,6 +167,7 @@ def main():
     os.chdir(root)
     python=str(root/'.venv/bin/python')
     if scoped:
+        print(f'{MODE_ENV}={environment[MODE_ENV]}', file=sys.stderr, flush=True)
         print('SHEIN_FOUR_GROUP_SNAPSHOTS='+environment['SHEIN_FOUR_GROUP_SNAPSHOTS']+' revision=1',file=sys.stderr,flush=True)
         print('SHEIN_AUTO_ROUND_SUBMIT='+environment['SHEIN_AUTO_ROUND_SUBMIT'], file=sys.stderr, flush=True)
         print('SHEIN_VISUAL_NATIVE_SORT='+environment.get('SHEIN_VISUAL_NATIVE_SORT','0'), file=sys.stderr, flush=True)

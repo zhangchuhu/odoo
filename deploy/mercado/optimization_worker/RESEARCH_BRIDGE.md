@@ -94,11 +94,25 @@ URLs from clipped accessibility text. After acceptance continue with
 `binding.gallery_step` and the zero-based image order.
 Otherwise follow `binding.next_operation`. A sealed plan resumes at `search_next`.
 
-For a new plan, inspect the source, call `prepare_suggestions` and read
+Always start preparation with `binding_status`. Its next operation takes
+precedence over the general instructions elsewhere in this document.
+
+When asked for `generate_search_terms`, inspect the first source image and
+send exactly `source_artifact_id` (string), `viewed_source_sha256` and
+`profile` (the full visual profile) in data. Correct an invalid profile
+against the reference and retry that operation. The Worker uses verified
+archives and the source profile. Skip all autocomplete steps, including
+screenshots and unavailability reports. Wait for `search_next` before
+using the site. Submit each assigned search term in full, ignoring dropdown
+suggestions. Normal search, sorting and product evidence still apply.
+
+Only when asked for `prepare_suggestions`, inspect the source, call it and read
 the actual platform autocomplete. If only suggestions or their screenshot
 are unavailable while search still works, submit
 `{"operation":"suggestions_unavailable","data":{"reason":"suggestions_unavailable"}}`.
-Send the source visual profile as `data.profile` to `seal_suggestions`.
+For this legacy flow send the source visual profile as `data.profile` to `seal_suggestions`.
+
+Both paths return the same query format.
 For `plan`, use the same profile as `data.visual_profile`, include the task
 strategy and design profile, and send all the sealed strings (one to four for V5) from
 `selection.queries[].text` in order as `data.queries`. The bridge retains
@@ -108,7 +122,7 @@ If Chrome cannot be operated, send
 For CAPTCHA or login, use `captcha_required` or `login_required` and stop
 after acknowledgement. Never use suggestion fallback for an access block.
 
-Start on the selected platform's verified search results tab. Use the source reference, real search suggestions and sealed plan as below. Follow the Worker term, URL fragment, protocol-specific popup controls and exact exported packet filename. Reconcile an interrupted export against that term's last confirmed batch. Do not register a dedicated browser window for this mode. Search actions and receipt checks follow the continuous-search section below using the current platform's extension.
+Start on the selected platform's verified search results tab. Use the source reference and sealed plan. Follow the Worker term, URL fragment, protocol-specific popup controls and exact exported packet filename. Reconcile an interrupted export against that term's last confirmed batch. Do not register a dedicated browser window for this mode. Search actions and receipt checks follow the continuous-search section below using the current platform's extension.
 
 For `homepage-continuous-v1`, apply the exact term fragment and click **开始原生排序** once for sorted SHEIN or **采集当前首页** for an unsorted step. Stay on page one while the extension scrolls and saves screenshots. Import all exported shards in sequence. On Mercado the Worker also unlocks card visual review for a partial homepage after two attempts without progress at the same checkpoint. Follow its returned stage. On a search retry use the exact new fragment to restore the anchor. A partial homepage is recorded separately from an evidenced end or empty page. Follow round_end and gallery instructions below.
 
@@ -132,7 +146,7 @@ Only acknowledge the extension cache when step.receipt.terminal is true and the 
 
 ### Legacy single-viewport search and common subsequent stages
 
-1. Read the reference, observe the actual search suggestions, seal them and bind the plan. On resume, reuse the signed plan. Use `search_next` with empty data to get the active query and its operation-specific URL fragment.
+1. Read the reference and follow the preparation steps returned by `binding_status` to bind the plan. On resume, reuse the signed plan. Use `search_next` with empty data to get the active query and its operation-specific URL fragment.
 2. Search or resume that query in the task tab. Apply the returned fragment to the actual results URL, click the SHEIN collector toolbar icon once to export the current batch. At the end of the term append `~end` to the fragment before clicking. The popup exports a complete `search_save` JSON request, including viewport evidence, for the current operation. Read only the exact file `$HOME/Downloads/shein-search-<operation_id>.json` and send it unchanged to the socket. On a lost response reuse the same file. Use the returned step after every batch. For a tiered SHEIN plan, 30 newly observed distinct products with visible sales, or the end of the homepage, pauses search to process its candidates. Follow the returned stage. Resume search with search_next only when the Worker requests the next tier. Stop at 15 actual visual decisions or exhausted terms.
 3. In detail and visual review, use `detail_next`, the page's **读取当前商品** control, and `detail_save`. Use the product's `#codex-visual=<id>` reader for `direct_visual_photo` (a verified variant thumbnail is sufficient for visual review). Inspect the returned image through `visual_candidate_status` before submitting a visual verdict. At `finished`, send `submit_staged` with the actual UTC observation time. The Worker rebuilds and checks evidence against the frozen queue.
 4. In gallery collection, read `binding_status.gallery_step` after each confirmed step. Use `direct_gallery_manifest` with the observed product, selected variant and ordered photos; use `direct_gallery_image` with the requested identity and zero-based position. Let the Worker perform per-product import and reconcile any unknown receipts. At the final step use `finish`. For a task-wide browser or verification interruption preserve pending products and report the actual block.

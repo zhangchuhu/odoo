@@ -21,7 +21,8 @@ def expansion_progress_event(broker, request_id, queries):
                 session_id=broker.session,tab_id=broker.tab,native_origin=origin,queries=queries)
 
 _UUID = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
-_FIELDS = {'visual_batch_next':set(),'visual_batch_save':{'items','batch_id'},'search_next':set(), 'search_term_pending':{'term_id','confirmed'}, 'search_term_save':{'term_id','first_batch','batches','reason','final_count'}, 'search_save':{'operation_id','observation','screenshot'}, 'direct_visual_photo': {'identity','photo','observation'}, 'direct_visual_unavailable': {'identity','attempt_id'}, 'direct_gallery_manifest': {'identity','observation'}, 'direct_gallery_image': {'identity','order'}, 'detail_next': set(), 'detail_save': {'operation_id','observation'}, 'candidate_failure': {'identity','stage','code'}, 'prepare_suggestions': {'source_artifact_id','viewed_source_sha256','category','anchor'}, 'record_suggestions': {'page_url','prefix','visible_input','state','suggestions','screenshot'}, 'suggestions_unavailable': {'reason'}, 'seal_suggestions': {'profile'}, 'home_expansion_options': set(), 'reserve_captcha_attempt': {'stage','action_id'}, 'captcha_attempt_diagnostic': {'action_id','event'}, 'arm_home_verification': {'stage'}, 'visual_candidate_status': set(), 'submit_visual_verdict': {'submission_id','receipts','status','reason','category','match_level','features'}, 'page_blocked': {'code'}, 'window_blocked': {'code'}, 'binding_status': set(), 'seal_expansion': {'queries'}, 'prior_lease_status': {'request_id'}, 'plan': None, 'submit': None, 'submit_staged': {'observed_at'}, 'manifest': {'identity','manifest','screenshot'},
+_FIELDS = {'generate_search_terms':{'source_artifact_id','viewed_source_sha256','profile'},
+           'visual_batch_next':set(),'visual_batch_save':{'items','batch_id'},'search_next':set(), 'search_term_pending':{'term_id','confirmed'}, 'search_term_save':{'term_id','first_batch','batches','reason','final_count'}, 'search_save':{'operation_id','observation','screenshot'}, 'direct_visual_photo': {'identity','photo','observation'}, 'direct_visual_unavailable': {'identity','attempt_id'}, 'direct_gallery_manifest': {'identity','observation'}, 'direct_gallery_image': {'identity','order'}, 'detail_next': set(), 'detail_save': {'operation_id','observation'}, 'candidate_failure': {'identity','stage','code'}, 'prepare_suggestions': {'source_artifact_id','viewed_source_sha256','category','anchor'}, 'record_suggestions': {'page_url','prefix','visible_input','state','suggestions','screenshot'}, 'suggestions_unavailable': {'reason'}, 'seal_suggestions': {'profile'}, 'home_expansion_options': set(), 'reserve_captcha_attempt': {'stage','action_id'}, 'captcha_attempt_diagnostic': {'action_id','event'}, 'arm_home_verification': {'stage'}, 'visual_candidate_status': set(), 'submit_visual_verdict': {'submission_id','receipts','status','reason','category','match_level','features'}, 'page_blocked': {'code'}, 'window_blocked': {'code'}, 'binding_status': set(), 'seal_expansion': {'queries'}, 'prior_lease_status': {'request_id'}, 'plan': None, 'submit': None, 'submit_staged': {'observed_at'}, 'manifest': {'identity','manifest','screenshot'},
            'image_saved': {'identity','order'}, 'image': {'identity','file','screenshot','source','order'}, 'finish': set(),
            'reconcile_image': {'identity','artifact_id','order'}, 'reconcile_evidence': {'artifact_id'}}
 _PAGE_DIAGNOSTIC = {
@@ -309,7 +310,7 @@ class ReturnBridge:
         if operation in ('visual_batch_next','visual_batch_save','visual_candidate_status','submit_visual_verdict'):
             if not isinstance(result,dict): raise ValueError('Invalid visual response')
             return {'accepted':True,'visual':result}
-        if operation=='seal_suggestions':
+        if operation in ('seal_suggestions','generate_search_terms'):
             if not isinstance(result,dict) or set(result)!={'queries'} or not isinstance(result['queries'],list) or not 1<=len(result['queries'])<=4:
                 raise ValueError('Invalid suggestion selection')
             return {'accepted':True,'selection':result}
@@ -373,7 +374,14 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
         if (binding.get('plan') or {}).get('strategy')=='shein-home-v1':
             options.update(platform='shein-us',threshold=binding['collection_config']['min_sold'])
         return options
+    from .shein_four_groups import source_only, MissingSearchEvidence
+
+    def require_legacy():
+        if source_only(store.inspect(request_id)):
+            raise ValueError('Platform suggestions disabled')
+
     def prepare_suggestions(c,data):
+        require_legacy()
         from .home_suggestion_bootstrap import bind_bootstrap
         record=store.inspect(request_id)
         config=record.get('context',{}).get('snapshot',{}).get('payload',{}).get('collection_config',{})
@@ -381,29 +389,41 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
             raise ValueError('Homepage suggestion strategy required')
         bind_bootstrap(store,request_id,c,data['source_artifact_id'],data['viewed_source_sha256'],
                        data['category'],data['anchor'],fence=lambda:(renew() or True))
-    def seal_suggestions(c,data):
+    def select_terms(c, data, *, direct):
         from contextlib import closing
         import sqlite3
-        from .home_suggestion_bootstrap import seal_suggestion_plan
+        from .home_suggestion_bootstrap import generate_search_terms, seal_suggestion_plan
         from .home_suggestion_checkpoint import initialize
-        with closing(sqlite3.connect(str(ledger_path))) as db,db:
-            initialize(db)
-            from .shein_four_groups import MissingSearchEvidence
-            try:
-                selected=seal_suggestion_plan(store,request_id,c,db,data['profile'],fence=lambda:(renew() or True))
-            except MissingSearchEvidence:
-                renew()
-                with store._db() as host_db:
-                    row=store._get(host_db,request_id)
-                    if row.get('state')=='prepared' and not row.get('collector_plan') and not row.get('retired'):
-                        row.update(state='waiting',reason='missing_search_evidence',resume_state='prepared')
-                        store._put(host_db,row)
-                raise
-        return {'queries':selected}
+
+        def active():
+            renew(c)
+            return True
+
+        try:
+            if direct:
+                selected = generate_search_terms(store, request_id, c, data, fence=active)
+            else:
+                require_legacy()
+                with closing(sqlite3.connect(str(ledger_path))) as db, db:
+                    initialize(db)
+                    selected = seal_suggestion_plan(store, request_id, c, db, data['profile'], fence=active)
+        except MissingSearchEvidence:
+            renew(c)
+            with store._db() as host_db:
+                row = store._get(host_db, request_id)
+                if (row.get('state') == 'prepared' and not row.get('collector_plan')
+                        and not row.get('retired') and not row.get('suggestion_selection')):
+                    row.update(state='waiting', reason='missing_search_evidence', resume_state='prepared')
+                    store._put(host_db, row)
+            raise
+        return {'queries': selected}
+
     def suggestions_unavailable(c,data):
+        require_legacy()
         from .home_suggestion_bootstrap import mark_suggestions_unavailable
         mark_suggestions_unavailable(store,request_id,c,data['reason'],fence=lambda:(renew() or True))
     def record_suggestions(c,data):
+        require_legacy()
         from contextlib import closing
         import sqlite3
         from .home_suggestion_bootstrap import validate_bootstrap
@@ -1015,6 +1035,8 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
                     from .shein_four_groups import validate_v5_selection
                     validate_v5_selection(selection,current_record,c)
                     status['visual_profile']=selection['profile']
+            elif source_only(current_record):
+                status['next_operation'] = 'generate_search_terms'
             elif current_record.get('suggestion_unavailable'):
                 status['next_operation'] = 'seal_suggestions'
             elif draft:
@@ -1422,7 +1444,8 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
     handlers={
         'direct_visual_unavailable':direct_visual_unavailable, 'direct_visual_photo':direct_visual_photo, 'direct_gallery_manifest':direct_gallery_manifest,
         'direct_gallery_image':direct_gallery_image, 'candidate_failure':candidate_failure,
-        'prepare_suggestions':prepare_suggestions, 'record_suggestions':record_suggestions, 'suggestions_unavailable':suggestions_unavailable, 'seal_suggestions':seal_suggestions, 'home_expansion_options':home_expansion_options, 'reserve_captcha_attempt':reserve_captcha_attempt, 'captcha_attempt_diagnostic':captcha_attempt_diagnostic, 'arm_home_verification':arm_home_verification, 'window_blocked':window_blocked, 'page_blocked': page_blocked,
+        'prepare_suggestions':prepare_suggestions, 'record_suggestions':record_suggestions, 'suggestions_unavailable':suggestions_unavailable, 'seal_suggestions':lambda c,d:select_terms(c,d,direct=False),
+        'generate_search_terms':lambda c,d:select_terms(c,d,direct=True), 'home_expansion_options':home_expansion_options, 'reserve_captcha_attempt':reserve_captcha_attempt, 'captcha_attempt_diagnostic':captcha_attempt_diagnostic, 'arm_home_verification':arm_home_verification, 'window_blocked':window_blocked, 'page_blocked': page_blocked,
         'binding_status':binding_status, 'search_next':direct_search,'search_save':direct_search,'search_term_save':direct_search,'search_term_pending':pending_term,'detail_next':direct_step, 'detail_save':direct_step,
         'seal_expansion':seal_expansion,
         'visual_batch_next':batch,'visual_batch_save':batch,

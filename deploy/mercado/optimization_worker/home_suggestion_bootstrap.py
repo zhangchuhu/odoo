@@ -283,15 +283,15 @@ def available_expansion(store,request_id,claim,db,used,*,fence):
     if (record.get('retired') or not validate_bootstrap(draft,claim,request_id) or not isinstance(selection,dict)
             or not isinstance(selection.get('profile'),dict)):
         raise ValueError('Current suggestion selection required')
-    scope=(request_id,draft['digest'],claim['lease_epoch'])
-    verified={(r['prefix'],r['evidence_sha256']) for r in reads(db,scope) if r['state']=='observed'}
-    rows=observations(db,scope)
-    if any((r['prefix'],r['evidence_sha256']) not in verified for r in rows):raise ValueError('Suggestion observation lacks matching read evidence')
     if selection.get('search_term_version') == 5:
         from .shein_four_groups import verified_queries
         if tuple(used)!=verified_queries(record,claim) or fence() is not True:
             raise ValueError('V5 expansion forbidden')
         return []
+    scope=(request_id,draft['digest'],claim['lease_epoch'])
+    verified={(r['prefix'],r['evidence_sha256']) for r in reads(db,scope) if r['state']=='observed'}
+    rows=observations(db,scope)
+    if any((r['prefix'],r['evidence_sha256']) not in verified for r in rows):raise ValueError('Suggestion observation lacks matching read evidence')
     seen = {_normalized(q) for q in used}
     if selection.get('search_term_version') == 4:
         validate_v4_selection(selection, record, claim)
@@ -340,6 +340,23 @@ def restore_home_suggestions(store,old_request,new_request,old_claim,new_claim,d
     initialize(db);source=(old_request,draft['digest'],old_claim['lease_epoch'])
     read_rows=reads(db,source);rows=observations(db,source)
     unavailable=original.get('suggestion_unavailable')
+    from .shein_four_groups import SOURCE_ONLY, validate_v5_selection, verify_binding
+    if selection.get('generation_mode') == SOURCE_ONLY:
+        from .collector_cli import validate_source
+        profile = selection['profile']
+        if (read_rows or rows or unavailable is not None
+                or draft['source_sha256'] != plan['viewed_source_sha256']
+                or draft['category'] != profile['category_code'] or draft['anchor'] != profile['query_seeds'][0]):
+            raise ValueError('Inconsistent source-only preparation')
+        validate_source(original, old_claim, plan)
+        if original.get('collector_plan'):
+            verify_binding(original, old_claim)
+        else:
+            validate_v5_selection(selection, original, old_claim)
+        # Bind both records in one transaction even if the rollout has been rolled back.
+        _bind_source_terms(store, new_request, new_claim, dict(plan, profile=profile),
+                           fence=fence, expected=selection)
+        return
     if not read_rows and (not isinstance(unavailable,dict) or unavailable.get('source')!='host_report'
                           or unavailable.get('reason') not in ('browser_unavailable','page_unavailable','suggestions_unavailable')):
         raise ValueError('Original suggestion evidence missing')
@@ -365,7 +382,6 @@ def restore_home_suggestions(store,old_request,new_request,old_claim,new_claim,d
         validate_v4_selection(selection, original, old_claim)
         validate_v4_selection(selection, target_record, new_claim)
     if selection.get('search_term_version') == 5:
-        from .shein_four_groups import validate_v5_selection
         if selection['suggestions'] != _v5_suggestions(selection['profile'],read_rows,rows):
             raise ValueError('Missing V5 suggestion evidence')
         validate_v5_selection(selection,original,old_claim)
@@ -388,3 +404,47 @@ def restore_home_suggestions(store,old_request,new_request,old_claim,new_claim,d
         db.execute('RELEASE home_suggestion_recovery')
     except Exception:
         db.execute('ROLLBACK TO home_suggestion_recovery');db.execute('RELEASE home_suggestion_recovery');raise
+
+
+def generate_search_terms(store, request_id, claim, data, *, fence):
+    """Atomically bind a verified source and its V5 terms without browser evidence."""
+    return _bind_source_terms(store, request_id, claim, data, fence=fence, expected=None)
+
+
+def _bind_source_terms(store, request_id, claim, data, *, fence, expected):
+    from .collector_cli import validate_source
+    from .shein_four_groups import SOURCE_ONLY, seal, source_only
+    from .visual_profile import validate_profile
+
+    if fence() is not True:
+        raise ValueError('Active lease required')
+    with store._db() as db:
+        record = store._get(db, request_id)
+        snapshot = record['context']['snapshot']
+        if ((expected is None and not source_only(record)) or record.get('retired')
+                or (record.get('collector_plan') and expected is None)
+                or record.get('state') != 'prepared' or record.get('task_type') != 'research.bestseller'
+                or record.get('payload') != claim.get('payload') or record.get('suggestion_unavailable')
+                or snapshot.get('snapshot_id') != claim.get('snapshot_id')):
+            raise ValueError('Active source-only request required')
+        validate_source(record, claim, data)
+        platform = snapshot['payload']['collection_config']['platform']
+        profile = validate_profile(data['profile'], platform)
+        if profile != data['profile']:
+            raise ValueError('Invalid source visual profile')
+        draft = make_bootstrap(claim, request_id, data['viewed_source_sha256'],
+                               profile['category_code'], profile['query_seeds'][0], platform=platform)
+        selection = seal(record, claim, profile, None, generation_mode=SOURCE_ONLY)
+        if expected is not None and selection != expected:
+            raise ValueError('Source-only recovery mismatch')
+        if record.get('suggestion_selection') is not None:
+            if record.get('suggestion_bootstrap') != draft or record['suggestion_selection'] != selection:
+                raise ValueError('Source-only plan already sealed')
+        else:
+            if fence() is not True:
+                raise ValueError('Active lease required')
+            if record.get('suggestion_bootstrap') or record.get('collector_plan'):
+                raise ValueError('Conflicting preparation already started')
+            record.update(suggestion_bootstrap=draft, suggestion_selection=selection)
+            store._put(db, record)
+        return selection['queries']

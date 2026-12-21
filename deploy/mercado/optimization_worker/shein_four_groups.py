@@ -32,6 +32,28 @@ def enabled(record):
     return eligible(payload) and (payload['site_id'] == 'MLM' or os.environ.get('SHEIN_FOUR_GROUP_SNAPSHOTS') == 'all')
 
 
+SOURCE_ONLY = 'source_only_v1'
+PLATFORM = 'platform_suggestions'
+MODE_ENV = 'OPTIMIZATION_SEARCH_TERM_MODE'
+
+
+def configured_mode():
+    mode = os.environ.get(MODE_ENV, PLATFORM)
+    if mode not in (SOURCE_ONLY, PLATFORM):
+        raise ValueError('Invalid search term mode')
+    return mode
+
+
+def source_only(record):
+    """Existing selections and partially prepared legacy requests keep their protocol."""
+    selection = record.get('suggestion_selection')
+    if selection:
+        return selection.get('generation_mode') == SOURCE_ONLY
+    if any(record.get(k) for k in ('collector_plan', 'suggestion_bootstrap', 'suggestion_unavailable')):
+        return False
+    return configured_mode() == SOURCE_ONLY and enabled(record)
+
+
 def concepts(text):
     text = re.sub(r'[-_\s]+', ' ', text.casefold())
     text = re.sub(r'\bbutton down\b', 'button front', text)
@@ -122,7 +144,9 @@ def observed_texts(profile, rows):
             profile['construction']+profile['selling_points']+profile['style'])]
 
 
-def seal(record, claim, profile, suggestions):
+def seal(record, claim, profile, suggestions, *, generation_mode=None):
+    if generation_mode is not None and (generation_mode != SOURCE_ONLY or suggestions is not None):
+        raise ValueError('Invalid source-only generation inputs')
     ctx = record['context']
     snap = ctx['snapshot']['payload']
     if not eligible(snap) or claim.get('task_type') != 'research.bestseller':
@@ -146,11 +170,14 @@ def seal(record, claim, profile, suggestions):
                 snapshot_digest=canonical_hash(snap), suggestion_digest=canonical_hash(suggestions))
     result = dict(search_term_version=5, profile=profile, groups=groups, queries=queries,
                   search_tiers=queries, suggestions=suggestions, features=features, research_meta=meta)
+    if generation_mode == SOURCE_ONLY:
+        result['generation_mode'] = SOURCE_ONLY
     return dict(result, search_digest=canonical_hash(result))
 
 
 def validate_v5_selection(selection: dict, record: dict, claim: dict) -> None:
-    if selection != seal(record,claim,selection['profile'],selection['suggestions']):
+    if selection != seal(record,claim,selection['profile'],selection['suggestions'],
+                         generation_mode=selection.get('generation_mode')):
         raise ValueError('V5 selection changed')
 
 

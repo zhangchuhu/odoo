@@ -31,7 +31,7 @@ def _profile_hint(error):
         return _PROFILE_HINTS[3]
     if error=='Suggestion profile anchor mismatch':
         return _PROFILE_HINTS[4]
-_PLAN_GUIDANCE = '检查 category 与 visual_profile.category_code 一致；主页策略提交 seal_suggestions 返回的原顺序，其他策略使用 query_seeds 原顺序，搜索词不能包含颜色尺码；校验其他字段及枚举。'
+_PLAN_GUIDANCE = '检查 category 与 visual_profile.category_code 一致；主页策略提交已封存的搜索词原顺序，其他策略使用 query_seeds 原顺序，搜索词不能包含颜色尺码；校验其他字段及枚举。'
 _PLAN_REJECT = json.dumps({'accepted':False,'code':'invalid_plan','guidance':_PLAN_GUIDANCE}, ensure_ascii=False, separators=(',',':')).encode()
 _VISUAL_REJECTIONS={
     'Existing visual decision conflicts with current candidate':'visual_decision_conflict',
@@ -116,7 +116,7 @@ def handle_message(bridge, raw):
         if not isinstance(message,dict) or set(message)!={'operation','data'} or not isinstance(message['data'],dict):
             return _REJECT
         operation=message['operation']
-        if operation not in ('visual_batch_next','visual_batch_save','search_next','search_save','search_term_save','search_term_pending','direct_visual_unavailable','direct_visual_photo','direct_gallery_image','direct_gallery_manifest','detail_next','detail_save','candidate_failure','prepare_suggestions','record_suggestions','suggestions_unavailable','seal_suggestions','home_expansion_options','reserve_captcha_attempt','captcha_attempt_diagnostic','arm_home_verification','visual_candidate_status','submit_visual_verdict','window_blocked','page_blocked','binding_status','seal_expansion','prior_lease_status','plan','submit','submit_staged','manifest','image','image_saved','finish','reconcile_image','reconcile_evidence'):
+        if operation not in ('visual_batch_next','visual_batch_save','search_next','search_save','search_term_save','search_term_pending','direct_visual_unavailable','direct_visual_photo','direct_gallery_image','direct_gallery_manifest','detail_next','detail_save','candidate_failure','generate_search_terms','prepare_suggestions','record_suggestions','suggestions_unavailable','seal_suggestions','home_expansion_options','reserve_captcha_attempt','captcha_attempt_diagnostic','arm_home_verification','visual_candidate_status','submit_visual_verdict','window_blocked','page_blocked','binding_status','seal_expansion','prior_lease_status','plan','submit','submit_staged','manifest','image','image_saved','finish','reconcile_image','reconcile_evidence'):
             return _REJECT
         data=dict(message['data'])
         if operation == 'plan' and not _valid_plan_input(data): return _PLAN_REJECT
@@ -130,7 +130,7 @@ def handle_message(bridge, raw):
             return b'{"accepted":true,"complete":true}'
         if operation=='candidate_failure' and isinstance(result,dict) and set(result)=={'accepted','failure'} and result['accepted'] is True and result['failure'] in ({'decision':'retry'},{'decision':'skipped'}):
             return json.dumps(result,separators=(',',':')).encode()
-        if operation=='seal_suggestions' and isinstance(result,dict) and result.get('accepted') is True and isinstance(result.get('selection'),dict):
+        if operation in ('seal_suggestions','generate_search_terms') and isinstance(result,dict) and result.get('accepted') is True and isinstance(result.get('selection'),dict):
             return json.dumps(result,ensure_ascii=False,separators=(',',':'),allow_nan=False).encode()
         if operation=='home_expansion_options' and isinstance(result,dict) and result.get('accepted') is True and isinstance(result.get('expansion'),dict):
             return json.dumps(result,ensure_ascii=False,separators=(',',':'),allow_nan=False).encode()
@@ -148,7 +148,7 @@ def handle_message(bridge, raw):
             return json.dumps(result,ensure_ascii=False,separators=(',',':'),allow_nan=False).encode()
         return _ACCEPT if result == {'accepted':True} else _REJECT
     except Exception as exc:
-        if operation=='seal_suggestions' and isinstance(exc,(TypeError,ValueError)):
+        if operation in ('seal_suggestions','generate_search_terms') and isinstance(exc,(TypeError,ValueError)):
             hint=_profile_hint(str(exc))
             if hint:
                 return json.dumps(dict(accepted=False,code='invalid_profile',guidance=hint),ensure_ascii=False).encode()

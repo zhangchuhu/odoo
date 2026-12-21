@@ -224,7 +224,7 @@ def gallery_prompt(action):
         + json.dumps(action, ensure_ascii=False))
 
 
-def direct_collection_prompt(action, *, search_ready=False):
+def direct_collection_prompt(action, *, search_ready=False, preparation_record=None):
     bridge = Path(__file__).with_name('RESEARCH_BRIDGE.md')
     payload = action.get('context', {}).get('snapshot', {}).get('payload', {})
     if payload.get('collection_mode') == 'card-only-v1':
@@ -275,6 +275,15 @@ def direct_collection_prompt(action, *, search_ready=False):
                        '调用 seal_suggestions 时将源图 visual_profile 放在 data.profile。'
                        '若返回 invalid_profile，依据 guidance 和 visual_profile.py 对照原图修正，原任务内重试 seal_suggestions，不要重复采集联想词或更改事实。'
                        'plan 的 data.queries 只传 selection.queries[].text 原序全部字符串（1 至 4 条，以实际返回为准，不补词、不截断），保留同一份 visual_profile、任务 strategy 和 design_profile，禁止编造平台证据。')
+        from .shein_four_groups import source_only
+        if not action.get('collector_plan') and source_only(preparation_record or action):
+            preparation = (
+                '先读 binding_status，严格按 binding.next_operation 继续。生成搜索词前不操作网页。'
+                '仅当要求 generate_search_terms 时看原图，调用该操作，data 仅含 source_artifact_id 字符串、'
+                'viewed_source_sha256 和 profile（完整 visual_profile）。invalid_profile 时按 guidance 修正。'
+                'plan 使用返回的 selection.queries 或 binding.queries 的全部 text 原序字符串（1 至 4 条），'
+                '保留同一 visual_profile、strategy 和 design_profile。禁止补词、截断或修改。'
+                '仅在 search_next 分配正式搜索后输入完整词，忽略下拉建议，不读取或截图联想词。')
         browser_check = ''
         if platform == 'shein-us' and payload.get('search_group_schema') == 5 and rounds:
             browser_check = (
@@ -407,10 +416,10 @@ def direct_collection_prompt(action, *, search_ready=False):
     return instructions + '任务数据：\n' + json.dumps(action, ensure_ascii=False)
 
 
-def research_prompt(action, *, search_ready=False):
+def research_prompt(action, *, search_ready=False, preparation_record=None):
     from .direct_collection_mode import is_direct_collection
     if is_direct_collection(action):
-        return direct_collection_prompt(action, search_ready=search_ready)
+        return direct_collection_prompt(action, search_ready=search_ready, preparation_record=preparation_record)
     if action.get('action') == 'collect_candidate_images':
         return gallery_prompt(action)
     supplied=action.get('collector_plan') or {}
@@ -1102,7 +1111,12 @@ class Dispatcher:
                                 trace_bridge('binding_status', search_ready)
                                 if not search_ready and callable(getattr(bridge, 'close', None)):
                                     bridge.close()
-                        prompt = research_prompt(staged_action, search_ready=search_ready)
+                        # Use the durable preparation mode even after a switch/lease change.
+                        preparation_record = None
+                        if snapshot.get('search_group_schema') == 5 and not staged_action.get('collector_plan'):
+                            preparation_record = self.store.inspect(request)
+                        prompt = research_prompt(staged_action, search_ready=search_ready,
+                                                 preparation_record=preparation_record)
                         stop=threading.Event()
                         def serve():
                             poll=getattr(bridge,'poll_progress',None)
