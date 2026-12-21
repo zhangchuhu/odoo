@@ -12,6 +12,7 @@ def database(private):
           job INTEGER PRIMARY KEY, company INTEGER NOT NULL, owner TEXT UNIQUE NOT NULL,
           url TEXT NOT NULL, attempt TEXT, number INTEGER DEFAULT 0, command TEXT,
           ticket TEXT, result TEXT, session TEXT, win INTEGER, tab INTEGER, reason TEXT)""")
+        db.execute("CREATE TABLE IF NOT EXISTS current_gallery_jobs (job INTEGER PRIMARY KEY)")
         db.execute("CREATE TABLE IF NOT EXISTS coordinator (singleton INTEGER PRIMARY KEY CHECK(singleton=1), profile TEXT NOT NULL)")
         db.execute("""CREATE TABLE IF NOT EXISTS events (job INTEGER, number INTEGER, command TEXT,
                    result TEXT, win INTEGER, tab INTEGER, reason TEXT, observed_at TEXT DEFAULT CURRENT_TIMESTAMP)""")
@@ -22,6 +23,8 @@ def request(private, job, command, attempt=None):
     with database(private) as db:
         db.execute("INSERT OR IGNORE INTO tabs(job,company,owner,url) VALUES (?,?,?,?)",
                    (job.id,job.company_id.id,secrets.token_hex(16),job.url))
+        if getattr(job, 'destination', None) == 'bestseller':
+            db.execute("INSERT OR IGNORE INTO current_gallery_jobs VALUES (?)", (job.id,))
         db.execute("""UPDATE tabs SET command=?,ticket=?,result=NULL,attempt=?,
                    number=number+? WHERE job=? AND company=?""",
                    (command,secrets.token_hex(16),attempt,int(command=='open'),job.id,job.company_id.id))
@@ -48,6 +51,8 @@ def exchange(private, message):
             return {'ok':False}
         if message['operation']=='detail_tab_poll':
             cmd=db.execute("SELECT * FROM tabs WHERE command IS NOT NULL ORDER BY CASE command WHEN 'close' THEN 1 ELSE 0 END, COALESCE((SELECT MAX(rowid) FROM events WHERE events.job=tabs.job),0), job LIMIT 1").fetchone()
+            if cmd and db.execute("SELECT 1 FROM current_gallery_jobs WHERE job=?", (cmd['job'],)).fetchone():
+                cmd = dict(cmd, capture_mode='current_gallery')
             return {'ok':True,'command':dict(cmd) if cmd else None}
         result=message.get('result')
         if result not in ('created','reused','verification','closed','released','error','focused'):

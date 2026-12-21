@@ -60,6 +60,21 @@ class DetailLinkCase(TransactionCase):
         job._finish({'scope':'product'}, {'title':'测试套装'}, '2026-12-12T00:00:01+00:00')
         self.assertEqual(job.library_id,entry)
         self.assertEqual(job.state,'done')
+        self.assertIn('复用图库记录', job.message)
+        self.assertIn('颜色未知', job.message)
+        second = self.env['meli.optimization.detail.link'].browse(
+            ui.workbench_detail_link_submit(url+'&color=Azul&size=L', str(uuid.uuid4())))
+        artifact = ui.workbench_upload_garment(second.case_id.id,base64.b64encode(raw).decode(),'image/png')
+        second.images = [dict(image, artifact_id=str(artifact))]
+        second._finish(dict(scope='variant',options=['Color: Rosa','Size: L'],listing=''),
+                       dict(title='测试套装',color_name='Rosa',color_status='mismatch'), '2026-12-12T00:00:02+00:00')
+        self.assertEqual(second.library_id, entry)
+        self.assertEqual(entry.payload['selected_variant'], dict(scope='product',options=[],listing=''))
+        self.assertIn('已按页面采集', second.message)
+        self.assertEqual(second.observed_metadata['color_name'], 'Rosa')
+        self.assertEqual(second._previous_detail_gallery('', [image['sha256']]), entry)
+        self.assertFalse(second._previous_detail_gallery('MLM1', [image['sha256']]))
+        self.assertFalse(second._previous_detail_gallery('', ['0'*64]))
 
 
 @tagged('post_install', '-at_install')

@@ -114,3 +114,31 @@ class DetailLinkReceiptTests(unittest.TestCase):
                 del msg['data']['color_evidence']
             self.assertFalse(receive(private,msg,platform)['ok'])
             self.assertEqual(json.loads((folder/'receipt').read_text()),msg['data'])
+
+    def test_current_gallery_locks_landed_href_and_identity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            private = Path(tmp)
+            epoch = '1'*32
+            url = 'https://us.shein.com/Test-p-801.html?color=Blue&sku_id=12'
+            job = SimpleNamespace(id=3,company_id=SimpleNamespace(id=1),url=url,destination='bestseller')
+            tabs.request(private,job,'open',epoch)
+            cmd = tabs.exchange(private,dict(operation='detail_tab_poll',profile='0'*32))['command']
+            self.assertEqual(cmd['capture_mode'],'current_gallery')
+            ack = dict(profile='0'*32,operation='detail_tab_ack',ticket=cmd['ticket'],result='created',win=2,tab=4)
+            self.assertTrue(tabs.exchange(private,ack)['ok'])
+            folder = private/'detail-links'/epoch
+            folder.mkdir(parents=True)
+            grant = dict(parse_detail_link(url), capture_mode='current_gallery')
+            (folder/'grant').write_text(json.dumps(grant))
+            landed = marked_link(url.replace('Blue','Pink'),cmd['owner'])
+            msg = dict(operation='detail_link_target',attempt=cmd['owner'],href=landed,tab_id=4,window_id=2,reader_version=2)
+            for bad in ('sku_id=12','801'):
+                self.assertFalse(receive(private,dict(msg,href=landed.replace(bad,'999')),'shein-us')['ok'])
+            self.assertEqual(receive(private,msg,'shein-us')['target'],dict(parse_detail_link(landed),capture_mode='current_gallery'))
+            self.assertTrue(receive(private,dict(msg, reader_version=None),'shein-us')['target']['garment'])
+            msg.update(operation='detail_link_receipt',epoch=epoch,data=dict(href=landed,color_evidence={'invalid':True}))
+            changed = landed.replace('Pink','Green')
+            self.assertFalse(receive(private,dict(msg,href=changed,data=dict(href=changed)),'shein-us')['ok'])
+            self.assertFalse(receive(private,dict(msg,tab_id=5),'shein-us')['ok'])
+            self.assertTrue(receive(private,msg,'shein-us')['ok'])
+            self.assertEqual(json.loads((folder/'receipt').read_text()),dict(href=landed))

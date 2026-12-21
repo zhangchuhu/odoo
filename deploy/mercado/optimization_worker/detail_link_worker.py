@@ -14,7 +14,7 @@ from PIL import Image
 from . import detail_link_tabs as tabs
 from .detail_link_codex import capture, Verification, WindowUnavailable
 from .domain import canonical_hash
-from .detail_link_receipt import mercado_link_color, parse_detail_link
+from .detail_link_receipt import identity, mercado_link_color, parse_detail_link
 from .collector_progress import CollectorProgressError
 from .direct_gallery import gallery_event
 from .gallery_download import fetch_verified_source, supported_url
@@ -32,6 +32,33 @@ def checkpoint(job):
     if job.env.cr.fetchone()[0] not in ('queued', 'running'):
         raise Cancelled()
     job.invalidate_recordset()
+
+
+def gallery_metadata(metadata, target, attrs):
+    # Never infer a displayed colour from URL options, a size or a cover.
+    names = [metadata.pop('color_name', None)]
+    for label in attrs:
+        match = re.fullmatch(r'(?:Colou?r\s*[:：]|Botón \d+ de \d+, Seleccionado,)\s*(.{1,80})', label, re.I)
+        if match:
+            names.append(match[1])
+    def clean(value):
+        if isinstance(value, str) and value.strip() and len(value) <= 80 and value.isprintable():
+            return value.strip()
+    observed = {name.casefold(): name for value in names if (name := clean(value))}
+    hints = set()
+    for pair in target['selectors']:
+        key, value = pair
+        name = clean(value) if key.lower() == 'color' else mercado_link_color(dict(target, selectors=[pair]))
+        if name:
+            hints.add(name)
+    metadata.pop('requested_color', None)
+    metadata.update(capture_mode='current_gallery', color_status='unknown')
+    if len(hints) == 1:
+        metadata['requested_color'] = next(iter(hints))
+    if len(observed) == 1:
+        metadata.update(color_name=next(iter(observed.values())), color_status='observed')
+        if len(hints) == 1 and metadata['requested_color'].casefold() not in observed:
+            metadata['color_status'] = 'mismatch'
 
 
 def observe(job, private):
@@ -55,9 +82,11 @@ def observe(job, private):
     metadata = dict(data['metadata'])
     metadata.pop('garment', None)
     garment = job.destination == 'garment'
+    current = job.destination == 'bestseller'
+    matches = identity(final) == identity(target) if current else final == target
+    if not matches or (target['platform'] != 'mercado-libre-mx' and data['listing']):
+        raise ValueError('商品或链接参数已变化，请重新核对链接')
     if garment:
-        if final != target or (target['platform'] != 'mercado-libre-mx' and data['listing']):
-            raise ValueError('商品或链接参数已变化，请重新核对链接')
         requested = job.requested_garment_id
         if requested:
             keys = requested._identity_values()
@@ -70,23 +99,20 @@ def observe(job, private):
     if target['platform'] == 'temu':
         observation = data['observation']
         sources = observation['images']
-        if (final != target or observation['item'] != target['item']
-                or observation['selectors'] != target['selectors']
+        if (observation['item'] != target['item']
+                or observation['selectors'] != final['selectors']
                 or not isinstance(sources, list) or not 1 <= len(sources) <= 100
                 or not all(supported_url(src, 'temu') for src in sources)
-                or (not garment and dict(target['selectors']).get('top_gallery_url', sources[0]) != sources[0])
                 or len(set(sources)) != len(sources)):
             raise ValueError('Temu 商品、规格或原图清单不匹配')
         attrs = [f'{k}={v}' for k,v in target['selectors'] if k != 'top_gallery_url']
-        return sources, dict(listing='', options=attrs, scope='variant' if attrs else 'product'), metadata
-    event = gallery_event(target['platform']+':'+target['item'], data['observation'])
-    attrs = json.loads(data['observation']['variant'])[2]
-    if not garment and (expected := mercado_link_color(target)):
-        actual = metadata.get('color_name')
-        if (final != target or not isinstance(actual, str) or actual.strip().casefold() != expected.casefold()
-                or attrs):
-            raise ValueError('无法核对链接指定的固定颜色，请检查商品页颜色和规格')
-        attrs = ['Color: ' + actual.strip()]
+    else:
+        event = gallery_event(target['platform']+':'+target['item'], data['observation'])
+        sources = event['manifest']['images']
+        attrs = json.loads(data['observation']['variant'])[2]
+    if current:
+        gallery_metadata(metadata, target, attrs)
+        attrs = []
     if garment and 'color_name' not in metadata:
         for label in attrs:
             match = re.fullmatch(r'(?:Colou?r\s*[:：]|Botón \d+ de \d+, Seleccionado,)\s*(.{1,80})', label, re.I)
@@ -94,7 +120,7 @@ def observe(job, private):
                 metadata['color_name'] = match[1].strip()
                 break
     variant = {'listing':data['listing'],'options':attrs,'scope':'variant' if attrs else 'product'}
-    return event['manifest']['images'], variant, metadata
+    return sources, variant, metadata
 
 
 def collect(job, private):

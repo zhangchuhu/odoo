@@ -18,12 +18,19 @@
     function marker(raw) {
         return new URLSearchParams(new URL(raw).hash.slice(1)).get(key);
     }
-    function sameProduct(raw, original) {
+    function sameProduct(raw, original, mode) {
         const a = new URL(raw), b = new URL(original);
         if (a.origin !== b.origin || a.pathname !== b.pathname) return false;
         const selectors = url => [...url.searchParams,...new URLSearchParams(url.hash.slice(1))]
             .filter(([k]) => /^(top_gallery_url|goods_id|spec_id|spec_ids|spec_gallery_id|wid|pdp_filters|attributes|sku|sku_id|sku_code|searchvariation|variation|variation_id|color|color_id|size|size_id)$/i.test(k)).sort();
-        return JSON.stringify(selectors(a)) === JSON.stringify(selectors(b));
+        const identity = url => selectors(url).filter(([key,value]) => {
+            if (mode !== 'current_gallery') return true;
+            if (/^color(_id)?$/i.test(key)) return false;
+            if (url.hostname === 'www.temu.com' && key === 'top_gallery_url') return false;
+            return !(/\.mercadolibre\.com\.mx$/.test(url.hostname) && /^attributes$/i.test(key) &&
+                /^COLOR_SECONDARY_COLOR:[A-Za-z0-9+/]+={0,2}$/.test(value));
+        });
+        return JSON.stringify(identity(a)) === JSON.stringify(identity(b));
     }
 
     async function run(cmd) {
@@ -52,7 +59,7 @@
         const inside = tabs.filter(t => t.windowId===win && !t.incognito);
         const known = cmd.session===session && cmd.win===win ? inside.find(t=>t.id===cmd.tab) : null;
         const raw = t=>t.pendingUrl || t.url;
-        const matches = t=>raw(t) && sameProduct(raw(t),cmd.url) && marker(raw(t))===cmd.owner;
+        const matches = t=>raw(t) && sameProduct(raw(t),cmd.url,cmd.capture_mode) && marker(raw(t))===cmd.owner;
         const candidates = inside.filter(matches);
         if (candidates.length>1) throw Error('任务页归属有歧义');
         // Same-session numeric IDs are authoritative. A copied marked URL must
@@ -72,7 +79,7 @@
             await api.tabs.remove(tab.id);
             return finish('closed',tab.id,'已关闭任务页');
         }
-        if (!tab && known && cmd.command==='open' && sameProduct(raw(known),cmd.url) && !marker(raw(known))) {
+        if (!tab && known && cmd.command==='open' && sameProduct(raw(known),cmd.url,cmd.capture_mode) && !marker(raw(known))) {
             tab=await api.tabs.update(known.id,{url:mark(raw(known),cmd.owner)});
         }
         if (!tab && cmd.command==='focus') return finish('released',null,'原验证页已失效');

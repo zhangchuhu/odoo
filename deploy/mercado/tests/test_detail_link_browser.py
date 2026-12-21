@@ -7,7 +7,6 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 from optimization_worker import detail_link_worker as worker
-from optimization_worker.detail_link_receipt import reader_target
 from PIL import Image
 from playwright.sync_api import sync_playwright, Error
 
@@ -33,7 +32,7 @@ class LinkBrowser(unittest.TestCase):
         cls.browser.close()
         cls.api.stop()
 
-    def read(self, platform, url, item, body, listing='', selectors=None, relay=False, garment=False):
+    def read(self, platform, url, item, body, listing='', selectors=None, relay=False, garment=False, capture_mode=None):
         folder = WORKER/('shein_extension' if platform=='shein-us' else 'chrome_extension')
         script='\n'.join(p.read_text() for p in (folder/'gallery_visible.js',folder/'direct_gallery.js',folder/'detail_link_read.js'))
         if platform == 'shein-us':
@@ -50,9 +49,9 @@ class LinkBrowser(unittest.TestCase):
             page.route('**/*',route)
             page.goto(url)
             if relay:
-                return self.relay(page,folder,script,dict(platform=platform,item=item,listing=listing,selectors=selectors,garment=garment))
+                return self.relay(page,folder,script,dict(platform=platform,item=item,listing=listing,selectors=selectors,garment=garment,capture_mode=capture_mode))
             return page.evaluate('async t=>{'+script+'\nreturn readDetailLink(t)}',
-                                 dict(platform=platform,item=item,listing=listing,selectors=selectors or [],garment=garment))
+                                 dict(platform=platform,item=item,listing=listing,selectors=selectors or [],garment=garment,capture_mode=capture_mode))
         finally:
             page.close()
 
@@ -337,24 +336,53 @@ class LinkBrowser(unittest.TestCase):
             self.assertEqual(receipt['metadata'].get('color_name'), name)
             self.assertEqual(gallery_event('mercado-libre-mx:' + target['item'], receipt['observation'])['manifest']['images'], images)
 
-        # The link specifies a fixed colour, while the visible buttons are sizes.
-        url = url.replace('searchVariation=1234', 'attributes=COLOR_SECONDARY_COLOR%3AQXp1bA%3D%3D')
+        # #29: direct listing, no URL selectors, a fixed colour and unselected sizes.
+        direct = 'https://articulo.mercadolibre.com.mx/MLM-4545624318-test-_JM'
+        html = body.replace('2450456013','4545624318').replace('Azul','Rosa')
+        marker = '#odoo-detail-link=' + 'f'*32
+        self.check_current_gallery(direct+marker, html, images, 'observed', 'Rosa')
+        self.check_current_gallery(url, body, images, 'observed', 'Azul')
+        fixed = url.replace('searchVariation=1234', 'attributes=COLOR_SECONDARY_COLOR%3AQXp1bA%3D%3D')
+        self.check_current_gallery(fixed, body, images, 'observed', 'Azul')
+        self.check_current_gallery(fixed, body.replace('Azul', 'Rojo'), images, 'mismatch', 'Rojo')
+        self.check_current_gallery(fixed, body.replace(color, ''), images, 'unknown', None)
+
+    def check_current_gallery(self, url, body, images, status=None, color=None):
         target = parse_detail_link(url)
         job = SimpleNamespace(destination='bestseller', target=target)
-        reader = reader_target(target, garment=False)
-        receipt = self.read(**reader, url=url, body=body, relay=True)
+        receipt = self.read(**target, capture_mode='current_gallery', url=url, body=body, relay=True)
+        self.assertNotIn('color_evidence', receipt)
         with patch.object(worker, 'capture', return_value=receipt):
             sources, variant, meta = worker.observe(job, None)
         self.assertEqual(sources, images)
-        self.assertEqual(meta['color_name'], 'Azul')
-        self.assertEqual(variant['options'], ['Color: Azul'])
-        for html in (body.replace('Azul', 'Rojo'), body.replace(color, '')):
-            receipt = self.read(**reader, url=url, body=html, relay=True)
-            with patch.object(worker, 'capture', return_value=receipt), self.assertRaisesRegex(ValueError, '颜色'):
+        self.assertEqual(variant, dict(scope='product', options=[], listing=target['listing']))
+        if status:
+            self.assertEqual(meta['color_status'], status)
+            self.assertEqual(meta.get('color_name'), color)
+        with patch.object(worker,'capture',return_value=dict(receipt,listing='MLM12345')):
+            with self.assertRaises(ValueError):
                 worker.observe(job, None)
-        for query in ('&size=M', '&color_id=12', '&attributes=COLOR_SECONDARY_COLOR:QQ=='):
-            mixed = parse_detail_link(url.split('#')[0]+query)
-            self.assertEqual(reader_target(mixed, garment=False), mixed)
+
+    def test_current_gallery_ignores_color_anchors(self):
+        for platform in ('temu','shein-us','mercado-libre-mx'):
+            url, body, images, other = self.color_page(platform)
+            with self.subTest(platform=platform):
+                url = url.replace('top_gallery_url='+images[0], 'top_gallery_url='+other)
+                url = url.replace('color_id=11','color=Negro').replace('searchVariation=1190','searchVariation=2290')
+                self.check_current_gallery(url, body, images)
+
+    def test_current_gallery_without_color_or_size(self):
+        for platform, boundary in [('temu','<div role="radiogroup"'),('shein-us','<div class="product-intro__size">')]:
+            url, body, images, _ = self.color_page(platform, query='')
+            body = body.split(boundary)[0]
+            if platform == 'shein-us':
+                body = '<div class="product-intro__gallery">' + body.split('<div class="product-intro__gallery">')[1]
+            with self.subTest(platform=platform):
+                self.check_current_gallery(url, body, images, 'unknown', None)
+        url, body, images, _ = self.color_page('temu')
+        for broken in (body.replace('2 of 2','3 of 3'),body.replace(images[1],images[0])):
+            with self.assertRaises(Error):
+                self.read(**parse_detail_link(url), capture_mode='current_gallery', url=url, body=broken)
 
     def test_company_gallery_does_not_require_color_mapping_or_swatch_match(self):
         for platform in ('mercado-libre-mx','temu','shein-us'):

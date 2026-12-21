@@ -3,6 +3,7 @@
 // Temu exposes the main gallery as numbered radio controls. Never scan the
 // recommendation grid, reviews or arbitrary images for additional photos.
 async function readDetailLink(target) {
+    const currentGallery = target.capture_mode === 'current_gallery';
     const href = location.href;
     const url = new URL(href);
     const item = url.pathname.match(/-g-(\d+)\.html\/?$/)?.[1] || url.searchParams.get('goods_id');
@@ -12,8 +13,9 @@ async function readDetailLink(target) {
     }
     const label = el => el.getAttribute('aria-label') || el.alt || '';
     const position = el => label(el).match(/^(?:Product image|Imagen del producto|商品图片?)\s*(\d+)\s*(?:of|de|\/)\s*(\d+)$/i);
-    const controls = [...document.querySelectorAll('[role="radio"],input[type="radio"]')]
+    const readControls = () => [...document.querySelectorAll('[role="radio"],input[type="radio"]')]
         .filter(el => position(el) && el.getClientRects().length);
+    const controls = readControls();
     const title = document.querySelector('h1')?.innerText.trim().split('\n').filter(Boolean).at(-1);
     if (!title || !controls.length || controls.length > 100 ||
         controls.some((el,i) => +position(el)[1] !== i+1 || +position(el)[2] !== controls.length)) {
@@ -26,7 +28,7 @@ async function readDetailLink(target) {
         }
         return src;
     };
-    const selection = !target.garment && temuColorSelection();
+    const selection = !target.garment && !currentGallery && temuColorSelection();
     const images = [];
     for (const control of controls) {
         if (location.href !== href || !control.isConnected) throw Error('Temu 商品页已变化');
@@ -46,6 +48,14 @@ async function readDetailLink(target) {
         if (!main) throw Error('Temu 商品大图未加载');
         images.push(original(main));
     }
+    if (currentGallery) {
+        const final = readControls();
+        if (final.length !== controls.length || final.some((el,i) => {
+            const thumb = el.querySelector('img');
+            return el !== controls[i] || +position(el)[1] !== i+1 || +position(el)[2] !== final.length ||
+                (thumb?.src?.includes('kwcdn.com/product/') && original(thumb) !== images[i]);
+        })) throw Error('采集期间图库已变化');
+    }
     const first = !target.garment && url.searchParams.get('top_gallery_url');
     // A Temu video poster can also be the selected colour's lead photo.
     // Require independent evidence from both controls before adding it.
@@ -63,8 +73,8 @@ async function readDetailLink(target) {
             images.unshift(first);
         }
     }
-    if (location.href !== href || (first && first !== images[0]) || new Set(images).size !== images.length) {
-        throw Error('Temu 规格首图或图片顺序不匹配');
+    if (location.href !== href || (!currentGallery && first && first !== images[0]) || new Set(images).size !== images.length) {
+        throw Error(currentGallery ? '采集期间图库已变化或图片重复' : 'Temu 规格首图或图片顺序不匹配');
     }
     const heading = document.querySelector('h1');
     const clean = heading.cloneNode(true);
@@ -85,9 +95,14 @@ async function readDetailLink(target) {
     if (rating) metadata.rating_display = rating.getAttribute('aria-label').split(' ')[0];
     if (reviews) metadata.reviews_display = reviews;
     const receipt = {href, metadata, listing:'', observation:{item, selectors:target.selectors, images}};
-    if (target.garment) {
+    if (target.garment || currentGallery) {
         const color = lines.match(/(?:^|\n)\s*(?:Colou?r|颜色)\s*[:：][ \t]*([^\n]{1,80})(?:\n|$)/i)?.[1].trim();
         if (color) metadata.color_name = color;
+        if (currentGallery && !color) {
+            const selected = [...document.querySelectorAll('[role="radiogroup"][aria-label="Color" i] [role="radio"][aria-checked="true"]')]
+                .filter(el => el.getClientRects().length);
+            if (selected.length === 1 && label(selected[0])) metadata.color_name = label(selected[0]);
+        }
         return receipt;
     }
     const evidence = temuColorEvidence(target,images,selection);

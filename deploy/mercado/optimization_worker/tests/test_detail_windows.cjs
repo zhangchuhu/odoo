@@ -68,3 +68,19 @@ test('replacement tab survives a lost acknowledgement after the original tab mov
     assert.notEqual(replacement.tab,first.tab);
     assert.equal((await run('open',request)).tab,replacement.tab);
 });
+
+test('only current gallery tolerates landing colour changes, never SKU or listing changes', async()=>{
+    for (const [before,after,mode,expected] of [
+        ['color=Blue','color=Pink','current_gallery','closed'],
+        ['color=Blue','color=Pink',undefined,'released'],
+        ['sku_id=123','sku_id=456','current_gallery','released'],
+        ['wid=MLM123','wid=MLM456','current_gallery','released'],
+    ]) {
+        const {run,tabs}=fixture();
+        const command={url:url+'?'+before,capture_mode:mode};
+        const first=await run('open',command);
+        const tab=await tabs.get(first.tab);
+        await tabs.update(first.tab,{url:tab.url.replace(before,after)});
+        assert.equal((await run('close',{...first,...command})).result,expected);
+    }
+});

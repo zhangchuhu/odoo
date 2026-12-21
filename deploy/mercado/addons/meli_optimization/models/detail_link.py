@@ -42,6 +42,27 @@ class DetailLink(models.Model):
     _pending_idx = models.Index('(destination, state, next_check_at, id)')
     _unique_request = models.Constraint('UNIQUE(company_id, request_key)', '重复提交')
 
+    def _previous_detail_gallery(self, listing, digests):
+        # Before product-level capture, external_key included colour and size.
+        # Match only complete direct imports, never another collection source.
+        candidates = self.env[PREFIX+'library'].search([
+            ('company_id', '=', self.company_id.id), ('name', '=', self.target['item']),
+            ('gallery_state', '=', 'complete'), ('collection_archived', '=', False),
+            ('task_id', '=', False),
+        ])
+        for entry in candidates:
+            payload = entry.payload
+            source = payload.get('source_snapshot') or {}
+            target = source.get('target') or {}
+            selected = payload.get('selected_variant') or {}
+            if (source.get('source') == 'detail_link'
+                    and target.get('platform') == self.target['platform']
+                    and target.get('item') == self.target['item']
+                    and selected.get('listing', '') == listing
+                    and [photo['sha256'] for photo in payload['images']] == digests):
+                return entry
+        return candidates.browse()
+
     def _finish(self, variant, metadata, observed_at):
         self.ensure_one()
         metadata = dict(metadata)
@@ -55,6 +76,11 @@ class DetailLink(models.Model):
         source = self.snapshot_id.payload
         item = self.target['item']
         evidence = [dict(id='detail', source=self.url, observed_at=observed_at)]
+        if self.destination == 'bestseller':
+            listing = variant.get('listing', '')
+            if self.target['listing'] and listing != self.target['listing']:
+                raise ValidationError('指定刊登未匹配')
+            variant = dict(listing=listing, options=[], scope='product')
         gallery = dict(schema_version='1', evidence=evidence, observed_at=observed_at,
                        reference_item_id=item, selected_variant=variant, images=photos,
                        gallery_manifest_hash=canonical_hash(photos), completeness_status='complete')
@@ -64,17 +90,26 @@ class DetailLink(models.Model):
             return
         for photo in photos:
             self.case_id._library_image(self.case_id, photo)
+        digests = [photo['sha256'] for photo in photos]
         key = canonical_hash(['detail_link', self.company_id.id, self.target['platform'], item,
-                              variant, [photo['sha256'] for photo in photos]])
+                              variant, digests])
         library = self.env[PREFIX+'library']
         entry = library.search([('company_id','=',self.company_id.id),('external_key','=',key)], limit=1)
+        if not entry:
+            entry = self._previous_detail_gallery(variant['listing'], digests)
+        reused = bool(entry)
         if not entry:
             candidate = dict(metadata, platform=self.target['platform'], item_id=item, url=self.url, observed_at=observed_at)
             entry = library._append(dict(company_id=self.company_id.id, case_id=self.case_id.id,
                 snapshot_id=self.snapshot_id.id, name=item, external_key=key, result_hash=key,
                 site_id=source['site_id'], gallery_state='complete',
                 payload=dict(gallery, source_snapshot=source, research_candidate=candidate)))
-        self.write(dict(state='done', library_id=entry.id, observed_metadata=dict(metadata, observed_at=observed_at), message=f'已入库 · {len(photos)} 张'))
+        result = '已存在 · 复用图库记录' if reused else '已入库'
+        color = metadata.get('color_name') or '颜色未知'
+        if metadata.get('color_status') == 'mismatch':
+            color += '（与链接不同，已按页面采集）'
+        self.write(dict(state='done', library_id=entry.id, observed_metadata=dict(metadata, observed_at=observed_at),
+                        message=f'{result} · {len(photos)} 张 · {color}'))
 
     def _wait_for_garment(self, variant, metadata, observed_at):
         if self.state not in ('queued', 'running'):

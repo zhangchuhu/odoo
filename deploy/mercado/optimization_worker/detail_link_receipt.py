@@ -29,6 +29,17 @@ def mercado_link_color(target):
     return name if name and len(name) <= 80 and name.isprintable() else None
 
 
+def identity(target):
+    # A landing redirect may rewrite a colour hint. Never discard a mixed
+    # attribute, size, SKU, variation ID, product or listing selector.
+    def optional(pair):
+        key, _ = pair
+        if key.lower() in ('color', 'color_id', 'top_gallery_url'):
+            return True
+        return bool(mercado_link_color(dict(target, selectors=[pair])))
+    return dict(target, selectors=[s for s in target['selectors'] if not optional(s)])
+
+
 def reader_target(target, *, garment):
     # Chrome 0.2.5 calls its rendered colour + main gallery reader "garment".
     # Only the worker owns the destination. For encoded colours it must also
@@ -59,6 +70,7 @@ def receive(private, message, platform):
         grant = json.loads((directory/'grant').read_text())
         # The mode comes only from the worker's per-attempt grant.
         garment = grant.pop('garment', False) is True
+        current = grant.pop('capture_mode', None) == 'current_gallery' and not garment
         href = message['href']
         target = parse_detail_link(href)
         # The coordinator extension also owns the Temu detail-only reader.
@@ -66,22 +78,41 @@ def receive(private, message, platform):
             platform = 'temu'
         marker = parse_qs(urlsplit(href).fragment).get('odoo-detail-link')
         tab = message.get('tab_id')
-        if (target != grant or platform != grant['platform'] or marker != [attempt]
+        matches = identity(target) == identity(grant) if current else target == grant
+        if (not matches or platform != grant['platform'] or marker != [attempt]
                 or type(tab) is not int or tab < 0):
             return {'ok':False}
+        # Lock the landed URL for this attempt. Only the initial redirect
+        # may have rewritten colour hints. PhotoSwipe changes gid/pid.
         if message['operation']=='detail_link_target':
             try:
                 with (directory/'tab').open('x') as out:
-                    out.write(str(tab))
+                    out.write(json.dumps([tab, href]) if current else str(tab))
             except FileExistsError:
                 pass
+            if current:
+                if json.loads((directory/'tab').read_text()) != [tab, href]:
+                    return {'ok':False}
+                reader = dict(target, capture_mode='current_gallery')
+                # Previously loaded tabs call their product-level reader
+                # 'garment'. This affects only rendering, never the grant.
+                if message.get('reader_version') != 2:
+                    reader['garment'] = True
+                return {'ok':True, 'target':reader, 'epoch':epoch}
             if (directory/'tab').read_text() == str(tab):
                 return {'ok':True,'target':reader_target(grant, garment=garment),'epoch':epoch}
-        elif message['operation']=='detail_link_receipt' and (directory/'tab').read_text()==str(tab):
+        elif message['operation']=='detail_link_receipt':
+            binding = (directory/'tab').read_text()
+            if current:
+                bound_tab, initial = json.loads(binding)
+                if tab != bound_tab or product_url(initial,platform) != product_url(href,platform):
+                    return {'ok':False}
+            elif binding != str(tab):
+                return {'ok':False}
             data=message['data']
             if not isinstance(data,dict) or product_url(data['href'],platform)!=product_url(href,platform):
                 return {'ok':False}
-            if garment:
+            if garment or current:
                 data = dict(data)
                 data.pop('color_evidence', None)
             elif 'color_evidence' in data:
