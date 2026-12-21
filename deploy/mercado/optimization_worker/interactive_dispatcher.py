@@ -1079,6 +1079,8 @@ class Dispatcher:
                 code='process_error'; raise
             finally:
                 thread.join(2);err_thread.join(2)
+                if sort_diag and sort_diag.interruption():
+                    self._telemetry(request,checkpoint,'sort_interruption',sort_diag.interruption(),started)
                 self._telemetry(request,checkpoint,'process',locals().get('code','process_error'),started,stderr_seen.is_set())
             return result
         bridge = None
@@ -1112,8 +1114,8 @@ class Dispatcher:
                         bridge.on_round_event = trace_round
                     from .shein_sort_context import serial_server
                     def trace_sort(event):
-                        if search_diag:
-                            sort_diag.active = True
+                        if sort_diag:
+                            sort_diag.extension(event.split(':')[-1])
                         with suppress(sqlite3.Error):
                             self._telemetry(request,checkpoint,'extension_sort',event,bridge_started)
                     with (Server(Path(directory)/'socket', bridge,on_event=trace_bridge) as server,

@@ -105,3 +105,19 @@ class SortTests(unittest.TestCase):
         content = [dict(type='text',text=json.dumps({'content':[picture()]}))]
         self.assertEqual(capture_status(dict(content=content)), 'image_decoded')
         self.assertEqual(capture_status(dict(content=[dict(type='text', text='image_decoded')])), 'no_image')
+
+class HandoffTest(unittest.TestCase):
+    def test_sort_trace_942(self):
+        from optimization_worker.shein_sort_diagnostics import SortDiagnostics
+        diag = SortDiagnostics()
+        diag.extension('switch')
+        diag.observe('popup_closed')
+        self.assertEqual(diag.interruption(), 'stopped_before_capture')
+        diag.observe('capture_start')
+        self.assertEqual(diag.interruption(), 'capture_unconfirmed')
+        diag.receipt(('browser_end','getScreenshot:returned:1'), dict(result=dict(content=[picture()])))
+        self.assertEqual(diag.interruption(), 'model_visibility_unknown')
+        diag.observe('model_visible')
+        self.assertIsNone(diag.interruption())
+        diag.extension('collecting')
+        self.assertIsNone(diag.interruption())

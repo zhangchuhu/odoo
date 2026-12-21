@@ -33,6 +33,16 @@ class SortGate:
         self.lookup, self.peer, self.trace = lookup, peer, trace
         self.bound = None
         self.started = False
+        self.prefix = ''
+        self.seen = set()
+
+    def record(self, step):
+        if step not in self.seen:
+            self.seen.add(step)
+            try:
+                self.trace(self.prefix + step)
+            except Exception:
+                pass  # Telemetry must not change the result of an operation.
 
     def handle(self, m):
         reject = dict(ok=False, reason='sort_binding_conflict')
@@ -40,11 +50,21 @@ class SortGate:
                 or m.get('native_origin') != 'chrome-extension://' + self.peer + '/'
                 or set(m) != {'operation','native_origin','phase','tab_id','window_id','document_id',
                               'term_id','offset','sort_code'}
-                or m['operation'] != 'shein_sort_context'
-                or m['phase'] not in ('attach','before_begin','resume')
+
                 or any(type(m[k]) is not int or m[k] < 1 for k in ('tab_id','window_id'))
                 or type(m['offset']) is not int or not isinstance(m['document_id'], str)
                 or not 0 < len(m['document_id']) <= 128):
+            return reject
+        if m['operation'] == 'shein_sort_event':
+            if (m['phase'] not in ('switch','initial','observed','verified','collecting','window_unavailable',
+                                   'sort_action_unconfirmed','sort_changed','sort_wrong_page','sort_ambiguous',
+                                   'sort_unconfirmed','sort_refresh_unconfirmed','verification_required')
+                    or not self.bound or self.bound[:3] != (m['term_id'],m['offset'],m['sort_code'])
+                    or self.bound[4:] != (m['tab_id'],m['window_id'],m['document_id'])):
+                return reject
+            self.record(m['phase'])
+            return {'ok': True}
+        if m['operation'] != 'shein_sort_context' or m['phase'] not in ('attach','before_begin','resume'):
             return reject
         ctx = self.lookup()
         if not ctx or any(ctx[k] != m[k] for k in ('term_id','offset','sort_code')):
@@ -58,6 +78,8 @@ class SortGate:
                 step = 'status'
             else:
                 self.bound, self.started = identity, False
+                self.prefix = f"q{ctx['query_index']}_{ctx['sort_code']}:"
+                self.seen.clear()
                 step = 'armed'
         elif identity != self.bound:
             return reject
@@ -70,7 +92,7 @@ class SortGate:
             return reject
         else:
             step = 'resume'
-        self.trace(step)
+        self.record(step)
         return dict(ok=True, protocol=MODE, next=step)
 
 
@@ -81,7 +103,10 @@ class SortServer(Server):
             conn.settimeout(2)
             try:
                 response = self.bridge.handle(read_message(stream) or {})
+                if not response.get('ok'):
+                    self.bridge.record('context_rejected')
             except Exception:
+                self.bridge.record('context_unavailable')
                 response = dict(ok=False, reason='sort_context_unavailable')
             try:
                 write_message(stream, response)

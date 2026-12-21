@@ -46,9 +46,18 @@ globalThis.SheinSortSession=(()=>{
       s.expand_input=cap.expand_input==='observed'?'observed':s.expand_input||'unknown';
       s.menu_seen=s.menu_seen===true||cap.menu_seen===true;
     }
+    async function trace(s,phase){
+      try{
+        await api.runtime.sendNativeMessage('local.odoo.collector_binding',{
+          operation:'shein_sort_event',phase,tab_id:s.tab,window_id:s.window,document_id:s.document_id,
+          term_id:s.term_id,sort_code:s.target,offset:s.offset
+        });
+      }catch{} // Events have no authority and are never retried.
+    }
     async function stop(key,s,reason,state='unknown'){
       transition(s,state);s.reason=reason;s.elapsed_ms=Date.now()-s.since;
       await persist(key,s);
+      await trace(s,reason);
       if(!s.begin_count){
         void api.tabs.sendMessage(s.tab,{type:'SHEIN_SORT_CANCEL',mode,attempt:s.attempt,
           document_id:s.document_id,id:s.term_id,code:s.target,offset:s.offset}).catch(()=>{});
@@ -104,6 +113,7 @@ globalThis.SheinSortSession=(()=>{
         s.refresh=proofOf(r,s,b).refresh;
         transition(s,'verified');
         await persist(key,s);
+        await trace(s,'verified');
         await capture(key,s,b);
       }catch{await stop(key,s,reason);}
     }
@@ -123,6 +133,7 @@ globalThis.SheinSortSession=(()=>{
       s.selection_state=initial?'initial':'observed';
       transition(s,'verifying');
       await persist(key,s);
+      await trace(s,s.selection_state);
       check(key,s,b);
     }
     async function capture(key,s,b){
@@ -143,6 +154,7 @@ globalThis.SheinSortSession=(()=>{
         transition(s,'collecting');
         await session.set({[key]:s});
         await local.remove(key);
+        await trace(s,'collecting');
       }catch{await stop(key,s,'sort_action_unconfirmed');}
     }
     async function observed(m,sender,stable=false){
@@ -216,7 +228,7 @@ globalThis.SheinSortSession=(()=>{
       if(m.action==='attach'&&!s){
         await context(api,'attach',tab,b,cap.document_id);
         s=await start(tab,b,cap,key,since);
-        if(s.state==='native_active')next='switch';
+        if(s.state==='native_active'){await trace(s,'switch');next='switch';}
       }
       if(s?.state==='collecting')next='collecting';
       if(['unknown','blocked'].includes(s?.state))next='blocked';

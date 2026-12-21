@@ -9,7 +9,7 @@ from PIL import Image
 # Only the active sorting window can inspect a large native screenshot receipt.
 MAX_CAPTURE_EVENT = 12 * 1024 * 1024
 MARKERS = frozenset("""
-    screenshot located expand_sent select_sent verified begin_sent first_batch terminal
+    popup_closed screenshot located expand_sent select_sent verified begin_sent first_batch terminal
     capture_start model_visible model_missing model_unreadable
     button_found button_missing button_ambiguous already_selected
     expand_start expand_failed menu_open menu_closed menu_unknown
@@ -77,8 +77,25 @@ class SortDiagnostics:
     def __init__(self):
         self.active = False
         self.mouse = None
+        self.missing = None
+
+    def extension(self, event):
+        if event == 'switch':
+            self.missing = 'stopped_before_capture'
+            self.active = True
+        if event in ('armed','collecting'):
+            self.missing = None
+            self.active = False
+            self.mouse = None
+
+    def interruption(self):
+        return self.missing
 
     def observe(self, marker):
+        if marker in ('model_visible','model_missing','model_unreadable','first_batch'):
+            self.missing = None
+        if marker == 'capture_start' and self.missing:
+            self.missing = 'capture_unconfirmed'
         if marker == 'capture_start':
             self.active = True
         if marker in ('expand_start', 'select_start'):
@@ -96,6 +113,8 @@ class SortDiagnostics:
         action, status, _ = signal[1].split(':')
         if action in ('getScreenshot','getAXStateAndScreenshot','screenshot'):
             value = capture_status(item.get('result')) if status == 'returned' else 'tool_' + status
+            if self.missing:
+                self.missing = 'model_visibility_unknown' if value == 'image_decoded' else None
             return 'sort_capture', value
         if action == 'click' and self.mouse:
             target, self.mouse = self.mouse, None

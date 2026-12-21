@@ -9,6 +9,7 @@ function fixture(){
     set:async o=>Object.assign(data,structuredClone(o)),remove:async k=>delete data[k]}};
   const cap={mode,visual_capability:'visual-native-v1',sort_capability:'controls-v1',document_id:'doc',selected:'recommend',native_pending:true};
   const api={calls:[],runtime:{sendNativeMessage:async(host,m)=>{
+    if(m.operation==='shein_sort_event')return {ok:true};
     api.calls.push(m.phase);
     return api.denied?{ok:false}:{ok:true,protocol:mode,next:m.phase==='attach'?'armed':'begin'};
   }},storage:{local:storage(),session:storage()},tabs:{get:async()=>tab,query:async()=>[tab],

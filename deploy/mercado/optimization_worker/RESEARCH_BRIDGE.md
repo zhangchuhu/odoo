@@ -124,7 +124,7 @@ after acknowledgement. Never use suggestion fallback for an access block.
 
 Start on the selected platform's verified search results tab. Use the source reference and sealed plan. Follow the Worker term, URL fragment, protocol-specific popup controls and exact exported packet filename. Reconcile an interrupted export against that term's last confirmed batch. Do not register a dedicated browser window for this mode. Search actions and receipt checks follow the continuous-search section below using the current platform's extension.
 
-For `homepage-continuous-v1`, apply the exact term fragment and click **开始原生排序** once for sorted SHEIN or **采集当前首页** for an unsorted step. Stay on page one while the extension scrolls and saves screenshots. Import all exported shards in sequence. On Mercado the Worker also unlocks card visual review for a partial homepage after two attempts without progress at the same checkpoint. Follow its returned stage. On a search retry use the exact new fragment to restore the anchor. A partial homepage is recorded separately from an evidenced end or empty page. Follow round_end and gallery instructions below.
+For `homepage-continuous-v1`, apply the exact term fragment and open the SHEIN toolbar action once for automatic sorting preparation or **采集当前首页** for an unsorted step. Stay on page one while the extension scrolls and saves screenshots. Import all exported shards in sequence. On Mercado the Worker also unlocks card visual review for a partial homepage after two attempts without progress at the same checkpoint. Follow its returned stage. On a search retry use the exact new fragment to restore the anchor. A partial homepage is recorded separately from an evidenced end or empty page. Follow round_end and gallery instructions below.
 
 For a Worker step with protocol `homepage-batch-v1`, verify the popup reports the same protocol. Apply the exact fragment on the verified results tab and click **读取本批卡片** once. The extension positions the viewport, saves one screenshot and exports the batch. Submit the exact downloaded packet and acknowledge its terminal receipt as described below. A terminal packet receipt releases only that viewport's cache. Follow the returned stage before moving the page again. Only a new search step authorizes another viewport. Reusing a fragment reuses the same position. Preserve progress and report an interrupted stage. At `round_end` follow the handoff below.
 
@@ -480,7 +480,7 @@ BLIND_LABELS=/本地路径/labels.json 读取，输出含初始三词加权同�
 
 仅当 search_next 或分片保存返回 visual_batch 时，调用 visual_batch_next({})，在同一次判断中查看源图和每个 path，按各自 identity 独立记录。visual_batch_save 提交 batch_id 和 items，保留每件 identity、receipt_id、photo_sha256、submission_id，去掉 path，加入 features 对象和 differences 可见差异字符串数组，禁止填分。按 next_stage 再取批次或 search_next。超时先核对状态。round_end 遵守上方 round_submission 分流规则。不能用旧版逐件回执或提前下载图库。
 
-若返回 sort_code，核对 SHEIN 0.7.0、完整 fragment 和两端 controls-v1、visual-native-v1、native-sort-v3。每词串行完成 Most Popular 和 Top Rated。收到前一页终包确认后才进入下一页。排序不设独立倒计时，计入任务总预算。新绑定 SHEIN 任务 55 分钟停止新轮次或评分批次，60 分钟总预算。旧任务沿用绑定值。
+若返回 sort_code，核对 SHEIN 0.8.0、完整 fragment 和两端 controls-v1、visual-native-v1、native-sort-v4。每词串行完成 Most Popular 和 Top Rated。收到前一页终包确认后才进入下一页。排序不设独立倒计时，计入任务总预算。新绑定 SHEIN 任务 55 分钟停止新轮次或评分批次，60 分钟总预算。历史 SHEIN 排序任务不再恢复。
 
 #### 试运行与验收
 
@@ -564,9 +564,9 @@ export PYTHONPATH="$PWD/deploy/mercado"
 
 ### SHEIN 排序原生接管的视觉定位
 
-仅在 SHEIN_VISUAL_NATIVE_SORT=1 时开始新排序。授权前、每次网页鼠标动作及 beginVerified 前调用 binding_status 核对 binding.sort_context 与当前步骤及租约一致。失效立即停止，同一未启动 attempt 尽力 cancelNative。只有 ready 时可点一次开始原生排序，只有初次直接返回 grant=true 且 native_active 才允许操作。已选中零点击。重开弹窗只复核。
+仅在 SHEIN_VISUAL_NATIVE_SORT=1 时开始。Codex 打开工具栏扩展一次，后台通过私有 shein-sort.sock 核实任务、租约和预算并建立监听。仅在弹窗首次显示“请切换为”及正确目标时关闭弹窗后截图操作。已选中零点击。重复打开只查看状态。Worker 再次确认任务有效且扩展确认目标与列表刷新后自动采集。开关关闭时暂停，旧任务不迁移。
 
-在 macOS Chrome 2× 普通窗口、90% 或 100% 缩放下直接使用当前应用窗口最新原图。无需另开测试页。单独执行 `await app.getScreenshot()`，确认确实看到本轮清晰图像后才可定位。只点击唯一箭头一次，菜单已开则跳过。展开后重新取图，原生点击唯一目标文字一次。无法核实就停止。禁止保存定位图、坐标或控件树。只有 verified 后由 Codex 重新核对当前任务并点一次「开始已核验首页采集」。只有 collecting 时检查采集进度。
+在 macOS Chrome 2× 普通窗口、90% 或 100% 缩放下直接使用当前应用窗口最新原图。无需另开测试页。单独执行 `await app.getScreenshot()`，确认确实看到本轮清晰图像后才可定位。只点击唯一箭头一次，菜单已开则跳过。展开后重新取图，原生点击唯一目标文字一次。无法核实就停止。禁止保存定位图、坐标或控件树。弹窗关闭后后台继续验证。只有 collecting 时检查采集进度。
 
 每一步按任务提示输出独立的 `SHEIN_SORT:` 标记。工具返回、图像解码、模型看见图片、定位按钮、实际点击、展开菜单和扩展验证分别记录。没有观察结果的步骤保持未知。点击回执不能证明菜单已展开。菜单展开也不能证明排序已切换。
 
