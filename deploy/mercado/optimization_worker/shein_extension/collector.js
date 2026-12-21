@@ -1,7 +1,7 @@
 "use strict";
 
 (() => {
-  const readiness=document.getElementById('sortReadiness');
+  const readiness=globalThis.document?.getElementById?.('sortReadiness');
   if(readiness)void (async()=>{
     const [tab]=await chrome.tabs.query({active:true,currentWindow:true});
     if(!tab?.url?.startsWith('https://us.shein.com/'))return;

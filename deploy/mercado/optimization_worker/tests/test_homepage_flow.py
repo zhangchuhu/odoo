@@ -92,6 +92,27 @@ class Flow(unittest.TestCase):
             step = ranked_rounds.next_sort_round(case.db,target,['dress'],fence=lambda:True)
             self.assertEqual((step['query_index'],step['sort_code']),(0,'rated'))
 
+    def test_sort_receipt_after_epoch_change_and_same_lease_prefix(self):
+        from test_term_search import TermSearchTests
+        case = self.make('global-pool-v2',quick=True)
+        rated = self.send(case,case.step(),1500)
+        packets = TermSearchTests()
+        packets.setUp()
+        self.addCleanup(packets.doCleanups)
+        data = packets.packet(rated,[[10001]],'more')
+        batch = data['batches'][0]
+        batch['observation']['next_y'] = 640
+        batch['sort_proof'] = dict(sort_code='rated',sort_label='Top Rated',
+            round_id=rated['term_id'],query=rated['query'],page=1,refresh='initial',
+            screenshot_sha=hashlib.sha256(base64.b64decode(batch['screenshot'])).hexdigest())
+        saved=case.step('search_term_save',data)
+        self.assertEqual(saved['receipt']['confirmed'],1)
+        self.assertEqual(saved,case.step('search_term_save',data))
+        for step in (saved,case.step()):
+            self.assertEqual(step['term_id'],rated['term_id'])
+            self.assertIn('~1~viewport=640~homepage~anchor=10001',step['fragment'])
+            self.assertTrue(step['fragment'].endswith('~sort=rated'))
+
     def test_partial_rated_ack_lost(self):
         from test_term_search import TermSearchTests
         case = self.make('global-pool-v2',quick=True)

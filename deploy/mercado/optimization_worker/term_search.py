@@ -145,6 +145,10 @@ def run_term(db, scope, initial, config, data, fence, store_photo, *, tiers):
                     db.execute('INSERT INTO shein_term_runs VALUES (?,?,?,?,?,?,?,NULL)',(*scope,token,index,start,start))
                     run = token,start,start
                 token,start,position = run
+                # Same-lease SHEIN continuations restore only the Worker-confirmed prefix.
+                # The durable run start still bounds packet replay validation.
+                if config.get('sort_only') and config.get('full_homepage') and config.get('platform')=='shein-us':
+                    start = position
                 query = tiers[index]
                 step.update(protocol='continuous-v1',query=query,term_id=token,operation_id=token,start_batch=start,batch_index=position,
                             known_products=known,resume_url=last[1].split('#')[0] if last else None,

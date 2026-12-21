@@ -19,7 +19,11 @@ globalThis.SheinSort = (() => {
     const node=control(doc);
     if(!node)return null;
     if(node.tagName==='SELECT')return code(node.selectedOptions?.[0]?.textContent);
-    const values=[node.getAttribute?.('aria-label'),node.innerText,node.value,node.querySelector?.('input')?.value];
+    const expanded=node.getAttribute?.('aria-expanded')==='true';
+    const menu=node.querySelector?.('[role=listbox],[role=menu],[role=option]');
+    const values=[node.getAttribute?.('aria-label'),node.getAttribute?.('aria-valuetext'),
+      node.value,node.querySelector?.('input')?.value];
+    if(!expanded && !menu)values.push(node.innerText);
     const found=new Set(values.map(v=>code(normalize(v).replace(prefix,''))).filter(Boolean));
     return found.size===1?[...found][0]:null;
   }
@@ -43,9 +47,17 @@ globalThis.SheinSort = (() => {
     return refresh?{sort_code:expected.code,sort_label:labels[expected.code],page:1,query:expected.query,refresh}:null;
   }
   let prior=null, confirmation=null;
-  const cards=()=>Array.from(document.querySelectorAll('a[href*="-p-"]')).filter(visible).slice(0,8);
-  const signature=nodes=>nodes.map(n=>n.href.match(/-p-(\d+)/)?.[1]||'').join('|');
-  const busy=()=>!!document.querySelector('main [aria-busy=true], [role=progressbar][aria-label*=load i]');
+  const list='.product-list-v2__section .product-list';
+  function product(link){
+    try{
+      const url=new URL(link.href);
+      if(url.origin==='https://us.shein.com')return url.pathname.match(/-p-(\d+)\.html$/i)?.[1];
+    }catch{}
+  }
+  const cards=()=>Array.from(document.querySelectorAll(list+' > .bs-product-card.product-list__item a[href*="-p-"]'))
+    .filter(link=>visible(link)&&product(link)).slice(0,8);
+  const signature=nodes=>nodes.map(product).join('|');
+  const busy=()=>!!document.querySelector(list+'[aria-busy=true], .product-list-v2__section[aria-busy=true]');
   function snapshot(selected){
     const nodes=cards();
     return {nodes,signature:signature(nodes),code:readSort(document),selected};

@@ -17,9 +17,9 @@ test('captcha stops collection',()=>assert.throws(()=>guard.verify(expected,null
 test('keyboard selection cannot attest old cards as initial',async()=>{
   const vm=require('node:vm');
   const label={innerText:'Sort By Recommend',getClientRects:()=>[{}]};
-  const link={href:'Dress-p-123',isConnected:true,getClientRects:()=>[{}]};
+  const link={href:'https://us.shein.com/Dress-p-123.html',isConnected:true,getClientRects:()=>[{}]};
   const document={readyState:'complete',addEventListener(){},querySelector(){return null;},
-      querySelectorAll(css){return css.startsWith('a[')?[link]:[label];}};
+      querySelectorAll(css){return css.includes('a[')?[link]:[label];}};
   const context={document,location:{href:'https://us.shein.com/pdsearch/dress/'},
       URL,getComputedStyle:()=>({}),setTimeout};
   vm.runInNewContext(require('node:fs').readFileSync(require.resolve('../shein_extension/sort_guard.js'),'utf8'),context);
@@ -56,4 +56,11 @@ test('menu_option_is_not_selection',()=>{
   vm.runInNewContext(require('node:fs').readFileSync(require.resolve('../shein_extension/sort_guard.js'),'utf8'),ctx);
   const option={innerText:'Most Popular',getClientRects:()=>[{}],matches:()=>true};
   assert.equal(ctx.SheinSort.readSort({querySelectorAll:css=>css.includes('combobox')?[]:[option]}),null);
+});
+test('open menu text cannot override the current aria value',()=>{
+  const vm=require('node:vm'),ctx={getComputedStyle:()=>({})};
+  vm.runInNewContext(require('node:fs').readFileSync(require.resolve('../shein_extension/sort_guard.js'),'utf8'),ctx);
+  const combo={innerText:'Sort By Most Popular',getClientRects:()=>[{}],
+    getAttribute:k=>({'aria-label':'Sort By','aria-expanded':'true','aria-valuetext':'Recommend'})[k]};
+  assert.equal(ctx.SheinSort.readSort({querySelectorAll:()=>[combo]}),'recommend');
 });

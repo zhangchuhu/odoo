@@ -63,3 +63,12 @@ test('refresh_pending_no_double_click and untrusted telemetry ignored',async()=>
   await f.reply('verified',1);assert.equal(f.started.length,1);
   assert.equal((await f.act('status')).sort_state.phase,'capture');
 });
+test('a different sort or offset cannot reuse an unresolved term after session loss',async()=>{
+  const f=fixture();await f.act();await f.reserve();await f.reply('unknown');
+  f.api.storage.session={get:async()=>({}),set:async()=>{}};f.restart();
+  f.tab.url=f.tab.url.replace('popular','rated');
+  // Simulate the same term identifier reappearing with a different target.
+  const session=SheinSortSession.create(f.api,async()=>'new',fn=>fn(),async()=>assert.fail('capture'));
+  await assert.rejects(session.action({action:'start'},f.tab,SheinTerm.binding(f.tab.url)),/conflict/);
+  assert.equal(f.requests.length,1);
+});

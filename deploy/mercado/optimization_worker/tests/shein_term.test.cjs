@@ -305,3 +305,12 @@ test('resume_prefix_does_not_export_empty_failure',async()=>{
   assert.equal(db.stores.terms.get(JSON.stringify(id)).offset,0);
   assert.equal(files.size,0);
 });
+test('zero-batch pause is resumable after checking the current document',async()=>{
+  const db=databaseFixture(),files=new Map(),tab={id:1,windowId:2,active:true,
+    url:'https://us.shein.com/pdsearch/dress/#codex-term='+id+'~dress~0~homepage~sort=popular'};
+  const w=worker(db,tab,()=>({}),files);
+  await w.action('status');
+  db.stores.terms.set(JSON.stringify(id),{id,query:'dress',sort:'popular',offset:0,count:0,paused:'window_unavailable'});
+  assert.equal((await w.action('start')).error,'sort_extension_upgrade_required');
+  assert.equal(files.size,0);
+});

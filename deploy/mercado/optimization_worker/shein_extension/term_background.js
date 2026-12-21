@@ -277,8 +277,9 @@
   }
   const status=s=>({count:s.count,diagnostic:s.diagnostic,error:errors.get(s.id)||s.last_error||null,prefix_exported:s.prefix_exported,reason:s.reason,paused:s.paused,exported:!!s.exported,acknowledged:!!s.acknowledged,running:active.has(s.id)});
   const lock=fn=>navigator.locks.request('shein-term-action',fn);
-  const resumable=(s,b)=>s?.paused && !s.reason && s.prefix_exported===s.count &&
-    b.offset===s.count && s.query===b.query && s.sort===b.sort && s.offset<b.offset && !active.has(b.id);
+  const resumable=(s,b)=>s && !s.reason && !s.acknowledged && b.offset===s.count &&
+    s.query===b.query && s.sort===b.sort && !active.has(b.id) &&
+    (s.offset===b.offset || (s.paused && s.prefix_exported===s.count && s.offset<b.offset));
   const sorting=SheinSortSession.create(chrome,sessionId,lock,async(tab,b,doc)=>{
     const old=await read('terms',b.id);
     if(active.has(b.id)||(old&&!resumable(old,b)))throw Error('term_binding_conflict');
@@ -292,12 +293,13 @@
     if(!b.ack && ((b.sort&&!['popular','rated'].includes(b.sort)) || (s&&s.sort!==b.sort)))throw Error('term_binding_conflict');
     const sorted=b.fullPage && b.sort && !b.ack;
     // Keep the old prefix intact until the continuation is verified and begin() commits.
-    if(sorted && resumable(s,b))s=null;
+    const resume=sorted && resumable(s,b);
+    if(resume)s=null;
     if(s && (s.query!==b.query || (!b.ack && s.offset!==b.offset)))throw Error('term_binding_conflict');
     if(sorted && ['status','start','takeOver','verifyAndStart'].includes(m.action)){
       const result={protocol:'homepage-continuous-v1',...(s?status(s):{state:'ready'})};
       if(s&&m.action!=='status')return result;
-      return {...result,...await sorting.action(m,tab,b)};
+      return {...result,...await sorting.action(m,tab,b,resume)};
     }
     if(m.action==='status')return {protocol:b.fullPage||s?.fullPage?'homepage-continuous-v1':(b.viewport!=null||s?.viewport!=null)?'homepage-batch-v1':'continuous-v1',...(s?status(s):{state:'ready'})};
     if(active.has(b.id))return status(s);

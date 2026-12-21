@@ -13,7 +13,7 @@ with sync_playwright() as pw:
                 profile, channel='chromium', device_scale_factor=scale, headless=True,
                 args=[f'--disable-extensions-except={ext}', f'--load-extension={ext}', '--disable-background-networking'])
             try:
-                context.route('**/*', lambda r: r.fulfill(content_type='text/html', body=html)
+                context.route('https://**/*', lambda r: r.fulfill(content_type='text/html', body=html)
                               if r.request.is_navigation_request() else r.abort())
                 if not context.service_workers:
                     context.wait_for_event('serviceworker', timeout=8000)
@@ -54,5 +54,34 @@ with sync_playwright() as pw:
                     assert counts == dict(trigger=expected,selected=expected), counts
                     assert result['proof']['refresh']==('replaced' if expected else 'initial')
                     print(scale, mode, code, counts, flush=True)
+                # Open the production popup document as a background tab. All messages and
+                # storage go through the installed extension in this disposable profile.
+                worker = context.service_workers[0]
+                popup = context.new_page()
+                popup.set_default_timeout(4500)
+                popup.on('pageerror',lambda e:print(e,flush=True))
+                page.bring_to_front()
+                popup_url = worker.url.rsplit('/', 1)[0] + '/popup_entry.html'
+                for n, code in enumerate(('popular', 'rated')):
+                    url = ('https://us.shein.com/pdsearch/dress/?mode=click#codex-term='+
+                           ('bc'[n]*64)+'~dress~0~homepage~sort='+code)
+                    page.goto(url)
+                    popup.goto(popup_url)
+                    popup.locator('#startTerm').wait_for(state='visible')
+                    popup.locator('#startTerm').evaluate('button=>button.click()')
+                    popup.get_by_role('status').filter(has_text='preparing').wait_for()
+                    popup.goto('about:blank')
+                    page.get_by_text('New dress').wait_for()
+                    popup.goto(popup_url)
+                    status = popup.get_by_role('status')
+                    for _ in range(18):
+                        if '"phase":"capture"' in status.inner_text():
+                            break
+                        popup.locator('#statusTerm').evaluate('button=>button.click()')
+                        popup.wait_for_timeout(200)
+                    else:
+                        raise AssertionError(status.inner_text())
+                    assert page.evaluate('counts.selected')==n+1
+                    print('popup / background / content capture gate', scale, code, flush=True)
             finally:
                 context.close()

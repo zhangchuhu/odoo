@@ -31,6 +31,17 @@ globalThis.SheinSortControls=(()=>{
     option.selected=true;
     for(const name of ['input','change'])combo.dispatchEvent(new Event(name,{bubbles:true}));
   }
+  // Native handoff may happen long after the menu attempt. Never use an intervening redraw.
+  function captureNative(event){
+    if(!pending?.native || !event.isTrusted)return;
+    const {combo,code}=pending;
+    const option=item(combo,guard.labels[code]);
+    if(!option || (event.target!==option&&!option.contains(event.target)))return;
+    if(event.type==='keydown'&&!['Enter',' '].includes(event.key))return;
+    if(guard.readSort(document)!==code&&!guard.busy())pending.before=guard.snapshot(code);
+    pending.native=false;
+  }
+  for(const name of ['pointerdown','click','keydown'])document.addEventListener(name,captureNative,true);
   async function run(m,env){
     const {id,code,attempt,offset,query}=m;
     const key=[id,code,offset].join('/');
@@ -51,14 +62,19 @@ globalThis.SheinSortControls=(()=>{
       guard.validate(expected);
       let before;
       if(uncertain){
-        if(pending?.key===key)before=pending.before;
+        if(pending?.key===key&&pending.proof){
+          const cached=await guard.confirm(expected);
+          if(cached!==pending.proof)throw Error('sort_action_unconfirmed');
+          return result('verified','',cached);
+        }
+        if(pending?.key===key && pending.before)before=pending.before;
         else if(m.new_document)before={nodes:[],signature:'',selected:code,navigated:true};
         else throw Error('sort_action_unconfirmed');
       }else{
         const combo=guard.control(document),current=guard.readSort(document);
         if(m.type!=='SHEIN_SORT_PREPARE'||!combo||!enabled(combo)||!current||guard.busy())
           throw Error('sort_ambiguous');
-        if(pending?.key===key)throw Error('sort_action_unconfirmed');
+        if(pending?.key===key && (!pending.proof || current!==code))throw Error('sort_action_unconfirmed');
         if(current!==code){
           const check=()=>{
             guard.validate(expected);
@@ -66,7 +82,7 @@ globalThis.SheinSortControls=(()=>{
               throw Error('sort_changed');
           };
           const label=guard.labels[code],native=combo.tagName==='SELECT';
-          pending={key,before:guard.snapshot(code)};
+          pending={key,combo,code};
           if(!native){
             const closed=()=>combo.getAttribute('aria-expanded')==='false'&&!menuFor(combo);
             if(closed()){
@@ -84,6 +100,7 @@ globalThis.SheinSortControls=(()=>{
             }
             if(!item(combo,label)){
               if(!closed())throw Error('sort_ambiguous');
+              pending.native=true;
               return result('needs_native',combo.contains(document.activeElement)?'focus_only':'sort_menu_unopened');
             }
           }
@@ -98,7 +115,7 @@ globalThis.SheinSortControls=(()=>{
         }
       }
       const proof=await guard.waitForSortedPage(expected,before,env.timeoutMs);
-      pending=null;
+      pending={key,proof};
       return result('verified','',proof);
     }catch(e){
       return result(uncertain?'unknown':'blocked',e.message);

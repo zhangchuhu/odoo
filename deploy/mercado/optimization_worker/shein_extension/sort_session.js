@@ -23,6 +23,8 @@ globalThis.SheinSortSession=(()=>{
       return cap;
     }
     async function claimOwner(key,s,owner){
+      const durableKeys=local.getKeys?await local.getKeys():Object.keys(await local.get(null));
+      if(durableKeys.some(k=>k!==key&&k.startsWith('sort:'+s.term_id+':')))throw Error('sort_binding_conflict');
       const all=await session.get(null);
       if(Object.entries(all).some(([k,v])=>k.startsWith('sort:')&&k!==key &&
          (v.term_id===s.term_id && (v.target!==s.target||v.state!=='collecting') || (v.tab===s.tab && active.has(v.state)&&Date.now()-v.since<60000))))
@@ -88,11 +90,16 @@ globalThis.SheinSortSession=(()=>{
       void api.tabs.sendMessage(s.tab,m).catch(()=>null)
         .then(r=>lock(()=>settleSelection(key,m,r))).catch(()=>{}); // durable reservation survives a lost response
     }
-    async function action(m,tab,b){
+    async function action(m,tab,b,resume=false){
       const cap=await inspect(tab,b),key=keyOf(b),sessionKey=await sessionId();
       let s=await get(session,key);
       const disk=await get(local,key);
       if(disk && s && (disk.attempt!==s.attempt||disk.selection_state!==s.selection_state))s=null;
+      if(resume && s?.state==='collecting' && s.selection_state==='observed' && !disk){
+        // A committed zero-batch pause can be retried without replaying a selection.
+        if(cap.selected!==b.sort)throw Error('sort_action_unconfirmed');
+        s=null;
+      }
       if(!s && disk)s={...disk,state:'unknown',selection_state:'unknown',reason:'sort_action_unconfirmed'};
       if(s && (s.session!==sessionKey||s.tab!==tab.id||s.window!==tab.windowId||
         s.marker!==new URL(tab.url).hash)){

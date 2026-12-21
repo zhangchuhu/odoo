@@ -5,7 +5,7 @@ from pathlib import Path
 def instructions() -> str:
     extension = Path(__file__).resolve().with_name('shein_extension')
     return (
-        '以 search_next 或 search_term_save 最新有效回执为准。仅在 protocol=homepage-continuous-v1、stage=search 且带 sort_code 时按以下流程操作。非终止分片只对账和续传，不得重新触发采集。终止回执直接给出新排序或新词时按新步骤核验。'
+        '以 search_next 或 search_term_save 最新有效回执为准。仅在 protocol=homepage-continuous-v1、stage=search 且带 sort_code 时按以下流程操作。非终止分片先对账和续传，不得重新触发采集。仅已暂停、已导出前缀全部确认且无在途分片时，按最新 search_next 的批号和锚点从断点续采。终止回执直接给出新排序或新词时按新步骤核验。'
         '以当前回执指定的词、排序和起始批次为准。每词只采第 1 页，先 Most Popular，再 Top Rated。'
         '禁止采 Recommend，已完成的排序不重采。'
         '在 Chrome 扩展管理界面核对已启用的「SHEIN 运营中心绑定版采集器」，'
@@ -29,7 +29,7 @@ def instructions() -> str:
         '才点「交给原生控件」一次。核实 native_active、新 attempt、目标、term 与未开始采集。'
         '不得重复接管或并发。关闭弹窗后重读原标签和 Sort By 当前值、角色、可用性、展开状态和菜单归属。'
         '已达目标零点击，已展开不点触发器。否则优先使用工具明确支持的原生悬停一次。'
-        '仅当前控件边界、窗口、坐标空间均已核实时才可移动指针至内部，否则记录 hover_unavailable。'
+        '工具若提供同一已核实标签的原生 move，使用该标签新读取的控件编号，禁止跨窗口复用。仅当前控件边界、窗口、坐标空间均已核实时才可按边界移动指针至内部，否则记录 hover_unavailable。'
         '保持指针，约 300 毫秒后复读，最多观察 2 秒，结束前再读一次。'
         '仅确认仍关闭且声明可展开时执行一次原生展开，再读菜单。输入框获得焦点不能证明展开。'
         '控件不可用报 sort_native_unavailable，仍未展开报 sort_native_menu_unopened。'

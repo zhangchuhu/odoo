@@ -15,9 +15,11 @@ function fixture({open=false,focus=false,wrong=false,duplicate=false,selected=fa
     dispatchEvent(e){if(e.type==='change'){this.selectedOptions=[opt];opt.click();}}});
   const menu={...node({}),getClientRects:()=>open?[{}]:[],querySelectorAll:()=>open?[opt]:[]};
   let link={...node({}),href:'https://us.shein.com/Dress-p-121.html',isConnected:true};
-  const doc={readyState:'complete',addEventListener(){},querySelector(){return null;},
+  const events={};
+  const doc={readyState:'complete',addEventListener(k,fn){(events[k]??=[]).push(fn);},querySelector(css){
+      return ctx.unrelatedBusy && !css.includes('product-list')?{}:null;},
     getElementById:()=>wrong?null:menu,querySelectorAll(css){
-      if(css.startsWith('a['))return [link];
+      if(css.includes('a['))return ctx.banner && !css.includes('product-list')?[ctx.banner,link]:[link];
       if(css==='h1')return [];
       if(css.includes('combobox'))return duplicate?[combo,{...combo}]:[combo];
       return [];
@@ -29,7 +31,10 @@ function fixture({open=false,focus=false,wrong=false,duplicate=false,selected=fa
   const msg={id,query:'dress',offset:0,code:'popular',attempt:'one',document_id:'doc',type:'SHEIN_SORT_PREPARE'};
   const run=changes=>ctx.SheinSortControls.run({...msg,...changes},{documentId:'doc',blocked:()=>false,
     visibleQuery:()=> 'dress',empty:()=>false,reserve:async()=>true,menuMs:60,timeoutMs:550});
-  return {clicks,run,ctx};
+  return {clicks,run,ctx,redraw(){link.isConnected=false;link={...link,isConnected:true};},
+    native(){open=true;attrs['aria-expanded']='true';
+      for(const fn of events.click)fn({target:opt,isTrusted:true});
+      input.value='Most Popular';}};
 }
 for(const [name,params,expected] of [
   ['already_selected_zero_clicks',{selected:true},[]],['late_list_replacement',{},['open','select']],
@@ -46,3 +51,21 @@ for(const [name,params,state] of [['focus_only_is_not_open',{focus:true},'needs_
 }
 test('blocked_before_click',async()=>{const f=fixture();f.ctx.location.href+='x';
   assert.equal((await f.run()).state,'blocked');assert.deepEqual(f.clicks,[]);});
+test('ignored carousel changes and unrelated busy indicator',async()=>{
+  const f=fixture({refresh:false});
+  f.ctx.banner={getClientRects:()=>[{}],href:'https://us.shein.com/b-p-120.html'};
+  const p=f.run();setTimeout(()=>{f.ctx.banner.href='https://us.shein.com/b-p-123.html';f.ctx.unrelatedBusy=true;},80);
+  setTimeout(()=>f.ctx.unrelatedBusy=false,290);
+  assert.equal((await p).state,'unknown');
+});
+test('redraw before native selection is not the requested refresh',async()=>{
+  const f=fixture({focus:true});assert.equal((await f.run()).state,'needs_native');
+  f.redraw();f.native();
+  assert.equal((await f.run({type:'SHEIN_SORT_CHECK'})).state,'unknown');
+});
+test('lost verified reply can be checked again without another click',async()=>{
+  const f=fixture();const first=await f.run();assert.equal(first.state,'verified');
+  const again=await f.run({type:'SHEIN_SORT_CHECK',attempt:'two'});
+  assert.equal(again.state,'verified');assert.deepEqual(again.proof,first.proof);
+  assert.deepEqual(f.clicks,['open','select']);
+});
