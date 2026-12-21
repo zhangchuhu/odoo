@@ -57,9 +57,12 @@ class LocalRanking(unittest.TestCase):
 class ModeBoundaries(unittest.TestCase):
     def test_sealed_plan_and_mode_boundary(self):
         from test_shein_homepage import prompt
+        from unittest.mock import patch
+        self.enterContext(patch.dict('os.environ', SHEIN_VISUAL_NATIVE_SORT='1'))
         for quick in (False, True):
             text = prompt(quick)
             self.assertNotIn('prepare_suggestions', text)
             self.assertEqual('visual_batch_next' in text, not quick)
             self.assertEqual('本地排名' in text, quick)
-            self.assertLess(text.index('开始原生排序'),text.index('本地排名' if quick else 'visual_batch_next'))
+            self.assertNotIn('开始原生排序',text)
+            self.assertLess(text.index('请切换为'),text.index('本地排名' if quick else 'visual_batch_next'))
