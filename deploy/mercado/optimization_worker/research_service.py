@@ -5,6 +5,7 @@ perform the operation for real and return nonce-bound JSON; config alone is not
 proof. This entrypoint is not installed or started by the project.
 """
 import argparse
+from datetime import datetime, timezone
 import fcntl
 import json
 import math
@@ -128,6 +129,11 @@ def timing_config(env):
     return ttl,idle
 
 
+def _probe_log(row):
+    print(json.dumps(dict(row, utc=datetime.now(timezone.utc).isoformat(timespec='milliseconds')),
+                     separators=(',', ':')), file=sys.stderr, flush=True)
+
+
 def build_live_adapters(config, client, timeouts, *, case_id=None, now=time.time):
     """Live local observations plus isolated transport and rollback checks.
 
@@ -141,7 +147,8 @@ def build_live_adapters(config, client, timeouts, *, case_id=None, now=time.time
         ok=probe_chrome(config['home'],config['cwd'],config['computer_use_cwd'],config['proxy'],timeout=timeouts['chrome']) is True
         return {'nonce':nonce,'observed_at':now(),'ok':ok}
     def vision(nonce):
-        ok=probe_multimodal(config['home'],config['proxy'],timeout=timeouts['vision']) is True
+        ok=probe_multimodal(config['home'],config['proxy'],timeout=timeouts['vision'],
+                            diagnostic=_probe_log) is True
         return {'nonce':nonce,'observed_at':now(),'ok':ok}
     def callback(nonce):
         if type(case_id) is not int or case_id <= 0:
@@ -529,7 +536,9 @@ def main():
         else:
             probes={kind:adapter(os.environ.get('OPTIMIZATION_PROBE_'+kind.upper()),timeout=timeouts[kind]) for kind in kinds}
         diagnostics=CapabilityDiagnostics(lambda message: print(message,file=sys.stderr,flush=True))
-        def observe(): return diagnostics.report(check_research_capabilities(probes,max_duration=max(timeouts.values()),max_age=max_age))
+        def observe():
+            return diagnostics.report(check_research_capabilities(
+                probes, max_duration=max(timeouts.values()), max_age=max_age, diagnostic=_probe_log))
         cache_ttl,idle_poll=timing_config(os.environ)
         probe_ready=SingleFlightReadiness(observe,ttl=cache_ttl).ready
         retry_poll = UnknownRetryPoll(client.retry_unknown_research_batch) if args.task_id is None else None

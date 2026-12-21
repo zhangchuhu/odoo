@@ -99,7 +99,8 @@ def probe_odoo_read(client):
     except Exception:
         return OdooReadResult(False)
 
-def check_research_capabilities(probes, *, now=time.time, max_age=30, max_duration=120, required=('chrome', 'vision', 'callback')):
+def check_research_capabilities(probes, *, now=time.time, max_age=30, max_duration=120, required=('chrome', 'vision', 'callback'),
+                                diagnostic=None):
     if required not in (('chrome','vision','callback'),('chrome','callback')):
         return ProbeResult(False, ('chrome','vision','callback'))
     if (not isinstance(probes, dict) or any(type(v) not in (int, float) or not math.isfinite(v) or not 0 < v <= 300
@@ -109,14 +110,30 @@ def check_research_capabilities(probes, *, now=time.time, max_age=30, max_durati
     pending = required
     # Chrome opens an interactive client and often takes longest. If later
     # checks outlast a valid proof, re-observe that capability once.
-    for _ in range(2):
+    def report(expired=(), completed=None):
+        if diagnostic is None:
+            return
+        try:
+            diagnostic(dict(
+                event='research_probe_round', round=attempt, failed=list(failed), expired=list(expired),
+                duration_ms={kind: round(value * 1000) for kind, value in durations.items()},
+                overrun=[kind for kind, value in durations.items() if value > max_duration],
+                age_ms={kind: round((completed - stamp) * 1000) for kind, stamp in timestamps.items()}
+                if completed is not None else {},
+                max_age_ms=round(max_age * 1000), max_duration_ms=round(max_duration * 1000)))
+        except Exception:
+            pass  # Do not let telemetry change readiness.
+
+    for attempt in (1, 2):
         failed = []
+        durations = {}
         for kind in pending:
             nonce = secrets.token_urlsafe(24)
             try:
                 start = now()
                 evidence = probes[kind](nonce)
                 end = now()
+                durations[kind] = end - start
                 stamp = evidence.get('observed_at') if isinstance(evidence, dict) else None
                 if (type(start) not in (int, float) or type(end) not in (int, float)
                         or not math.isfinite(start) or not math.isfinite(end) or not 0 <= end-start <= max_duration
@@ -128,6 +145,7 @@ def check_research_capabilities(probes, *, now=time.time, max_age=30, max_durati
             except Exception:
                 failed.append(kind)
         if failed:
+            report()
             return ProbeResult(False, tuple(failed))
         try:
             end = now()
@@ -136,6 +154,8 @@ def check_research_capabilities(probes, *, now=time.time, max_age=30, max_durati
         except Exception:
             return ProbeResult(False, required)
         pending = tuple(kind for kind in required if end - timestamps[kind] >= max_age)
+        if pending or attempt == 2:
+            report(pending, end)
         if not pending:
             return ProbeResult(True, (), min(timestamps.values()) + max_age)
     return ProbeResult(False, pending, expired=pending)
