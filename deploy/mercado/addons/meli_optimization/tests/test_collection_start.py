@@ -288,6 +288,9 @@ class CollectionStartCase(TransactionCase):
         self.assertTrue(current.prior_research_lease_inactive(current_claim['lease_token'],current_claim['lease_epoch'],'old-request'))
         with self.assertRaises(ValidationError):
             current.prior_research_lease_inactive('bad-token',current_claim['lease_epoch'],'old-request')
+    def test_sort_retry_summary_safe(self):
+        self._check_expired_retry('扩展及原生控件均未展开排序菜单', True)
+
     def test_retry_limit_preserves_safe_reason(self):
         self._check_expired_retry('查询或提交进度时创建临时文件被拒绝', True)
 

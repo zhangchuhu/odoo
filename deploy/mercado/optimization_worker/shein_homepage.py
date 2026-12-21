@@ -35,6 +35,7 @@ def instructions() -> str:
         '控件不可用报 sort_native_unavailable，仍未展开报 sort_native_menu_unopened。'
         '菜单打开保持活动，先不返回弹窗。仅选唯一可见可用且与目标完全一致的菜单项一次。'
         '菜单消失、标签变化或出现验证立即停止。先在原页面核对当前值，再回同一弹窗。'
+        '按实际工具反馈选择「原生操作结果」hover_opened、hover_no_menu、hover_unavailable、expand_opened 或 menu_lost，缺证据保留 unknown。'
         '点击后结果不明或 unknown 只读复核，不得重选。核实 attempt 后点「复核排序并继续」一次。'
         '仅扩展 CHECK 核实排序、原词、第 1 页和列表刷新稳定后自动采集，刷新等待最多 20 秒。'
         '操作结果不明报 sort_action_unconfirmed，值不符报 sort_unconfirmed，列表未刷新报 sort_refresh_unconfirmed。'

@@ -634,3 +634,14 @@ class SearchDiagnosticTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 bridge.call(ID,'page_blocked',other)
         self.assertEqual(accepted, [data])
+
+    def test_native_sort_diagnostic_scope(self):
+        bridge = ReturnBridge(ID,lambda:{'task_type':'research.bestseller'},lambda:None,
+                              {'page_blocked':lambda c,d:None})
+        for symptom in ('sort_native_unavailable','sort_native_menu_unopened','sort_action_unconfirmed'):
+            diag = dict(stage='search', symptom=symptom, page_type='extension', tab_match='yes')
+            data = dict(code='page_unreadable', diagnostic=diag)
+            self.assertEqual(bridge.call(ID,'page_blocked',data), {'accepted':True})
+            for changes in (dict(stage='gallery'),dict(page_type='detail'),dict(symptom='hover_opened')):
+                with self.assertRaises(ValueError):
+                    bridge.call(ID,'page_blocked',dict(data, diagnostic=dict(diag,**changes)))

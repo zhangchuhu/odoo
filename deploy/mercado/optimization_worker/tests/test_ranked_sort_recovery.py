@@ -30,6 +30,17 @@ class Sorts(unittest.TestCase):
                                 query=step['query'],page=1,refresh='initial',screenshot_sha=hashlib.sha256(base64.b64decode(batch['screenshot'])).hexdigest())
         return self.step(data)
 
+    def test_refresh_pending_cannot_submit_old_screenshot(self):
+        step=self.step()
+        data=self.packet.packet(step,[[12345]],'end')
+        batch=data['batches'][0]
+        batch['observation'].update(end=True,checkpoint=dict(pagination_visible=True,last_card_visible=True))
+        batch['sort_proof']=dict(sort_code=step['sort_code'],sort_label=step['sort_label'],round_id=step['term_id'],
+            query=step['query'],page=1,refresh='changed',screenshot_sha='0'*64)
+        with self.assertRaises(ValueError):
+            self.step(data)
+        self.assertEqual(self.step()['term_id'],step['term_id'])
+
     def test_stale_lease_cannot_submit(self):
         step = self.step()
         data = self.packet.packet(step, [[12345]], 'end')

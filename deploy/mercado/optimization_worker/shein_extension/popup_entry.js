@@ -10,12 +10,20 @@
     status.setAttribute('role','status');
     const sorted=term.fullPage && ['popular','rated'].includes(term.sort);
     let attempt;
+    const outcome=document.createElement('select');
+    if(sorted){
+      outcome.setAttribute('aria-label','原生操作结果');
+      outcome.hidden=true;
+      for(const value of ['unknown','hover_unavailable','hover_opened','hover_no_menu','expand_opened','menu_lost'])
+        outcome.add(new Option(value,value));
+      panel.append(outcome);
+    }
     const labels=term.ack?{ack:'确认 Worker 回执',status:'刷新状态'}:
       {...(sorted?{start:'切换排序并采集首页',takeOver:'交给原生控件',verifyAndStart:'复核排序并继续'}:
         {start:term.fullPage?'采集当前首页':term.viewport!=null?'读取本批卡片':'开始连续采集'}),export:'导出已保存批次',finishSaved:'原标签已关闭，结束并补交',status:'刷新状态'};
     const act=async action=>{
       try{
-        const result=await chrome.runtime.sendMessage({type:'SHEIN_TERM_ACTION',action,attempt,id:term.id,tab:tab.id});
+        const result=await chrome.runtime.sendMessage({type:'SHEIN_TERM_ACTION',action,attempt,native_result:outcome.value,id:term.id,tab:tab.id});
         if(sorted && !result?.error && action!=='status')return act('status');
         if(result?.error){status.textContent=result.error;return;}
         if(action==='status'){
@@ -26,6 +34,7 @@
         if(sorted){
           const s=result.sort_state;
           attempt=s?.attempt;
+          outcome.hidden=s?.state!=='native_active';
           const label=code=>({popular:'Most Popular',rated:'Top Rated',recommend:'Recommend'})[code]||'未知';
           const allowed={start:s?.state==='ready'&&result.count===undefined,takeOver:s?.can_take_over,
             verifyAndStart:attempt&&['native_active','unknown'].includes(s?.state),status:true,

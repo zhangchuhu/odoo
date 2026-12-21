@@ -54,3 +54,12 @@ test('lost_reply_after_select and restart_does_not_repeat_unknown_selection',asy
   const r=await f.act();assert.equal(r.sort_state.state,'unknown');assert.equal(f.requests.length,1);
   await assert.rejects(f.act('takeOver',r.sort_state.attempt));assert.equal(f.started.length,0);
 });
+test('refresh_pending_no_double_click and untrusted telemetry ignored',async()=>{
+  const f=fixture();await f.act();await f.reserve();await f.reply('unknown');
+  const {sort_state:s}=await f.act('status');
+  assert.equal(s.reason,'sort_action_unconfirmed');assert.equal(s.can_take_over,false);
+  await f.act('verifyAndStart',s.attempt);
+  assert.equal(f.requests[1].m.type,'SHEIN_SORT_CHECK');
+  await f.reply('verified',1);assert.equal(f.started.length,1);
+  assert.equal((await f.act('status')).sort_state.phase,'capture');
+});

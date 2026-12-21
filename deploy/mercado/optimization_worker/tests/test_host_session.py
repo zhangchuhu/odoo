@@ -887,7 +887,10 @@ class SearchMessageTests(unittest.TestCase):
         from unittest.mock import Mock
         from optimization_worker import host_session as hs
         store = Mock()
-        for symptom, text in [('sort_unconfirmed','当前选中排序未达到任务要求'),
+        for symptom, text in [('sort_native_unavailable','原生排序控件不可用'),
+                              ('sort_native_menu_unopened','扩展及原生控件均未展开排序菜单'),
+                              ('sort_action_unconfirmed','已操作排序，结果待核实'),
+                              ('sort_unconfirmed','当前选中排序未达到任务要求'),
                               ('SECRET', hs.SessionBlocked.MESSAGES['page_unreadable'])]:
             store.inspect.return_value = dict(state='waiting', reason='page_unreadable',
                 page_block_diagnostic=dict(reported=dict(stage='search',page_type='search',symptom=symptom)))

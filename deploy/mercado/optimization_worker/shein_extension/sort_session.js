@@ -29,6 +29,7 @@ globalThis.SheinSortSession=(()=>{
         throw Error('sort_binding_conflict');
       s.attempt=crypto.randomUUID();
       s.owner=owner;
+      s.phase=owner==='native'?'native_handoff':'extension_open';
       s.state=owner==='native'?'native_active':'preparing';
       s.selection_state=owner==='native'?'reserved':'none';
       await persist(key,s);
@@ -59,16 +60,18 @@ globalThis.SheinSortSession=(()=>{
         if(cap.document_id!==s.document_id)throw Error();
         s.selected=cap.selected;
         if(r.state==='needs_native'&&s.state==='preparing'&&s.selection_state==='none'&&cap.selected!==b.sort){
-          s.state='needs_native';s.reason=r.reason;await save(key,s);return;
+          s.state='needs_native';s.reason=r.reason==='focus_only'?'focus_only':'sort_menu_unopened';await save(key,s);return;
         }
         if(r.state==='blocked'&&s.selection_state==='none'){
-          s.state='blocked';s.reason=r.reason;await save(key,s);return;
+          s.state='blocked';
+          s.reason=['verification_required','sort_wrong_page','sort_ambiguous','sort_changed'].includes(r.reason)?
+            r.reason:'sort_action_unconfirmed';await save(key,s);return;
         }
         const p=r.proof;
         if(r.state!=='verified'||cap.selected!==b.sort||p?.sort_code!==b.sort||p.round_id!==b.id||
           p.query!==b.query||p.page!==1||!['initial','replaced','changed','loaded'].includes(p.refresh)||
           (s.selection_state!=='none'&&p.refresh==='initial'))throw Error();
-        s.state='collecting';s.selection_state='observed';s.reason='';s.refresh=p.refresh;
+        s.phase='capture';s.state='collecting';s.selection_state='observed';s.reason='';s.refresh=p.refresh;
         s.elapsed_ms=Date.now()-s.since;
         await persist(key,s);
         await begin(tab,b,s.document_id);
@@ -113,6 +116,9 @@ globalThis.SheinSortSession=(()=>{
       }else if(m.action==='verifyAndStart'){
         if(!s||!['native_active','unknown'].includes(s.state)||s.attempt!==m.attempt||
           s.selection_state==='none')throw Error('sort_action_unconfirmed');
+        s.phase='verify';
+        const outcomes=['hover_unavailable','hover_opened','hover_no_menu','expand_opened','menu_lost'];
+        if(s.owner==='native')s.native_result=outcomes.includes(m.native_result)?m.native_result:'unknown';
         const changed=s.document_id!==cap.document_id;
         s.document_id=cap.document_id;s.state='verifying';s.checked=Date.now();s.attempt=crypto.randomUUID();
         await persist(key,s);dispatch(key,s,b,true,changed);
