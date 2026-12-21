@@ -47,4 +47,3 @@ class Integration(unittest.TestCase):
                     self.assertIn('q0_popular:switch',events)
                     self.assertIn('q0_rated:armed',events)
             self.assertFalse((root/SOCKET).exists())
-
