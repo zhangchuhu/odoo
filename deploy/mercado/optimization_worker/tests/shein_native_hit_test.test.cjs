@@ -11,3 +11,9 @@ test('hit test fixture is inert and distinguishes focus from open', () => {
   for (const name of ['focusCount','openCount','selectCount','missCount','click','hoverOnly','delayed','overlay'])
     assert.ok(html.includes(name), name);
 });
+
+test('fixture challenges duplicate targets and invalidates a pending gesture on blur and resize',()=>{
+  const html=fs.readFileSync(path.join(__dirname,'fixtures/shein_native_hit_test.html'),'utf8');
+  assert.ok(html.includes('<button>duplicate</button>'));
+  for(const event of ['blur','resize'])assert.ok(html.includes("addEventListener('"+event+"'"));
+});

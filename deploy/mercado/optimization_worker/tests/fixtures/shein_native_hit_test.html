@@ -6,7 +6,7 @@
 body {font:20px system-ui; margin:4vh 6vw; min-height:90vh}
 button,input {font:inherit; background:white; padding:10px; border:1px solid grey}
 button {cursor:pointer}
-#sort {position:relative; width:370px; margin:50px auto; border:1px solid; padding:10px}
+#sort {position:relative; width:420px; margin:50px auto; border:1px solid; padding:10px}
 #menu {position:absolute; top:100%; left:0; width:100%}
 #menu button {display:block; width:100%; text-align:left}
 #arrow {width:58px}
@@ -23,7 +23,7 @@ button {cursor:pointer}
   <p id="feedback"></p>
 </div>
 <main hidden>
-  <header><button>click</button> <button>hoverOnly</button> <button>delayed</button> <button>overlay</button></header>
+  <header><button>click</button> <button>hoverOnly</button> <button>delayed</button> <button>overlay</button> <button>duplicate</button></header>
   <p id="status" role="status"></p>
   <div id="sort" role="combobox" aria-expanded="false" aria-label="Sort By" aria-controls="menu">
     Sort By <input readonly size="14" value="Recommend"><button id="arrow" aria-label="Expand">⌄</button>
@@ -50,8 +50,19 @@ function reset(next) {
   current.value = 'Recommend';
   menu.hidden = true;
   find('#cover').hidden = mode !== 'overlay';
+  find('#menu .duplicate')?.remove();
+  if(mode==='duplicate'){
+    const copy=menu.firstElementChild.cloneNode(true);
+    copy.className='duplicate';
+    menu.append(copy);
+  }
   render();
 }
+function invalidate(){
+  if(!find('main').hidden) reset('invalidated');
+}
+window.addEventListener('blur',invalidate);
+window.addEventListener('resize',invalidate);
 function expand() {
   if (!menu.hidden) return;
   menu.hidden = false;
@@ -67,6 +78,12 @@ document.onclick = e => {
   mark.textContent = '+';
   find('#feedback').textContent = 'Hit '+e.clientX+', '+e.clientY;
   if (!find('#pad').hidden) {
+    const box=find('#pad').getBoundingClientRect();
+    if(e.target.tagName==='B'){
+      const r=e.target.getBoundingClientRect();
+      const dx=e.clientX-(r.left+r.width/2),dy=e.clientY-(r.top+r.height/2);
+      find('#feedback').textContent += ' offset '+dx.toFixed(2)+', '+dy.toFixed(2)+' scale '+devicePixelRatio+' viewport '+box.width+' x '+box.height;
+    }
     if (e.target.id === 'done') {
       find('#pad').hidden = true;
       find('main').hidden = false;
@@ -76,8 +93,8 @@ document.onclick = e => {
   }
   if (e.target.matches('header button')) reset(e.target.textContent);
   else if (e.target.id === 'arrow') {
-    if (mode === 'click') expand();
-    if (mode === 'delayed') timer = setTimeout(expand, 650);
+    if (mode === 'click' || mode === 'duplicate') expand();
+    if (mode === 'delayed') timer = setTimeout(expand, 2500);
   } else if (e.target.matches('#menu button') && !menu.hidden) {
     current.value = e.target.textContent;
     counts.selectCount++;
