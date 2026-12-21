@@ -65,7 +65,7 @@ function worker(db,tab,respondToTab,files,platform="SHEIN"){
     tabs:{get:async()=>tab,query:async()=>[activeTab],onUpdated:event,onActivated:event,
       sendMessage:async(_id,msg)=>respondToTab(msg),captureVisibleTab:async()=>'data:image/jpeg;base64,YQ=='},
     downloads:{download:async({filename,url})=>{files.set(filename,JSON.parse(Buffer.from(url.split(',')[1],'base64')));}},
-    runtime:{id:'extension',getManifest:()=>({version:'0.5.4'}),getURL:p=>'chrome-extension://extension/'+p,onMessage:{addListener(fn){listener=fn;}}},
+    runtime:{id:'extension',getManifest:()=>({version:'0.5.5'}),getURL:p=>'chrome-extension://extension/'+p,onMessage:{addListener(fn){listener=fn;}}},
   };
   const context=vm.createContext({chrome,Blob,URL,TextEncoder,crypto:require('node:crypto').webcrypto,
     indexedDB:db,IDBKeyRange:{bound:(a,b)=>[a,b]},navigator:{locks:{request:(_key,fn)=>fn()}},
@@ -327,4 +327,15 @@ test('dedicated collector probes its original SHEIN tab, never the popup tab',as
   assert.ok(!(await w.probe(12,'stale'))?.page);
   assert.equal((await w.probe(12,'browser-session'))?.page,'controls-v1');
   assert.deepEqual(seen,['SHEIN_SORT_CAPABILITIES']);
+});
+test('probe identifies both visual endpoints and rejects unknown page capabilities',async()=>{
+  const tab={id:12,active:true,url:'https://us.shein.com/'};
+  const cap={sort_capability:'controls-v1',document_id:'doc',visual_capability:'untrusted'};
+  const w=worker(databaseFixture(),tab,()=>cap,new Map());
+  const probe=()=>w.probe(12,'browser-session');
+  assert.equal((await probe()).page_visual_capability,null);
+  cap.visual_capability='visual-native-v1';
+  const s=await probe();
+  assert.equal(s.visual_capability,'visual-native-v1');
+  assert.equal(s.page_visual_capability,'visual-native-v1');
 });

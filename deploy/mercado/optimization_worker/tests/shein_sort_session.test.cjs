@@ -121,3 +121,35 @@ test('changed current value invalidates takeover',async()=>{
   assert.equal((await f.act('status')).sort_state.can_take_over,false);
   await assert.rejects(f.act('takeOver',s.attempt));
 });
+
+test('mixed content cannot offer visual handoff',async()=>{
+  const f=fixture();
+  const old=await f.act('status');
+  assert.equal(old.visual_capability,'visual-native-v1');
+  assert.equal(old.page_visual_capability,null);
+  f.api.cap.visual_capability='visual-native-v1';
+  const n=await handoff(f);
+  assert.equal((await f.act('status')).page_visual_capability,'visual-native-v1');
+  f.api.cap.document_id='different';
+  assert.equal((await f.act('status')).page_visual_capability,null);
+  await assert.rejects(f.act('reportNativeBlocked',n.attempt,'visual_ambiguous'));
+});
+test('lost check reply starts at most once',async()=>{
+  const f=fixture(),n=await handoff(f);
+  await f.act('verifyAndStart',n.attempt,'visual_option');
+  await f.reply('verified',1);
+  f.restart();
+  await assert.rejects(f.act('verifyAndStart',n.attempt,'visual_option'));
+  assert.equal((await f.act('status')).sort_state.state,'collecting');
+  assert.equal(f.started.length,1);
+});
+test('initial proof cannot start after native handoff',async()=>{
+  const f=fixture(),n=await handoff(f);
+  await f.act('verifyAndStart',n.attempt,'visual_both');
+  const {m,resolve}=f.requests[1];
+  f.api.cap.selected='popular';
+  resolve({...m,state:'verified',proof:{round_id:id,sort_code:'popular',query:'dress',page:1,refresh:'initial'}});
+  await new Promise(r=>setImmediate(r));
+  assert.equal(f.started.length,0);
+  assert.equal((await f.act('status')).sort_state.state,'unknown');
+});

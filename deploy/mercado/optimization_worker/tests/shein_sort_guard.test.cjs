@@ -64,3 +64,10 @@ test('open menu text cannot override the current aria value',()=>{
     getAttribute:k=>({'aria-label':'Sort By','aria-expanded':'true','aria-valuetext':'Recommend'})[k]};
   assert.equal(ctx.SheinSort.readSort({querySelectorAll:()=>[combo]}),'recommend');
 });
+test('selected label without list refresh cannot start',()=>{
+  const before={selected:'popular'};
+  assert.equal(guard.verify(expected,before,page),null);
+  for(const key of ['stable','loaded','ready'])
+    assert.equal(guard.verify(expected,before,{...page,changed:true,[key]:false}),null);
+  assert.throws(()=>guard.verify(expected,before,{...page,changed:true,page:2}),/sort_wrong_page/);
+});

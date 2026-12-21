@@ -414,7 +414,8 @@
     const readiness=element('sortReadiness');
     if(readiness)chrome.runtime.sendMessage({type:'SHEIN_SORT_PROBE'}).then(bg=>{
       readiness.textContent=bg?.page==='controls-v1'?
-        '后台 '+bg.version+' '+bg.sort_capability+' · 当前页 '+bg.page:'排序脚本未就绪';
+        '后台 '+bg.version+' '+bg.sort_capability+' '+(bg.visual_capability||'')+
+        ' · 当前页 '+bg.page+' '+(bg.page_visual_capability||'视觉定位不可用'):'排序脚本未就绪';
     }).catch(()=>{readiness.textContent='排序脚本未就绪';});
     element("setup").addEventListener("submit", async (event) => {
       event.preventDefault();

@@ -54,7 +54,11 @@
           };
           outcome.onchange();
           const time=s?.remaining_ms==null?'':' · 剩余 '+Math.floor(s.remaining_ms/1000)+' 秒（刷新时）';
-          status.textContent='目标 '+label(term.sort)+' · 当前 '+label(s?.selected)+' · 阶段 '+(s?.state||'未核实')+time+
+          const visual=result.visual_capability==='visual-native-v1'&&
+            result.page_visual_capability==='visual-native-v1'&&result.sort_capability==='controls-v1';
+          for(const option of outcome.options)if(option.value.startsWith('visual_'))option.disabled=!visual;
+          const readiness=visual?'后台及当前页 controls-v1 visual-native-v1':'视觉定位不可用';
+          status.textContent=readiness+' · 目标 '+label(term.sort)+' · 当前 '+label(s?.selected)+' · 阶段 '+(s?.state||'未核实')+time+
             ' · 已存批数 '+(result.count??term.offset)+' · '+JSON.stringify(result);
         }else status.textContent=JSON.stringify(result);
       }catch(e){status.textContent=e.message;}

@@ -357,7 +357,8 @@
         if(tab.id!==target||!tab.active||!tab.url?.startsWith('https://us.shein.com/'))return null;
         const page=await chrome.tabs.sendMessage(target,{type:'SHEIN_SORT_CAPABILITIES'});
         if(!page?.document_id||(await chrome.tabs.get(target)).url!==tab.url)return null;
-        return {sort_capability:'controls-v1',version:chrome.runtime.getManifest().version,page:page.sort_capability};
+        return {sort_capability:'controls-v1',version:chrome.runtime.getManifest().version,page:page.sort_capability,
+          ...SheinSortSession.visualCapabilities(page)};
       })().then(respond,()=>respond(null));
       return true;
     }

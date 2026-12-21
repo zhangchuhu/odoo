@@ -83,5 +83,44 @@ with sync_playwright() as pw:
                         raise AssertionError(status.inner_text())
                     assert page.evaluate('counts.selected')==n+1
                     print('popup / background / content capture gate', scale, code, flush=True)
+                # First click is synthetic and only focuses the input. A native arrow
+                # followed by a trusted option click must pass through the actual popup CHECK.
+                for n, code in enumerate(('popular', 'rated')):
+                    page.goto('about:blank')
+                    page.goto('https://us.shein.com/pdsearch/dress/?mode=nativeClick#codex-term='+
+                              ('de'[n]*64)+'~dress~0~homepage~sort='+code)
+                    popup.goto(popup_url)
+                    status = popup.get_by_role('status')
+                    status.filter(has_text='后台及当前页 controls-v1 visual-native-v1').wait_for()
+                    def press(action):
+                        popup.locator('#'+action+'Term').evaluate('button=>button.click()')
+                    press('start')
+                    for _ in range(32):
+                        if popup.locator('#takeOverTerm').is_visible():
+                            break
+                        popup.wait_for_timeout(150)
+                        press('status')
+                    else:
+                        raise AssertionError(status.inner_text())
+                    press('takeOver')
+                    status.filter(has_text='native_active').wait_for()
+                    assert 'remaining_ms' in status.inner_text()
+                    popup.goto('about:blank')
+                    page.get_by_role('button',name='Expand').click()
+                    page.get_by_role('option',name='Most Popular' if code=='popular' else 'Top Rated').click()
+                    popup.goto(popup_url)
+                    status.filter(has_text='native_active').wait_for()
+                    popup.get_by_label('原生操作结果').select_option('visual_both')
+                    press('verifyAndStart')
+                    for _ in range(24):
+                        if '"phase":"capture"' in status.inner_text():
+                            break
+                        popup.wait_for_timeout(150)
+                        press('status')
+                    else:
+                        raise AssertionError(status.inner_text())
+                    assert '"native_result":"visual_both"' in status.inner_text()
+                    assert page.evaluate('counts')==dict(trigger=2,selected=1)
+                    print('native popup handoff', scale, code, flush=True)
             finally:
                 context.close()

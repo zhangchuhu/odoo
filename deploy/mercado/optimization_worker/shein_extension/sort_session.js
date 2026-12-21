@@ -9,6 +9,11 @@ globalThis.SheinSortSession=(()=>{
   const canTakeOver=(s,cap)=>s?.state==='needs_native'&&s.owner==='extension'&&
     s.document_id===cap.document_id&&s.selection_state==='none'&&cap.native_pending!==false&&
     !!cap.selected&&s.selected===cap.selected&&cap.selected!==s.target&&remaining(s)>0;
+  function visualCapabilities(cap){
+    const visual_capability='visual-native-v1';
+    return {visual_capability,page_visual_capability:cap?.sort_capability===capability&&
+      cap.visual_capability===visual_capability?visual_capability:null};
+  }
   const keyOf=b=>'sort:'+b.id+':'+b.offset+':'+b.sort;
   const active=new Set(['preparing','verifying','native_active','needs_native']);
   function create(api,sessionId,lock,begin){
@@ -146,10 +151,12 @@ globalThis.SheinSortSession=(()=>{
       }
       const view=s||{state:'ready',term_id:b.id,offset:b.offset,target:b.sort};
       const {marker,session:ignored,...safe}=view;
-      return {sort_capability:capability,sort_state:{...safe,selected:cap.selected,
+      return {sort_capability:capability,
+        ...visualCapabilities(!s||s.document_id===cap.document_id?cap:null),
+        sort_state:{...safe,selected:cap.selected,
         remaining_ms:remaining(s),can_take_over:canTakeOver(s,cap)}};
     }
     return {action,reserve:reserveSelection};
   }
-  return {create};
+  return {create,visualCapabilities};
 })();

@@ -11,7 +11,15 @@ const input=combo.querySelector('input'), mode=new URL(location.href).searchPara
 window.counts={trigger:0,selected:0};
 if(mode==='selected')input.value='Most Popular';
 function openMenu(){menu.hidden=false;combo.setAttribute('aria-expanded','true');}
-combo.onclick=()=>{counts.trigger++;input.focus();if(mode==='click')openMenu();};
+if (mode==='nativeClick') {
+  const arrow=document.createElement('button');
+  arrow.textContent='Expand';
+  combo.append(arrow);
+}
+combo.onclick=e=>{
+  counts.trigger++;input.focus();
+  if(mode==='click'||(mode==='nativeClick'&&e.isTrusted&&e.target.tagName==='BUTTON'))openMenu();
+};
 combo.onmouseenter=()=>{if(mode==='hover'||mode==='delay')setTimeout(openMenu,mode==='delay'?800:0);};
 menu.onclick=e=>{
   counts.selected++;
