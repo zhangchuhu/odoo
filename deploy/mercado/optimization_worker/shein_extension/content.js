@@ -380,6 +380,20 @@
     if (typeof SheinDirectDetail !== "undefined") SheinDirectDetail.install(canonicalProductId, extractHomeDetail);
     let documentId;
     chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+      if(['SHEIN_SORT_CAPABILITIES','SHEIN_SORT_PREPARE','SHEIN_SORT_CHECK'].includes(message?.type)){
+        documentId ||= crypto.randomUUID();
+        if(message.type==='SHEIN_SORT_CAPABILITIES'){
+          sendResponse({document_id:documentId,sort_capability:'controls-v1',selected:SheinSort.readSort(document),
+            blocked:!!detectBlockingWall()});
+          return false;
+        }
+        SheinSortControls.run(message,{documentId,blocked:detectBlockingWall,
+          visibleQuery:()=>SheinVisibleSearch.visibleSearch(document,isRendered,message.query),
+          empty:()=>extractSearch(message.query,[],100,true,true)?.no_results===true,
+          reserve:async phase=>(await chrome.runtime.sendMessage({...message,type:'SHEIN_SORT_RESERVE',phase}))?.ok===true
+        }).then(sendResponse);
+        return true;
+      }
       if(message?.type==='SHEIN_SORT_CONFIRM'){
         SheinSort.confirm({...message,blocked:detectBlockingWall,
           empty:()=>extractSearch(message.query,[],100,true,true)?.no_results===true})

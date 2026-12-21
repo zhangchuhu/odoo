@@ -51,3 +51,9 @@ test('SHEIN retry cannot attest the previous sort, a busy list, or the wrong pag
   assert.throws(()=>guard.verify(expected,prior,{...page,page:2,changed:true}), /sort_wrong_page/);
   assert.equal(guard.verify(expected,prior,{...page,changed:true}).sort_label,'Most Popular');
 });
+test('menu_option_is_not_selection',()=>{
+  const vm=require('node:vm'),ctx={getComputedStyle:()=>({})};
+  vm.runInNewContext(require('node:fs').readFileSync(require.resolve('../shein_extension/sort_guard.js'),'utf8'),ctx);
+  const option={innerText:'Most Popular',getClientRects:()=>[{}],matches:()=>true};
+  assert.equal(ctx.SheinSort.readSort({querySelectorAll:css=>css.includes('combobox')?[]:[option]}),null);
+});

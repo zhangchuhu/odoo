@@ -30,7 +30,9 @@
         "direct_gallery.js",
         "detail_link_read.js",
         "detail_link_panel.js",
+        "term_collection.js",
         "sort_guard.js",
+        "sort_controls.js",
         "content.js"
       ],
       "run_at": "document_idle"
