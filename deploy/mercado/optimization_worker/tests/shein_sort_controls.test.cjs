@@ -25,7 +25,7 @@ function fixture({open=false,focus=false,wrong=false,duplicate=false,selected=fa
       return [];
     }};
   const ctx={document:doc,location:{href:'https://us.shein.com/pdsearch/dress/#codex-term='+id+'~dress~0~homepage~sort=popular'},
-    URL,Event,getComputedStyle:()=>({}),setTimeout};
+    URL,Event,clearTimeout,getComputedStyle:()=>({}),setTimeout};
   for(const script of ['term_collection','sort_guard','sort_controls'])
     vm.runInNewContext(fs.readFileSync(require.resolve('../shein_extension/'+script+'.js'),'utf8'),ctx);
   const msg={id,query:'dress',offset:0,code:'popular',attempt:'one',document_id:'doc',mode:'native-sort-v4',type:'SHEIN_SORT_ARM'};

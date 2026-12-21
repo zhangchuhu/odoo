@@ -93,22 +93,29 @@ globalThis.SheinSortSession=(()=>{
         const tab=await api.tabs.get(s.tab),cap=await inspect(tab,b);
         diagnostics(s,cap);
         if(cap.sort_attempt!==s.attempt||!await matches(s,tab,cap)||r?.attempt!==s.attempt||r.document_id!==s.document_id)throw Error();
-        if(r.state==='pending')return;
+        if(r.state==='pending'){
+          if(recheck.delete(attempt))check(key,s,b);
+          return;
+        }
+        recheck.delete(attempt);
         if(r.reason==='sort_unconfirmed')reason=r.reason;
         if(cap.selected!==b.sort)throw Error();
         if(r.reason==='sort_refresh_unconfirmed')reason=r.reason;
         s.refresh=proofOf(r,s,b).refresh;
         transition(s,'verified');
         await persist(key,s);
+        await capture(key,s,b);
       }catch{await stop(key,s,reason);}
     }
-    const checks=new Set();
+    const checks=new Set(),recheck=new Set();
     function check(key,s,b){
-      if(checks.has(s.attempt))return;
+      if(checks.has(s.attempt)){recheck.add(s.attempt);return;}
       checks.add(s.attempt);
       void bounded(api.tabs.sendMessage(s.tab,request(s,b,'SHEIN_SORT_CHECK')))
-        .catch(()=>null).then(r=>lock(()=>settle(key,b,s.attempt,r)))
-        .catch(()=>{}).finally(()=>checks.delete(s.attempt));
+        .catch(()=>null).then(r=>lock(async()=>{
+          checks.delete(s.attempt);
+          await settle(key,b,s.attempt,r);
+        })).catch(()=>{});
     }
     async function verify(key,s,b,initial=false,selectedAt){
       if(!initial&&(!Number.isSafeInteger(selectedAt)||selectedAt<s.since))throw Error('sort_action_unconfirmed');
@@ -120,6 +127,9 @@ globalThis.SheinSortSession=(()=>{
     }
     async function capture(key,s,b){
       try{
+        await context(api,'before_begin',{id:s.tab,windowId:s.window},b,s.document_id);
+        const current=await load(key);
+        if(current?.revision!==s.revision||current.attempt!==s.attempt||current.state!=='verified')throw Error();
         const r=await bounded(api.tabs.sendMessage(s.tab,request(s,b,'SHEIN_SORT_RECHECK')));
         const tab=await api.tabs.get(s.tab),cap=await inspect(tab,b);
         if(cap.sort_attempt!==s.attempt||!await matches(s,tab,cap)||cap.selected!==b.sort||
@@ -135,12 +145,17 @@ globalThis.SheinSortSession=(()=>{
         await local.remove(key);
       }catch{await stop(key,s,'sort_action_unconfirmed');}
     }
-    async function observed(m,sender){
+    async function observed(m,sender,stable=false){
       const tab=sender.tab,b=SheinTerm.binding(tab?.url);
       if(m.mode!==mode||sender.frameId!==0||!b?.fullPage||b.id!==m.id||b.offset!==m.offset||
          b.sort!==m.code||b.query!==m.query||new URL(sender.url).origin!=='https://us.shein.com')return false;
       const key=keyOf(b),s=await load(key);
-      if(s?.state!=='native_active'||s.attempt!==m.attempt||s.document_id!==m.document_id)return false;
+      if(!s||s.attempt!==m.attempt||s.document_id!==m.document_id)return false;
+      if(stable&&s.state==='verifying'&&s.tab===tab.id&&s.window===tab.windowId){
+        check(key,s,b);
+        return true;
+      }
+      if(stable||s.state!=='native_active')return false;
       const cap=await inspect(tab,b);
       if(cap.sort_attempt!==s.attempt||!await matches(s,tab,cap))return false;
       diagnostics(s,cap);
@@ -224,7 +239,7 @@ globalThis.SheinSortSession=(()=>{
     api.tabs.onActivated?.addListener(({windowId,tabId})=>
       invalidateWhere(s=>s.window===windowId&&s.tab!==tabId));
     api.tabs.onRemoved?.addListener(id=>invalidateWhere(s=>s.tab===id));
-    return {action,observed};
+    return {action,observed,stable:(m,sender)=>observed(m,sender,true)};
   }
   return {create,context,visualCapabilities,mode,actions};
 })();

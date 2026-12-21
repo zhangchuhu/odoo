@@ -391,6 +391,7 @@
         SheinSortControls.run(message,{documentId,blocked:detectBlockingWall,
           visibleQuery:()=>SheinVisibleSearch.visibleSearch(document,isRendered,message.query),
           empty:()=>extractSearch(message.query,[],100,true,true)?.no_results===true,
+          stable:()=>chrome.runtime.sendMessage({...message,type:'SHEIN_SORT_STABLE'}).catch(()=>{}),
           notify:()=>chrome.runtime.sendMessage({...message,type:'SHEIN_SORT_OBSERVED'}).catch(()=>{})
         }).then(sendResponse);
         return true;

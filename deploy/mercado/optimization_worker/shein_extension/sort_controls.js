@@ -31,12 +31,21 @@ globalThis.SheinSortControls=(()=>{
   let generation=0;
   function clear(){
     generation++;
+    clearTimeout(pending?.wake);
     pending?.observer?.disconnect();
     pending=null;
   }
   document.addEventListener('visibilitychange',()=>{if(document.hidden)clear();});
   for(const name of ['pagehide','hashchange','popstate','resize']){
     globalThis.addEventListener?.(name,clear);
+  }
+  // Wait for the second stable sample even if the last DOM change was the final one.
+  function wake(p){
+    if(!p.stable||p.wake||p.native||p!==pending)return;
+    p.wake=setTimeout(()=>{
+      p.wake=null;
+      if(p===pending&&!p.native&&!document.hidden)p.stable();
+    },220);
   }
   function watch(p){
     if(typeof MutationObserver==='undefined')return;
@@ -55,6 +64,7 @@ globalThis.SheinSortControls=(()=>{
         p.scheduled=false;
         if(p!==pending||p.native||p.proof)return;
         try{p.proof=guard.sample(p.expected,p);}catch(e){p.error=e.message;}
+        wake(p);
       });
     });
     observer.observe(document,{attributes:true,attributeOldValue:true,
@@ -121,12 +131,16 @@ globalThis.SheinSortControls=(()=>{
         if(p.error)throw Error(p.error);
         if(m.type==='SHEIN_SORT_RECHECK'&&!p.proof)throw Error('sort_action_unconfirmed');
         const proof=p.proof?await guard.confirm(expected):guard.sample(expected,p);
-        if(!proof)return result('pending');
+        if(!proof){
+          if(p.last && Date.now()-p.last.at<200)wake(p);
+          return result('pending');
+        }
         if(p!==pending||p.proof&&proof!==p.proof)throw Error('sort_changed');
         if(m.type==='SHEIN_SORT_RECHECK'){
           const now=guard.snapshot(code);
           if(!p.last||now.signature!==p.last.key||p.last.nodes.some((n,i)=>n!==now.nodes[i]))
             throw Error('sort_changed');
+          clearTimeout(p.wake);
           p.observer?.disconnect();
         }
         p.proof=proof;
@@ -148,7 +162,7 @@ globalThis.SheinSortControls=(()=>{
       const native=current.code!==code;
       if(native&&(combo.tagName==='SELECT'||combo.getAttribute('aria-expanded')==='true'||menuFor(combo))&&
         !item(combo,guard.labels[code]))throw Error('sort_ambiguous');
-      pending={key,attempt,marker:location.hash,combo,code,before:native?before:null,native,expected,notify:env.notify};
+      pending={key,attempt,marker:location.hash,combo,code,before:native?before:null,native,expected,notify:env.notify,stable:env.stable};
       diagnostics();
       watch(pending);
       return result(native?'armed':'already_selected');

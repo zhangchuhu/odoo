@@ -180,6 +180,15 @@
       while(!s.reason){
         let view;
         try {
+          if(s.sortDocument && s.count>s.offset){
+            // One check at a batch boundary, never before each mouse action.
+            try{
+              await SheinSortSession.context(chrome,'resume',{id:s.tab,windowId:s.window},
+                {id:s.id,offset:s.offset,sort:s.sort},s.sortDocument);
+            }catch{
+              s.paused='sort_context_unavailable';await save(s);return;
+            }
+          }
           if(s.fullPage){
             view=await retry(async()=>{
               let result=needsRestore ? await restore(s) : await capture(s);
@@ -346,8 +355,8 @@
   }
   chrome.runtime.onMessage.addListener((m,sender,respond)=>{
     if(m?.type==='SHEIN_SORT_RESERVE'){respond({ok:false});return false;}
-    if(m?.type==='SHEIN_SORT_OBSERVED' && sender.id===chrome.runtime.id && sender.tab){
-      lock(()=>sorting.observed(m,sender)).then(ok=>respond({ok}),()=>respond({ok:false}));
+    if(['SHEIN_SORT_OBSERVED','SHEIN_SORT_STABLE'].includes(m?.type) && sender.id===chrome.runtime.id && sender.tab){
+      lock(()=>m.type==='SHEIN_SORT_STABLE'?sorting.stable(m,sender):sorting.observed(m,sender)).then(ok=>respond({ok}),()=>respond({ok:false}));
       return true;
     }
     if(m?.type==='SHEIN_SORT_PROBE' && sender.id===chrome.runtime.id &&

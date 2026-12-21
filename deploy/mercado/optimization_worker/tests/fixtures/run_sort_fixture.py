@@ -74,6 +74,11 @@ with sync_playwright() as pw:
                 # Supply a real local screenshot and capture downloads in this profile only.
                 worker.evaluate('''() => {
                   globalThis.packets=[];
+                  chrome.runtime.sendNativeMessage=async (name,m)=>{
+                    if(m.operation!=='shein_sort_context')return {ok:false};
+                    if(globalThis.rejectStart&&m.phase==='before_begin')return {ok:false};
+                    return {ok:true,protocol:'native-sort-v4',next:{attach:'armed',before_begin:'begin',resume:'resume'}[m.phase]};
+                  };
                   chrome.downloads.download=async ({url})=>{
                     packets.push(JSON.parse(atob(url.split(',')[1])).data);
                     return packets.length;
@@ -90,7 +95,7 @@ with sync_playwright() as pw:
                               ('de'[n]*64)+'~dress~0~homepage~sort='+code)
                     popup.goto(popup_url)
                     status = popup.get_by_role('status')
-                    status.filter(has_text='native-sort-v4').wait_for()
+                    status.filter(has_text='请切换为').wait_for()
                     assert popup.locator('#startTerm,#takeOverTerm').count()==0
                     legacy=popup.evaluate('''async () => {
                       const [tab]=await chrome.tabs.query({active:true,currentWindow:true});
@@ -98,39 +103,28 @@ with sync_playwright() as pw:
                         id:SheinTerm.binding(tab.url).id,tab:tab.id});
                     }''')
                     assert legacy['error']=='sort_extension_upgrade_required'
-                    popup.locator('#startNativeTerm').evaluate('button=>button.click()')
-                    status.filter(has_text='本次原生操作已授权').wait_for()
-                    popup.wait_for_timeout(1200)
-                    assert '本次原生操作已授权' in status.inner_text()
-                    assert '"grant":false' not in status.inner_text()
+                    assert popup.locator('#startNativeTerm,#beginVerifiedTerm,#cancelNativeTerm').count()==0
                     assert page.evaluate('counts')==dict(trigger=0,selected=0)
                     popup.reload()
-                    status.filter(has_text='仅复核，勿重新点击页面').wait_for()
-                    assert '本次原生操作已授权' not in status.inner_text()
-                    assert not popup.locator('#startNativeTerm').is_visible()
+                    status.filter(has_text='请勿重复点击').wait_for()
                     popup.goto('about:blank')
                     image=base64.b64encode(page.screenshot(type='jpeg')).decode()
                     worker.evaluate("image=>{chrome.tabs.captureVisibleTab=async()=> 'data:image/jpeg;base64,'+image}",image)
                     page.get_by_role('button',name='Expand').click()
                     page.get_by_role('option',name='Most Popular' if code=='popular' else 'Top Rated').click()
                     page.get_by_text('New dress').wait_for()
+                    # The popup is absent until the first export.
+                    for _ in range(60):
+                        if len(worker.evaluate('packets'))>n:
+                            break
+                        page.wait_for_timeout(150)
+                    assert len(worker.evaluate('packets'))==n+1
                     popup.goto(popup_url)
-                    status.filter(has_text='阶段 verified').wait_for()
-                    assert '启动次数 0' in status.inner_text()
-                    assert '菜单 已见' in status.inner_text()
-                    assert not popup.locator('details pre').is_visible()
-                    assert len(worker.evaluate('packets'))==n
-                    popup.reload()
-                    popup.locator('#beginVerifiedTerm').wait_for(state='visible')
-                    popup.locator('#beginVerifiedTerm').evaluate('button=>button.click()')
-                    status.filter(has_text='阶段 collecting').wait_for()
+                    status.filter(has_text='已导出').wait_for()
                     assert page.evaluate('counts')==dict(trigger=1,selected=1)
-                    try:
-                        status.filter(has_text='已导出').wait_for(timeout=10000)
-                    except Exception:
-                        raise AssertionError(status.inner_text())
-                    popup.locator('#beginVerifiedTerm').evaluate('button=>button.click()')
-                    assert not popup.locator('#beginVerifiedTerm').is_visible()
+                    assert not popup.locator('details pre').is_visible()
+                    popup.reload()
+                    status.filter(has_text='已导出').wait_for()
                     packets=worker.evaluate('packets')
                     assert len(packets)==n+1, len(packets)
                     last=packets[-1]
@@ -166,21 +160,20 @@ with sync_playwright() as pw:
                             worker.evaluate(await_seed,[token,count])
                         fragment='1~viewport=800~homepage~anchor=123' if count else '0~homepage'
                         page.goto('about:blank')
-                        page.goto('https://us.shein.com/pdsearch/dress/?mode=selected#codex-term='+
+                        worker.evaluate('globalThis.rejectStart=true')
+                        mode='nativeClick' if scenario=='switch' else 'selected'
+                        page.goto('https://us.shein.com/pdsearch/dress/?mode='+mode+'#codex-term='+
                                   token+'~dress~'+fragment+'~sort=popular')
                         popup.goto(popup_url)
-                        popup.locator('#startNativeTerm').wait_for(state='visible')
-                        popup.locator('#startNativeTerm').evaluate('button=>button.click()')
-                        status.filter(has_text='阶段 verified').wait_for()
-                        assert '刷新 initial' in status.inner_text()
                         assert page.evaluate('counts')==dict(trigger=0,selected=0)
                         if scenario=='switch':
+                            status.filter(has_text='请切换为').wait_for()
                             # Headless Chrome can leave both renderers visible.
                             # Switch the actual active tab, then wait for revocation.
                             popup.evaluate('''async token=>{
                               const [tab]=await chrome.tabs.query({active:true,currentWindow:true});
                               const other=await chrome.tabs.getCurrent();
-                              const key='sort:'+token+':0:popular';
+                              const key='sort:v4:'+token+':0:popular';
                               const revoked=new Promise(resolve=>{
                                 chrome.storage.session.onChanged.addListener(changes=>{
                                   if(changes[key]?.newValue?.state==='unknown')resolve();
@@ -192,10 +185,9 @@ with sync_playwright() as pw:
                               await chrome.tabs.update(tab.id,{active:true});
                             }''',token)
                             popup.locator('#statusTerm').evaluate('button=>button.click()')
-                            status.filter(has_text='阶段 unknown').wait_for()
+                            status.filter(has_text='已暂停').wait_for()
                         else:
-                            popup.locator('#cancelNativeTerm').evaluate('button=>button.click()')
-                            status.filter(has_text='sort_cancelled').wait_for()
+                            status.filter(has_text='已暂停').wait_for()
                         assert not popup.locator('#beginVerifiedTerm').is_visible()
                         assert len(worker.evaluate('packets'))==2
                         if scenario in ('zero','prefix'):
