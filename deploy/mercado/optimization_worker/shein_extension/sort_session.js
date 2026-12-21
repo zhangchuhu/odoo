@@ -98,11 +98,14 @@ globalThis.SheinSortSession=(()=>{
         await stop(key,s,refreshMissing?'sort_refresh_unconfirmed':'sort_action_unconfirmed');
       }
     }
-    async function verify(key,s,b,initial=false){
+    async function verify(key,s,b,initial=false,selectedAt=Date.now()){
       if(!remaining(s))throw Error('sort_action_unconfirmed');
+      if(!Number.isSafeInteger(selectedAt)||selectedAt>Date.now()||selectedAt<s.deadline-limits[s.state]||
+        Date.now()-selectedAt>=limits.verifying)throw Error('sort_action_unconfirmed');
       s.initial=initial;
       s.selection_state=initial?'initial':'observed';
       transition(s,'verifying');
+      s.deadline=selectedAt+limits.verifying;
       await persist(key,s);
       if(!remaining(s))return stop(key,s,'sort_action_unconfirmed');
       void bounded(api.tabs.sendMessage(s.tab,request(s,b,'SHEIN_SORT_CHECK')),remaining(s))
@@ -118,7 +121,7 @@ globalThis.SheinSortSession=(()=>{
       const cap=await inspect(tab,b);
       if(!await matches(s,tab,cap)||!remaining(s))return false;
       diagnostics(s,cap);
-      await verify(key,s,b);
+      await verify(key,s,b,false,cap.selected_at??null);
       return true;
     }
     async function start(tab,b,cap,key,since){
@@ -161,9 +164,9 @@ globalThis.SheinSortSession=(()=>{
       if(m.action!=='status'&&(m.document_id!==cap.document_id||m.offset!==b.offset||
          m.target!==b.sort||m.window!==tab.windowId||m.query!==b.query))throw Error('sort_binding_conflict');
       let s=await load(key),grant=false;
-      if(resume&&s?.state==='collecting'&&cap.selected===b.sort){
-        // IndexedDB has a committed zero-batch pause. Revalidate without input.
-        s=null;
+      if(resume==='same'&&(!s||s.state==='collecting')){
+        if(cap.selected!==b.sort)s={state:'unknown',reason:'sort_action_unconfirmed'};
+        else s=null;
       }
       if(s&&(!await matches(s,tab,cap))){
         s={state:'unknown',reason:'sort_action_unconfirmed'};
@@ -172,6 +175,11 @@ globalThis.SheinSortSession=(()=>{
         await stop(key,s,s.state==='verifying'&&cap.selected===b.sort?
           'sort_refresh_unconfirmed':'sort_action_unconfirmed');
       }
+      if(s?.state==='native_active'&&cap.selected_at&&Date.now()-cap.selected_at>=limits.verifying){
+        diagnostics(s,cap);
+        s.selection_state='observed';
+        await stop(key,s,cap.selected===b.sort?'sort_refresh_unconfirmed':'sort_action_unconfirmed');
+      }
       if(m.action==='startNative'&&!s){
         s=await start(tab,b,cap,key,since);
         grant=s.state==='native_active'&&remaining(s)>0;
@@ -179,7 +187,7 @@ globalThis.SheinSortSession=(()=>{
         if(s?.state!=='native_active'||s.attempt!==m.attempt||!remaining(s))throw Error('sort_action_unconfirmed');
         if(m.action==='verifyOnly'){
           if(cap.selected!==b.sort||cap.native_pending!==false)throw Error('sort_action_unconfirmed');
-          await verify(key,s,b);
+          await verify(key,s,b,false,cap.selected_at??null);
         }else{
           diagnostics(s,cap);
           if(m.native_result?.endsWith('menu_unopened')&&s.menu_seen)throw Error('sort_action_unconfirmed');

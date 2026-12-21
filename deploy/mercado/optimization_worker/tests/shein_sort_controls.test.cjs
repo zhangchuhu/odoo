@@ -100,3 +100,12 @@ test('a vanished menu cannot authorize the same-document check',async()=>{
   f.input.value='Most Popular';f.redraw();
   assert.equal((await f.run({type:'SHEIN_SORT_CHECK'})).state,'unknown');
 });
+for(const native of [false,true])test('redraw before selection with unreadable old value '+native,async()=>{
+  const f=fixture({native});await f.run();f.redraw();
+  if(native){
+    f.combo.selectedOptions=[f.opt];
+    f.events.change.at(-1)({type:'change',target:f.combo,isTrusted:true});
+  }else{f.input.value='';f.native();}
+  assert.equal((await f.run(check)).state,'unknown');
+  assert.ok(f.ctx.SheinSortControls.diagnostics().selected_at>0);
+});

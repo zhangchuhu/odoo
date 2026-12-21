@@ -21,8 +21,11 @@ function fixture(){
   function lock(fn){const r=chain.then(fn);chain=r.catch(()=>{});return r;}
   const create=()=>SheinSortSession.create(api,async()=>'session',lock,async(...args)=>started.push(args));
   let session=create();
-  const act=(action='startNative',native_result,extra={})=>lock(()=>session.action({mode,action,document_id:'doc',offset:0,target:'popular',window:2,query:'dress',attempt:api.arm?.attempt,native_result,...extra},tab,b));
-  const observe=(frameId=0)=>lock(()=>session.observed(api.arm,{tab,frameId,url:tab.url}));
+  const act=(action='startNative',native_result,extra={},resume=false)=>lock(()=>session.action({mode,action,document_id:'doc',offset:0,target:'popular',window:2,query:'dress',attempt:api.arm?.attempt,native_result,...extra},tab,b,resume));
+  const observe=(frameId=0)=>lock(()=>{
+    cap.selected_at??=Date.now();
+    return session.observed(api.arm,{tab,frameId,url:tab.url});
+  });
   const reply=async(refresh='changed',reason)=>{
     const {m,resolve}=requests[0];cap.selected='popular';
     resolve({...m,state:reason?'unknown':'verified',reason,proof:{round_id:id,sort_code:'popular',query:'dress',page:1,refresh}});
@@ -87,7 +90,7 @@ test('ARM deadline includes the first page inspection',async()=>{
 });
 test('verify only uses an existing observed selection',async()=>{
   const f=fixture();await f.act();f.cap.selected='popular';
-  await assert.rejects(f.act('verifyOnly'));f.cap.native_pending=false;
+  await assert.rejects(f.act('verifyOnly'));f.cap.native_pending=false;f.cap.selected_at=Date.now();
   assert.ok(!(await f.act('verifyOnly')).grant);
   await assert.rejects(f.act('verifyOnly'));
   await f.reply();assert.equal(f.started.length,1);
@@ -123,4 +126,18 @@ test('popup must start the same document, term offset and sort it inspected',asy
     await assert.rejects(f.act('startNative',null,changed));
     assert.ok(!f.api.arm);
   }
+});
+test('same-offset pause never grants after session loss',async()=>{
+  const f=fixture();
+  assert.equal((await f.act('startNative',null,{},'same')).sort_state.state,'unknown');
+  assert.ok(!f.api.arm);
+});
+test('lost observation cannot restart the verify clock',async()=>{
+  const f=fixture();await f.act();f.cap.selected='popular';f.cap.native_pending=false;
+  f.cap.selected_at=Date.now();const now=Date.now;
+  try{
+    Date.now=()=>now()+20001;
+    await assert.rejects(f.act('verifyOnly'));
+    assert.equal(f.requests.length,0);
+  }finally{Date.now=now;}
 });

@@ -293,7 +293,7 @@
     if(!b.ack && ((b.sort&&!['popular','rated'].includes(b.sort)) || (s&&s.sort!==b.sort)))throw Error('term_binding_conflict');
     const sorted=b.fullPage && b.sort && !b.ack;
     // Keep the old prefix intact until the continuation is verified and begin() commits.
-    const resume=sorted && resumable(s,b);
+    const resume=sorted&&resumable(s,b)?(s.offset===b.offset?'same':'prefix'):false;
     if(resume)s=null;
     if(s && (s.query!==b.query || (!b.ack && s.offset!==b.offset)))throw Error('term_binding_conflict');
     if(sorted && !['export','finishSaved'].includes(m.action)){

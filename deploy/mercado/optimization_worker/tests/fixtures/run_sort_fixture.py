@@ -97,6 +97,7 @@ with sync_playwright() as pw:
                     status.filter(has_text='本次原生操作已授权').wait_for()
                     popup.wait_for_timeout(1200)
                     assert '本次原生操作已授权' in status.inner_text()
+                    assert '"grant":false' not in status.inner_text()
                     assert page.evaluate('counts')==dict(trigger=0,selected=0)
                     popup.reload()
                     status.filter(has_text='仅复核，勿重新点击页面').wait_for()
@@ -120,6 +121,14 @@ with sync_playwright() as pw:
                     last=packets[-1]
                     assert last['reason']=='end' and last['final_count']==1, str(last)[:250]
                     assert last['batches'][0]['sort_proof']['sort_code']==code
+                    # A recoverable export error must leave the saved batch accessible.
+                    popup.evaluate('''() => {
+                      const send=chrome.runtime.sendMessage.bind(chrome.runtime);
+                      chrome.runtime.sendMessage=async m=>({...await send(m),error:'export_failed'});
+                    }''')
+                    popup.locator('#statusTerm').evaluate('button=>button.click()')
+                    status.filter(has_text='export_failed').wait_for()
+                    assert popup.locator('#exportTerm').is_enabled() and popup.locator('#exportTerm').is_visible()
                     print('native popup auto verification',scale,code,flush=True)
             finally:
                 context.close()

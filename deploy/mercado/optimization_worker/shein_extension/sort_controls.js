@@ -32,7 +32,7 @@ globalThis.SheinSortControls=(()=>{
     const p=pending;
     if(!p)return {};
     try{if(menuFor(p.combo))p.menuSeen=true;}catch{p.menuSeen=true;}
-    return {menu_seen:!!p.menuSeen,expand_input:p.expandInput||'unknown'};
+    return {selected_at:p.selectedAt,menu_seen:!!p.menuSeen,expand_input:p.expandInput||'unknown'};
   }
   function captureNative(event){
     const p=pending;
@@ -51,10 +51,10 @@ globalThis.SheinSortControls=(()=>{
       }
       guard.validate(p.expected);
       if(guard.control(document)!==combo||guard.busy())return;
-      const latest=guard.snapshot(code);
-      // Ignore intervening redraws while the menu was open. A select change
-      // arrives after the selection, so use the stable ARM baseline for it.
-      if(latest.code && latest.code!==code)p.before=latest;
+      // Capture the list at trusted input even if the expanded menu hides
+      // its old value. Earlier redraws are never evidence of this selection.
+      p.before=guard.snapshot(code);
+      p.selectedAt=Date.now();
       p.native=false;
       p.observer?.disconnect();
       p.notify();

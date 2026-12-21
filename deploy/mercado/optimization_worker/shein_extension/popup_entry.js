@@ -50,7 +50,7 @@
       status.textContent='后台及当前页 controls-v1 '+mode+(visual?' visual-native-v1':'')+
         ' · '+notice+' · 搜索词 '+term.query+' · 目标 '+label(term.sort)+' · 当前 '+label(s.selected)+
         ' · 执行主体 Codex · 阶段 '+s.state+time+' · 已存批数 '+(result.count??term.offset)+
-        ' · '+(s.reason||result.error||'')+' · '+JSON.stringify(result);
+        ' · '+(s.reason||result.error||'')+' · '+JSON.stringify({...result,grant:undefined});
       if(!closed&&(['arming','native_active','verifying'].includes(s.state)||result.running)){
         timer=setTimeout(()=>act('status'),1000);
       }
@@ -64,7 +64,7 @@
           document_id:documentId,window:tab.windowId,query:term.query,offset:term.offset,target:term.sort,
           native_result:outcome.value,id:term.id,tab:tab.id});
         let result=await send(action);
-        if(result?.error)throw Error(result.error);
+        if(result?.error&&result.count==null)throw Error(result.error);
         if(sorted&&['export','finishSaved'].includes(action))result=await send('status');
         if(sorted||action==='status'){
           const compatible=term.ack?['homepage-continuous-v1','homepage-batch-v1','continuous-v1'].includes(result?.protocol):
