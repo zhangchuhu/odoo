@@ -65,6 +65,20 @@ for(const params of [{},{open:true},{selected:true},{native:true}]){
     assert.deepEqual(f.clicks,[]);
   });
 }
+test('a corrected input cannot authorize a stale or concatenated search result title',async()=>{
+  const f=fixture();
+  const query=f.ctx.document.querySelectorAll;
+  const heading={getClientRects:()=>[{}],textContent:''};
+  f.ctx.document.querySelectorAll=css=>css==='h1'?[heading]:query(css);
+  for(const title of ['2 piece sets woman','2 piece sets womandress','Dress']){
+    heading.textContent='Search results for "' + title + '"';
+    const result=await f.run({type:'SHEIN_SORT_VALIDATE'});
+    assert.equal(result.state,title==='Dress'?'valid':'blocked');
+    if(title!=='Dress')assert.equal(result.reason,'sort_wrong_page');
+  }
+  assert.deepEqual(f.clicks,[]);
+});
+
 test('old request, ambiguous control, unrelated portal, wrong page',async()=>{
   for(const f of [fixture({duplicate:true}),fixture({open:true,wrong:true})])assert.equal((await f.run()).state,'blocked');
   for(const url of ['https://other.org/','https://us.shein.com/pdsearch/dress/?page=2']){

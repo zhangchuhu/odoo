@@ -54,6 +54,24 @@ class SearchInstructions(unittest.TestCase):
             self.assertNotIn('super+t', prompt(quick, mx=True))
             self.assertNotIn('super+t', prompt(quick, gallery=True))
 
+    def test_shein_search_replaces_and_checks_value_before_button_submit(self):
+        for quick in (False, True):
+            text = prompt(quick)
+            steps = ('await app.setValue(inputId, query)', '完整 Value 与 query 逐字一致',
+                     'await app.click(searchButtonId)', 'Search results for', '从工具栏打开上述扩展')
+            positions = [text.index(step) for step in steps]
+            self.assertEqual(positions, sorted(positions))
+            self.assertIn('禁止按回车', text)
+            self.assertIn('旧词残留或内容不符时不得点击', text)
+            self.assertIn('首次搜索、换词和纠错', text)
+            self.assertIn('不得重复提交', text)
+            self.assertIn('results_not_visible', text)
+            self.assertIn('按钮缺失、不可用或不唯一时停止', text)
+            site_search = text[text.index('首次搜索、换词和纠错'):positions[-1]]
+            self.assertNotRegex(site_search, r'pressKey\(["\'](?:Return|Enter)["\']\)')
+            self.assertNotIn(steps[0], prompt(quick, mx=True))
+            self.assertNotIn(steps[0], prompt(quick, gallery=True))
+
     def test_missing_receiver_is_distinct_from_upgrade_or_unknown_delivery(self):
         for quick in (False, True):
             text = prompt(quick)

@@ -3,6 +3,19 @@ import os
 from pathlib import Path
 
 
+_SITE_SEARCH = (
+    '首次搜索、换词和纠错均按以下顺序逐步执行。仅地址栏导航可按 Return，站内搜索禁止按回车（Enter 或 Return），忽略联想。'
+    '用 getAXState 定位唯一可见的站内搜索输入框，执行 await app.setValue(inputId, query) 替换全部旧词，不粘贴或追加。'
+    '单独重新读取 getAXState，核对输入框的完整 Value 与 query 逐字一致，不能用占位符或部分匹配代替。'
+    '旧词残留或内容不符时不得点击，可重新定位后用 setValue 纠正并复核一次，仍不一致则停止。'
+    '核对通过后，从最新控件树定位同一搜索框关联的唯一可用 Search 按钮，单独执行 await app.click(searchButtonId) 一次。按钮缺失、不可用或不唯一时停止。'
+    '等待页面加载稳定，重新读取结果标题 Search results for，核对引号内完整词与 query 一致（仅忽略大小写及空白差异），'
+    '同时核对结果网址的搜索词和第 1 页。复用已有结果页也必须通过相同核验，匹配时无需再次搜索。'
+    '输入框变化不能证明结果已更新。点击后结果不明或标题仍不匹配时不得重复提交，不绑定、不排序。'
+    '无未决操作时按实际情况报告 page_unreadable，输入框缺失用 search_input_missing，无法确定 Search 按钮用 homepage_controls_missing，未确认结果用 results_not_visible。'
+)
+
+
 _NATIVE_HANDOFF = (
     '每次网页鼠标动作或按键前确认原普通窗口、标签、词、首页、前台和无遮挡。只操作已核准的排序控件。'
     '等待、滚动、切换菜单或界面变化后废弃旧编号和旧图。操作后用 getAXState 复核，加载或动画期间等待状态稳定。'
@@ -51,9 +64,8 @@ def instructions() -> str:
         '无匹配时在普通窗口用 app.pressKey("super+t") 新建任务标签，确认新标签后用 app.pressKey("super+l") 定位地址栏，'
         '用 app.paste("https://us.shein.com/") 粘贴首页网址再按 Return，不用 typeText 输入网址。'
         '核实实际网址。若本轮新标签明确显示 https//us.shein.com/ 等输入错误，仅纠正一次，重新选中地址栏粘贴完整首页网址并核对。'
-        '无关标签、跳转异常、权限拒绝或结果不明不得改写。确认美国站后在站内搜索框替换并提交完整 query，忽略联想。'
-        '在 SHEIN 美国站核对搜索标题与 query 和第 1 页。词或页错误时用原词重新定位最多一次。'
-        '通过 getAXState 读取当前普通窗口的原生控件树，核对标签和地址栏。'
+        '无关标签、跳转异常、权限拒绝或结果不明不得改写。通过 getAXState 核对原普通窗口、任务标签和 SHEIN 美国站地址。'
+        f'{_SITE_SEARCH}'
         '禁止保存或上传定位图、坐标或控件树。禁止估点、按屏幕倍数猜坐标、盲按方向键、拼排序 URL 或重复刷新。'
         '进入结果页后禁止修改搜索结果网址、粘贴任务标记或用搜索引擎提交任务信息。'
         '在该标签从工具栏打开上述扩展一次。普通 collector.html 只读提示不代表任务就绪。'

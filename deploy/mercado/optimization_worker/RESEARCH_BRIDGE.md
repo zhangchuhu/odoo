@@ -11,10 +11,26 @@ tab API is unavailable. Reuse the unique matching first page. When absent,
 only for a newly issued search with no pending action, open a new tab with
 Cmd+T, select its address bar with Cmd+L and paste `https://us.shein.com/`.
 Check the actual URL. Correct a mistyped address in that new tab once by
-pasting the full URL again. Search inside SHEIN and ignore suggestions.
-Never edit a search result URL or add task markers. Stop on duplicate targets.
-Verify the exact query and first page,
-then open the extension once on the original results tab. Keep the URL unchanged.
+pasting the full URL again. Never edit a search result URL or add task markers.
+Stop on duplicate targets.
+
+For every new or corrected SHEIN query, ignore suggestions and submit only
+with the Search button. Enter/Return is reserved for address bar navigation.
+
+1. Replace the entire site search value with `await app.setValue(inputId, query)`.
+2. Read the input again with `getAXState`. Require its full Value to equal
+   the assigned query exactly. If old text remains, correct and recheck once.
+   Never submit a mismatch or rely on placeholder text.
+3. From the new state, click the unique enabled Search button for that input
+   once with `await app.click(searchButtonId)`. Stop if the button is missing,
+   disabled or ambiguous.
+4. Wait for the results to settle. Verify the complete query in the visible
+   “Search results for” heading (ignoring only case and whitespace differences),
+   the results URL and page one. Apply this check to reused tabs without resubmitting.
+
+If the heading is stale or submission is uncertain, stop without clicking again,
+binding or sorting. Only after verification open the extension once on the
+original results tab. Keep the URL unchanged.
 The extension retrieves the issued round directly from the local Worker. Close
 the first matching popup when it asks to close. Check binding.sort_handoff in
 binding_status for this exact term, offset and sort. If still in bound_wait or
