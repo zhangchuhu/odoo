@@ -854,21 +854,8 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
             report=card_progress_report(c,record,binding,state,queries,None,'',snapshot=db)
         publish_card_progress(c,report)
 
-    issued_sort = None
-    terminal_receipts = {}
-
     def direct_search(c, data):
-        nonlocal issued_sort
-        issued_sort = None
         step = search_step(c, data)
-        checkpoint = step.pop('worker_checkpoint', None)
-        if step.get('stage') == 'search' and checkpoint is not None:
-            issued_sort = dict(checkpoint, term_id=step['term_id'], query_index=step['query_index'],
-                               query=step['query'], sort_code=step['sort_code'], offset=step['start_batch'],
-                               lease_epoch=c['lease_epoch'])
-        receipt = step.get('receipt') or {}
-        if receipt.get('terminal') is True and receipt.get('term_id'):
-            terminal_receipts[receipt['term_id']] = receipt['confirmed']
         if not progress_only and step.get('stage') == 'paused':
             from .domain import homepage_selection as hp
             policy = store.inspect(request_id)['collector_plan'].get('ranked_policy')
@@ -938,7 +925,7 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
                     config['search_term_version']=5
                     from .shein_sort_context import MODE
                     if item.get('sort_protocol') == MODE:
-                        config['worker_binding'] = True
+                        config['marker_sort'] = True
                 if record.get('auto_round_version') == 1:
                     config['auto_round'] = True
                 if item.get('ranked_policy'):
@@ -1045,11 +1032,6 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
                 context = active_sort_context(c, current_record)
                 if context:
                     status['sort_context'] = context
-                    read_handoff = getattr(bridge, 'sort_handoff', None)
-                    if read_handoff and issued_sort and all(issued_sort.get(k)==v for k,v in context.items()):
-                        handoff = read_handoff(context)
-                        if handoff:
-                            status['sort_handoff'] = handoff
             elif selection:
                 status.update(next_operation='plan', queries=selection['queries'])
                 if selection.get('search_term_version')==5:
@@ -1524,20 +1506,6 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
     if progress_only:
         return bridge
     bridge._close=lambda: supervisor.close() if supervisor is not None else None
-    from .shein_sort_context import MODE, applies
-    if callable(getattr(store,'inspect',None)) and applies(store.inspect(request_id)):
-        def sort_lookup():
-            current = store.inspect(request_id)
-            binding = current.get('collector_plan') or {}
-            if binding.get('sort_protocol') == MODE and binding.get('search_group_digest'):
-                ctx = active_sort_context(claim(), current)
-                if ctx and issued_sort and all(issued_sort.get(k) == v for k, v in ctx.items()):
-                    query = current['suggestion_selection']['search_tiers'][ctx['query_index']]['text']
-                    if query == issued_sort['query']:
-                        return dict(issued_sort)
-        bridge.sort_private = private
-        bridge.sort_lookup = sort_lookup
-        bridge.sort_receipts = terminal_receipts
     if getattr(client, 'research_ledger_enabled', False) is True:
         active_claim = claim()
         if active_claim['lease_epoch'] > 1 and store.inspect(request_id).get('ranked_transfer',{}).get('phase')=='applied':

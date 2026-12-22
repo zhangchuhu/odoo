@@ -11,6 +11,11 @@ from .card_only import known_ids
 from .tiered_search import WHERE, next_stage
 
 
+def ack_fragment(term_id: str, confirmed: int, query: str) -> str:
+    encoded = quote(query, safe='').replace('~', '%7E')
+    return f'#codex-term-ack={term_id}~{confirmed}~{encoded}'
+
+
 def _shein_home(config):
     return config.get('full_homepage') and config.get('platform', 'shein-us') == 'shein-us'
 
@@ -152,9 +157,7 @@ def run_term(db, scope, initial, config, data, fence, store_photo, *, tiers):
                 query = tiers[index]
                 step.update(protocol='continuous-v1',query=query,term_id=token,operation_id=token,start_batch=start,batch_index=position,
                             known_products=known,resume_url=last[1].split('#')[0] if last else None)
-                automatic = config.get('worker_binding') and config.get('full_homepage') and config.get('sort_only')
-                if not automatic:
-                    step['fragment'] = '#codex-term='+token+'~'+quote(query,safe='').replace('~','%7E')+'~'+str(start)
+                step['fragment'] = '#codex-term='+token+'~'+quote(query,safe='').replace('~','%7E')+'~'+str(start)
                 if config.get('full_homepage'):
                     checkpoint = dict(viewport=None, anchor=[], anchorY=None)
                     if start:
@@ -170,15 +173,12 @@ def run_term(db, scope, initial, config, data, fence, store_photo, *, tiers):
                             checkpoint['anchorY'] = scroll_y
                         step['unique_viewports'] = len(points)
                     step['protocol'] = 'homepage-continuous-v1'
-                    if automatic:
-                        step['worker_checkpoint'] = checkpoint
-                    else:
-                        suffix = '~homepage'
-                        if start:
-                            suffix = f'~viewport={y}~homepage~anchor=' + ','.join(checkpoint['anchor'])
-                            if checkpoint['anchorY'] is not None:
-                                suffix += f'~at={scroll_y}'
-                        step['fragment'] += suffix
+                    suffix = '~homepage'
+                    if start:
+                        suffix = f'~viewport={y}~homepage~anchor=' + ','.join(checkpoint['anchor'])
+                        if checkpoint['anchorY'] is not None:
+                            suffix += f'~at={scroll_y}'
+                    step['fragment'] += suffix
                 elif config.get('homepage_rounds'):
                     y = json.loads(last[2])['next_y'] if last else 0
                     step.update(protocol='homepage-batch-v1',fragment=step['fragment']+'~viewport='+str(y))

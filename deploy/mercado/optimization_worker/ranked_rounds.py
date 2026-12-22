@@ -62,7 +62,7 @@ def commit_sort_packet(db,scope,packet,*,fence):
 
 def run(db,scope,initial,config,data,fence,store_photo,*,tiers):
     from .direct_search import _initialize
-    from .term_search import run_term
+    from .term_search import ack_fragment, run_term
     policy=config['ranked_policy']
     with db:
         db.execute('BEGIN IMMEDIATE')
@@ -76,6 +76,7 @@ def run(db,scope,initial,config,data,fence,store_photo,*,tiers):
                    digest TEXT,reply TEXT,PRIMARY KEY(request,plan,epoch,digest))''')
         db.execute('INSERT OR IGNORE INTO card_v3_meta VALUES (?,?,?,?)',(*scope,config['min_sold']))
         receipt=None
+        ack=None
         if data:
             cache_key=(*scope,canonical_hash(data))
             cached=db.execute('SELECT reply FROM ranked_replies WHERE request=? AND plan=? AND epoch=? AND digest=?',cache_key).fetchone()
@@ -143,6 +144,9 @@ def run(db,scope,initial,config,data,fence,store_photo,*,tiers):
             step=run_term(db,key,initial,dict(config,sort_only=True),packet,fence,store_photo,tiers=tiers)
             if packet:
                 receipt=step.pop('receipt')
+                if (config.get('marker_sort') and receipt['terminal'] and
+                        receipt['confirmed'] == receipt.get('persisted_batch_count', receipt['confirmed'])):
+                    ack = ack_fragment(receipt['term_id'], receipt['confirmed'], tiers[index])
             if step['stage']=='sort_complete':
                 if not hp.enabled(policy):
                     pool.collect_cards(db,scope,index,config,fence,code,key)
@@ -152,11 +156,13 @@ def run(db,scope,initial,config,data,fence,store_photo,*,tiers):
                 pool.put(db,scope,saved)
                 continue
             step.update(current)
-            if step['stage']=='search' and not config.get('worker_binding'):
+            if step['stage']=='search':
                 step['fragment']+='~sort='+code
             break
         if receipt:
             step['receipt']=receipt
+            if ack:
+                step['ack_fragment'] = ack
             db.execute('INSERT INTO ranked_replies VALUES (?,?,?,?,?)',(*cache_key,json.dumps(step)))
         pool.guard(fence)
         if config.get('auto_round'):
