@@ -171,6 +171,64 @@ def run(db,scope,initial,config,data,fence,store_photo,*,tiers):
         return step
 
 
+def _archive_changed_page(db, saved, code, lineage, target, fence):
+    """Retire only a copied, unsealed SHEIN page on a newly authorized lease."""
+    index=saved['term']
+    policy=saved['policy']
+    if (not hp.enabled(policy) or not hp.global_pool.active(policy) or policy.get('platform')!='shein-us'
+            or saved.get('phase')!='search' or saved.get('pool_digest') or saved.get('frozen')
+            or (saved.get('active_sort') or [])[:2]!=[index,code]):
+        return
+    pool_id=saved['pool']
+    archive=canonical_hash([pool_id,index,code,'changed_anchor'])
+    # One replacement per sort. Never unseal a completed or exposed page.
+    for table in ('ranked_rounds','ranked_exposures'):
+        if db.execute('SELECT 1 FROM '+table+' WHERE pool=? AND term=? AND sort=?',
+                      (pool_id,index,code)).fetchone():
+            return
+    if db.execute('SELECT 1 FROM ranked_packets WHERE pool=?',(archive,)).fetchone():
+        return
+    last=db.execute('SELECT batch_index,digest FROM shein_direct_search_reads_v1'+WHERE+
+                    ' AND query_index=? ORDER BY batch_index DESC LIMIT 1',(*target,index)).fetchone()
+    if not last or db.execute('SELECT 1 FROM card_v3_pages'+WHERE+' AND query_index=?',(*target,index)).fetchone():
+        return
+    if db.execute('SELECT 1 FROM shein_term_runs'+WHERE+
+                  " AND query_index=? AND reason='pending_recovery'",(*target,index)).fetchone():
+        return
+    cursor=last[0]+1
+    # A replay, a timeout, or an interruption with unsubmitted data cannot
+    # establish that two separate reads failed on this exact checkpoint.
+    failures=set()
+    for scope in lineage:
+        if not db.execute('SELECT 1 FROM shein_direct_search_reads_v1'+WHERE+
+                          ' AND query_index=? AND batch_index=? AND digest=?',(*scope,index,*last)).fetchone():
+            break
+        rows=db.execute('''SELECT term_id,response FROM shein_term_runs
+            JOIN shein_term_packets USING(request_id,plan_digest,lease_epoch,term_id)'''+WHERE+
+            " AND query_index=? AND reason='viewport_read_failure' AND start_batch=? AND confirmed=?",
+            (*scope,index,cursor,cursor))
+        for token,body in rows:
+            receipt=json.loads(body)['receipt']
+            diagnostic=receipt.get('diagnostic') or {}
+            if (receipt.get('term_id')==token and receipt.get('terminal') is True and
+                    receipt.get('confirmed')==cursor and diagnostic.get('batch_index')==cursor and
+                    diagnostic.get('code')=='anchor_mismatch'):
+                failures.add(token)
+        if len(failures)>=2:
+            break
+    if len(failures)<2:
+        return
+    pool.guard(fence)
+    # Original reads, receipts and images stay under the retired requests.
+    moved=db.execute('UPDATE ranked_packets SET pool=? WHERE pool=? AND term=? AND sort=?',
+                     (archive,pool_id,index,code))
+    if moved.rowcount!=cursor:
+        raise ValueError('Incomplete SHEIN checkpoint archive')
+    for table in ('card_v3_batches','card_v3_batch_evidence','shein_direct_search_reads_v1','shein_term_runs'):
+        db.execute('DELETE FROM '+table+WHERE+' AND query_index=?',(*target,index))
+    pool.guard(fence)
+
+
 def restore_ranked_rounds(db,old_scope,new_scope,*,authorize,fence,verify_photo):
     from .card_sales_v3_recovery import restore_scope,validate_direct_reads
     if authorize() is not True:
@@ -183,14 +241,15 @@ def restore_ranked_rounds(db,old_scope,new_scope,*,authorize,fence,verify_photo)
         if not db.execute('SELECT 1 FROM card_v3_queries'+WHERE,source).fetchone():
             continue
         # The caller checks expiry after restore and retires expired, unsubmitted pages.
-        validate_direct_reads(db,source,verify_photo,
-                              fresh_from=saved['term']+1 if hp.enabled(saved['policy']) else 0)
+        lineage=validate_direct_reads(db,source,verify_photo,
+                                      fresh_from=saved['term']+1 if hp.enabled(saved['policy']) else 0)
         for i,pos,sha in db.execute('SELECT query_index,batch_index,screenshot_sha FROM shein_direct_search_reads_v1'+WHERE,source):
             proof=pool.checked(db.execute('SELECT proof,digest FROM ranked_packets WHERE pool=? AND term=? AND sort=? AND pos=?',
                                           (saved['pool'],i,code,pos)).fetchone())
             if proof['sort_code']!=code or proof['screenshot_sha']!=sha:
                 raise ValueError('Changed ranked screenshot')
         restore_scope(db,source,target,saved['pool'],saved['pool'],authorize=authorize,fence=fence,direct=True)
+        _archive_changed_page(db,saved,code,lineage,target,fence)
         db.execute("DELETE FROM shein_term_runs"+WHERE+" AND (reason IS NULL OR reason='pending_recovery')",target)
         db.execute('DELETE FROM shein_term_packets'+WHERE,target)
     pool.guard(fence)

@@ -144,6 +144,55 @@ class Flow(unittest.TestCase):
         self.assertEqual(reads, [(0,)])
         self.assertEqual(case.db.execute('SELECT count(*) FROM ranked_packets WHERE sort=?',('rated',)).fetchone()[0],1)
 
+    def test_repeated_anchor_mismatch_restarts_only_incomplete_sort(self):
+        from optimization_worker import ranked_pool, ranked_rounds
+        from optimization_worker.term_search import WHERE
+        from test_term_search import TermSearchTests
+        for failures in (['anchor_mismatch'], ['anchor_mismatch','capture_failed'],
+                         ['anchor_mismatch','anchor_mismatch']):
+            with self.subTest(failures=failures):
+                case=self.make('global-pool-v2',quick=True)
+                rated=self.send(case,case.step(),1500)
+                packets=TermSearchTests()
+                packets.setUp()
+                self.addCleanup(packets.doCleanups)
+                data=packets.packet(rated,[[10001]],'read_failure')
+                batch=data['batches'][0]
+                batch['observation']['next_y']=640
+                batch['sort_proof']=dict(sort_code='rated',sort_label='Top Rated',
+                    round_id=rated['term_id'],query=rated['query'],page=1,refresh='initial',
+                    screenshot_sha=hashlib.sha256(base64.b64decode(batch['screenshot'])).hexdigest())
+                step=case.step('search_term_save',data)
+                for code in failures:
+                    failed=packets.packet(step,[],'read_failure')
+                    failed['diagnostic']=dict(code=code,batch_index=1,scroll_y=0,card_count=5)
+                    step=case.step('search_term_save',failed)
+                    self.assertTrue(step['receipt']['terminal'])
+                source=(case.id,case.store.inspect(case.id)['collector_plan']['digest'],1)
+                new=self.recover(case)
+                target=(new['request_id'],new['collector_plan']['digest'],2)
+                pool=ranked_pool.state(case.db,target)['pool']
+                def reads(scope,sort):
+                    return case.db.execute('SELECT batch_index FROM shein_direct_search_reads_v1'+WHERE,
+                                           ranked_rounds.child(scope,sort)).fetchall()
+                self.assertEqual(reads(source,'rated'),[(0,)])
+                self.assertEqual(reads(target,'popular'),[(0,)])
+                self.assertEqual(ranked_rounds.next_sort_round(case.db,target,['dress'],fence=lambda:True)['sort_code'],'rated')
+                restart=failures.count('anchor_mismatch')==2
+                self.assertEqual(reads(target,'rated'),[] if restart else [(0,)])
+                pools=case.db.execute("SELECT pool FROM ranked_packets WHERE sort='rated'").fetchall()
+                self.assertEqual(len(pools),1)
+                self.assertEqual(pools[0][0]!=pool,restart)
+                terms=[row[0] for row in case.db.execute('SELECT query FROM card_v3_queries'+WHERE+
+                    ' ORDER BY query_index',ranked_rounds.child(target,'rated'))]
+                config=dict(min_sold=500,ranked_policy=ranked_pool.state(case.db,target)['policy'],
+                            search_term_version=5,platform='shein-us',marker_sort=True,
+                            full_homepage=True,homepage_rounds=True,card_only=True,sales_known_target=100)
+                resumed=ranked_rounds.run(case.db,target,terms,config,None,lambda:True,
+                                          lambda _:None,tiers=terms)
+                self.assertEqual((resumed['sort_code'],resumed['start_batch']),('rated',0 if restart else 1))
+                self.assertEqual('~anchor=' in resumed['fragment'],not restart)
+
     def test_both_modes_preserve_receipts(self):
         for quick in (False,True):
             case = self.make('global-pool-v2',limit=3,quick=quick)

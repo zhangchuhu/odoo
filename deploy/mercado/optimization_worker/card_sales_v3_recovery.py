@@ -168,6 +168,7 @@ def validate_direct_reads(db, scope, verify_photo, platform='shein-us', *, fresh
     pages = set(db.execute('SELECT query_index,page,status FROM card_v3_pages'+WHERE,scope))
     if batches != seen_batches or pages != seen_pages:
         raise ValueError('Missing direct search receipt')
+    return ancestors
 
 
 def restore_scope(db,source,target,source_plan_hash,target_plan_hash,*,authorize,fence,direct=False):
