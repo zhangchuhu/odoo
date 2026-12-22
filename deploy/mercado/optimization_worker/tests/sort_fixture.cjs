@@ -8,13 +8,14 @@ function fixture(){
   const storage=()=>{const data={};return {get:async k=>structuredClone(k?{[k]:data[k]}:data),
     set:async o=>Object.assign(data,structuredClone(o)),remove:async k=>delete data[k]}};
   const cap={mode,visual_capability:'visual-native-v1',sort_capability:'controls-v1',document_id:'doc',selected:'recommend',native_pending:true};
-  const api={windows:{getLastFocused:async()=>({id:2,focused:true,type:'normal'})},calls:[],runtime:{sendNativeMessage:async(host,m)=>{
+  const api={windows:{get:async id=>({id,type:'normal'}),getLastFocused:async()=>({id:2,focused:true,type:'normal'})},calls:[],runtime:{sendNativeMessage:async(host,m)=>{
     if(m.operation==='shein_sort_event')return {ok:true};
     api.calls.push(m.phase);
     return api.denied?{ok:false}:{ok:true,protocol:mode,next:m.phase==='attach'?'armed':m.phase==='resume'?'resume':'begin'};
   }},storage:{local:storage(),session:storage()},tabs:{get:async()=>tab,query:async()=>[tab],
     sendMessage:async(t,m)=>{
       if(m.type==='SHEIN_SORT_CAPABILITIES')return cap;
+      if(m.type==='SHEIN_SORT_VALIDATE')return {state:'valid',document_id:cap.document_id};
       if(m.type==='SHEIN_SORT_CANCEL')return {};
       if(m.type==='SHEIN_SORT_RECHECK')return api.stale?null:api.proof;
       if(m.type==='SHEIN_SORT_ARM'){

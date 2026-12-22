@@ -128,3 +128,9 @@ test('switching away and back during ARM permanently invalidates that grant',asy
   assert.equal((await response).state,'blocked');
   assert.equal(f.ctx.SheinSortControls.nativePending(),false);
 });
+test('read-only target validation does not arm or disturb page listeners',async()=>{
+  const f=fixture();
+  assert.equal((await f.run({type:'SHEIN_SORT_VALIDATE'})).state,'valid');
+  assert.equal(f.ctx.SheinSortControls.nativePending(),false);
+  assert.equal((await f.run({type:'SHEIN_SORT_VALIDATE',query:'pants'})).state,'blocked');
+});

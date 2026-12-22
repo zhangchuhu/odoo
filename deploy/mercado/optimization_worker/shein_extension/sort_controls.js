@@ -125,6 +125,7 @@ globalThis.SheinSortControls=(()=>{
     }
     try{
       guard.validate(expected);
+      if(m.type==='SHEIN_SORT_VALIDATE')return result('valid');
       if(checking){
         const p=pending;
         if(p?.key!==key||p.native)throw Error('sort_action_unconfirmed');

@@ -32,13 +32,31 @@ globalThis.SheinSortSession=(()=>{
     if(matches.length!==1||matches[0].id!==tab.id||matches[0].windowId!==tab.windowId||
        !matches[0].active||matches[0].url!==tab.url)throw Error('sort_binding_conflict');
   }
+  // A toolbar popup may own focus. Identify the original tab in its own window.
+  async function inspectTarget(api,tab,b,documentId){
+    const win=await api.windows.get(tab.windowId);
+    const tabs=await api.tabs.query({active:true,windowId:tab.windowId});
+    const now=tabs[0];
+    if(win.id!==tab.windowId||win.type!=='normal'||win.incognito||tabs.length!==1||
+       !tab.active||!now?.active||now.id!==tab.id||now.windowId!==tab.windowId||
+       now.url!==tab.url||SheinTerm.homeQuery(now.url)!==SheinTerm.normalize(b.query))
+      throw Error('sort_target_changed');
+    const cap=await bounded(api.tabs.sendMessage(tab.id,{type:'SHEIN_SORT_CAPABILITIES'})).catch(()=>null);
+    if(cap?.mode!==mode||cap.sort_capability!==capability||cap.visual_capability!=='visual-native-v1'||!cap.document_id)
+      throw Error('sort_extension_upgrade_required');
+    if(documentId&&cap.document_id!==documentId)throw Error('document_changed');
+    if(cap.blocked)throw Error('verification_required');
+    if(b.id){
+      const r=await bounded(api.tabs.sendMessage(tab.id,{type:'SHEIN_SORT_VALIDATE',mode,
+        id:b.id,query:b.query,code:b.sort,offset:b.offset,document_id:cap.document_id,attempt:'validate'}));
+      if(r?.state!=='valid'||r.document_id!==cap.document_id)throw Error(r?.reason||'sort_wrong_page');
+    }
+    return cap;
+  }
   async function discover(api,tab){
     const query=SheinTerm.homeQuery(tab.url);
     if(!query||!tab.active)throw Error('sort_wrong_page');
-    await ensureFocused(api,tab);
-    const cap=await bounded(api.tabs.sendMessage(tab.id,{type:'SHEIN_SORT_CAPABILITIES'}));
-    if(cap?.mode!==mode||!cap.document_id)throw Error('sort_extension_upgrade_required');
-    if(cap.blocked)throw Error('verification_required');
+    const cap=await inspectTarget(api,tab,{query});
     const documentId=cap.document_id;
     const result=await bounded(api.runtime.sendNativeMessage('local.odoo.collector_binding',{
       operation:'shein_sort_context',phase:'discover',tab_id:tab.id,window_id:tab.windowId,
@@ -55,9 +73,7 @@ globalThis.SheinSortSession=(()=>{
          (b.anchorY!==null&&(!Number.isSafeInteger(b.anchorY)||b.anchorY<0||b.anchorY>=b.viewport))))
       throw Error('sort_binding_conflict');
     await uniqueTab(api,tab,b);
-    await ensureFocused(api,tab);
-    const current=await bounded(api.tabs.sendMessage(tab.id,{type:'SHEIN_SORT_CAPABILITIES'}));
-    if(current?.document_id!==documentId||current.mode!==mode||current.blocked)throw Error('document_changed');
+    await inspectTarget(api,tab,b,documentId);
     return {binding:{...b,seen:[],remaining:SheinTerm.limits.target},document_id:documentId};
   }
   function transition(s,state){s.phase=s.state=state;}
@@ -252,7 +268,7 @@ globalThis.SheinSortSession=(()=>{
     async function action(m,tab,b,resume=false,continueSaved){
       const since=Date.now();
       if(!actions.includes(m.action)||m.mode!==mode)throw Error('sort_extension_upgrade_required');
-      const cap=await inspect(tab,b),key=keyOf(b);
+      const cap=await inspectTarget(api,tab,b,m.document_id),key=keyOf(b);
       if(m.action!=='status'&&(m.document_id!==cap.document_id||m.offset!==b.offset||
          m.target!==b.sort||m.window!==tab.windowId||m.query!==b.query))throw Error('sort_binding_conflict');
       let s=await load(key),next='waiting';
@@ -262,6 +278,7 @@ globalThis.SheinSortSession=(()=>{
           s={state:'unknown',reason:'sort_action_unconfirmed'};
         else if(m.action==='attach'){
           await uniqueTab(api,tab,b);
+          await ensureFocused(api,tab);
           await context(api,'resume',tab,b,cap.document_id);
           await continueSaved?.(s);
         }

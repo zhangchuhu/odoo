@@ -65,3 +65,26 @@ test('missing Worker, malformed checkpoint, wrong search and document switch nev
     assert.ok(!api.arm);
   }
 });
+test('949 discovery is scoped to the parent window even while the popup holds focus',async()=>{
+  for(const bad of ['none','type','doc','tab','query','duplicate','lease','page']){
+    const {api,tab,cap}=fixture();
+    api.windows.getLastFocused=async()=>{throw Error('unexpected focus read')};
+    api.windows.get=async id=>({id,type:bad==='type'?'popup':'normal',focused:false});
+    api.tabs.query=async q=>{
+      if(q.active){assert.equal(q.windowId,2);return bad==='tab'?[]:[tab];}
+      return bad==='duplicate'?[tab,{...tab,id:17}]:[tab];
+    };
+    const send=api.tabs.sendMessage;
+    api.tabs.sendMessage=async(t,m)=>bad==='page'&&m.type==='SHEIN_SORT_VALIDATE'?
+      {state:'blocked',reason:'sort_wrong_page'}:send(t,m);
+    api.runtime.sendNativeMessage=async()=>{
+      if(bad==='doc')cap.document_id='reloaded';
+      return {ok:bad!=='lease',protocol:'native-sort-v5',binding:{id:'a'.repeat(64),
+        query:bad==='query'?'pants':'dress',sort:'popular',offset:0,fullPage:true,
+        viewport:null,anchor:[],anchorY:null}};
+    };
+    if(bad==='none')assert.equal((await SheinSortSession.discover(api,tab)).document_id,'doc');
+    else await assert.rejects(SheinSortSession.discover(api,tab),/sort_|document_changed|window_unavailable/);
+    assert.ok(!api.arm);
+  }
+});

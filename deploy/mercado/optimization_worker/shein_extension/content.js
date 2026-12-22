@@ -380,7 +380,7 @@
     if (typeof SheinDirectDetail !== "undefined") SheinDirectDetail.install(canonicalProductId, extractHomeDetail);
     let documentId;
     chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
-      if(['SHEIN_SORT_CAPABILITIES','SHEIN_SORT_ARM','SHEIN_SORT_CHECK','SHEIN_SORT_RECHECK','SHEIN_SORT_CANCEL'].includes(message?.type)){
+      if(['SHEIN_SORT_CAPABILITIES','SHEIN_SORT_VALIDATE','SHEIN_SORT_ARM','SHEIN_SORT_CHECK','SHEIN_SORT_RECHECK','SHEIN_SORT_CANCEL'].includes(message?.type)){
         documentId ||= crypto.randomUUID();
         if(message.type==='SHEIN_SORT_CAPABILITIES'){
           sendResponse({mode:SheinSortControls.mode,document_id:documentId,sort_capability:'controls-v1',visual_capability:'visual-native-v1',
