@@ -2,7 +2,11 @@ const test=require('node:test'),assert=require('node:assert/strict');
 const {fixture,id}=require('./sort_fixture.cjs');
 test('no attachment or native messaging during popup status',async()=>{
   const f=fixture();
-  assert.equal((await f.action('status')).state,'ready');
+  const s=await f.action('status');
+  assert.equal(s.state,'ready');
+  assert.equal(s.count,0);
+  assert.equal(s.exported,false);
+  assert.equal(s.acknowledged,false);
   assert.equal(f.db.stores.terms.size,0);
   assert.equal(f.beginCount(),0);
   assert.deepEqual(f.nativeCalls,[]);

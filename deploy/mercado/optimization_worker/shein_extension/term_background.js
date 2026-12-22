@@ -310,7 +310,7 @@
         s.reason?'terminal':s.paused?'paused':'interrupted';
       return {protocol:b.fullPage||s?.fullPage?'homepage-continuous-v1':
         b.viewport!=null||s?.viewport!=null?'homepage-batch-v1':'continuous-v1',
-        mode,state,id:b.id,query:b.query,sort:b.sort,offset:b.offset,...(s?status(s):{})};
+        mode,state,id:b.id,query:b.query,sort:b.sort,offset:b.offset,...(s?status(s):{count:b.offset,exported:false,acknowledged:false,running:false})};
     }
     if(active.has(b.id))return status(s);
     if(b.ack){

@@ -11,15 +11,15 @@ test('isolated sort fixture has no production host grants or live assets',()=>{
   assert.ok(scripts.indexOf('sort_controls.js')>scripts.indexOf('sort_guard.js'));
   assert.ok(scripts.indexOf('content.js')>scripts.indexOf('sort_controls.js'));
 });
-if(process.env.SHEIN_FIXTURE_PY)test('isolated Chrome input and extension integration',()=>{
+if(process.env.SHEIN_FIXTURE_PY)test('isolated Chrome sort verification',()=>{
   const r=require('node:child_process').spawnSync(process.env.SHEIN_FIXTURE_PY,
     [path.join(__dirname,'fixtures/run_sort_fixture.py')],{encoding:'utf8',timeout:110000});
   console.log(r.stdout);
   assert.equal(r.status,0,r.error?.message||r.stderr);
-  assert.deepEqual(r.stdout.split('\n').filter(line=>line.startsWith('real toolbar popup ')),[
-    'real toolbar popup 1 popular','real toolbar popup 1 rated',
-    'real toolbar popup 2 popular','real toolbar popup 2 rated',
-  ]);
+  for(const scale of [1,2]){
+    for(const mode of ['hover popular','click popular','click rated','delay rated','selected popular','noRefresh rated'])
+      assert.ok(r.stdout.includes(scale+' '+mode),mode);
+  }
 });
 
 test('sort code has no page activation primitive',()=>{

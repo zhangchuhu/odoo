@@ -68,3 +68,11 @@ test('wrong marker, stale title, hidden tab, wrong page and ambiguous control ne
   await assert.rejects(fixture({duplicate:true,selected:true}).run());
   await assert.rejects(fixture({selected:true}).run({offset:1}));
 });
+test('status verifies the heading without consuming refresh proof',async()=>{
+  const f=fixture({selected:true});
+  const inspect=()=>f.ctx.SheinSortControls.check({id:'a'.repeat(64),query:'dress',code:'popular',offset:0},
+    {visibleQuery:()=> 'dress',blocked:()=>false});
+  inspect();
+  f.heading.textContent='Search results for "old query"';
+  assert.throws(inspect,/sort_wrong_page/);
+});

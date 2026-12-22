@@ -9,7 +9,7 @@ const node = () => ({children:[], append(child){this.children.push(child)},repla
 
 async function openPopup({marked, switched=false, end=false}) {
   const id = '8'.repeat(64);
-  const url = 'https://us.shein.com/pdsearch/dress/' + (marked ? '#codex-search='+id+'~dress'+(end ? '~end':'') : '');
+  const url = 'https://us.shein.com/' + (marked ? 'pdsearch/dress/#codex-search='+id+'~dress'+(end ? '~end':'') : '');
   const tab = {id:42, windowId:7, url};
   const state = {body:node(), downloads:[]};
   let queries=0;

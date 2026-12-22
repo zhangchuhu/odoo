@@ -127,7 +127,7 @@ class SearchInstructions(unittest.TestCase):
         text = prompt()
         for token in ('sort_native_menu_unopened', 'sort_unconfirmed', 'sort_refresh_unconfirmed',
                       'sort_wrong_page', 'homepage_controls_missing', 'search_term_pending',
-                      'search_term_save', '最多一次', '采集当前首页', '准备就绪'):
+                      'search_term_save', '最多一次', '采集当前首页', '准备就绪', '其他业务片段', '15 秒'):
             self.assertIn(token, text)
 
     def test_terminal_receipt_can_supply_next_sort(self):

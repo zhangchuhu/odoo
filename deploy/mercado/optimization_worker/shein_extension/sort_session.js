@@ -18,10 +18,11 @@ globalThis.SheinSortSession=(()=>{
     if(current.length!==1||current[0].id!==tab.id||current[0].url!==tab.url||
        !current[0].active||current[0].pendingUrl)throw Error('window_unavailable');
     let cap;
-    try{cap=await api.tabs.sendMessage(tab.id,{type:'SHEIN_SORT_CAPABILITIES'});}
+    try{cap=await api.tabs.sendMessage(tab.id,{type:'SHEIN_SORT_CAPABILITIES',id:b.id,code:b.sort,query:b.query,offset:b.offset});}
     catch(e){
       throw Error(e.message?.includes('Receiving end does not exist')?'sort_receiver_missing':'message_unavailable');
     }
+    if(cap?.error)throw Error(cap.error);
     if(cap?.mode!==mode||!cap.document_id)throw Error('sort_extension_upgrade_required');
     if(cap.blocked)throw Error('verification_required');
     if(cap.selected!==b.sort)throw Error('sort_unconfirmed');

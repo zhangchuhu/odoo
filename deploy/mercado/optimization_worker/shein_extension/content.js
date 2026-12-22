@@ -382,6 +382,12 @@
     chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       if(message?.type==='SHEIN_SORT_CAPABILITIES'){
         documentId ||= crypto.randomUUID();
+        if(message.id && !detectBlockingWall()){
+          try{
+            SheinSortControls.check(message,{documentId,
+              visibleQuery:()=>SheinVisibleSearch.visibleSearch(document,isRendered,message.query)});
+          }catch(e){sendResponse({error:e.message});return false;}
+        }
         sendResponse({mode:SheinSortControls.mode,document_id:documentId,sort_capability:"controls-v1",visual_capability:"visual-native-v1",
           selected:SheinSort.readSort(document),blocked:!!detectBlockingWall()});
         return false;

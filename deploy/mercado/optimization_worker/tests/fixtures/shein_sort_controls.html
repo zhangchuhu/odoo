@@ -1,5 +1,5 @@
 <!doctype html><meta charset="utf-8">
-<style>body{padding-top:320px;min-height:1600px} [role=combobox]{width:290px;padding:12px;border:1px solid}button{display:block}</style>
+<style>body{padding-top:20px} [role=combobox]{width:290px;padding:12px;border:1px solid}button{display:block}</style>
 <h1>Search results for "dress"</h1>
 <div hidden role="combobox" aria-label="Sort By">Sort By Recommend</div>
 <div id="sort" role="combobox" aria-controls="choices" aria-expanded="false" aria-label="Sort By">Sort By <input readonly value="Recommend"></div>
@@ -33,6 +33,6 @@ menu.onclick=e=>{
   combo.setAttribute('aria-expanded','false');menu.hidden=true;
   if(mode==='noRefresh')return;
   const id=input.value==='Top Rated'?'789':'456';
-  setTimeout(()=>{document.querySelector('.bs-product-card').innerHTML='<a href="/dress-p-'+id+'.html">New dress</a>';},450);
+  setTimeout(()=>{document.querySelector('.bs-product-card').innerHTML='<a href="/dress-p-'+id+'.html"><img width="36" height="36" src="/abc.jpg"><h3>New dress</h3></a><span class="bs-product-card__sales-label">600 sold</span>';},mode==='delay'?3408:450);
 };
 </script>
