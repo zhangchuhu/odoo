@@ -29,18 +29,36 @@ class Integration(unittest.TestCase):
                     self.assertFalse((root/SOCKET).exists())
                 with patch.dict('os.environ', SHEIN_VISUAL_NATIVE_SORT='1'), serial_server(control,bridge,events.append) as serve:
                     def send(step, phase='attach', op='shein_sort_context'):
-                        msg = dict(MSG,fragment=step['fragment'],term_id=step['term_id'],sort_code=step['sort_code'],phase=phase,operation=op)
+                        msg = dict(MSG,query=step['query'],term_id=step['term_id'],sort_code=step['sort_code'],phase=phase,operation=op)
+                        if phase=='discover':
+                            del msg['term_id'],msg['offset'],msg['sort_code']
                         result = worker.submit(native.forward,root/SOCKET,msg,origin=ORIGIN)
                         serve()
                         return result.result()
+                    def acknowledged(term_id, confirmed):
+                        msg = dict(operation='shein_sort_context', phase='receipt', term_id=term_id, confirmed=confirmed)
+                        result = worker.submit(native.forward,root/SOCKET,msg,origin=ORIGIN)
+                        serve()
+                        return result.result()['acknowledged']
+                    self.assertIsNone(bridge.sort_lookup())
                     first = case.step()
-                    self.assertFalse(send(dict(first,fragment=first['fragment']+'~at=15'))['ok'])
+                    self.assertFalse(acknowledged(first['term_id'],1))
+                    self.assertNotIn('fragment',first)
+                    self.assertFalse(send(dict(first,query='wrong'),'discover')['ok'])
+                    binding = send(first,'discover')['binding']
+                    self.assertEqual(binding, dict(id=first['term_id'], query=first['query'], sort='popular',
+                        offset=0, viewport=None, anchor=[], anchorY=None, fullPage=True))
+                    self.assertFalse(send(dict(first,query='wrong'))['ok'])
                     self.assertEqual(send(first)['next'],'armed')
                     self.assertFalse(send(first,'begin','shein_sort_event')['ok'])
                     self.assertTrue(send(first,'switch','shein_sort_event')['ok'])
                     self.assertEqual(send(first,'before_begin')['next'],'begin')
                     second = flow.send(case,first,600)
                     self.assertEqual(second['sort_code'],'rated')
+                    self.assertTrue(acknowledged(first['term_id'],1))
+                    self.assertFalse(acknowledged(first['term_id'],2))
+                    self.assertFalse(acknowledged(second['term_id'],1))
+                    self.assertEqual(send(second,'discover')['binding']['sort'],'rated')
                     self.assertFalse(send(first)['ok'])
                     self.assertEqual(send(second)['next'],'armed')
                     with patch('time.time',return_value=10**11):

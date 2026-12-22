@@ -152,7 +152,7 @@ def run(db,scope,initial,config,data,fence,store_photo,*,tiers):
                 pool.put(db,scope,saved)
                 continue
             step.update(current)
-            if step['stage']=='search':
+            if step['stage']=='search' and not config.get('worker_binding'):
                 step['fragment']+='~sort='+code
             break
         if receipt:

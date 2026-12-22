@@ -110,8 +110,9 @@ class Flow(unittest.TestCase):
         self.assertEqual(saved,case.step('search_term_save',data))
         for step in (saved,case.step()):
             self.assertEqual(step['term_id'],rated['term_id'])
-            self.assertIn('~1~viewport=640~homepage~anchor=10001',step['fragment'])
-            self.assertTrue(step['fragment'].endswith('~sort=rated'))
+            self.assertNotIn('fragment',step)
+            binding = case.bridge.sort_lookup()
+            self.assertEqual((binding['offset'],binding['viewport'],binding['anchor']),(1,640,['10001']))
 
     def test_partial_rated_ack_lost(self):
         from test_term_search import TermSearchTests

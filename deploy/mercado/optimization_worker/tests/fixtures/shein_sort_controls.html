@@ -26,6 +26,7 @@ menu.onclick=e=>{
   input.value=e.target.innerText;
   combo.setAttribute('aria-expanded','false');menu.hidden=true;
   if(mode==='noRefresh')return;
-  setTimeout(()=>{document.querySelector('.bs-product-card').innerHTML='<a href="/dress-p-456.html">New dress</a>';},450);
+  const id=input.value==='Top Rated'?'789':'456';
+  setTimeout(()=>{document.querySelector('.bs-product-card').innerHTML='<a href="/dress-p-'+id+'.html">New dress</a>';},450);
 };
 </script>

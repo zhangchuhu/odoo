@@ -151,23 +151,34 @@ def run_term(db, scope, initial, config, data, fence, store_photo, *, tiers):
                     start = position
                 query = tiers[index]
                 step.update(protocol='continuous-v1',query=query,term_id=token,operation_id=token,start_batch=start,batch_index=position,
-                            known_products=known,resume_url=last[1].split('#')[0] if last else None,
-                            fragment='#codex-term='+token+'~'+quote(query,safe='').replace('~','%7E')+'~'+str(start))
+                            known_products=known,resume_url=last[1].split('#')[0] if last else None)
+                automatic = config.get('worker_binding') and config.get('full_homepage') and config.get('sort_only')
+                if not automatic:
+                    step['fragment'] = '#codex-term='+token+'~'+quote(query,safe='').replace('~','%7E')+'~'+str(start)
                 if config.get('full_homepage'):
-                    suffix = '~homepage'
+                    checkpoint = dict(viewport=None, anchor=[], anchorY=None)
                     if start:
                         points = _checkpoints(db, scope, index, before=start, platform=config.get("platform","shein-us"))
                         if not points:
                             raise ValueError('Missing verified homepage checkpoint')
                         y, ids = next(reversed(points))
                         observation = points[y, ids]
-                        suffix = f'~viewport={y}~homepage~anchor=' + ','.join(_last_row(observation))
+                        checkpoint.update(viewport=y, anchor=_last_row(observation))
                         proof = observation.get('checkpoint')
                         scroll_y = proof.get('scroll_y') if isinstance(proof, dict) else None
                         if type(scroll_y) is int and 0 <= scroll_y < y:
-                            suffix += f'~at={scroll_y}'
+                            checkpoint['anchorY'] = scroll_y
                         step['unique_viewports'] = len(points)
-                    step.update(protocol='homepage-continuous-v1',fragment=step['fragment']+suffix)
+                    step['protocol'] = 'homepage-continuous-v1'
+                    if automatic:
+                        step['worker_checkpoint'] = checkpoint
+                    else:
+                        suffix = '~homepage'
+                        if start:
+                            suffix = f'~viewport={y}~homepage~anchor=' + ','.join(checkpoint['anchor'])
+                            if checkpoint['anchorY'] is not None:
+                                suffix += f'~at={scroll_y}'
+                        step['fragment'] += suffix
                 elif config.get('homepage_rounds'):
                     y = json.loads(last[2])['next_y'] if last else 0
                     step.update(protocol='homepage-batch-v1',fragment=step['fragment']+'~viewport='+str(y))

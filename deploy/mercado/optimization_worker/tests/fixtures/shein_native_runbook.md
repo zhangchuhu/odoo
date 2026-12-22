@@ -15,6 +15,6 @@
 | agent_shein_sort | option_found、option_missing、option_ambiguous | 选项定位 |
 | agent_shein_sort | already_selected、verified、verify_pending、verify_mismatch、verify_stale、verify_unknown | 模型报告初始状态或扩展复核结果 |
 
-接收分片后，bridge 的 search_term_save:sort_proof_popular_changed:ok 等记录标识已接收的排序与刷新证据。缺少标记表示未知。图片回执可能被 CLI 裁剪，模型自报也无法独立证明图像传输。结合相邻的 native-sort-v4 回执和首批 search_term_save 核对。诊断无法推进采集或替代授权。
+接收分片后，bridge 的 search_term_save:sort_proof_popular_changed:ok 等记录标识已接收的排序与刷新证据。缺少标记表示未知。图片回执可能被 CLI 裁剪，模型自报也无法独立证明图像传输。结合相邻的 native-sort-v5 回执和首批 search_term_save 核对。诊断无法推进采集或替代授权。
 
 扩展按轮记录 armed、switch、observed、verified、begin、collecting。popup_closed 为模型报告。stopped_before_capture 表示结束时未见截图调用证据，model_visibility_unknown 表示已收到图片但未取得模型可见性报告。二者均不能证明取消发起方。

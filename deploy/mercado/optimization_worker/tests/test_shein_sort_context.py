@@ -4,8 +4,8 @@ from optimization_worker.shein_sort_context import SortGate, MODE, current_task,
 PEER = 'a'*32
 ORIGIN = 'chrome-extension://' + PEER + '/'
 CLAIM = dict(id=21, company_id=7, input_hash='fixed', lease_epoch=1, snapshot_id=3)
-CONTEXT = dict(fragment='#issued',term_id='b'*64, sort_code='popular', offset=0, lease_epoch=1, query_index=0)
-MSG = dict(fragment='#issued',operation='shein_sort_context', phase='attach', tab_id=1, window_id=2, document_id='doc',
+CONTEXT = dict(query='dress',term_id='b'*64, sort_code='popular', offset=0, lease_epoch=1, query_index=0)
+MSG = dict(query='dress',operation='shein_sort_context', phase='attach', tab_id=1, window_id=2, document_id='doc',
            term_id='b'*64, sort_code='popular', offset=0)
 
 
@@ -38,6 +38,21 @@ class SortTest(unittest.TestCase):
         self.assertFalse(send(phase='resume')['ok'])
         ctx.clear()
         self.assertFalse(send()['ok'])
+
+    def test_discovery_read_only_scoped_and_without_secrets(self):
+        ctx = dict(CONTEXT, viewport=None, anchor=[], anchorY=None, lease_token='secret')
+        gate = SortGate(lambda:ctx, PEER)
+        message = dict(operation='shein_sort_context',phase='discover',query='  DRESS ',
+                       document_id='doc', tab_id=1, window_id=2, native_origin=ORIGIN)
+        for change in (dict(native_origin=''),dict(query='skirt'),dict(document_id=''),dict(window_id=False),
+                       dict(term_id='b'*64),dict(fragment='#codex-term=x')):
+            self.assertFalse(gate.handle(dict(message,**change))['ok'])
+        self.assertNotIn('secret',str(gate.handle(message)))
+        self.assertIsNone(gate.bound)
+        self.assertTrue(gate.handle(dict(MSG,native_origin=ORIGIN))['ok'])
+        self.assertFalse(gate.handle(dict(message,tab_id=2))['ok'])
+        ctx.clear()
+        self.assertFalse(gate.handle(message)['ok'])
 
     def test_resume_same_receipt_after_dispatcher_restart(self):
         from pathlib import Path

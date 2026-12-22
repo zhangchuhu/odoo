@@ -2,6 +2,17 @@
 globalThis.SheinTerm = (() => {
   const limits = {bytes:19*1024*1024, delay:700, stalls:3, idle:120000, target:30};
   const normalize = s => s.trim().replace(/\s+/g,' ').toLowerCase();
+  // The visible URL identifies only the storefront and query. It never authorizes a round.
+  function homeQuery(raw){
+    try{
+      const url=new URL(raw);
+      const path=/^\/pdsearch\/([^/]+)\/?$/i.exec(url.pathname);
+      if(url.origin!=='https://us.shein.com'||url.username||url.password||!path||
+         /^#codex-/i.test(url.hash)||['page','page_num'].some(k=>url.searchParams.getAll(k).some(p=>p!=='1')))return null;
+      const query=normalize(decodeURIComponent(path[1]));
+      return query&&query.length<=512?query:null;
+    }catch{return null;}
+  }
   function binding(raw) {
     try {
       const url=new URL(raw);
@@ -53,6 +64,6 @@ globalThis.SheinTerm = (() => {
     }
     yield packet(s.reason);
   }
-  return {binding,knownSales,shards,normalize,limits};
+  return {homeQuery,binding,knownSales,shards,normalize,limits};
 })();
 if(typeof module!=='undefined')module.exports=SheinTerm;

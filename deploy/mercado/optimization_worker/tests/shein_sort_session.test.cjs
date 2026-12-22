@@ -27,3 +27,41 @@ test('same-offset pause never grants after session loss',async()=>{
   assert.equal((await f.act('attach',null,{},'same')).sort_state.state,'unknown');
   assert.ok(!f.api.arm);
 });
+
+test('discovery on the actual first page sends no URL or supplied term and never navigates',async()=>{
+  const {api,tab}=fixture();
+  const url=tab.url='https://us.shein.com/pdsearch/Red%20dress/?source=private&page=1';
+  const binding={id:'a'.repeat(64),query:'red dress',sort:'rated',offset:1,
+    fullPage:true,viewport:640,anchor:['123'],anchorY:0};
+  api.runtime.sendNativeMessage=async(_,m)=>{
+    assert.deepEqual(m,{operation:'shein_sort_context',phase:'discover',query:'red dress',
+      window_id:2,tab_id:4,document_id:'doc'});
+    return {protocol:'native-sort-v5',ok:true,binding};
+  };
+  const link=await SheinSortSession.discover(api,tab);
+  assert.equal(link.binding.sort,'rated');
+  assert.deepEqual(link.binding.anchor,['123']);
+  assert.equal(tab.url,url);
+  assert.ok(!api.arm);
+});
+test('no discovery on wrong origin, malformed query, existing task URL or wrong page',async()=>{
+  for(const url of ['https://example.org/pdsearch/dress/','https://us.shein.com/pdsearch/%zz/',
+    'https://us.shein.com/pdsearch/dress/?page=2','https://us.shein.com/pdsearch/dress/#codex-term=old']){
+    const {api,tab}=fixture();tab.url=url;
+    await assert.rejects(SheinSortSession.discover(api,tab),/wrong_page/);
+    assert.deepEqual(api.calls,[]);
+  }
+});
+test('missing Worker, malformed checkpoint, wrong search and document switch never bind',async()=>{
+  for(const fault of ['missing','prefix','query','changed','protocol']){
+    const {api,tab,cap}=fixture();
+    api.runtime.sendNativeMessage=async()=>{
+      if(fault==='changed')cap.document_id='another';
+      return {ok:fault!=='missing',protocol:fault==='protocol'?'old':'native-sort-v5',
+        binding:{id:'a'.repeat(64),query:fault==='query'?'pants':'dress',fullPage:true,
+          sort:'popular',offset:fault==='prefix'?2:0,viewport:null,anchor:[],anchorY:null}};
+    };
+    await assert.rejects(SheinSortSession.discover(api,tab));
+    assert.ok(!api.arm);
+  }
+});

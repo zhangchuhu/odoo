@@ -2,14 +2,22 @@
 (async () => {
   const [tab] = await chrome.tabs.query({active:true,currentWindow:true});
   const url = tab?.url && new URL(tab.url);
-  const term=globalThis.SheinTerm?.binding(tab?.url);
+  const mode='native-sort-v5';
+  let term=globalThis.SheinTerm?.binding(tab?.url),doc;
+  if(term?.sort)throw Error('旧版排序标记不可用，请使用原始 SHEIN 搜索结果页。');
+  if(globalThis.SheinTerm?.homeQuery(tab?.url)){
+    const link=await chrome.runtime.sendMessage({type:'SHEIN_TERM_ACTION',mode,action:'discover',
+      tab:tab.id,window:tab.windowId});
+    if(!link?.binding||!link.document_id)throw Error('未能自动绑定当前任务 · '+(link?.error||'sort_context_unavailable'));
+    term=link.binding;
+    doc=link.document_id;
+  }
   if(term){
     const panel=document.createElement('main');
     const status=document.createElement('p');
     panel.append(status);document.body.replaceChildren(panel);
     status.setAttribute('role','status');
     const sorted=term.fullPage && ['popular','rated'].includes(term.sort);
-    const mode='native-sort-v4';
     let timer,busy=false,closed=false;
     const details=document.createElement('details'),payload=document.createElement('pre');
     if(sorted){
@@ -34,7 +42,7 @@
         result.next==='blocked'?'已暂停':
         result.next==='collecting'?'正在采集，无需点击':
         s.state==='native_active'?'已建立监听，请勿重复点击':'正在核验，无需点击';
-      const saved=result.count>term.offset&&!result.running;
+      const saved=!result.acknowledged&&result.count>term.offset&&!result.running;
       const allowed={export:saved,finishSaved:saved&&!result.reason,status:true};
       for(const [name,button] of Object.entries(buttons))button.hidden=button.disabled=!allowed[name];
       status.textContent=[notice,result.exported?'已导出':'',s.reason||result.error||result.paused||result.reason,
@@ -48,8 +56,6 @@
       clearTimeout(timer);
       busy=true;
       try{
-        const doc=action==='attach'?
-          (await chrome.tabs.sendMessage(tab.id,{type:'SHEIN_SORT_CAPABILITIES'}))?.document_id:null;
         const send=a=>chrome.runtime.sendMessage({type:'SHEIN_TERM_ACTION',mode,action:a,
           document_id:doc,window:tab.windowId,query:term.query,offset:term.offset,target:term.sort,
           id:term.id,tab:tab.id});

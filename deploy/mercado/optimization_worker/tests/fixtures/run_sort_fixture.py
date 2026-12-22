@@ -24,8 +24,7 @@ with sync_playwright() as pw:
                                    ('hover','popular'), ('delay','rated'), ('selected','popular'), ('noRefresh','rated')]:
                     page.goto('about:blank')
                     page.mouse.move(1, 1)
-                    page.goto('https://us.shein.com/pdsearch/dress/?mode='+mode+
-                              '#codex-term='+'a'*64+'~dress~0~homepage~sort='+code)
+                    page.goto('https://us.shein.com/pdsearch/dress/?mode='+mode)
                     page.evaluate('window.scrollTo(0,200)')
                     combo = page.get_by_role('combobox')
                     if mode == 'legacy':
@@ -38,7 +37,7 @@ with sync_playwright() as pw:
                         page.add_script_tag(path=str(ext / (name+'.js')))
                     def run(kind):
                         return page.evaluate("""([type,code])=>SheinSortControls.run({
-                            type,code,mode:'native-sort-v4',id:'a'.repeat(64),query:'dress',attempt:'fixture',offset:0,document_id:'doc'},
+                            type,code,mode:'native-sort-v5',id:'a'.repeat(64),query:'dress',attempt:'fixture',offset:0,document_id:'doc'},
                             {documentId:'doc',visibleQuery:()=>'dress',blocked:()=>false,
                              empty:()=>false,notify:()=>{}})""", [kind,code])
                     result = run('SHEIN_SORT_ARM')
@@ -76,8 +75,15 @@ with sync_playwright() as pw:
                   globalThis.packets=[];
                   chrome.runtime.sendNativeMessage=async (name,m)=>{
                     if(m.operation!=='shein_sort_context')return {ok:false};
+                    if(m.phase==='discover'){
+                      if(m.query!=='dress'||m.term_id||m.fragment||!m.document_id)return {ok:false};
+                      return {ok:true,protocol:'native-sort-v5',binding:globalThis.binding};
+                    }
+                    if(m.phase==='receipt')return {ok:true,protocol:'native-sort-v5',
+                      acknowledged:m.term_id===globalThis.confirmedTerm&&m.confirmed===1};
+                    if(m.term_id!==globalThis.binding.id||m.query!=='dress'||m.fragment)return {ok:false};
                     if(globalThis.rejectStart&&m.phase==='before_begin')return {ok:false};
-                    return {ok:true,protocol:'native-sort-v4',next:{attach:'armed',before_begin:'begin',resume:'resume'}[m.phase]};
+                    return {ok:true,protocol:'native-sort-v5',next:{attach:'armed',before_begin:'begin',resume:'resume'}[m.phase]};
                   };
                   chrome.downloads.download=async ({url})=>{
                     packets.push(JSON.parse(atob(url.split(',')[1])).data);
@@ -90,9 +96,13 @@ with sync_playwright() as pw:
                 page.bring_to_front()
                 popup_url = worker.url.rsplit('/', 1)[0] + '/popup_entry.html'
                 for n, code in enumerate(('popular', 'rated')):
-                    page.goto('about:blank')
-                    page.goto('https://us.shein.com/pdsearch/dress/?mode=nativeClick#codex-term='+
-                              ('de'[n]*64)+'~dress~0~homepage~sort='+code)
+                    # Issue the next round on the same live document without navigation.
+                    worker.evaluate('b=>{globalThis.binding=b}',dict(id='de'[n]*64,query='dress',offset=0,
+                        sort=code,fullPage=True,viewport=None,anchor=[],anchorY=None))
+                    if not n:
+                        page.goto('https://us.shein.com/pdsearch/dress/?mode=nativeClick')
+                    else:
+                        page.evaluate('window.scrollTo(0,0)')
                     popup.goto(popup_url)
                     status = popup.get_by_role('status')
                     status.filter(has_text='请切换为').wait_for()
@@ -100,11 +110,11 @@ with sync_playwright() as pw:
                     legacy=popup.evaluate('''async () => {
                       const [tab]=await chrome.tabs.query({active:true,currentWindow:true});
                       return chrome.runtime.sendMessage({type:'SHEIN_TERM_ACTION',action:'start',
-                        id:SheinTerm.binding(tab.url).id,tab:tab.id});
+                        id:'forged',tab:tab.id});
                     }''')
-                    assert legacy['error']=='sort_extension_upgrade_required'
+                    assert legacy['error']=='term_binding_mismatch'
                     assert popup.locator('#startNativeTerm,#beginVerifiedTerm,#cancelNativeTerm').count()==0
-                    assert page.evaluate('counts')==dict(trigger=0,selected=0)
+                    assert page.evaluate('counts')==dict(trigger=n,selected=n)
                     popup.reload()
                     status.filter(has_text='请勿重复点击').wait_for()
                     popup.goto('about:blank')
@@ -121,12 +131,13 @@ with sync_playwright() as pw:
                     assert len(worker.evaluate('packets'))==n+1
                     popup.goto(popup_url)
                     status.filter(has_text='已导出').wait_for()
-                    assert page.evaluate('counts')==dict(trigger=1,selected=1)
+                    assert page.evaluate('counts')==dict(trigger=n+1,selected=n+1)
                     assert not popup.locator('details pre').is_visible()
                     popup.reload()
                     status.filter(has_text='已导出').wait_for()
                     packets=worker.evaluate('packets')
                     assert len(packets)==n+1, len(packets)
+                    assert page.url=='https://us.shein.com/pdsearch/dress/?mode=nativeClick'
                     last=packets[-1]
                     assert last['reason']=='end' and last['final_count']==1, str(last)[:250]
                     assert last['batches'][0]['sort_proof']['sort_code']==code
@@ -139,6 +150,20 @@ with sync_playwright() as pw:
                     status.filter(has_text='export_failed').wait_for()
                     assert popup.locator('#exportTerm').is_enabled() and popup.locator('#exportTerm').is_visible()
                     print('native popup auto verification',scale,code,flush=True)
+                # Only the second round has an exact receipt. Verify the first stays recoverable.
+                worker.evaluate("globalThis.confirmedTerm='e'.repeat(64)")
+                for _ in range(40):
+                    cached=worker.evaluate("""()=>new Promise(resolve=>{
+                      const req=indexedDB.open('shein-search-term-v1');
+                      req.onsuccess=()=>{
+                        const rows=req.result.transaction('batches').objectStore('batches').getAllKeys();
+                        rows.onsuccess=()=>{resolve(rows.result);req.result.close();};
+                      };
+                    })""")
+                    if cached==[['d'*64,0]]:
+                        break
+                    page.wait_for_timeout(150)
+                assert cached==[['d'*64,0]], cached
                 # Exercise invalidation and paused records against the installed
                 # extension, entirely inside this disposable profile.
                 if scale==2:
@@ -158,12 +183,12 @@ with sync_playwright() as pw:
                               request.onerror=()=>reject(request.error);
                             })"""
                             worker.evaluate(await_seed,[token,count])
-                        fragment='1~viewport=800~homepage~anchor=123' if count else '0~homepage'
+                        worker.evaluate('b=>{globalThis.binding=b}',dict(id=token,query='dress',offset=count,
+                            sort='popular',fullPage=True,viewport=800 if count else None,anchor=['123'] if count else [],anchorY=None))
                         page.goto('about:blank')
                         worker.evaluate('globalThis.rejectStart=true')
                         mode='nativeClick' if scenario=='switch' else 'selected'
-                        page.goto('https://us.shein.com/pdsearch/dress/?mode='+mode+'#codex-term='+
-                                  token+'~dress~'+fragment+'~sort=popular')
+                        page.goto('https://us.shein.com/pdsearch/dress/?mode='+mode)
                         popup.goto(popup_url)
                         assert page.evaluate('counts')==dict(trigger=0,selected=0)
                         if scenario=='switch':
@@ -173,7 +198,7 @@ with sync_playwright() as pw:
                             popup.evaluate('''async token=>{
                               const [tab]=await chrome.tabs.query({active:true,currentWindow:true});
                               const other=await chrome.tabs.getCurrent();
-                              const key='sort:v4:'+token+':0:popular';
+                              const key='sort:v5:'+token+':0:popular';
                               const revoked=new Promise(resolve=>{
                                 chrome.storage.session.onChanged.addListener(changes=>{
                                   if(changes[key]?.newValue?.state==='unknown')resolve();

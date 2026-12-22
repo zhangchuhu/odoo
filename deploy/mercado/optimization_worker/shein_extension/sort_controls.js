@@ -26,7 +26,7 @@ globalThis.SheinSortControls=(()=>{
     return target([...menu.querySelectorAll('[role=option],[role=menuitem],[role=menuitemradio],li')]
       .filter(visible),label);
   }
-  const mode='native-sort-v4';
+  const mode='native-sort-v5';
   // The browser owns all input. An event only requests verification, never capture.
   let generation=0;
   function clear(){
@@ -51,7 +51,7 @@ globalThis.SheinSortControls=(()=>{
     if(typeof MutationObserver==='undefined')return;
     const observer=p.observer=new MutationObserver(records=>{
       if(p!==pending)return;
-      if(document.hidden||location.hash!==p.marker){clear();return;}
+      if(document.hidden||SheinTerm.homeQuery(location.href)!==norm(p.expected.query)){clear();return;}
       if(p.native){diagnostics();return;}
       // Include a busy pulse that started and finished between status reads.
       if(guard.busy()||records.some(r=>r.attributeName==='aria-busy'&&r.oldValue==='true'&&
@@ -109,9 +109,9 @@ globalThis.SheinSortControls=(()=>{
     const result=(state,reason='',proof)=>({state,reason,attempt,document_id:env.documentId,
       selected:guard.readSort(document),...(proof?{proof}:{})});
     function validate(){
-      const b=SheinTerm.binding(location.href);
       if(m.mode!==mode||!attempt||m.document_id!==env.documentId || !['popular','rated'].includes(code) ||
-        b?.id!==id || b.offset!==offset || b.sort!==code || b.query!==query ||
+        !(/^[a-f0-9]{64}$/).test(id)||!Number.isSafeInteger(offset)||offset<0||
+        SheinTerm.homeQuery(location.href)!==norm(query)||
         document.hidden || norm(env.visibleQuery())!==norm(query))throw Error('sort_wrong_page');
       const headings=[...document.querySelectorAll('h1')].filter(guard.visible)
         .map(n=>n.textContent.trim().match(/^search results for\s*["“]([^"”]+)["”]/i)).filter(Boolean);
@@ -162,7 +162,7 @@ globalThis.SheinSortControls=(()=>{
       const native=current.code!==code;
       if(native&&(combo.tagName==='SELECT'||combo.getAttribute('aria-expanded')==='true'||menuFor(combo))&&
         !item(combo,guard.labels[code]))throw Error('sort_ambiguous');
-      pending={key,attempt,marker:location.hash,combo,code,before:native?before:null,native,expected,notify:env.notify,stable:env.stable};
+      pending={key,attempt,combo,code,before:native?before:null,native,expected,notify:env.notify,stable:env.stable};
       diagnostics();
       watch(pending);
       return result(native?'armed':'already_selected');

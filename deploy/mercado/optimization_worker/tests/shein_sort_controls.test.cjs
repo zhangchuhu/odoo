@@ -24,11 +24,11 @@ function fixture({open=false,focus=false,wrong=false,duplicate=false,selected=fa
       if(css.includes('combobox'))return duplicate?[combo,{...combo}]:[combo];
       return [];
     }};
-  const ctx={document:doc,location:{href:'https://us.shein.com/pdsearch/dress/#codex-term='+id+'~dress~0~homepage~sort=popular'},
+  const ctx={document:doc,location:{href:'https://us.shein.com/pdsearch/dress/?src=normal'},
     URL,Event,clearTimeout,getComputedStyle:()=>({}),setTimeout};
   for(const script of ['term_collection','sort_guard','sort_controls'])
     vm.runInNewContext(fs.readFileSync(require.resolve('../shein_extension/'+script+'.js'),'utf8'),ctx);
-  const msg={id,query:'dress',offset:0,code:'popular',attempt:'one',document_id:'doc',mode:'native-sort-v4',type:'SHEIN_SORT_ARM'};
+  const msg={id,query:'dress',offset:0,code:'popular',attempt:'one',document_id:'doc',mode:'native-sort-v5',type:'SHEIN_SORT_ARM'};
   const run=changes=>ctx.SheinSortControls.run({...msg,...changes},{documentId:'doc',blocked:()=>false,
     visibleQuery:()=> 'dress',empty:()=>false,notify:()=>notes.push(1),timeoutMs:550});
   return {notes,clicks,run,ctx,events,opt,input,attrs,combo,show(){open=true;attrs['aria-expanded']='true';},redraw(){link.isConnected=false;link={...link,isConnected:true};},
@@ -80,7 +80,7 @@ test('forged event and duplicate options cannot authorize',async()=>{
   f.ctx.document.getElementById().querySelectorAll=()=>[f.opt,f.opt];
   f.native();assert.equal(f.notes.length,0);
 });
-test('blocked_before_click',async()=>{const f=fixture();f.ctx.location.href+='x';
+test('blocked_before_click',async()=>{const f=fixture();f.ctx.location.href+='&page=2';
   assert.equal((await f.run()).state,'blocked');assert.deepEqual(f.clicks,[]);});
 test('ignored carousel changes and unrelated busy indicator',async()=>{
   const f=fixture({refresh:false});

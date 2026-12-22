@@ -29,7 +29,7 @@ class SearchInstructions(unittest.TestCase):
             text = prompt(quick)
             self.assertIn(manifest['name'], text)
             self.assertIn('「'+manifest['action']['default_title']+'」', text)
-            self.assertIn('0.8.0', text)
+            self.assertIn('0.9.0', text)
             self.assertIn('collector.html', text)
             self.assertIn('不选择 Collect SHEIN evidence', text)
             self.assertLess(text.index('sort_label'), text.index('请切换为'))
@@ -51,8 +51,9 @@ class SearchInstructions(unittest.TestCase):
             self.addCleanup(flow.doCleanups)
             case = flow.make('global-pool-v2',quick=quick)
             step = case.step()
-            self.assertIn(step['term_id'],step['fragment'])
-            self.assertTrue(step['fragment'].endswith('~homepage~sort=popular'))
+            self.assertNotIn('fragment',step)
+            self.assertNotIn('fragment',prompt(quick).split('进入图库')[0])
+            self.assertNotIn('#codex-term',prompt(quick))
             text = prompt(quick)
             self.assertEqual(text.count(instructions()), 1)
             common.append((text.split(instructions())[0], [step[k] for k in
@@ -63,7 +64,7 @@ class SearchInstructions(unittest.TestCase):
     def test_menu_and_inactive_marker_do_not_authorize_capture(self):
         text = prompt()
         for token in ('sort_native_menu_unopened', 'sort_unconfirmed', 'sort_refresh_unconfirmed',
-                      'term_marker_mismatch', 'homepage_controls_missing', 'search_term_pending',
+                      'sort_wrong_page', 'homepage_controls_missing', 'search_term_pending',
                       'search_term_save', '最多一次', '自动采集', '请切换为'):
             self.assertIn(token, text)
 
@@ -84,7 +85,7 @@ class SortHandoff(unittest.TestCase):
     def test_native_only(self):
         for quick in (True, False):
             text = prompt(quick)
-            self.assertLess(text.index('完整 fragment'), text.index('请切换为'))
+            self.assertLess(text.index('自动绑定'), text.index('请切换为'))
             for old in ('切换排序并采集首页','交给原生控件','needs_native','can_take_over'):
                 self.assertNotIn(old,text)
             for old in ('native-sort-v3','grant=true','native_active','owner','attempt','开始原生排序',
@@ -101,7 +102,7 @@ class SortHandoff(unittest.TestCase):
                 self.assertNotIn(obsolete,text)
             self.assertIn('每次网页鼠标动作',text)
             self.assertLess(text.index('请切换为'),text.index('click([x,y])'))
-            for token in ('0.8.0','新截图','不得重选','自动采集',
+            for token in ('0.9.0','新截图','不得重选','自动采集',
                           'popup_closed','menu_closed',
                           'button_ambiguous','model_visible','无需点击','macOS Chrome 2×','原图','不得补点','已展开不点触发器'):
                 self.assertIn(token,text)

@@ -82,7 +82,7 @@ function worker(db,tab,respondToTab,files,platform="SHEIN"){
       if(!listener({type:'SHEIN_SORT_PROBE'},sender,resolve))resolve(null);
     });
   },switchAway(){activeTab={id:99};},action(action){
-    return new Promise(resolve=>listener({type:platform+'_TERM_ACTION',action,id,tab:tab.id,mode:'native-sort-v4'},
+    return new Promise(resolve=>listener({type:platform+'_TERM_ACTION',action,id,tab:tab.id,mode:'native-sort-v5'},
       {id:'extension',url:chrome.runtime.getURL('popup_entry.html')},resolve));
   }};
 }
@@ -292,30 +292,30 @@ test('Mercado resumes from the last row after layout shifts, without returning t
   const packet=[...files.values()][0].data;
   assert.equal(packet.reason,'end');assert.equal(packet.first_batch,10);assert.equal(packet.batches.length,1);
 });
-test('marker_required_before_sort and stale content never creates a term',async()=>{
+test('bare start or stale sorted fragment never creates a term',async()=>{
   const db=databaseFixture(),files=new Map(),tab={id:1,windowId:2,active:true,url:'https://us.shein.com/pdsearch/dress/'};
   const w=worker(db,tab,()=>({}),files);
   assert.equal((await w.action('start')).error,'term_binding_mismatch');
   tab.url+='#codex-term='+id+'~dress~0~homepage~sort=popular';
   assert.equal((await w.action('start')).error,'sort_extension_upgrade_required');
-  assert.equal(db.stores.terms.size,0);assert.equal(files.size,0);
+  assert.equal(db.stores.terms?.size??0,0);assert.equal(files.size,0);
 });
-test('resume_prefix_does_not_export_empty_failure',async()=>{
+test('obsolete sorted marker cannot export a saved prefix',async()=>{
   const db=databaseFixture(),files=new Map(),tab={id:1,windowId:2,active:true,
     url:'https://us.shein.com/pdsearch/dress/#codex-term='+id+'~dress~1~viewport=800~homepage~anchor=12~sort=rated'};
   const w=worker(db,tab,()=>({}),files);
-  await w.action('status');
+  Object.assign(db.stores,{terms:new Map(),batches:new Map()});
   db.stores.terms.set(JSON.stringify(id),{id,query:'dress',sort:'rated',offset:0,count:1,paused:'window_unavailable',prefix_exported:1});
   assert.equal((await w.action('status')).error,'sort_extension_upgrade_required');
   assert.equal((await w.action('start')).error,'sort_extension_upgrade_required');
   assert.equal(db.stores.terms.get(JSON.stringify(id)).offset,0);
   assert.equal(files.size,0);
 });
-test('zero-batch pause is resumable after checking the current document',async()=>{
+test('obsolete sorted marker cannot resume a zero-batch pause',async()=>{
   const db=databaseFixture(),files=new Map(),tab={id:1,windowId:2,active:true,
     url:'https://us.shein.com/pdsearch/dress/#codex-term='+id+'~dress~0~homepage~sort=popular'};
   const w=worker(db,tab,()=>({}),files);
-  await w.action('status');
+  Object.assign(db.stores,{terms:new Map(),batches:new Map()});
   db.stores.terms.set(JSON.stringify(id),{id,query:'dress',sort:'popular',offset:0,count:0,paused:'window_unavailable'});
   assert.equal((await w.action('start')).error,'sort_extension_upgrade_required');
   assert.equal(files.size,0);
@@ -336,7 +336,7 @@ test('probe identifies both visual endpoints and rejects unknown page capabiliti
   const probe=()=>w.probe(12,'browser-session');
   assert.equal((await probe()).page_visual_capability,null);
   assert.equal((await probe()).page_mode,null);
-  cap.mode='native-sort-v4';
+  cap.mode='native-sort-v5';
   assert.equal((await probe()).page_mode,cap.mode);
   cap.visual_capability='visual-native-v1';
   const s=await probe();

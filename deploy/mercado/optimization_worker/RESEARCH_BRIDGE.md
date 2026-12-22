@@ -6,8 +6,11 @@ For sorted SHEIN search, verify the enabled extension name, load path, ID
 and version (at least 0.5.4) in Chrome extension details. Use only the matching
 SHEIN 运营中心绑定版 action. The ordinary collector.html panel is also present
 in the current version. Never infer an outdated extension from this panel.
-Only open the action after verifying query, first page and
-the exact term fragment. Use the same search protocol in both selection modes.
+For SHEIN sorted homepage searches, verify the exact query and first page,
+then open the extension once on the original results tab. Keep the URL unchanged.
+The extension retrieves the issued round directly from the local Worker.
+Do not paste task identifiers or acknowledgements into Chrome. This applies to
+both quick and visual selection, including resumption. If binding fails, pause.
 
 Use the task's Chrome tab and the platform popup for the batch protocol.
 This mode requires no legacy window registration or “连接当前任务” action.
@@ -122,9 +125,9 @@ If Chrome cannot be operated, send
 For CAPTCHA or login, use `captcha_required` or `login_required` and stop
 after acknowledgement. Never use suggestion fallback for an access block.
 
-Start on the selected platform's verified search results tab. Use the source reference and sealed plan. Follow the Worker term, URL fragment, protocol-specific popup controls and exact exported packet filename. Reconcile an interrupted export against that term's last confirmed batch. Do not register a dedicated browser window for this mode. Search actions and receipt checks follow the continuous-search section below using the current platform's extension.
+Start on the selected platform's verified search results tab. Use the source reference and sealed plan. Follow the Worker term, protocol-specific popup controls and exact exported packet filename. Reconcile an interrupted export against that term's last confirmed batch. Do not register a dedicated browser window for this mode. Search actions and receipt checks follow the continuous-search section below using the current platform's extension.
 
-For `homepage-continuous-v1`, apply the exact term fragment and open the SHEIN toolbar action once for automatic sorting preparation or **采集当前首页** for an unsorted step. Stay on page one while the extension scrolls and saves screenshots. Import all exported shards in sequence. On Mercado the Worker also unlocks card visual review for a partial homepage after two attempts without progress at the same checkpoint. Follow its returned stage. On a search retry use the exact new fragment to restore the anchor. A partial homepage is recorded separately from an evidenced end or empty page. Follow round_end and gallery instructions below.
+For `homepage-continuous-v1` with SHEIN sort_code, use the unchanged page and automatic binding described above. Reuse the same tab for the next sort. The extension checks terminal receipts automatically. If there is no matching Worker, do not start manually. For an unsorted step only, use the returned fragment and **采集当前首页**. Stay on page one while the extension scrolls and saves screenshots. Import all exported shards in sequence. On Mercado the Worker also unlocks card visual review for a partial homepage after two attempts without progress at the same checkpoint. Follow its returned stage. On a SHEIN sorted retry the extension gets the checkpoint from the Worker. Only apply a fragment to unsorted steps that explicitly return one. A partial homepage is recorded separately from an evidenced end or empty page. Follow round_end and gallery instructions below.
 
 For a Worker step with protocol `homepage-batch-v1`, verify the popup reports the same protocol. Apply the exact fragment on the verified results tab and click **读取本批卡片** once. The extension positions the viewport, saves one screenshot and exports the batch. Submit the exact downloaded packet and acknowledge its terminal receipt as described below. A terminal packet receipt releases only that viewport's cache. Follow the returned stage before moving the page again. Only a new search step authorizes another viewport. Reusing a fragment reuses the same position. Preserve progress and report an interrupted stage. At `round_end` follow the handoff below.
 
@@ -138,11 +141,11 @@ The workbench starts a Codex session for the new snapshot. Use these steps for i
 
 ### Continuous search snapshots (search_mode=continuous-v1)
 
-Use this section in place of legacy step 2 below. The Worker version selects the search mode from the immutable snapshot. Call `search_next`, submit its query in the task tab and apply the exact returned fragment to the observed results URL. Verify step.protocol is continuous-v1 and the popup status reports that same protocol. Open the SHEIN extension and confirm the **开始连续采集** control (extension 0.3.0 or newer). Click **开始连续采集** once for the term; the extension continues when the popup closes. A missing control is a version/activation issue. Recheck the query, fragment and loaded extension before collecting.
+This continuous-v1 section excludes SHEIN sorted homepage rounds. Use this section in place of legacy step 2 below. The Worker version selects the search mode from the immutable snapshot. Call `search_next`, submit its query in the task tab and apply the exact returned fragment to the observed results URL. Verify step.protocol is continuous-v1 and the popup status reports that same protocol. Open the SHEIN extension and confirm the **开始连续采集** control (extension 0.3.0 or newer). Click **开始连续采集** once for the term; the extension continues when the popup closes. A missing control is a version/activation issue. Recheck the query, fragment and loaded extension before collecting.
 
 The extension records each viewport before scrolling. Wait for its terminal status, or reopen the same popup and use **刷新状态**. When an interrupted run has a durable prefix, use **导出已保存批次**. If the original tab closed or the browser session restarted, open the same validated results URL and term fragment. Use **原标签已关闭，结束并补交** to export an existing durable record, including a known empty prefix. A verification pause must first be resolved. Follow the exact export filenames from the extension or Chrome download history. Normal filename: `shein-term-<term_id>-<first_batch>.json`. Send each file unchanged, in order, by redirecting it into `optimization_worker.research_bridge_socket`. The packet operation is `search_term_save`. On lost response resend the identical file; on a missing shard re-export for the same term. Never list the Downloads directory or synthesize a terminal packet. If the popup shows a verification or login barrier preserve the term and report the actual barrier.
 
-Only acknowledge the extension cache when step.receipt.terminal is true and the Worker has returned a terminal receipt matching the armed term and the extension's exclusive final batch count. Apply `#codex-term-ack=<term_id>~<confirmed>~<encoded query>` on the same results URL and use **确认 Worker 回执**. If the return step is search, use its exact fragment for the next query or continuation. If it is detail, proceed to step 3. If the extension is unreachable after a recovery attempt, call search_term_pending with term_id and confirmed (the Worker’s last exclusive batch_index). Process any authorized detail step. An awaiting_term step means reopen/resume the original durable export and reconcile before advancing; if the window remains inaccessible report the actual browser blocker. An interrupted handoff with unknown extension state is pending recovery, even when the Worker has received zero batches.
+For legacy unsorted steps only, acknowledge the extension cache when step.receipt.terminal is true and the Worker has returned a terminal receipt matching the armed term and the extension's exclusive final batch count. Apply `#codex-term-ack=<term_id>~<confirmed>~<encoded query>` on the same results URL and use **确认 Worker 回执**. If the return step is search, use its exact fragment for the next query or continuation. If it is detail, proceed to step 3. If the extension is unreachable after a recovery attempt, call search_term_pending with term_id and confirmed (the Worker’s last exclusive batch_index). Process any authorized detail step. An awaiting_term step means reopen/resume the original durable export and reconcile before advancing; if the window remains inaccessible report the actual browser blocker. An interrupted handoff with unknown extension state is pending recovery, even when the Worker has received zero batches.
 
 ### Legacy single-viewport search and common subsequent stages
 
@@ -480,7 +483,7 @@ BLIND_LABELS=/本地路径/labels.json 读取，输出含初始三词加权同�
 
 仅当 search_next 或分片保存返回 visual_batch 时，调用 visual_batch_next({})，在同一次判断中查看源图和每个 path，按各自 identity 独立记录。visual_batch_save 提交 batch_id 和 items，保留每件 identity、receipt_id、photo_sha256、submission_id，去掉 path，加入 features 对象和 differences 可见差异字符串数组，禁止填分。按 next_stage 再取批次或 search_next。超时先核对状态。round_end 遵守上方 round_submission 分流规则。不能用旧版逐件回执或提前下载图库。
 
-若返回 sort_code，核对 SHEIN 0.8.0、完整 fragment 和两端 controls-v1、visual-native-v1、native-sort-v4。每词串行完成 Most Popular 和 Top Rated。收到前一页终包确认后才进入下一页。排序不设独立倒计时，计入任务总预算。新绑定 SHEIN 任务 55 分钟停止新轮次或评分批次，60 分钟总预算。历史 SHEIN 排序任务不再恢复。
+若返回 sort_code，核对 SHEIN 0.9.0 和两端 controls-v1、visual-native-v1、native-sort-v5。在搜索首页直接打开扩展，由扩展向本机 Worker 获取并绑定当前轮次。禁止修改搜索网址或输入任何任务标记。每词串行完成 Most Popular 和 Top Rated。收到前一页终包确认后才进入下一页。排序不设独立倒计时，计入任务总预算。新绑定 SHEIN 任务 55 分钟停止新轮次或评分批次，60 分钟总预算。历史 SHEIN 排序任务不再恢复。
 
 #### 试运行与验收
 
@@ -560,7 +563,7 @@ export PYTHONPATH="$PWD/deploy/mercado"
 
 ### SHEIN 首页恢复
 
-沿用最近一次确认的排序和批次。截图无法核实就暂停。仅在尚未启动采集且原窗口、标签、搜索词、首页均可验证时补回一次丢失的标记。点击或提交结果不明时，先核实原状态并对账，禁止重复点击或重新采集。
+沿用最近一次确认的排序和批次。截图无法核实就暂停。仅在尚未启动采集且原窗口、标签、搜索词、首页均可验证时打开扩展，由扩展向 Worker 获取当前断点。禁止改写搜索网址或补写标记。点击或提交结果不明时，先核实原状态并对账，禁止重复点击或重新采集。
 
 ### SHEIN 排序原生接管的视觉定位
 

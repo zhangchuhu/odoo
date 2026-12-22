@@ -281,7 +281,7 @@ def direct_collection_prompt(action, *, search_ready=False, preparation_record=N
         if platform == 'shein-us' and payload.get('search_group_schema') == 5 and rounds:
             browser_check = (
                 '若前台为无痕或非任务窗口，只通过窗口菜单定位普通 SHEIN 窗口，勿读取或编辑无关页面。'
-                '用站内搜索框真实搜索，核对结果页后才设置 fragment。大型页面的电脑操作每次只做一步，状态只输出任务相关行。'
+                '用站内搜索框真实搜索，核对搜索词和首页。大型页面的电脑操作每次只做一步，状态只输出任务相关行。'
             )
         selection_instructions = (
             'global-pool-v2 仅在候选满 50 件或搜索词用尽后逐件评分。'
@@ -295,13 +295,17 @@ def direct_collection_prompt(action, *, search_ready=False, preparation_record=N
                 '快速采集仍须分析原图并提交 ranked_source。候选由宿主按标题、销量和页面排名自动筛选。'
                 '不做候选图片视觉判断，不打开详情补查指标，按返回的搜索或图库步骤继续。'
             )
+        tab_instructions = (
+            '在唯一匹配的 SHEIN 首页结果标签打开扩展。无匹配时新开站点标签进行站内搜索。若同词有多个结果标签则暂停。'
+            if search_flow else
+            '当前模式无需绑定窗口或连接旧采集器。首次搜索自行新开目标站点标签并在该标签实际搜索；已有多个同名结果页时一律新开，不需运营选择。后续只使用本轮已核对的标签。按返回的 fragment 操作。')
         instructions = (
             f'采集平台 {platform}，按 {bridge} 的 card-only-v1 小节执行。已有 gallery_step 时直接从该步恢复。'
             f'{browser_check}'
-            '当前模式无需绑定窗口或连接旧采集器。首次搜索自行新开目标站点标签并在该标签实际搜索；已有多个同名结果页时一律新开，不需运营选择。后续只使用本轮已核对的标签。'
+            f'{tab_instructions}'
             '若 Chrome 确实无法操作，提交 {"operation":"page_blocked","data":{"code":"browser_unavailable"}}。'
             '验证码或登录阻塞分别用 page_blocked 的 captcha_required 或 login_required，确认 accepted=true 后停止，不得通过关键词回退绕过。'
-            f'{preparation}按 search_next 返回的搜索词、fragment 和批次协议操作。'
+            f'{preparation}按 search_next 返回的搜索词和批次协议操作。'
             f'{search_flow}'
             '命中 homepage_selection.profiles 的品类按 RESEARCH_BRIDGE.md 对应模板补齐 ranked_source，单件裙沿用 shein-ranked-v1。'
             f'{selection_instructions}'

@@ -20,13 +20,13 @@ test('only focus changed, wrong frame or no input never verifies',async()=>{
   const f=fixture();await f.act();f.cap.selected='popular';await f.observe(1);
   await f.stable();assert.equal(f.requests.length,0);assert.equal(f.started.length,0);
 });
-for(const fault of ['inactive','document','window','marker','cancel','stale','revision','old','captcha','recheck','noRefresh']){
+for(const fault of ['inactive','document','window','wrongQuery','cancel','stale','revision','old','captcha','recheck','noRefresh']){
   test('no initiation after '+fault,async()=>{
     const f=fixture();await f.act();await f.observe();
     if(fault==='inactive')f.tab.active=false;
     if(fault==='document')f.cap.document_id='new';
     if(fault==='window')f.tab.windowId++;
-    if(fault==='marker')f.tab.url=f.tab.url.split('#')[0];
+    if(fault==='wrongQuery')f.tab.url=f.tab.url.replace('dress','skirt');
     if(fault==='cancel')f.api.denied=true;
     if(fault==='captcha')f.cap.blocked=true;
     if(fault==='stale')f.api.stale=true;
@@ -63,7 +63,7 @@ test('restart during starting does not dispatch a second begin',async()=>{
   f.restart();assert.equal((await f.act()).next,'blocked');assert.equal(f.started.length,0);
 });
 
-test('duplicate marker on another tab never arms',async()=>{
+test('duplicate results page on another tab never arms',async()=>{
   const f=fixture();
   f.api.tabs.query=async q=>q.active?[f.tab]:[f.tab,{...f.tab,id:22}];
   await assert.rejects(f.act());assert.ok(!f.api.arm);
