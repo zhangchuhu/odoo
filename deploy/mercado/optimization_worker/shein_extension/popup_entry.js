@@ -45,6 +45,12 @@
           if(!result.documentId)throw Error('document_changed');
           documentId=result.documentId;
         }
+        // A progress check must not hold the original window out of focus
+        // while the writer is waiting to capture the next viewport.
+        if(sorted&&action==='status'&&result.running&&!(await chrome.windows.get(windowId)).focused){
+          window.close();
+          return;
+        }
         const idle=!result.running&&!result.acknowledged;
         if(buttons.start)buttons.start.disabled=sorted?!ready:!idle;
         if(buttons.ack)buttons.ack.disabled=!idle||!result.exported||result.count!==term.offset;

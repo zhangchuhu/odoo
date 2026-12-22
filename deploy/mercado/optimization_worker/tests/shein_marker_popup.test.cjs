@@ -5,7 +5,7 @@ async function popup(f,delay=0){
   let deliver;
   const status=new Promise(resolve=>{deliver=resolve;});
   function element(){return {style:{},append(){},setAttribute(){},replaceChildren(){},set id(id){buttons[id]=this;}};}
-  const chrome={tabs:f.chrome.tabs,windows:f.chrome.windows,runtime:{getManifest:()=>({version:'0.10.2'}),sendMessage:async msg=>{
+  const chrome={tabs:f.chrome.tabs,windows:f.chrome.windows,runtime:{getManifest:()=>({version:'0.10.3'}),sendMessage:async msg=>{
     actions.push(msg.action);if(delay)await status;
     return f.action(msg.action,msg);
   }}};
@@ -72,3 +72,29 @@ for(const change of [f=>f.tab.windowId++,f=>f.cap.document_id='new-doc']){
     assert.equal(f.beginCount(),0);
   });
 }
+
+test('961 checking a running writer releases popup focus without interrupting capture',async()=>{
+  const f=fixture();
+  let closed=0,focus=true;
+  const win=f.chrome.windows;
+  win.get=async id=>({id,type:'normal',focused:focus});
+  f.closePopup=()=>{focus=true;closed++;win.onFocusChanged.fire(f.tab.windowId);};
+  const send=f.chrome.tabs.sendMessage;
+  let reading;
+  const started=new Promise(resolve=>{reading=resolve;});
+  let resume;
+  const hold=new Promise(resolve=>{resume=resolve;});
+  f.chrome.tabs.sendMessage=async(id,m)=>{
+    if(m.type==='SHEIN_TERM_VIEWPORT'){reading();await hold;}
+    return send(id,m);
+  };
+  await f.action('start');
+  await started;
+  focus=false;win.onFocusChanged.fire(win.WINDOW_ID_NONE);
+  const p=await popup(f);
+  resume();
+  assert.deepEqual(p.actions,['status']);
+  assert.equal(closed,1);
+  await f.finish();
+  assert.equal(f.files.size,1);
+});

@@ -199,7 +199,9 @@
   async function confirmBatch(s){
     if(!s.sortDocument)return;
     const tab={id:s.tab,windowId:s.window,url:s.url};
-    if(await SheinSortSession.inspect(chrome,tab,s)!==s.sortDocument)throw Error('document_changed');
+    // A progress popup can briefly own focus between capture and commit.
+    await bound(s);
+    if(await SheinSortSession.inspect(chrome,tab,s,{readOnly:true})!==s.sortDocument)throw Error('document_changed');
     await SheinSortSession.proof(chrome,tab,s,s.sortDocument);
     await bound(s);
   }
