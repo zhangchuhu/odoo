@@ -109,6 +109,10 @@ class DirectDispatchTests(unittest.TestCase):
                                      'gallery_url', '未决操作', 'reconcile_image',
                                      'failure.decision=retry', 'failure.decision=skipped'):
                             self.assertIn(text, instructions)
+                        if platform == 'shein-us':
+                            self.assertIn('导出单件失败回执',instructions)
+                            self.assertIn('gallery_retry',instructions)
+                            self.assertIn('没有错误码',instructions)
                         self.assertEqual('旧版面板显示长 JSON' in instructions, platform == 'shein-us')
                         self.assertEqual('Mercado 直接使用本步' in instructions, platform == 'mercado-libre-mx')
                         if operation == 'collect_candidate_images':

@@ -172,7 +172,8 @@ class PrimaryCompletionTests(unittest.TestCase):
         base=dict(primary_imports={identity:dict(state='needs_detail',result=dict(candidates=[row],supplemental_candidates=[]),evidence_packet=evidence)},
                   collector_pending=dict(gallery_manifests={identity:dict(images=[original],gallery_evidence=gallery)},
                                          candidate_uploads={identity+':0':dict(source=original,digest=sha,order=0,state='confirmed',image_path='/fixture')}))
-        thumb=original.replace('a.jpg','a_thumbnail_120x.webp')
+        thumb='https://img.sheincdn.com/preview/456.webp'
+        gallery['photos'][0]['thumbnail']=thumb
         thumb_record=copy.deepcopy(base)
         pending=thumb_record['primary_imports'][identity]
         pending['reason']='thumbnail_review'

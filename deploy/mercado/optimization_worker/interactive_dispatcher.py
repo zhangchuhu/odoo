@@ -329,8 +329,11 @@ def direct_collection_prompt(action, *, search_ready=False, preparation_record=N
             '核对同页后重新点击「读取当前图库」一次，等待按钮恢复可用。仅有预览图不代表浏览器失联。'
             if platform == 'mercado-libre-mx' else
             'SHEIN 详情页读取可能超过 30 秒。快照看不到面板时用截图操作左下角按钮。'
-            '若因面板报错停止，说明中保留面板的 gallery_ 错误码，不含网址或页面原文。'
-            '如提示缺少大图，依次查看指定缩略图对应的大图，保持规格不变，每次加载后重新读取。'
+            'gallery_retry 为真时，必须在同一商品和规格重新点击读取，禁止复用上次错误或下载文件。'
+            '按缩略图顺序读取可见大图，无需比对大图与缩略图网址。等待按钮恢复可用。'
+            '核实为本商品图库故障时，点击「导出单件失败回执」，按下方相同文件规则提交本次下载的 candidate_failure。'
+            '旧版面板即使没有错误码，只要确认单件图库无法核验，也要按下方协议提交 candidate_failure，不能只结束调用。'
+            '浏览器、扩展失联、身份或规格变化、验证码、登录及提交结果未知不属于单件图库故障。'
             '若旧版面板显示长 JSON，双击或三击选中完整 JSON 整段后复制，用当前标签的剪贴板接口读取刚复制的内容。'
             '必须核对完整 JSON、identity、变体、顺序和所有 source 非空后将原文作为 observation 提交 direct_gallery_manifest。'
             '不能从截图拼接、猜测或自行修改链接。'
@@ -339,7 +342,7 @@ def direct_collection_prompt(action, *, search_ready=False, preparation_record=N
             '出现「已核对」后，截图定位「导出图库清单」，直接点击链接首行蓝色文字，折行链接的元素中心可能落在空白处。'
             '核对本次下载完成，若未触发下载，用截图定位首行文字重试一次。'
             '文件名必须为本步 export_prefix 加 32 位小写十六进制字符和 .json 后缀。'
-            '将文件原样重定向到下述受控桥命令的标准输入 < "$HOME/Downloads/实际文件名" 即提交 direct_gallery_manifest。'
+            '将文件原样重定向到下述受控桥命令的标准输入 < "$HOME/Downloads/实际文件名" 成功清单仅允许 direct_gallery_manifest，单件失败回执仅允许当前 identity 的 candidate_failure。'
             '只读本次精确文件，禁止扫描下载目录、拼接截断文本或手写清单。'
             '不要将文本截断报告为浏览器失联。'
         )

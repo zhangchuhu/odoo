@@ -3,19 +3,28 @@ const assert=require('node:assert/strict');
 const {collect}=require('../shein_extension/direct_gallery.js');
 const url='https://us.shein.com/Dress-p-123.html', id='shein-us:123';
 const a='https://img.ltwebstatic.com/a.jpg', b='https://img.ltwebstatic.com/b.jpg';
-test('order follows thumbnails, missing originals can be filled on the same variant only',()=>{
-  const page={variation:['Color: Black'],photoOrder:[b,a,b],rows:[{url:a}]}, cache={};
-  assert.deepEqual(collect(id,url,page,[a],cache).photos.map(p=>p.source),[null,a]);
-  assert.deepEqual(collect(id,url,page,[b],cache).photos.map(p=>p.source),[b,a]);
-  assert.deepEqual(collect(id,url,{...page,variation:['Color: Red']},[b],cache).photos.map(p=>p.source),[b,null]);
-  assert.throws(()=>collect(id,url,{...page,rows:[{url:'https://img.ltwebstatic.com/z.jpg'}]},[a],cache));
-  assert.throws(()=>collect('shein-us:124',url,page,[a],cache));
+const {walk,galleryPacket,failurePacket}=require('../shein_extension/direct_gallery.js');
+const originals=['https://img.sheincdn.com/large/333.avif','https://img.ltwebstatic.com/large/444.jpg'];
+function view(current,photoOrder=[b,a],variation=['Color: Black']) {
+  return collect(id,url,{variation,photoOrder,rows:[{url:current}]});
+}
+test('SHEIN binds stable visible originals to clicked positions across unrelated CDN paths',async()=>{
+  const visits=[];
+  const sequence=[originals[0],originals[0],originals[0],originals[0],originals[1],originals[1]];
+  const result=await walk(view(originals[0]),()=>view(sequence.shift()||originals[1]),
+    (thumb,index)=>visits.push([thumb,index]),async()=>{});
+  assert.deepEqual(visits,[[b,0],[a,1]]);
+  assert.deepEqual(result.photos.map(p=>p.source),originals);
+  assert.deepEqual(result.photos.map(p=>p.thumbnail),[b,a]);
+  assert.equal(Object.hasOwn(result,'current'),false);
+  assert.throws(()=>view('https://evil.example/1.jpg'));
+  assert.throws(()=>collect('shein-us:124',url,{variation:['Black'],photoOrder:[a],rows:[{url:a}]}));
 });
 test('visual mode reads stable variant thumbnails before originals are available',()=>{
  const page={variation:['Color: Blue'],photoOrder:[b,a],rows:[]};
- assert.equal(collect(id,url,page,[],{},true).photos[0].thumbnail,b);
- assert.throws(()=>collect(id,url,page,[],{}));
- assert.throws(()=>collect(id,url,{...page,variantUnverified:true},[],{},true));
+ assert.equal(collect(id,url,page,true).photos[0].thumbnail,b);
+ assert.throws(()=>collect(id,url,page));
+ assert.throws(()=>collect(id,url,{...page,variantUnverified:true},true));
 });
 test('visual preview keeps the loaded thumbnail when size selection scrolls it out of view',()=>{
   const {readVisibleGallery}=require('../shein_extension/gallery_visible.js');
@@ -30,7 +39,7 @@ test('visual preview keeps the loaded thumbnail when size selection scrolls it o
     return [];
   }};
   const page=readVisibleGallery('shein-us',doc,()=>false,true,()=>true);
-  assert.equal(collect(id,url,page,[],{},true).photos[0].thumbnail,a);
+  assert.equal(collect(id,url,page,true).photos[0].thumbnail,a);
   assert.throws(()=>readVisibleGallery('shein-us',doc,()=>false,false,()=>true),/gallery_not_visible/);
 });
 
@@ -60,33 +69,34 @@ test('full gallery reads the rendered selected color heading below the viewport'
 
 test('only complete ordered SHEIN originals can leave the current product as a bridge packet',async()=>{
   const {galleryPacket}=require('../shein_extension/direct_gallery.js');
-  const page={variation:['Color: Black'],photoOrder:[b,a],rows:[{url:a}]};
-  const obs=collect(id,url,page,[a,b],{});
+  let slot=0;
+  const obs=await walk(view(originals[0]),()=>view(originals[slot]),(_,i)=>slot=i,async()=>{});
   const packet=galleryPacket('123',obs);
   assert.match(packet.filename,/^shein-gallery-123-[a-f0-9]{32}\.json$/);
   assert.deepEqual(JSON.parse(await packet.blob.text()),{
     operation:'direct_gallery_manifest',data:{identity:id,observation:obs}
   });
   assert.throws(()=>galleryPacket('124',obs));
-  assert.throws(()=>galleryPacket('123',collect(id,url,page,[a],{})),/第 1 张/);
-  for (const changed of [{source:a},{order:3},{thumbnail:a,source:a}]) {
+  assert.throws(()=>galleryPacket('123',view(a,[a])),/第 1 张/);
+  for (const changed of [{source:originals[1]},{order:3},{thumbnail:a},{thumbnail:'https://evil.example/1.jpg'}]) {
     assert.throws(()=>galleryPacket('123',{...obs,photos:[{...obs.photos[0],...changed},obs.photos[1]]}));
   }
 });
 
-test('walk loads only missing originals and stops on variant or order change',async()=>{
-  const {walk}=require('../shein_extension/direct_gallery.js');
-  const page={variation:['Color: Black'],photoOrder:[a,b],rows:[{url:a}]};
-  const partial=collect(id,url,page,[a],{}), full=collect(id,url,page,[a,b],{});
-  const visits=[];
-  let loads=0;
-  const result=await walk(partial,()=>++loads>1?full:partial,t=>visits.push(t),async()=>{});
-  assert.deepEqual(result,full);
-  assert.deepEqual(visits,[b]);
-  for (const changed of [{variant:'other'},{photos:full.photos.slice().reverse()}]) {
-    await assert.rejects(walk(partial,()=>({...full,...changed}),()=>{},async()=>{}),/变化/);
+test('walk stops on variant or order change and never fills a second slot with the old original',async()=>{
+  for (const changed of [view(a,[b,a],['Color: Red']),view(a,[a,b])]) {
+    await assert.rejects(walk(view(a),()=>changed,()=>{},async()=>{}),/变化/);
   }
-  await assert.rejects(walk(partial,()=>partial,()=>{},async()=>{}),/第 2 张/);
+  await assert.rejects(walk(view(a),()=>view(a),()=>{},async()=>{}),/第 2 张/);
+});
+
+test('only a product gallery error exports a scoped failure receipt',async()=>{
+  const packet=failurePacket('123',Error('gallery_image_not_loaded：未加载'));
+  assert.match(packet.filename,/^shein-gallery-123-[a-f0-9]{32}\.json$/);
+  assert.deepEqual(JSON.parse(await packet.blob.text()),{operation:'candidate_failure',
+    data:{identity:id,stage:'gallery',code:'gallery_not_available'}});
+  for(const message of ['页面或身份尚未核实','图库已关闭','采集期间款式或图库已变化','Unexpected error'])
+    assert.equal(failurePacket('123',Error(message)),null);
 });
 
 test('SHEIN reports rejection branches without exposing image sources',()=>{
@@ -117,12 +127,12 @@ test('SHEIN reports rejection branches without exposing image sources',()=>{
 
 test('SHEIN walk reports the last failed read and clears stale errors',async()=>{
   const {walk}=require('../shein_extension/direct_gallery.js');
-  const partial=collect(id,url,{variation:['Color: Black'],photoOrder:[a,b],rows:[{url:a}]},[a],{});
+  const partial=view(a);
   for (const transient of [false,true]) {
     let calls=0;
     const read=()=>{
       calls++;
-      if (calls===1 || (transient && calls===33)) return partial;
+      if (calls<=2 || (transient && calls===34)) return partial;
       throw Error('gallery_thumbnail_only [遍历]');
     };
     await assert.rejects(walk(partial,read,()=>{},async()=>{}),err=>{

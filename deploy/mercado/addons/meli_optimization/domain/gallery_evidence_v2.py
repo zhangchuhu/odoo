@@ -38,14 +38,19 @@ def validate_gallery_evidence(evidence, platform, identity, images):
             or not 1<=len(images)<=100 or not isinstance(evidence['photos'],list)
             or len(evidence['photos'])!=len(images)):
         raise ValueError('Invalid gallery evidence')
-    seen=set()
+    seen, thumbnails = set(), set()
     for index,(photo,source) in enumerate(zip(evidence['photos'],images)):
         if (not isinstance(photo,dict) or set(photo)!={'order','thumbnail','source'}
                 or type(photo['order']) is not int or photo['order']!=index or photo['source']!=source):
             raise ValueError('Gallery order mismatch')
         key=gallery_image_identity(source,platform)
-        if key in seen or key!=gallery_image_identity(photo['thumbnail'],platform):raise ValueError('Thumbnail identity mismatch')
+        thumbnail = gallery_image_identity(photo['thumbnail'],platform)
+        if key in seen or thumbnail in thumbnails:
+            raise ValueError('Duplicate gallery image')
+        if platform == 'mercado-libre-mx' and key != thumbnail:
+            raise ValueError('Thumbnail identity mismatch')
         seen.add(key)
+        thumbnails.add(thumbnail)
     return copy.deepcopy(evidence)
 
 

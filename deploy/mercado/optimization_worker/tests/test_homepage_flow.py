@@ -568,8 +568,7 @@ class Flow(unittest.TestCase):
         self.assertEqual(replay['next'],'shein-us:12347')
         self.assertFalse(hp.can_finish(m,0))
 
-    def test_quick_gallery(self):
-        from optimization_worker import ranked_pool
+    def quick_gallery_case(self):
         case=self.make('global-pool-v2',quick=True)
         original=case.page
         def many(step,sold):
@@ -585,6 +584,37 @@ class Flow(unittest.TestCase):
         case.client.create_research_artifact.assert_not_called()
         step=self.send(case,first,1500)
         self.assertEqual(step.get('round_submission'),'gallery',step)
+        return case
+
+    def test_quick_gallery_retry(self):
+        from optimization_worker.research_return_bridge import build_bridge
+        case=self.quick_gallery_case()
+        case.claim['lease_token']='test'
+        def receipt(method,path,body):
+            self.assertTrue(path.endswith('/homepage-failure'))
+            return {key:body['failure'][key] for key in ('identity','attempt_id')}
+        case.client.request.side_effect=receipt
+        first='shein-us:12346'
+        failure=dict(identity=first,stage='gallery',code='gallery_not_available')
+        def step():
+            return case.bridge.call(case.id,'binding_status',{})['binding']['gallery_step']
+        for _ in range(2):
+            self.assertEqual(case.bridge.call(case.id,'candidate_failure',failure)['failure']['decision'],'retry')
+        case.bridge.close()
+        case.bridge=build_bridge(case.id,case.client,case.store,'unused',ledger_path_override=case.path)
+        self.addCleanup(case.bridge.close)
+        self.assertEqual(step()['identity'],first)
+        self.assertTrue(step()['gallery_retry'])
+        self.assertEqual(case.bridge.call(case.id,'candidate_failure',failure)['failure']['decision'],'skipped')
+        self.assertEqual(step()['identity'],'shein-us:12347')
+        self.assertFalse(step().get('gallery_retry'))
+        pending=case.store.inspect(case.id)['collector_pending']
+        self.assertEqual(len(pending['gallery_failures'][first]),2)
+        self.assertEqual(pending['gallery_skips'],[dict(identity=first,reason='retry_exhausted')])
+
+    def test_quick_gallery(self):
+        from optimization_worker import ranked_pool
+        case=self.quick_gallery_case()
         rec=case.store.inspect(case.id)
         pending=rec['collector_pending']
         proof=pending['data']['v3_observations']
@@ -620,7 +650,7 @@ class Flow(unittest.TestCase):
             with self.assertRaises(ValueError):
                 hp.verify_card_gallery(observations,identity,bad,[winner['image_url']])
         with self.assertRaises(ValueError):
-            hp.verify_card_gallery(observations,identity,variant,[winner['image_url']+'.wrong'])
+            hp.verify_card_gallery(observations,identity,variant,['https://evil.example/large.jpg'])
         self.assertFalse(hp.valid_manifest(dict(m,selection_mode='visual'),7,case.claim['id'],case.claim['snapshot_id'],1))
         self.assertFalse(hp.bound_item(m,dict(winner,position=99)))
         step=case.bridge.call(case.id,'binding_status',{})['binding']['gallery_step']
@@ -630,8 +660,11 @@ class Flow(unittest.TestCase):
         from optimization_worker.domain import ranked_history, validate_result
         validate_result('research.bestseller',result)
         self.assertEqual(ranked_history.replay(m,[])['next'],identity)
+        from optimization_worker.direct_gallery import verify_reviewed_gallery
         event=gallery_event(identity,dict(identity=identity,detail_url=winner['raw_url'],variant=variant,
-            photos=[dict(order=0,thumbnail=winner['image_url'],source=winner['image_url'])]))
+            photos=[dict(order=0,thumbnail='https://img.ltwebstatic.com/thumbs/27.jpg',
+                         source='https://img.sheincdn.com/large/99.webp')]))
+        verify_reviewed_gallery(rec,event)
         self.assertTrue(bind_gallery_v2(case.store,case.id,case.claim,event,lambda:None)['ok'])
         self.assertNotIn('visual',winner['ranking'])
         self.assertEqual(hp.decision_page(result,0)['rows'][0]['score'],winner['ranking']['total']/10000)

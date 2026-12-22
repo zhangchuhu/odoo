@@ -1063,6 +1063,9 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
             if step and step.get('stage')=='manifest' and current_record.get('collector_evidence'):
                 from .direct_gallery import reviewed_target
                 step['selected_variant'],step['primary_source']=reviewed_target(current_record,step['identity'])
+                if step['identity'].startswith('shein-us:'):
+                    failures=current_record['collector_pending'].get('gallery_failures',{})
+                    step['gallery_retry']=bool(failures.get(step['identity']))
             return {'anchor_required':False, 'gallery_step':step}
         item=current_record.get('collector_plan') or {}
         plan=item.get('plan') or {};queries=plan.get('queries')

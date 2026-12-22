@@ -558,7 +558,7 @@ class GalleryTaskAutomation(models.Model):
                         validate_gallery_evidence(manifest,'shein-us',identity,originals)
                         if (normalize_shein_variant(packet['original_variant'],candidate['item_id']) != (scope['variant_scope'],scope['variant_key'])
                                 or manifest['variant'] != photo['variant'] or originals[0] != scope['source']
-                                or _image_identity(photo['source'],'shein-us') != _image_identity(originals[0],'shein-us')):
+                                or _image_identity(photo['source'],'shein-us') != _image_identity(manifest['photos'][0]['thumbnail'],'shein-us')):
                             raise ValueError()
                     visual_source = photo['source'] if thumbnail_review else scope['source']
                     visual_sha = photo['sha256'] if thumbnail_review else scope['sha256']

@@ -24,14 +24,16 @@
 
   function imageKey(source) {
     const url=new URL(source);
-    return url.hostname.toLowerCase()+url.pathname.replace(/_thumbnail_\d+(?:x\d*)?(?=\.[a-z0-9]+$)/i,'').replace(/\.(?:webp|jpe?g|png)$/i,'');
+    return url.hostname.toLowerCase()+url.pathname.replace(/_thumbnail_\d+(?:x\d*)?(?=\.[a-z0-9]+$)/i,'').replace(/\.(?:avif|webp|jpe?g|png)$/i,'');
   }
-  function checkPhotoOrder(page, images, total) {
+  function checkPhotoOrder(page, draft) {
     if(!Array.isArray(page.photoOrder)) {
       if(page.sourceArea==='gallery' || page.sourceArea==='viewer')throw Error('无法核验完整图片顺序，请显示全部缩略图后重试');
       return;
     }
-    if(page.photoOrder.length!==total || images.some((source,index)=>imageKey(source)!==imageKey(page.photoOrder[index])))
+    if(page.photoOrder.length!==draft.total ||
+       (draft.photoOrder && JSON.stringify(draft.photoOrder)!==JSON.stringify(page.photoOrder)) ||
+       (draft.total>1 && draft.images.length && !draft.photoOrder))
       throw Error('已记录的图片顺序与当前规格图库不一致，请重新核验');
   }
   async function resetUnconfirmedGallery(api,binding,identity,nonce) {
@@ -87,7 +89,8 @@
     function verifyPosition(current) {
       if (!position) return;
       const known=current.photoOrder?.[position-1] || (position===1 && current.firstThumbnail);
-      if (!known || imageKey(known)!==imageKey(current.rows[0]?.url)) throw Error('visual_photo_position_unverified');
+      const expected=page.photoOrder?.[position-1] || (position===1 && page.firstThumbnail);
+      if (!known || known!==expected || current.rows.length!==1) throw Error('visual_photo_position_unverified');
     }
     if(!source)throw Error('visual_photo_missing');
     verifyPosition(page);
@@ -109,11 +112,10 @@
     const key = variantKey(page);
     if (!draft) draft = {identity:page.identity, detail_url:detailUrl(page.page_url), variant:key, total, images:[]};
     if (draft.identity !== page.identity || draft.variant !== key || draft.total !== total) throw Error('当前规格、商品或图片总数与已记录清单不一致');
-    checkPhotoOrder(page,draft.images,total);
-    checkPhotoOrder(page,[...draft.images.slice(0,position-1),image.url],total);
+    checkPhotoOrder(page,draft);
     if (draft.images[position-1] === image.url) return draft;
-    if (draft.confirmed || position !== draft.images.length + 1 || draft.images.includes(image.url)) throw Error('图片顺序或原图地址与已记录清单冲突');
-    return {...draft, images:[...draft.images,image.url]};
+    if (draft.confirmed || position !== draft.images.length + 1 || draft.images.some(url=>imageKey(url)===imageKey(image.url))) throw Error('图片顺序或原图地址与已记录清单冲突');
+    return {...draft, ...(page.photoOrder ? {photoOrder:[...page.photoOrder]} : {}), images:[...draft.images,image.url]};
   }
 
   async function submitGallery(api, binding, draft, submit, currentBinding) {
@@ -127,7 +129,7 @@
       const now = await currentBinding();
       if (Object.keys(binding).some(key => now[key] !== binding[key])) throw Error('采集任务或浏览器绑定已变化');
       const page = await observe(api,binding,draft.identity);
-      checkPhotoOrder(page,draft.images,draft.total);
+      checkPhotoOrder(page,draft);
       if (Number.isSafeInteger(page.photoTotal) && page.photoTotal > 0 && draft.total !== page.photoTotal) {
         throw Error('已记录的图片总数与当前规格可核验的照片总数不一致');
       }
@@ -179,7 +181,7 @@
       if(Object.keys(binding).some(key=>now[key]!==binding[key]))throw Error('采集任务或浏览器绑定已变化');
       const page=await observe(api,binding,draft.identity,false);
       if(!Array.isArray(page.photoOrder))throw Error('无法核验完整图片顺序，请显示全部缩略图后重试');
-      checkPhotoOrder(page,draft.images,draft.total);
+      checkPhotoOrder(page,draft);
       if(changed || variantKey(page)!==draft.variant || !page.rows.some(row=>draft.images.includes(row.url)))throw Error('采集期间商品、规格或当前可见主图发生变化');
       return page;
     }

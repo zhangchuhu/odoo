@@ -4,13 +4,16 @@ from optimization_worker.gallery_evidence_v2 import validate_gallery_evidence
 
 
 class GalleryEvidenceV2Tests(unittest.TestCase):
-    def test_shein_originals_match_visible_thumbnails_in_order(self):
+    def test_shein_originals_and_thumbnails_are_independently_validated_in_order(self):
         evidence={'version':'gallery_evidence_v2','platform':'shein-us','identity':'shein-us:123',
                   'variant':'grey','photos':[
-                      {'order':0,'thumbnail':'https://img.ltwebstatic.com/a_thumbnail_220x293.webp','source':'https://img.ltwebstatic.com/a.webp'},
+                      {'order':0,'thumbnail':'https://img.ltwebstatic.com/a_thumbnail_220x293.webp','source':'https://img.sheincdn.com/large/other.jpg'},
                       {'order':1,'thumbnail':'https://img.ltwebstatic.com/b_thumbnail_220x293.webp','source':'https://img.ltwebstatic.com/b.webp'}]}
         images=[p['source'] for p in evidence['photos']]
         self.assertEqual(validate_gallery_evidence(evidence,'shein-us','shein-us:123',images),evidence)
+        duplicate = dict(evidence, photos=[evidence['photos'][0],dict(evidence['photos'][1],source=images[0])])
+        with self.assertRaisesRegex(ValueError,'Duplicate'):
+            validate_gallery_evidence(duplicate,'shein-us','shein-us:123',[images[0],images[0]])
         bad={**evidence,'photos':list(reversed(evidence['photos']))}
         with self.assertRaises(ValueError):validate_gallery_evidence(bad,'shein-us','shein-us:123',images)
         bad={**evidence,'photos':[dict(evidence['photos'][0],thumbnail=evidence['photos'][1]['thumbnail']),evidence['photos'][1]]}

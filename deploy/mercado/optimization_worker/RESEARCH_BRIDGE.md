@@ -3,7 +3,7 @@
 ## Dual-platform card-only-v1 snapshots
 
 For sorted SHEIN search, verify the enabled extension name, load path, ID
-and version (0.10.4, marker-sort-v1) in Chrome extension details. Use only the matching
+and version (0.10.5, marker-sort-v1) in Chrome extension details. Use only the matching
 SHEIN 运营中心绑定版 action. The ordinary collector.html panel is also present
 in the current version. Never infer an outdated extension from this panel.
 For SHEIN sorted searches, use the normal Chrome window even if the browser
@@ -129,8 +129,17 @@ Check `pending_step`, `manifest_saved` and `confirmed` before interpreting failu
 
 For SHEIN and Mercado manifest steps with `export_prefix`, use the provided `gallery_url`
 as-is. Click **读取当前图库**. For SHEIN 0.5.1+, check the visible panel
-in a screenshot if the snapshot omits it. If originals are missing, view the indicated thumbnails
-on this variant and read again after each full image loads. Older SHEIN
+in a screenshot if the snapshot omits it. SHEIN 0.10.5 reads each position in
+thumbnail order and waits for a stable visible original. The two URLs can
+differ. Keep the product and selected variant unchanged throughout the read.
+When the panel offers **导出单件失败回执** for a verified product-specific
+gallery error, use the same download rules below to submit only the current
+identity's `candidate_failure` with stage `gallery` and code `gallery_not_available`.
+End the invocation on the accepted decision. On `gallery_retry`, read the
+same product afresh. Never replay a previous file. Two distinct failed
+attempts skip that product and advance the ranked queue until the target
+or candidate pool is exhausted. Preserve uncertain requests for reconciliation.
+Older SHEIN
 panels show a single JSON paragraph. Only submit its complete, copied
 observation for this identity with every original present.
 If the Mercado viewer initially reports
@@ -539,7 +548,7 @@ BLIND_LABELS=/本地路径/labels.json 读取，输出含初始三词加权同�
 
 仅当 search_next 或分片保存返回 visual_batch 时，调用 visual_batch_next({})，在同一次判断中查看源图和每个 path，按各自 identity 独立记录。visual_batch_save 提交 batch_id 和 items，保留每件 identity、receipt_id、photo_sha256、submission_id，去掉 path，加入 features 对象和 differences 可见差异字符串数组，禁止填分。按 next_stage 再取批次或 search_next。超时先核对状态。round_end 遵守上方 round_submission 分流规则。不能用旧版逐件回执或提前下载图库。
 
-若返回 sort_code，核对 SHEIN 0.10.4、marker-sort-v1。先核实标题、词和首页，由 Codex 操作原生排序。确认选中值及列表稳定后才设置 Worker 返回的标记，打开扩展并单击采集。每词串行完成 Most Popular 和 Top Rated。收到前一页终包确认后才进入下一页。排序不设独立倒计时，计入任务总预算。新绑定 SHEIN 任务 55 分钟停止新轮次或评分批次，60 分钟总预算。历史 SHEIN 排序任务不再恢复。
+若返回 sort_code，核对 SHEIN 0.10.5、marker-sort-v1。先核实标题、词和首页，由 Codex 操作原生排序。确认选中值及列表稳定后才设置 Worker 返回的标记，打开扩展并单击采集。每词串行完成 Most Popular 和 Top Rated。收到前一页终包确认后才进入下一页。排序不设独立倒计时，计入任务总预算。新绑定 SHEIN 任务 55 分钟停止新轮次或评分批次，60 分钟总预算。历史 SHEIN 排序任务不再恢复。
 
 #### 试运行与验收
 

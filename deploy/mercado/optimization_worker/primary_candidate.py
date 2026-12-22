@@ -211,7 +211,7 @@ def repair_from_gallery(store,request,claim,identity,client,fence,*,partial=Fals
             if normalize_shein_variant(evidence['primary_photo']['variant'],candidate['item_id']) != (scope,variant):
                 raise ValueError('Reviewed variant changed')
             if any(i>=len(manifest['images']) or gallery_image_identity(photo['source'],'shein-us')
-                   !=gallery_image_identity(manifest['images'][i],'shein-us') for i,photo in enumerate(reviewed)):
+                   !=gallery_image_identity(gallery['photos'][i]['thumbnail'],'shein-us') for i,photo in enumerate(reviewed)):
                 raise ValueError('Reviewed photos differ from gallery order')
         elif not images or any(photo['source'] not in manifest['images'] for photo in reviewed):
             raise ValueError('Reviewed photos do not occur in this variant gallery')

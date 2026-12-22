@@ -98,14 +98,15 @@ def verify_reviewed_gallery(record, event):
         if not card_params.issubset(selected_params):
             raise ValueError('Current gallery selection differs from the card link')
         key = gallery_image_identity(matches[0]['images'][0]['source'], platform)
-        if not any(gallery_image_identity(url, platform) == key for url in event['manifest']['images']):
+        require_original = platform == 'mercado-libre-mx' or matches[0].get('primary_image_kind') == 'original'
+        if require_original and not any(gallery_image_identity(url, platform) == key for url in event['manifest']['images']):
             raise ValueError('Selected gallery does not contain the reviewed card image')
         return
     variant, source = reviewed_target(record, identity)
     normalize = lambda value: normalize_shein_variant(value, identity.split(':')[1])
     first = event['manifest']['images'][0]
     proof = next(v for v in record['collector_evidence']['v3_observations']['photos'] if v['identity']==identity)
-    same_image = (gallery_image_identity(source,'shein-us') == gallery_image_identity(first,'shein-us')
+    same_image = (gallery_image_identity(source,'shein-us') == gallery_image_identity(event['gallery_evidence']['photos'][0]['thumbnail'],'shein-us')
                   if proof.get('primary_image_kind')=='thumbnail' else source==first)
     if normalize(variant)!=normalize(event['gallery_evidence']['variant']) or not same_image:
         raise ValueError('Gallery no longer matches the reviewed variant and primary photo')
@@ -131,7 +132,10 @@ def store_visual_photo(review, store, data, fence):
         if photo == 2:
             first = db.execute('SELECT metadata FROM visual_photos WHERE scope=? AND ordinal=? AND photo=1 AND sha IS NOT NULL',
                                (review.scope,ordinal)).fetchone()
-            if not first or (json.loads(first[0])['variant'],gallery_image_identity(json.loads(first[0])['source'],'shein-us')) != (variant,gallery_image_identity(sources[0],'shein-us')):
+            prior_photo = json.loads(first[0]) if first else {}
+            if (prior_photo.get('variant') != variant or
+                    gallery_image_identity(prior_photo.get('thumbnail'),'shein-us') !=
+                    gallery_image_identity(data['observation']['photos'][0]['thumbnail'],'shein-us')):
                 raise ValueError('Current variant primary photo required')
         meta = json.dumps(dict(detail=json.loads(row[0]),source=source,variant=variant,photo=photo,
                                thumbnail=thumbnail,image_kind='original' if source==original else 'thumbnail'),

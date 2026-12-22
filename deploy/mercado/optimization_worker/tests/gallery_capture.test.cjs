@@ -88,15 +88,15 @@ for (const [directory, platform, item, product, cdn] of [
     const b='https://img.ltwebstatic.com/b_thumbnail_900x.webp';
     const c='https://img.ltwebstatic.com/c_thumbnail_900x.webp';
     const order=['https://img.ltwebstatic.com/b_thumbnail_220x293.webp','https://img.ltwebstatic.com/a_thumbnail_220x293.webp','https://img.ltwebstatic.com/c_thumbnail_220x293.webp'];
-    const wrong={identity,detail_url:product,variant:JSON.stringify([product,[],['红色']]),total:3,images:[a,b]};
+    const wrong={identity,detail_url:product,variant:JSON.stringify([product,[],['红色']]),total:3,images:[a,b],photoOrder:[order[1],order[0],order[2]]};
     assert.throws(()=>appendImage(wrong,{...page,photoOrder:order,rows:[{url:c}]},3,3),/顺序/);
     const api=setup();api.tabs.sendMessage=async()=>({...page,photoOrder:order});
     await assert.rejects(submitGallery(api,binding,{...wrong,images:[a,b,c]},async()=>{throw Error('must not submit');},async()=>binding),/顺序/);
   });
 
-  if (platform === 'shein-us') test('SHEIN matches a visible thumbnail to the corresponding original image', () => {
+  if (platform === 'shein-us') test('SHEIN keeps stable thumbnail positions across different original URLs', () => {
     const original='https://img.ltwebstatic.com/p/abc.webp';
-    const observed={...page,rows:[{url:original}],photoOrder:['https://img.ltwebstatic.com/p/abc_thumbnail_220x293.webp']};
+    const observed={...page,rows:[{url:original}],photoOrder:['https://img.sheincdn.com/other/preview.webp']};
     assert.deepEqual(appendImage(null,observed,1,1).images,[original]);
   });
 

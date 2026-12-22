@@ -15,9 +15,9 @@ class DirectGalleryTests(unittest.TestCase):
         self.assertEqual(gallery_event(self.pid,self.obs,1)['manifest']['images'],[self.row['source']])
         with self.assertRaises(ValueError): gallery_event(self.pid,self.obs)
 
-    def test_rejects_cross_product_variant_and_source_substitution(self):
+    def test_rejects_cross_product_variant_and_untrusted_source(self):
         for change in (dict(identity='shein-us:124'),dict(variant=self.obs['variant'].replace('123','124')),
-                       dict(photos=[dict(self.row,source='https://img.ltwebstatic.com/other.jpg')])):
+                       dict(photos=[dict(self.row,source='https://evil.example/other.jpg')])):
             with self.assertRaises(ValueError): gallery_event(self.pid,dict(self.obs,**change))
 
     def test_visual_photo_uses_current_detail_and_replays_without_fetch(self):

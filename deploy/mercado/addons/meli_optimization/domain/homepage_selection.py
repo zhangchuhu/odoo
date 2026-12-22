@@ -142,7 +142,8 @@ def verify_card_gallery(original, identity, variant, images):
     if not requested.issubset({(k.casefold(), v) for k, v in selection[1]}):
         raise ValueError('Gallery selection differs from the card link')
     key = gallery_image_identity(card['thumbnail_url'], platform)
-    if not any(gallery_image_identity(url, platform) == key for url in images):
+    originals = [gallery_image_identity(url, platform) for url in images]
+    if not originals or (platform == 'mercado-libre-mx' and key not in originals):
         raise ValueError('Gallery lacks the selected card image')
 
 

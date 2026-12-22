@@ -171,8 +171,8 @@ class RankedGallery(models.Model):
             else:
                 photos = [r for r in original['photos'] if r['identity']==identity and r['status']=='qualified']
                 if (len(photos)!=1 or photos[0].get('selected_variant') not in (None,'',proof['variant'])
-                        or gallery_image_identity(photos[0]['images'][0]['source'],platform)
-                        not in [gallery_image_identity(url,platform) for url in gallery['images']]):
+                        or ((platform == 'mercado-libre-mx' or photos[0].get('primary_image_kind') == 'original')
+                            and gallery_image_identity(photos[0]['images'][0]['source'],platform) not in [gallery_image_identity(url,platform) for url in gallery['images']])):
                     raise ValidationError('Gallery variant changed')
             missing = False
             for i in range(len(gallery['images'])):
