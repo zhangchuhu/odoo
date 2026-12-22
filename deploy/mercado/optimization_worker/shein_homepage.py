@@ -52,7 +52,7 @@ def instructions() -> str:
         '若弹窗提示绑定失败，报告 SHEIN_SORT:binding_failed。确认尚未执行排序时，页面不符 sort_wrong_page 或绑定冲突报 sort_binding_conflict，'
         '明确切窗、换页、文档变化报 sort_target_changed，缺控件报 homepage_controls_missing。'
         '仅本轮首次显示“已绑定 · 目标”且目标与 sort_label 完全匹配并提示“请关闭弹窗等待核验”时，'
-        '关闭弹窗，报告 SHEIN_SORT:popup_closed。调用 binding_status，核对 binding.sort_handoff 的 term_id、offset、sort_code 与当前轮次一致。'
+        '关闭弹窗，报告 SHEIN_SORT:popup_closed。调用 binding_status，核对 binding.sort_handoff 的 term_id、offset、sort_code 与当前轮次一致，offset 对应 start_batch。'
         '若 state 为 bound_wait 或 waiting_focus，等待 3 秒后仅再只读查一次。仅 state=switch 且原窗口原标签在前台时，'
         '报告 SHEIN_SORT:handoff_ready，重新截图定位。verifying 或 collecting 等待自动采集，不操作鼠标。'
         'blocked 时按 reason 停止。未点击且确认为 sort_focus_timeout 时报告 SHEIN_SORT:focus_timeout 并以 sort_focus_timeout 暂停。'

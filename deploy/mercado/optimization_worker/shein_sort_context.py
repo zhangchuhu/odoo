@@ -72,11 +72,12 @@ class SortGate:
                 os.fsync(temp.fileno())
             os.replace(temp.name,self.receipt)
 
-    def record(self, step):
-        if step not in self.seen:
-            self.seen.add(step)
+    def record(self, step, prefix=None):
+        event = (self.prefix if prefix is None else prefix) + step
+        if event not in self.seen:
+            self.seen.add(event)
             try:
-                self.trace(self.prefix + step)
+                self.trace(event)
             except Exception:
                 pass  # Telemetry must not change the result of an operation.
 
@@ -126,8 +127,9 @@ class SortGate:
         if m['operation'] == 'shein_sort_context' and m['phase'] == 'discover':
             if set(m) != fields:
                 return reject
-            self.record('discover_received')
             ctx = self.lookup()
+            prefix = f"q{ctx['query_index']}_{ctx['sort_code']}:" if ctx else ''
+            self.record('discover_received', prefix)
             if not ctx:
                 return dict(ok=False, reason='sort_context_unavailable')
             if ' '.join(m['query'].lower().split()) != ' '.join(ctx['query'].lower().split()):
@@ -135,7 +137,7 @@ class SortGate:
             if (self.bound and self.bound[:2] == (ctx['term_id'],ctx['offset'])
                     and self.bound[3:] != (ctx['lease_epoch'],m['tab_id'],m['window_id'],m['document_id'])):
                 return reject
-            self.record(f"q{ctx['query_index']}_{ctx['sort_code']}_discover_matched")
+            self.record('discover_matched', prefix)
             binding = dict(id=ctx['term_id'], query=ctx['query'], sort=ctx['sort_code'], offset=ctx['offset'],
                            viewport=ctx['viewport'], anchor=ctx['anchor'], anchorY=ctx['anchorY'], fullPage=True)
             return dict(ok=True, protocol=MODE, binding=binding)

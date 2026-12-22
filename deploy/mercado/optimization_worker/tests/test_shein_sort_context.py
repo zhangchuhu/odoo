@@ -70,6 +70,17 @@ class SortTest(unittest.TestCase):
         ctx.clear()
         self.assertFalse(send()['ok'])
 
+    def test_discovery_does_not_inherit_previous_round_in_diagnostics(self):
+        ctx = dict(CONTEXT, viewport=None, anchor=[], anchorY=None)
+        events = []
+        gate = SortGate(lambda: ctx, PEER, events.append)
+        self.assertTrue(gate.handle(dict(MSG,native_origin=ORIGIN))['ok'])
+        ctx.update(sort_code='rated', term_id='c'*64)
+        msg = dict(operation='shein_sort_context',phase='discover',query='dress',
+                   document_id='doc',tab_id=1,window_id=2,native_origin=ORIGIN)
+        self.assertTrue(gate.handle(msg)['ok'])
+        self.assertEqual(events[-2:],['q0_rated:discover_received','q0_rated:discover_matched'])
+
     def test_discovery_read_only_scoped_and_without_secrets(self):
         ctx = dict(CONTEXT, viewport=None, anchor=[], anchorY=None, lease_token='secret')
         gate = SortGate(lambda:ctx, PEER)

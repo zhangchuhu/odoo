@@ -87,7 +87,7 @@ globalThis.SheinSortSession=(()=>{
       })]);
     }finally{clearTimeout(timer);}
   }
-  function create(api,sessionId,lock,begin,clock={now:()=>performance.now(),schedule:setTimeout}){
+  function create(api,sessionId,lock,begin,clock={now:()=>performance.now(),schedule:(fn,ms)=>setTimeout(fn,ms)}){
     // Events may arrive while the action lock is held across Chrome calls.
     const live=new Map();
     function assertCurrent(s){
