@@ -18,3 +18,20 @@ test('document changed during screenshot never commits a batch',async()=>{
   await f.action('start');await new Promise(resolve=>setTimeout(resolve,45));
   assert.equal(f.db.stores.batches.size,0);
 });
+
+test('losing foreground during capture pauses without saving the screenshot',async()=>{
+  const f=fixture();
+  f.chrome.tabs.captureVisibleTab=async()=>{
+    f.chrome.windows.get=async id=>({id,type:'normal',focused:false});
+    return 'data:image/jpeg;base64,YQ==';
+  };
+  await f.action('start');
+  for(let i=0;i<50;i++){
+    const stored=f.db.stores.terms.get(JSON.stringify(id));
+    if(stored?.paused)break;
+    await new Promise(resolve=>setTimeout(resolve,3));
+  }
+  assert.equal(f.db.stores.terms.get(JSON.stringify(id)).paused,'window_unavailable');
+  assert.equal(f.db.stores.batches.size,0);
+  assert.equal(f.files.size,0);
+});

@@ -14,9 +14,31 @@ test('no attachment or native messaging during popup status',async()=>{
 });
 for(const change of [f=>f.cap.selected='rated',f=>f.cap.blocked=true,f=>f.tab.active=false,
   f=>f.cap.document_id=null,f=>f.tab.url+='~extra',f=>f.tab.url=f.tab.url.replace(id,'b'.repeat(64)),
-  f=>f.chrome.windows.getLastFocused=async()=>({focused:false}),f=>f.cap.mode='native-sort-v5']){
+  f=>f.cap.mode='native-sort-v5']){
   test('reject before capture '+String(change),async()=>{
     const f=fixture();change(f);
     assert.ok((await f.action('start')).error);assert.equal(f.beginCount(),0);
   });
 }
+
+for(const [reason,change] of [
+  ['sort_window_invalid',f=>f.chrome.windows.get=async id=>({id,type:'popup'})],
+  ['sort_window_invalid',f=>f.chrome.windows.get=async id=>({id,type:'normal',incognito:true})],
+  ['sort_target_changed',f=>f.switchAway()],
+  ['sort_navigation_pending',f=>f.tab.pendingUrl=f.tab.url],
+]){
+  test('popup refuses unsafe target: '+change,async()=>{
+    const f=fixture();change(f);
+    assert.equal((await f.action('status')).error,reason);
+    assert.equal(f.db.stores.terms.size,0);
+  });
+}
+test('persistent focus loss does not create a writer or scroll',async()=>{
+  const f=fixture();
+  f.chrome.windows.get=async id=>({id,type:'normal',focused:false});
+  assert.equal((await f.action('status')).state,'ready');
+  assert.equal((await f.action('start')).error,'sort_focus_timeout');
+  assert.equal((await f.action('status')).lastStartError,'sort_focus_timeout');
+  assert.equal(f.db.stores.terms.size,0);
+  assert.equal(f.beginCount(),0);
+});

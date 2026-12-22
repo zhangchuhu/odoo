@@ -4,6 +4,7 @@
   const url = tab?.url && new URL(tab.url);
   const term=globalThis.SheinTerm?.binding(tab?.url);
   if(term){
+    const {windowId}=tab;
     const mode='marker-sort-v1',panel=document.createElement('main'),status=document.createElement('p');
     panel.append(status);
     document.body.replaceChildren(panel);
@@ -12,7 +13,7 @@
       {start:term.fullPage?'采集当前首页':term.viewport!=null?'读取本批卡片':'开始连续采集',
        export:'导出已保存批次',finishSaved:'原标签已关闭，结束并补交',status:'刷新状态'};
     const buttons={};
-    let busy=false;
+    let busy=false,documentId;
     const sorted=!!term.sort;
     const target=({popular:'Most Popular',rated:'Top Rated'})[term.sort];
     if(sorted){
@@ -25,8 +26,13 @@
       busy=true;
       for(const button of Object.values(buttons))button.disabled=true;
       try{
-        const result=await chrome.runtime.sendMessage({type:'SHEIN_TERM_ACTION',action,
-          mode,id:term.id,tab:tab.id,url:tab.url});
+        const start=sorted&&action==='start';
+        const release=start&&!(await chrome.windows.get(windowId)).focused;
+        const receipt=chrome.runtime.sendMessage({type:'SHEIN_TERM_ACTION',action,
+          mode,id:term.id,tab:tab.id,windowId,url:tab.url,documentId});
+        // Dispatch once before returning focus. The background owns the request.
+        if(release)window.close();
+        const result=await receipt;
         if(!result||result.error&&result.count==null)throw Error(result?.error||'message_unavailable');
         if(action==='status'){
           const compatible=term.ack?['homepage-continuous-v1','homepage-batch-v1','continuous-v1'].includes(result.protocol):
@@ -35,6 +41,10 @@
             result.sort!==term.sort||result.offset!==term.offset))throw Error('sort_extension_upgrade_required');
         }
         const ready=result.state==='ready';
+        if(sorted&&ready){
+          if(!result.documentId)throw Error('document_changed');
+          documentId=result.documentId;
+        }
         const idle=!result.running&&!result.acknowledged;
         if(buttons.start)buttons.start.disabled=sorted?!ready:!idle;
         if(buttons.ack)buttons.ack.disabled=!idle||!result.exported||result.count!==term.offset;

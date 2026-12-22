@@ -61,13 +61,22 @@ def exercise(ctx, case):
     helper.goto(worker.url.rsplit('/', 1)[0] + '/popup_entry.html')
     helper.evaluate("globalThis.view=()=>chrome.extension.getViews({type:'popup'})[0]")
 
-    def click_popup(action):
+    def click_popup(action, *, release_focus=False):
         worker.evaluate('chrome.action.openPopup()')
         try:
             helper.wait_for_function("id=>view()?.document.getElementById(id)?.disabled===false", arg=action)
             if action == 'startTerm':
                 assert worker.evaluate('packets.length') == len(confirmed)
+            if release_focus:
+                # #961: simulate a toolbar popup owning focus on macOS. Use a
+                # real popup close, background message and intercepted export.
+                helper.evaluate('''() => {
+                    view().chrome.windows.get = async id => ({id, type:'normal', focused:false});
+                }''')
             helper.evaluate('id=>view().document.getElementById(id).click()', action)
+            if release_focus:
+                helper.wait_for_function("()=>!view()")
+                return None
             helper.wait_for_function("()=>view()?.document.querySelector('#statusTerm')?.disabled===false")
             status = helper.evaluate("()=>view().document.querySelector('[role=status]').textContent")
             return json.loads(status[status.index('{'):])
@@ -96,8 +105,10 @@ def exercise(ctx, case):
         assert page.url == base + step['fragment']
         image = base64.b64encode(page.screenshot(type='jpeg')).decode()
         worker.evaluate("img=>{chrome.tabs.captureVisibleTab=async()=> 'data:image/jpeg;base64,'+img}", image)
-        result = click_popup('startTerm')
-        assert result.get('running'), result
+        release_focus = scale == 2 and code == 'popular'
+        result = click_popup('startTerm', release_focus=release_focus)
+        if not release_focus:
+            assert result.get('running'), result
         starts += 1
         for _ in range(90):
             if worker.evaluate('packets.length') > len(confirmed):

@@ -5,7 +5,8 @@
   const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
   const errors=new Map();
   const watched=new Map();
-  const pauseErrors=new Set(['sort_changed','sort_wrong_page','sort_unconfirmed','document_changed','window_unavailable','verification_required','capture_permission_required']);
+  const pauseErrors=new Set(['sort_changed','sort_wrong_page','sort_unconfirmed','document_changed','window_unavailable',
+    'sort_window_invalid','sort_target_changed','sort_navigation_pending','verification_required','capture_permission_required']);
   let dbPromise;
   function database(){
     if(!dbPromise)dbPromise=new Promise((resolve,reject)=>{
@@ -298,6 +299,7 @@
     if((b.sort||s?.sort)&&(m.mode!==mode||s&&s.mode!==mode))throw Error('sort_extension_upgrade_required');
     if(s&&(s.query!==b.query||!b.ack&&s.sort!==b.sort))throw Error('term_binding_conflict');
     const sorted=b.fullPage&&!!b.sort&&!b.ack;
+    if(sorted&&m.windowId!==undefined&&tab.windowId!==m.windowId)throw Error('sort_target_changed');
     const prefix=sorted&&s?.paused&&!s.reason&&!s.acknowledged&&!active.has(b.id)&&
       s.offset<b.offset&&s.count===b.offset&&s.prefix_exported===s.count;
     if(s&&!b.ack&&s.offset!==b.offset&&!prefix)throw Error('term_binding_conflict');
@@ -307,12 +309,13 @@
         !(await chrome.tabs.query({})).some(t=>t.id===s.tab&&t.windowId===s.window));
     const ready=!s||prefix||zero;
     if(m.action==='status'){
-      if(sorted&&ready)await SheinSortSession.inspect(chrome,tab,b);
+      const documentId=sorted&&ready?await SheinSortSession.inspect(chrome,tab,b,{readOnly:true}):undefined;
       const state=ready?'ready':active.has(b.id)?'running':s.acknowledged?'acknowledged':
         s.reason?'terminal':s.paused?'paused':'interrupted';
       return {protocol:b.fullPage||s?.fullPage?'homepage-continuous-v1':
         b.viewport!=null||s?.viewport!=null?'homepage-batch-v1':'continuous-v1',
-        mode,state,id:b.id,query:b.query,sort:b.sort,offset:b.offset,...(s?status(s):{count:b.offset,exported:false,acknowledged:false,running:false})};
+        lastStartError:ready?errors.get(b.id):undefined,
+        mode,state,documentId,id:b.id,query:b.query,sort:b.sort,offset:b.offset,...(s?status(s):{count:b.offset,exported:false,acknowledged:false,running:false})};
     }
     if(active.has(b.id))return status(s);
     if(b.ack){
@@ -324,7 +327,12 @@
     if(sorted&&m.action==='start'){
       if(!ready||active.size)return s?status(s):{error:'collection_busy'};
       if(await read('batches',[b.id,b.offset]))throw Error('term_binding_conflict');
+      // A closed toolbar popup cannot display the reply. Retain a failed
+      // handoff for the next status read without creating a collection.
+      try{await SheinSortSession.awaitForeground(chrome,tab);}
+      catch(e){errors.set(b.id,e.message);throw e;}
       const doc=await SheinSortSession.inspect(chrome,tab,b);
+      if(m.documentId!==undefined&&m.documentId!==doc)throw Error('document_changed');
       await SheinSortSession.proof(chrome,tab,b,doc,!!prefix);
       if(await SheinSortSession.inspect(chrome,tab,b)!==doc)throw Error('document_changed');
       // A cleared pause with no saved rows must bind to the newly verified document.
