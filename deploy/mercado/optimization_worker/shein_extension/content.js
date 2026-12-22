@@ -380,24 +380,16 @@
     if (typeof SheinDirectDetail !== "undefined") SheinDirectDetail.install(canonicalProductId, extractHomeDetail);
     let documentId;
     chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
-      if(['SHEIN_SORT_CAPABILITIES','SHEIN_SORT_VALIDATE','SHEIN_SORT_ARM','SHEIN_SORT_CHECK','SHEIN_SORT_RECHECK','SHEIN_SORT_CANCEL'].includes(message?.type)){
+      if(message?.type==='SHEIN_SORT_CAPABILITIES'){
         documentId ||= crypto.randomUUID();
-        if(message.type==='SHEIN_SORT_CAPABILITIES'){
-          sendResponse({mode:SheinSortControls.mode,document_id:documentId,sort_capability:'controls-v1',visual_capability:'visual-native-v1',
-            ...SheinSortControls.diagnostics(),native_pending:SheinSortControls.nativePending(),selected:SheinSort.readSort(document),
-            blocked:!!detectBlockingWall()});
-          return false;
-        }
-        SheinSortControls.run(message,{documentId,blocked:detectBlockingWall,
-          visibleQuery:()=>SheinVisibleSearch.visibleSearch(document,isRendered,message.query),
-          empty:()=>extractSearch(message.query,[],100,true,true)?.no_results===true,
-          stable:()=>chrome.runtime.sendMessage({...message,type:'SHEIN_SORT_STABLE'}).catch(()=>{}),
-          notify:()=>chrome.runtime.sendMessage({...message,type:'SHEIN_SORT_OBSERVED'}).catch(()=>{})
-        }).then(sendResponse);
-        return true;
+        sendResponse({mode:SheinSortControls.mode,document_id:documentId,
+          selected:SheinSort.readSort(document),blocked:!!detectBlockingWall()});
+        return false;
       }
       if(message?.type==='SHEIN_SORT_CONFIRM'){
-        SheinSort.confirm({...message,blocked:detectBlockingWall,
+        documentId ||= crypto.randomUUID();
+        SheinSortControls.confirm(message,{documentId,blocked:detectBlockingWall,
+          visibleQuery:()=>SheinVisibleSearch.visibleSearch(document,isRendered,message.query),
           empty:()=>extractSearch(message.query,[],100,true,true)?.no_results===true})
           .then(sendResponse).catch(e=>sendResponse({error:e.message,blocked:!!detectBlockingWall()}));
         return true;

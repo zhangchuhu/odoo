@@ -343,3 +343,13 @@ test('probe identifies both visual endpoints and rejects unknown page capabiliti
   assert.equal(s.visual_capability,'visual-native-v1');
   assert.equal(s.page_visual_capability,'visual-native-v1');
 });
+test('sorted homepage validates URL and strictly bound receipt',()=>{
+  const url='https://us.shein.com/pdsearch/dress/?src=normal#codex-term='+id+'~dress~0~homepage~sort=popular';
+  assert.equal(binding(url).sort,'popular');
+  for(const bad of ['page=2','page_num=2','page=1&page=2'])assert.equal(binding(url.replace('src=normal',bad)),null);
+  for(const bad of [url.replace('us.shein','me@us.shein'),url.replace('~dress~','~coat~'),url+'#other',
+    url.replace('popular','recommend'),url.replace('~dress~','~%zz~')])assert.equal(binding(bad),null);
+  const ack=url.split('#')[0]+'#codex-term-ack='+id+'~5~dress';
+  assert.equal(binding(ack).ack,true);
+  assert.equal(binding(ack.replace('src=normal','page=2')),null);
+});

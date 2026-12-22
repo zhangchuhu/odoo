@@ -28,123 +28,43 @@ function fixture({open=false,focus=false,wrong=false,duplicate=false,selected=fa
     URL,Event,clearTimeout,getComputedStyle:()=>({}),setTimeout};
   for(const script of ['term_collection','sort_guard','sort_controls'])
     vm.runInNewContext(fs.readFileSync(require.resolve('../shein_extension/'+script+'.js'),'utf8'),ctx);
-  const msg={id,query:'dress',offset:0,code:'popular',attempt:'one',document_id:'doc',mode:'native-sort-v5',type:'SHEIN_SORT_ARM'};
-  const run=changes=>ctx.SheinSortControls.run({...msg,...changes},{documentId:'doc',blocked:()=>false,
-    visibleQuery:()=> 'dress',empty:()=>false,notify:()=>notes.push(1),timeoutMs:550});
-  return {notes,clicks,run,ctx,events,opt,input,attrs,combo,show(){open=true;attrs['aria-expanded']='true';},redraw(){link.isConnected=false;link={...link,isConnected:true};},
-    native(){open=true;attrs['aria-expanded']='true';
-      for(const fn of events.click)fn({type:"click",target:opt,isTrusted:true});
-      input.value='Most Popular';}};
+  const heading={...node({}),textContent:'Search results for "Dress"'};
+  const query=doc.querySelectorAll;
+  doc.querySelectorAll=css=>css==='h1'?[heading]:query(css);
+  const msg={id,code:'popular',query:'dress',offset:0};
+  const url=ctx.location.href+'#codex-term='+id+'~dress~0~homepage~sort=popular';
+  ctx.location.href=url;
+  const run=(overrides={})=>ctx.SheinSortControls.confirm({...msg,...overrides},
+    {documentId:'doc',blocked:()=>false,empty:()=>false,visibleQuery:()=>input.search||'dress'});
+  return {ctx,heading,input,clicks,run,
+    select(){input.value='Most Popular';events.change[0]();},
+    redraw(){link.isConnected=false;link={...link,isConnected:true};}};
 }
-const check={type:'SHEIN_SORT_CHECK'};
-async function stable(f){
-  assert.equal((await f.run(check)).state,'pending');
-  await new Promise(resolve=>setTimeout(resolve,230));
-  return f.run(check);
-}
-test('no refresh remains pending, late redraw verifies, hiding the tab revokes',async()=>{
-  const f=fixture();await f.run();f.native();
-  assert.equal((await stable(f)).state,'pending');
-  f.redraw();assert.equal((await stable(f)).state,'verified');
-  f.ctx.document.hidden=true;f.events.visibilitychange.at(-1)();
-  f.ctx.document.hidden=false;assert.equal((await f.run(check)).state,'unknown');
-});
-for(const params of [{},{open:true},{selected:true},{native:true}]){
-  test('passive ARM '+JSON.stringify(params),async()=>{
-    const f=fixture(params),r=await f.run();
-    assert.equal(r.state,params.selected?'already_selected':'armed');
-    assert.deepEqual(f.clicks,[]);
-    if(params.native){
-      f.combo.selectedOptions=[f.opt];
-      f.events.change.at(-1)({type:'change',target:f.combo,isTrusted:true});
-    }else if(!params.selected)f.native();
-    if(!params.selected)f.redraw();
-    assert.equal(f.notes.length,params.selected?0:1);
-    assert.equal((await stable(f)).proof.refresh,params.selected?'initial':'replaced');
-    assert.equal((await f.run({...check,attempt:'other'})).state,'unknown');
-    assert.deepEqual(f.clicks,[]);
-  });
-}
-test('a corrected input cannot authorize a stale or concatenated search result title',async()=>{
-  const f=fixture();
-  const query=f.ctx.document.querySelectorAll;
-  const heading={getClientRects:()=>[{}],textContent:''};
-  f.ctx.document.querySelectorAll=css=>css==='h1'?[heading]:query(css);
-  for(const title of ['2 piece sets woman','2 piece sets womandress','Dress']){
-    heading.textContent='Search results for "' + title + '"';
-    const result=await f.run({type:'SHEIN_SORT_VALIDATE'});
-    assert.equal(result.state,title==='Dress'?'valid':'blocked');
-    if(title!=='Dress')assert.equal(result.reason,'sort_wrong_page');
-  }
+test('confirm without ARM waits for actual card refresh even after marker change',async()=>{
+  const f=fixture(); f.select();
+  let done=false;
+  const proof=f.run().then(r=>{done=true;return r;});
+  await new Promise(resolve=>setTimeout(resolve,440));
+  assert.equal(done,false);
+  f.redraw();
+  assert.equal((await proof).refresh,'replaced');
   assert.deepEqual(f.clicks,[]);
+  f.input.value='Top Rated';
+  await assert.rejects(f.run(),/sort_changed|sort_unconfirmed/);
 });
-
-test('old request, ambiguous control, unrelated portal, wrong page',async()=>{
-  for(const f of [fixture({duplicate:true}),fixture({open:true,wrong:true})])assert.equal((await f.run()).state,'blocked');
-  for(const url of ['https://other.org/','https://us.shein.com/pdsearch/dress/?page=2']){
-    const f=fixture();f.ctx.location.href=url+'#'+f.ctx.location.href.split('#')[1];
-    assert.equal((await f.run()).state,'blocked');
+test('already selected sort permits initial proof, scroll uses same document',async()=>{
+  const f=fixture({selected:true});
+  assert.equal((await f.run()).refresh,'initial');
+  f.heading.getClientRects=()=>[];
+  assert.equal((await f.run()).round_id,'a'.repeat(64));
+  await assert.rejects(f.run({document_id:'old'}),/document_changed/);
+});
+test('wrong marker, stale title, hidden tab, wrong page and ambiguous control never confirm',async()=>{
+  for(const mutate of [f=>f.ctx.location.href+='x',f=>f.ctx.location.href=f.ctx.location.href.replace('src=normal','page=2'),
+    f=>f.ctx.document.hidden=true,f=>f.heading.textContent='Search results for "old dress"',
+    f=>f.heading.textContent='Search results for "old"',f=>f.input.search='another']) {
+    const f=fixture({selected:true});mutate(f);await assert.rejects(f.run());
   }
-  assert.equal((await fixture().run({type:'SHEIN_SORT_PREPARE'})).state,'blocked');
-});
-test('forged event and duplicate options cannot authorize',async()=>{
-  const f=fixture({open:true});await f.run();
-  f.events.click.at(-1)({target:f.opt,isTrusted:false});
-  assert.equal(f.notes.length,0);
-  f.ctx.document.getElementById().querySelectorAll=()=>[f.opt,f.opt];
-  f.native();assert.equal(f.notes.length,0);
-});
-test('blocked_before_click',async()=>{const f=fixture();f.ctx.location.href+='&page=2';
-  assert.equal((await f.run()).state,'blocked');assert.deepEqual(f.clicks,[]);});
-test('ignored carousel changes and unrelated busy indicator',async()=>{
-  const f=fixture({refresh:false});
-  f.ctx.banner={getClientRects:()=>[{}],href:'https://us.shein.com/b-p-120.html'};
-  await f.run();f.native();const p=f.run(check);setTimeout(()=>{f.ctx.banner.href='https://us.shein.com/b-p-123.html';f.ctx.unrelatedBusy=true;},80);
-  setTimeout(()=>f.ctx.unrelatedBusy=false,290);
-  assert.equal((await p).state,'pending');
-});
-test('redraw before native selection is not the requested refresh',async()=>{
-  const f=fixture({focus:true});assert.equal((await f.run()).state,'armed');
-  f.redraw();f.native();
-  assert.equal((await f.run({type:'SHEIN_SORT_CHECK'})).state,'pending');
-});
-test('focus is not selection and a trusted child captures the before snapshot once',async()=>{
-  const f=fixture({focus:true});await f.run();
-  const send=target=>f.events.click.forEach(fn=>fn({target,isTrusted:true}));
-  send(f.input);
-  assert.equal(f.ctx.SheinSortControls.nativePending(),true);
-  f.show();send({innerText:'Most Popular'});
-  assert.equal(f.ctx.SheinSortControls.nativePending(),true);
-  const child={};f.opt.contains=node=>node===child;send(child);
-  assert.equal(f.ctx.SheinSortControls.nativePending(),false);
-  f.input.value='Most Popular';f.redraw();
-  assert.equal((await stable(f)).state,'verified');
-});
-test('a vanished menu cannot authorize the same-document check',async()=>{
-  const f=fixture({focus:true});await f.run();
-  f.events.click.forEach(fn=>fn({target:f.opt,isTrusted:true}));
-  f.input.value='Most Popular';f.redraw();
-  assert.equal((await f.run({type:'SHEIN_SORT_CHECK'})).state,'unknown');
-});
-for(const native of [false,true])test('redraw before selection with unreadable old value '+native,async()=>{
-  const f=fixture({native});await f.run();f.redraw();
-  if(native){
-    f.combo.selectedOptions=[f.opt];
-    f.events.change.at(-1)({type:'change',target:f.combo,isTrusted:true});
-  }else{f.input.value='';f.native();}
-  assert.equal((await f.run(check)).state,'pending');
-  assert.ok(f.ctx.SheinSortControls.diagnostics().selected_at>0);
-});
-test('switching away and back during ARM permanently invalidates that grant',async()=>{
-  const f=fixture(), response=f.run();
-  f.ctx.document.hidden=true;f.events.visibilitychange.at(-1)();
-  f.ctx.document.hidden=false;
-  assert.equal((await response).state,'blocked');
-  assert.equal(f.ctx.SheinSortControls.nativePending(),false);
-});
-test('read-only target validation does not arm or disturb page listeners',async()=>{
-  const f=fixture();
-  assert.equal((await f.run({type:'SHEIN_SORT_VALIDATE'})).state,'valid');
-  assert.equal(f.ctx.SheinSortControls.nativePending(),false);
-  assert.equal((await f.run({type:'SHEIN_SORT_VALIDATE',query:'pants'})).state,'blocked');
+  await assert.rejects(fixture({duplicate:true,selected:true}).run());
+  await assert.rejects(fixture({selected:true}).run({offset:1}));
 });

@@ -19,7 +19,7 @@ globalThis.SheinTerm = (() => {
       const path=/^\/pdsearch\/([^/]+)\/?$/i.exec(url.pathname);
       const start=/^#codex-term=([a-f0-9]{64})~([^~]+)~(\d+)(?:~remaining=(\d+)~seen=([0-9,]*))?(?:~viewport=(\d+))?(~homepage)?(?:~anchor=([0-9,]+)(?:~at=(\d+))?)?(?:~sort=(popular|rated|recommend))?$/.exec(url.hash);
       const ack=/^#codex-term-ack=([a-f0-9]{64})~(\d+)~(.+)$/.exec(url.hash);
-      if(url.origin!=='https://us.shein.com' || !path || !(start||ack))return null;
+      if(url.origin!=='https://us.shein.com' || url.username || url.password || !path || !(start||ack))return null;
       const query=decodeURIComponent(start?start[2]:ack[3]);
       const offset=Number(start?start[3]:ack[2]);
       if(!Number.isSafeInteger(offset) || normalize(decodeURIComponent(path[1]))!==normalize(query))return null;
@@ -34,8 +34,8 @@ globalThis.SheinTerm = (() => {
       const anchorY=start?.[9]===undefined?null:Number(start[9]);
       if(anchorY!==null && (!Number.isSafeInteger(anchorY) || anchorY>=viewport))return null;
       if(anchor.length && (!fullPage || anchor.length>8 || anchor.some(id=>!/^\d{1,24}$/.test(id))))return null;
-      if((fullPage || viewport!==null) && ['page','page_num'].some(k=>url.searchParams.getAll(k).some(p=>p!=='1')))return null;
-      if(start?.[10] && !fullPage)return null;
+      if((ack || fullPage || viewport!==null) && ['page','page_num'].some(k=>url.searchParams.getAll(k).some(p=>p!=='1')))return null;
+      if(start?.[10] && (!fullPage || start[10]==='recommend'))return null;
       return {...(start?.[10]?{sort:start[10]}:{}),fullPage,viewport,anchor,anchorY,id:(start||ack)[1],query,offset,ack:!!ack,remaining,seen:start?.[5]?.split(',') || []};
     } catch {return null;}
   }

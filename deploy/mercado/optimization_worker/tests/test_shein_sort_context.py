@@ -22,4 +22,3 @@ class SortTest(unittest.TestCase):
         self.assertFalse(current_task(dict(retry, company_id=6), [dict(old, sort_protocol=MODE)]))
         self.assertTrue(current_task(dict(CLAIM,id=22), [old]))
         self.assertFalse(applies({}))
-
