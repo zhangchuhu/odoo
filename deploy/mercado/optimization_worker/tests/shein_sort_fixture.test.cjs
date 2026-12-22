@@ -15,7 +15,11 @@ if(process.env.SHEIN_FIXTURE_PY)test('isolated Chrome input and extension integr
   const r=require('node:child_process').spawnSync(process.env.SHEIN_FIXTURE_PY,
     [path.join(__dirname,'fixtures/run_sort_fixture.py')],{encoding:'utf8',timeout:110000});
   console.log(r.stdout);
-  assert.equal(r.status,0,r.stderr);
+  assert.equal(r.status,0,r.error?.message||r.stderr);
+  assert.deepEqual(r.stdout.split('\n').filter(line=>line.startsWith('real toolbar popup ')),[
+    'real toolbar popup 1 popular','real toolbar popup 1 rated',
+    'real toolbar popup 2 popular','real toolbar popup 2 rated',
+  ]);
 });
 
 test('sort code has no page activation primitive',()=>{

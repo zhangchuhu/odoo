@@ -73,6 +73,8 @@ with sync_playwright() as pw:
                 # Supply a real local screenshot and capture downloads in this profile only.
                 worker.evaluate('''() => {
                   globalThis.packets=[];
+                  globalThis.transitions=[];
+                  globalThis.attachments=new Set();
                   chrome.runtime.sendNativeMessage=async (name,m)=>{
                     if(m.operation!=='shein_sort_context')return {ok:false};
                     if(m.phase==='discover'){
@@ -82,8 +84,17 @@ with sync_playwright() as pw:
                     if(m.phase==='receipt')return {ok:true,protocol:'native-sort-v5',
                       acknowledged:m.term_id===globalThis.confirmedTerm&&m.confirmed===1};
                     if(m.term_id!==globalThis.binding.id||m.query!=='dress'||m.fragment)return {ok:false};
+                    if(m.phase==='handoff'){
+                      transitions.push(m.state);
+                      return {ok:true,protocol:'native-sort-v5',next:m.state};
+                    }
+                    if(m.phase==='attach'){
+                      const next=attachments.has(m.term_id)?'status':'armed';
+                      attachments.add(m.term_id);
+                      return {ok:true,protocol:'native-sort-v5',next};
+                    }
                     if(globalThis.rejectStart&&m.phase==='before_begin')return {ok:false};
-                    return {ok:true,protocol:'native-sort-v5',next:{attach:'armed',before_begin:'begin',resume:'resume'}[m.phase]};
+                    return {ok:true,protocol:'native-sort-v5',next:{before_begin:'begin',resume:'resume'}[m.phase]};
                   };
                   chrome.downloads.download=async ({url})=>{
                     packets.push(JSON.parse(atob(url.split(',')[1])).data);
@@ -95,17 +106,38 @@ with sync_playwright() as pw:
                 popup.on('pageerror',lambda e:print(e,flush=True))
                 page.bring_to_front()
                 popup_url = worker.url.rsplit('/', 1)[0] + '/popup_entry.html'
+                # The helper extension document observes Chrome's actual action popup.
+                page.goto('https://us.shein.com/pdsearch/dress/?mode=nativeClick')
+                popup.goto(popup_url)
+                popup.locator('#error').filter(has_text='未能自动绑定').wait_for()
+
+                def close_bound_popup():
+                    worker.evaluate('chrome.action.openPopup()')
+                    popup.wait_for_function("""()=>chrome.extension.getViews({type:'popup'})
+                        .some(w=>w.document.body.innerText.includes('请关闭弹窗等待核验'))""",polling=80)
+                    assert worker.evaluate("transitions.at(-1)")=='bound_wait'
+                    popup.evaluate("()=>chrome.extension.getViews({type:'popup'})[0].close()")
+
+                def wait_transition(state):
+                    for _ in range(65):
+                        if worker.evaluate("transitions.at(-1)")==state:
+                            return
+                        page.wait_for_timeout(100)
+                    raise AssertionError((state,worker.evaluate("transitions")))
+
                 for n, code in enumerate(('popular', 'rated')):
                     # Issue the next round on the same live document without navigation.
                     worker.evaluate('b=>{globalThis.binding=b}',dict(id='de'[n]*64,query='dress',offset=0,
                         sort=code,fullPage=True,viewport=None,anchor=[],anchorY=None))
-                    if not n:
-                        page.goto('https://us.shein.com/pdsearch/dress/?mode=nativeClick')
-                    else:
-                        page.evaluate('window.scrollTo(0,0)')
+                    page.evaluate('window.scrollTo(0,0)')
+                    worker.evaluate('transitions.length=0')
+                    close_bound_popup()
+                    wait_transition('switch')
+                    assert worker.evaluate('transitions')==['bound_wait','waiting_focus','switch']
+                    print('real toolbar popup',scale,code,flush=True)
                     popup.goto(popup_url)
-                    status = popup.get_by_role('status')
-                    status.filter(has_text='请切换为').wait_for()
+                    status=popup.get_by_role('status')
+                    status.filter(has_text='请勿重复点击').wait_for()
                     assert popup.locator('#startTerm,#takeOverTerm').count()==0
                     legacy=popup.evaluate('''async () => {
                       const [tab]=await chrome.tabs.query({active:true,currentWindow:true});
@@ -129,6 +161,8 @@ with sync_playwright() as pw:
                             break
                         page.wait_for_timeout(150)
                     assert len(worker.evaluate('packets'))==n+1
+                    wait_transition('collecting')
+                    assert worker.evaluate('transitions')==['bound_wait','waiting_focus','switch','verifying','collecting']
                     popup.goto(popup_url)
                     status.filter(has_text='已导出').wait_for()
                     assert page.evaluate('counts')==dict(trigger=n+1,selected=n+1)
@@ -189,10 +223,15 @@ with sync_playwright() as pw:
                         worker.evaluate('globalThis.rejectStart=true')
                         mode='nativeClick' if scenario=='switch' else 'selected'
                         page.goto('https://us.shein.com/pdsearch/dress/?mode='+mode)
+                        worker.evaluate('transitions.length=0')
+                        if scenario!='zero':
+                            close_bound_popup()
+                            wait_transition('switch' if scenario=='switch' else 'blocked')
+                        # Missing original attempt must block a same-batch resume before handoff.
                         popup.goto(popup_url)
                         assert page.evaluate('counts')==dict(trigger=0,selected=0)
                         if scenario=='switch':
-                            status.filter(has_text='请切换为').wait_for()
+                            status.filter(has_text='请勿重复点击').wait_for()
                             # Headless Chrome can leave both renderers visible.
                             # Switch the actual active tab, then wait for revocation.
                             popup.evaluate('''async token=>{
@@ -213,6 +252,8 @@ with sync_playwright() as pw:
                             status.filter(has_text='已暂停').wait_for()
                         else:
                             status.filter(has_text='已暂停').wait_for()
+                        if scenario=='zero':
+                            assert worker.evaluate('transitions')==[]
                         assert not popup.locator('#beginVerifiedTerm').is_visible()
                         assert len(worker.evaluate('packets'))==2
                         if scenario in ('zero','prefix'):
