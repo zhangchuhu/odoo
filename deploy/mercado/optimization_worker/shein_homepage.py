@@ -64,7 +64,7 @@ def instructions() -> str:
         '以当前回执指定的词、排序和起始批次为准。每词只采第 1 页，先 Most Popular，再 Top Rated。'
         '禁止采 Recommend，已完成的排序不重采。'
         '根据已核实的扩展信息和当前工具栏核对已启用的「SHEIN 运营中心绑定版采集器」，'
-        f'加载目录为 {extension}（~ 表示用户主目录），版本 0.10.1，协议 marker-sort-v1。可沿用已核实的部署信息，排序前不打开采集弹窗。'
+        f'加载目录为 {extension}（~ 表示用户主目录），版本 0.10.2，协议 marker-sort-v1。可沿用已核实的部署信息，排序前不打开采集弹窗。'
         '本次会话记住核实的扩展 ID，只选对应的「SHEIN 运营中心绑定版」，'
         '不选择 Collect SHEIN evidence。身份不唯一或版本无法核实则报告 extension_identity_unverified。'
         '确证低版本报告 extension_version_unsupported。此时不要打开采集弹窗。'

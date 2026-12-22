@@ -35,3 +35,34 @@ test('losing foreground during capture pauses without saving the screenshot',asy
   assert.equal(f.db.stores.batches.size,0);
   assert.equal(f.files.size,0);
 });
+
+test('temporary popup focus transition discards the interrupted frame and rechecks the original',async()=>{
+  const f=fixture(),win=f.chrome.windows;
+  let captures=0;
+  f.chrome.tabs.captureVisibleTab=async()=>{
+    if(++captures===1){
+      win.onFocusChanged.fire(win.WINDOW_ID_NONE);
+      win.onFocusChanged.fire(f.tab.windowId);
+      return 'data:image/jpeg;base64,Yg==';
+    }
+    return 'data:image/jpeg;base64,YQ==';
+  };
+  await f.action('start');
+  await f.finish();
+  assert.equal(f.files.size,1);
+  assert.equal([...f.files.values()][0].data.batches[0].screenshot,'YQ==');
+  assert.equal(captures,3);
+});
+test('switching to another Chrome window and back still pauses the writer',async()=>{
+  const f=fixture(),win=f.chrome.windows;
+  f.chrome.tabs.captureVisibleTab=async()=>{
+    win.onFocusChanged.fire(87);
+    win.onFocusChanged.fire(f.tab.windowId);
+    return 'data:image/jpeg;base64,YQ==';
+  };
+  await f.action('start');
+  for(let i=0;i<50&&!f.db.stores.terms.get(JSON.stringify(id)).paused;i++)
+    await new Promise(resolve=>setTimeout(resolve,3));
+  assert.equal(f.db.stores.terms.get(JSON.stringify(id)).paused,'window_unavailable');
+  assert.equal(f.db.stores.batches.size,0);
+});

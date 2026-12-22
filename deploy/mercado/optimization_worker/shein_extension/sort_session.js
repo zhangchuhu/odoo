@@ -18,8 +18,8 @@ globalThis.SheinSortSession=(()=>{
        now.id!==tab.id||now.url!==tab.url)throw Error('sort_target_changed');
     if(now.pendingUrl)throw Error('sort_navigation_pending');
   }
-  // The toolbar popup can own focus. Only an explicit start may wait for
-  // the original window to regain it. Never focus a window or activate a tab.
+  // Only an explicit start or its active writer may wait for focus.
+  // Never focus a window or activate a tab.
   async function awaitForeground(api,tab){
     const interval=150, attempts=20;
     const deadline=Date.now()+interval*attempts;

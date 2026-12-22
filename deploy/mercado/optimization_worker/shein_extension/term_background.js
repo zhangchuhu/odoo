@@ -63,7 +63,13 @@
     for(const watch of watched.values())if(watch.window===info.windowId)watch.epoch++;
   });
   chrome.windows?.onFocusChanged?.addListener(id=>{
-    for(const watch of watched.values())if(watch.window!==id)watch.focusLost=true;
+    for(const watch of watched.values()){
+      if(watch.window===id)continue;
+      // No focused Chrome window can be a momentary popup transition. Drop
+      // the interrupted frame. A real switch to another window stays latched.
+      watch.epoch++;
+      if(id!==chrome.windows.WINDOW_ID_NONE)watch.focusLost=true;
+    }
   });
   chrome.tabs.onUpdated.addListener((id,change,tab)=>{
     if(change.status==='loading'||change.url){
@@ -72,8 +78,15 @@
   });
   async function bound(s){
     if(s.sortDocument){
-      if(watched.get(s.id)?.focusLost)throw Error('window_unavailable');
-      await SheinSortSession.ensureFocused(chrome,{windowId:s.window});
+      const watch=watched.get(s.id);
+      if(watch?.focusLost)throw Error('window_unavailable');
+      const target={id:s.tab,windowId:s.window,url:s.url};
+      try{await SheinSortSession.awaitForeground(chrome,target);}
+      catch(e){
+        if(e.message==='sort_focus_timeout')throw Error('window_unavailable');
+        throw e;
+      }
+      if(watch?.focusLost)throw Error('window_unavailable');
     }
     const [tab]=await chrome.tabs.query({active:true,windowId:s.window});
     if(tab?.id!==s.tab||tab.url!==s.url)throw Error('window_unavailable');
@@ -154,6 +167,10 @@
     if(expected && JSON.stringify(page)!==JSON.stringify(expected))throw Error('viewport_changed');
     if(!(page.observations?.length||page.no_results||(!s.fullPage && s.viewport!=null && s.offset>0 && page.at_end)) ||
        (page.no_results && s.count))throw Error('empty_viewport');
+    if(s.sortDocument){
+      await bound(s);
+      if(epoch!==watch.epoch)throw Error('viewport_changed');
+    }
     let image;
     try{image=await chrome.tabs.captureVisibleTab(s.window,{format:'jpeg',quality:65});}
     catch(e){
