@@ -17,3 +17,19 @@ test('only a confirmed prefix permits the next offset',async()=>{
   assert.equal((await f.action('status')).state,'ready');
   assert.equal(f.beginCount(),0);
 });
+for(const session of ['old-session','browser-session']){
+  test('explicit restart after a zero-batch pause with reverified page '+session,async()=>{
+    const f=fixture();await f.action('status');
+    const saved={id,mode:'marker-sort-v1',query:'dress',sort:'popular',offset:0,count:0,
+      tab:f.tab.id,window:f.tab.windowId,url:f.tab.url,sortDocument:'old-doc',session,paused:'verification_required'};
+    f.db.stores.terms.set(JSON.stringify(id),saved);
+    f.cap.blocked=true;
+    assert.equal((await f.action('start')).error,'verification_required');
+    assert.equal(f.beginCount(),0);
+    f.cap.blocked=false;
+    assert.equal((await f.action('status')).state,'ready');
+    assert.equal(f.beginCount(),0);
+    assert.equal((await f.action('start')).running,true);
+    await f.finish();assert.equal(f.beginCount(),1);
+  });
+}

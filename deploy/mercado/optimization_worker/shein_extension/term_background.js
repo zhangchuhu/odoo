@@ -302,7 +302,9 @@
       s.offset<b.offset&&s.count===b.offset&&s.prefix_exported===s.count;
     if(s&&!b.ack&&s.offset!==b.offset&&!prefix)throw Error('term_binding_conflict');
     const zero=sorted&&s?.paused&&!s.reason&&!s.acknowledged&&s.count===s.offset&&s.offset===b.offset&&
-      s.tab===tab.id&&s.window===tab.windowId&&s.url===tab.url&&s.session===await sessionId();
+      s.url===tab.url && (s.tab===tab.id&&s.window===tab.windowId ||
+        s.session!==await sessionId() ||
+        !(await chrome.tabs.query({})).some(t=>t.id===s.tab&&t.windowId===s.window));
     const ready=!s||prefix||zero;
     if(m.action==='status'){
       if(sorted&&ready)await SheinSortSession.inspect(chrome,tab,b);
@@ -323,10 +325,10 @@
       if(!ready||active.size)return s?status(s):{error:'collection_busy'};
       if(await read('batches',[b.id,b.offset]))throw Error('term_binding_conflict');
       const doc=await SheinSortSession.inspect(chrome,tab,b);
-      if(zero&&s.sortDocument!==doc)throw Error('document_changed');
-      await SheinSortSession.proof(chrome,tab,b,doc);
+      await SheinSortSession.proof(chrome,tab,b,doc,!!prefix);
       if(await SheinSortSession.inspect(chrome,tab,b)!==doc)throw Error('document_changed');
-      return begin(tab,b,zero?s:null,doc);
+      // A cleared pause with no saved rows must bind to the newly verified document.
+      return begin(tab,b,null,doc);
     }
     if(m.action==='finishSaved'){
       if(!s || s.reason || s.paused==='verification_required')throw Error('term_not_recoverable_as_partial');

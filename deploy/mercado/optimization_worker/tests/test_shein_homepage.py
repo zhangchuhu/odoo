@@ -116,6 +116,7 @@ class SearchInstructions(unittest.TestCase):
             self.assertTrue(step['fragment'].startswith('#codex-term='))
             self.assertIn('step.fragment',prompt(quick))
             self.assertIn('不得重新触发采集', prompt(quick))
+            self.assertNotIn('search_term_pending',prompt(quick))
             text = prompt(quick)
             self.assertEqual(text.count(instructions()), 1)
             common.append((text.split(instructions())[0], [step[k] for k in
@@ -126,7 +127,7 @@ class SearchInstructions(unittest.TestCase):
     def test_menu_and_inactive_marker_do_not_authorize_capture(self):
         text = prompt()
         for token in ('sort_native_menu_unopened', 'sort_unconfirmed', 'sort_refresh_unconfirmed',
-                      'sort_wrong_page', 'homepage_controls_missing', 'search_term_pending',
+                      'sort_wrong_page', 'homepage_controls_missing', '重放原文件',
                       'search_term_save', '最多一次', '采集当前首页', '准备就绪', '其他业务片段', '15 秒'):
             self.assertIn(token, text)
 

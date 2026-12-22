@@ -28,9 +28,9 @@ globalThis.SheinSortSession=(()=>{
     if(cap.selected!==b.sort)throw Error('sort_unconfirmed');
     return cap.document_id;
   }
-  async function proof(api,tab,b,documentId){
+  async function proof(api,tab,b,documentId,resume=false){
     const p=await api.tabs.sendMessage(tab.id,{type:'SHEIN_SORT_CONFIRM',code:b.sort,
-      id:b.id,query:b.query,offset:b.offset,document_id:documentId});
+      id:b.id,query:b.query,offset:b.offset,document_id:documentId,resume});
     if(p?.blocked)throw Error('verification_required');
     if(p?.error)throw Error(p.error);
     if(p?.sort_code!==b.sort||p.round_id!==b.id||p.query!==b.query||p.page!==1||

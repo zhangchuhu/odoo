@@ -1,9 +1,9 @@
 const test=require('node:test'), assert=require('node:assert/strict'), vm=require('node:vm'),fs=require('node:fs');
-function fixture({open=false,focus=false,wrong=false,duplicate=false,selected=false,native=false,refresh=true}={}){
+function fixture({initial='Recommend',open=false,focus=false,wrong=false,duplicate=false,selected=false,native=false,refresh=true}={}){
   const id='a'.repeat(64), clicks=[];
   const node=attrs=>({getClientRects:()=>[{}],getAttribute:k=>attrs[k]??null,
     matches:()=>false,querySelectorAll:()=>[],contains(){return false;}});
-  const input={value:selected?'Most Popular':'Recommend'};
+  const input={value:selected?'Most Popular':initial};
   const opt={...node({}),innerText:'Most Popular',textContent:'Most Popular',value:'p',click(){
     clicks.push('select'); input.value='Most Popular';
     if(refresh)setTimeout(()=>{link.isConnected=false;link={...link,isConnected:true};},30);
@@ -75,4 +75,25 @@ test('status verifies the heading without consuming refresh proof',async()=>{
   inspect();
   f.heading.textContent='Search results for "old query"';
   assert.throws(inspect,/sort_wrong_page/);
+});
+for(const initial of ['New Arrivals','Price Low to High']){
+  test('wait for new cards after switching from '+initial,async()=>{
+    const f=fixture({initial});f.select();
+    let completed=false;
+    const p=f.run().then(r=>{completed=true;return r;});
+    await new Promise(resolve=>setTimeout(resolve,460));
+    assert.equal(completed,false);
+    f.redraw();
+    assert.equal((await p).refresh,'replaced');
+  });
+}
+test('same-document offset change needs an approved prefix and fresh proof',async()=>{
+  const f=fixture({selected:true});
+  await f.run();
+  f.ctx.location.href=f.ctx.location.href.replace('~0~homepage','~1~viewport=640~homepage~anchor=121~at=0');
+  await assert.rejects(f.run({offset:1}),/sort_changed/);
+  assert.equal((await f.run({offset:1,resume:true})).sort_code,'popular');
+  assert.equal((await f.run({offset:1})).sort_code,'popular');
+  f.ctx.location.href=f.ctx.location.href.replace('src=normal','src=other');
+  await assert.rejects(f.run({offset:1,resume:true}),/sort_changed/);
 });

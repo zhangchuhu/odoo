@@ -81,7 +81,7 @@ def instructions() -> str:
         '仅明确 sort_receiver_missing 时报告 receiver_missing，确认本轮未启动、无未决回执或写入、原标签唯一且无阻塞，'
         '才能关闭弹窗仅刷新原标签一次。报 receiver_retry，从核对标题、排序和本轮标记重新开始。'
         '再次失败、弹窗不可用报 homepage_controls_missing，sort_extension_upgrade_required 报 extension_version_unsupported。'
-        '点击或写入结果不明仅查询状态、已保存文件和 search_term_pending，不重启、不刷新、不换词。'
+        '点击或写入结果不明先只读查询 binding_status、弹窗状态和已保存文件，不重启、不刷新、不换词。仅确认原写入已结束且回执丢失时，按原轮次和批次重放原文件取回回执。'
         '首页采集期间不做商品视觉评分、不翻页。保留 diagnostic，只有页尾或明确无结果才能结束该页。'
         '按序将已导出的原文件提交 search_term_save，仅补缺失批次。'
         '核实 Worker 接受本轮终止回执、term_id 和最终批次数一致后报告 SHEIN_SORT:receipt_confirmed。'

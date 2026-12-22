@@ -15,16 +15,21 @@ globalThis.SheinSort = (() => {
     const roots=nodes.filter(n=>!nodes.some(other=>other!==n && other.contains(n)));
     return roots.length===1?roots[0]:null;
   }
-  function readSort(doc){
+  function readSort(doc,baseline=false){
     const node=control(doc);
     if(!node)return null;
-    if(node.tagName==='SELECT')return code(node.selectedOptions?.[0]?.textContent);
+    if(node.tagName==='SELECT'){
+      const value=node.selectedOptions?.[0]?.textContent;
+      return code(value)||(baseline&&normalize(value)?'other':null);
+    }
     const expanded=node.getAttribute?.('aria-expanded')==='true';
     const menu=node.querySelector?.('[role=listbox],[role=menu],[role=option]');
     const values=[node.getAttribute?.('aria-label'),node.getAttribute?.('aria-valuetext'),
       node.value,node.querySelector?.('input')?.value];
     if(!expanded && !menu)values.push(node.innerText);
     const found=new Set(values.map(v=>code(normalize(v).replace(prefix,''))).filter(Boolean));
+    // Unknown prior choices (e.g. New Arrivals) establish a baseline only.
+    if(!found.size&&baseline&&!expanded&&values.some(v=>normalize(v).replace(prefix,'')))return 'other';
     return found.size===1?[...found][0]:null;
   }
   function validate(expected){
@@ -64,7 +69,7 @@ globalThis.SheinSort = (() => {
   }
   let observed=null, refreshFinished=false;
   function observe(){
-    const active=readSort(document);
+    const active=readSort(document,true);
     if(!active)return;
     const nodes=cards();
     if(observed && observed.code!==active){
@@ -122,13 +127,14 @@ globalThis.SheinSort = (() => {
       changed:before?.signature&&before.signature!==key,finished:track.loading||refreshFinished,
     });
     if(!proof||before&&before.selected!==active)return null;
+    confirmedOffset=expected.offset;
     confirmedUrl=location.href;
     confirmation={...proof,round_id:expected.id};
     observed={code:active,nodes,signature:key};
     prior=null;
     return confirmation;
   }
-  let confirmedUrl;
+  let confirmedUrl,confirmedOffset;
   async function waitForSortedPage(expected){
     const track={},deadline=Date.now()+15000,href=location.href;
     do{
@@ -143,8 +149,12 @@ globalThis.SheinSort = (() => {
   async function confirm(expected){
     validate(expected);
     if(confirmation?.round_id===expected.id){
-      if(confirmedUrl!==location.href || confirmation.sort_code!==expected.code || busy() || readSort(document)!==expected.code)throw Error('sort_changed');
-      return confirmation;
+      if(confirmation.sort_code!==expected.code || busy() || readSort(document)!==expected.code)
+        throw Error('sort_changed');
+      if(confirmedUrl===location.href)return confirmation;
+      // Only a persisted, exported prefix can authorize a new checkpoint on this document.
+      if(!expected.resume || !(expected.offset>confirmedOffset) ||
+         confirmedUrl.split('#')[0]!==location.href.split('#')[0])throw Error('sort_changed');
     }
     return waitForSortedPage(expected);
   }

@@ -156,7 +156,7 @@ Start on the selected platform's verified search results tab. Use the source ref
 
 For `homepage-continuous-v1` with SHEIN sort_code, follow the order above.
 Submit original exports in sequence via `search_term_save`. Reconcile uncertain
-writes via `search_term_pending`. Only after the Worker confirms that exact
+writes via read-only `binding_status` and saved files. Once the original write has ended, recover a missing reply by replaying only the identical file. Only after the Worker confirms that exact
 terminal round and count, replace its fragment with the returned `ack_fragment`
 and click **确认 Worker 回执**. The next step may already refer to another sort.
 Reuse the original tab for that sort after acknowledging the previous one.
