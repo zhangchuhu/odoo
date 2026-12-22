@@ -2,7 +2,7 @@ const test=require('node:test'),assert=require('node:assert/strict');
 require('../shein_extension/term_collection.js');
 require('../shein_extension/sort_session.js');
 const id='a'.repeat(64),mode='native-sort-v5',key='sort:v5:'+id+':0:popular';
-function fixture({manual=false}={}){
+function fixture({manual=false,firstTickDelay=0}={}){
   const tab={id:4,windowId:2,active:true,url:'https://us.shein.com/pdsearch/dress/?src=normal'};
   const b={id,query:'dress',offset:0,fullPage:true,sort:'popular',viewport:null,anchor:[],anchorY:null},requests=[],started=[];
   const storage=()=>{const data={};return {get:async k=>structuredClone(k?{[k]:data[k]}:data),
@@ -27,7 +27,7 @@ function fixture({manual=false}={}){
       return new Promise(resolve=>requests.push({m,resolve}));
     }}};
   let chain=Promise.resolve(),now=0,job,arms=0,first,focused=true,windowId=2;
-  const clock={now:()=>now,schedule(fn,delay){job={fn,at:now+delay};}};
+  const clock={now:()=>now,schedule(fn,delay){job={fn,at:now+delay+firstTickDelay};firstTickDelay=0;}};
   const events={};
   const listen=name=>({addListener(fn){events[name]=fn;}});
   api.windows.getLastFocused=async()=>({id:windowId,focused,type:'normal'});

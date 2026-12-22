@@ -115,3 +115,13 @@ for(const overlap of ['confirm','arm','bounce','sibling']){
     }else assert.equal(states.at(-1),'blocked');
   });
 }
+test('a late first sample cannot shorten the 150 ms confirmation interval at the deadline',async()=>{
+  const f=fixture({manual:true,firstTickDelay:100});
+  f.focus(false);
+  await f.act();await f.closePopup();await f.advance(2900);
+  f.focus(true);
+  // The first focused sample at 2950 leaves only 50 ms before timeout.
+  await f.advance(100);
+  assert.equal(f.armCount(),0);
+  assert.equal((await f.act('status')).sort_state.reason,'sort_focus_timeout');
+});

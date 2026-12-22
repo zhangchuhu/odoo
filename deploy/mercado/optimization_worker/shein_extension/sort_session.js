@@ -314,8 +314,9 @@ globalThis.SheinSortSession=(()=>{
             const epoch=token.epoch;
             await inspectTarget(api,tab,s.binding,s.document_id);
             assertCurrent(current);
-            if(epoch===token.epoch&&stable===epoch&&clock.now()<=deadline){
-              const elapsed=clock.now()-start;
+            const at=clock.now();
+            if(epoch===token.epoch&&stable?.epoch===epoch&&at-stable.at>=150&&at<=deadline){
+              const elapsed=at-start;
               const b=current.binding;
               await uniqueTab(api,tab,b);
               await context(api,'confirm',tab,b,current.document_id);
@@ -325,7 +326,7 @@ globalThis.SheinSortSession=(()=>{
               // Focus can bounce during the native round trip. Discard both samples.
               if(epoch===token.epoch)return await armAfterFocus(key,current,tab,token,elapsed);
             }
-            stable=epoch===token.epoch?epoch:null;
+            stable=epoch===token.epoch?{epoch,at}:null;
           }else stable=null;
           const left=deadline-clock.now();
           if(left<=0)return await stop(key,current,'sort_focus_timeout','blocked');
