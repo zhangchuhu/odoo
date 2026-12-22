@@ -88,3 +88,33 @@ test('949 discovery is scoped to the parent window even while the popup holds fo
     assert.ok(!api.arm);
   }
 });
+
+test('only a missing first receiver on a unique loaded tab is eligible for page recovery',async()=>{
+  for(const [fault,reason] of [
+    ['missing','sort_receiver_missing'],['duplicate','sort_binding_conflict'],
+    ['loading','message_unavailable'],['timeout','message_unavailable'],
+    ['empty','message_unavailable'],['old','sort_extension_upgrade_required'],
+    ['after_discovery','sort_target_changed']
+  ]){
+    const {api,tab,cap}=fixture();
+    tab.status=fault==='loading'?'loading':'complete';
+    api.tabs.query=async q=>!q.active&&fault==='duplicate'?[tab,{...tab,id:8}]:[tab];
+    let calls=0;
+    api.tabs.sendMessage=async()=>{
+      if(fault==='timeout')throw Error('The message port closed before a response was received.');
+      if(fault==='empty')return null;
+      if(fault==='old')return {...cap,mode:'old'};
+      if(fault==='after_discovery'&&!calls++)return cap;
+      throw Error('Could not establish connection. Receiving end does not exist.');
+    };
+    api.runtime.sendNativeMessage=async(_,m)=>{
+      assert.equal(m.phase,'discover');
+      api.calls.push(m.phase);
+      return {ok:true,protocol:'native-sort-v5',binding:{id:'a'.repeat(64),query:'dress',
+        sort:'popular',offset:0,fullPage:true,viewport:null,anchor:[],anchorY:null}};
+    };
+    await assert.rejects(SheinSortSession.discover(api,tab),{message:reason},fault);
+    assert.deepEqual(api.calls,fault==='after_discovery'?['discover']:[]);
+    assert.ok(!api.arm);
+  }
+});

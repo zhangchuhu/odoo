@@ -6,7 +6,14 @@ For sorted SHEIN search, verify the enabled extension name, load path, ID
 and version (at least 0.9.1) in Chrome extension details. Use only the matching
 SHEIN 运营中心绑定版 action. The ordinary collector.html panel is also present
 in the current version. Never infer an outdated extension from this panel.
-For SHEIN sorted homepage searches, verify the exact query and first page,
+For SHEIN sorted searches, use the normal Chrome window even if the browser
+tab API is unavailable. Reuse the unique matching first page. When absent,
+only for a newly issued search with no pending action, open a new tab with
+Cmd+T, select its address bar with Cmd+L and paste `https://us.shein.com/`.
+Check the actual URL. Correct a mistyped address in that new tab once by
+pasting the full URL again. Search inside SHEIN and ignore suggestions.
+Never edit a search result URL or add task markers. Stop on duplicate targets.
+Verify the exact query and first page,
 then open the extension once on the original results tab. Keep the URL unchanged.
 The extension retrieves the issued round directly from the local Worker. Close
 the first matching popup when it asks to close. Check binding.sort_handoff in
@@ -15,7 +22,9 @@ waiting_focus, wait three seconds and read once more. Only switch allows
 native input after checking the original foreground search tab. Never click on
 a missing, stale, blocked, verifying or collecting reply.
 Do not paste task identifiers or acknowledgements into Chrome. This applies to
-both quick and visual selection, including resumption. If binding fails, pause.
+both quick and visual selection, including resumption. On initial discovery only, extension 0.9.2 can report
+`sort_receiver_missing`. Follow the bounded recovery below before retrying.
+Pause on any other binding error or uncertain action.
 
 Use the task's Chrome tab and the platform popup for the batch protocol.
 This mode requires no legacy window registration or “连接当前任务” action.
@@ -23,6 +32,8 @@ Use the host's verified initial status when supplied, otherwise start with
 `binding_status`. Resume an existing `binding.gallery_step` first. Use the exact
 single-line commands in this request for `--operation binding_status` and
 `--operation search_next`. Never request the next step as a health check.
+If exec_command returns a session_id, poll that same command with empty
+write_stdin input within the task budget. Never reissue it on empty output.
 Use a safely quoted single-line JSON pipe only for small control messages.
 Never use heredocs, here-strings or temporary scripts. Redirect exact exported
 files to stdin unchanged. Never put their contents in shell arguments. Stop on a permission denial. Reconcile unknown writes before retry.
@@ -568,13 +579,17 @@ export PYTHONPATH="$PWD/deploy/mercado"
 
 ### SHEIN 首页恢复
 
-沿用最近一次确认的排序和批次。截图无法核实就暂停。仅在尚未启动采集且原窗口、标签、搜索词、首页均可验证时打开扩展，由扩展向 Worker 获取当前断点。禁止改写搜索网址或补写标记。点击或提交结果不明时，先核实原状态并对账，禁止重复点击或重新采集。
+沿用最近一次确认的排序和批次。仅在尚未启动采集且原窗口、标签、搜索词、首页均可验证时打开扩展，由扩展向 Worker 获取当前断点。禁止改写搜索结果网址或补写标记。点击或提交结果不明时，先核实原状态并对账，禁止重复点击或重新采集。
 
-### SHEIN 排序原生接管的视觉定位
+仅当首次绑定报 `sort_receiver_missing`，关闭弹窗并只读核对 `binding_status`。确认 sort_context 的 term_id、query_index、sort_code 匹配，offset 和 start_batch 均为 0，没有 sort_handoff，本轮未执行排序或采集，无未决操作、登录或验证阻塞，唯一匹配的原搜索首页仍在前台，才可刷新原标签一次。等待加载完成，核对原网址、词、页和窗口，重开扩展一次。条件不全、再次失败、版本不符或超时则暂停。扩展本身不会刷新页面。
 
-仅在 SHEIN_VISUAL_NATIVE_SORT=1 时开始。Codex 打开工具栏扩展一次，后台通过私有 shein-sort.sock 核实任务、租约和预算。绑定不依赖全局焦点。弹窗首次显示正确目标并提示“请关闭弹窗等待核验”时关闭。后台等原窗口连续两次获焦后建立监听。只在当前轮次 binding.sort_handoff.state=switch 且原页在前台时重新截图操作。已选中零点击。重复打开只查看状态。Worker 再次确认任务有效且扩展确认目标与列表刷新后自动采集。开关关闭时暂停，旧任务不迁移。
+### SHEIN 原生排序
 
-在 macOS Chrome 2× 普通窗口、90% 或 100% 缩放下直接使用当前应用窗口最新原图。无需另开测试页。单独执行 `await app.getScreenshot()`，确认确实看到本轮清晰图像后才可定位。只点击唯一箭头一次，菜单已开则跳过。展开后重新取图，原生点击唯一目标文字一次。无法核实就停止。禁止保存定位图、坐标或控件树。弹窗关闭后后台继续验证。只有 collecting 时检查采集进度。
+仅在 SHEIN_VISUAL_NATIVE_SORT=1 时开始。弹窗首次显示正确目标并提示“请关闭弹窗等待核验”时关闭。扩展通过私有 shein-sort.sock 核实任务、租约和预算，原窗口连续两次获焦后建立监听。只在同一轮 binding.sort_handoff.state=switch 且原页在前台时操作。已选中零点击，已展开跳过触发器。重复打开只查看状态。
+
+优先通过最新 getAXState 定位唯一、可见、可用的 Sort By 控件，点击一次后重新检查。仅当点击成功但只获焦，菜单稳定关闭且焦点仍在同一 Sort By 选择控件时，按一次空格。组合框显示 settable 且值为排序项时可以操作，焦点在文本编辑框或状态不明时禁止按键。重新确认关联菜单中唯一、完整匹配目标的可见选项，最多点击一次。动作报错或结果未知，禁止改用其他方式重试。
+
+控件树信息不全时单独执行 `await app.getScreenshot()`，仅在实际看到当前窗口清晰新图后用原图定位。焦点、窗口、页面变化后不复用旧图或控件编号。证据冲突、遮挡或用户干预时停止。禁止保存定位图、坐标或控件树。扩展确认目标排序与商品列表刷新后自动采集。只有 collecting 时检查采集进度。
 
 每一步按任务提示输出独立的 `SHEIN_SORT:` 标记。工具返回、图像解码、模型看见图片、定位按钮、实际点击、展开菜单和扩展验证分别记录。没有观察结果的步骤保持未知。点击回执不能证明菜单已展开。菜单展开也不能证明排序已切换。
 

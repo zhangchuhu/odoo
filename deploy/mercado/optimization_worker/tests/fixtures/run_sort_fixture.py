@@ -152,7 +152,19 @@ with sync_playwright() as pw:
                     popup.goto('about:blank')
                     image=base64.b64encode(page.screenshot(type='jpeg')).decode()
                     worker.evaluate("image=>{chrome.tabs.captureVisibleTab=async()=> 'data:image/jpeg;base64,'+image}",image)
-                    page.get_by_role('button',name='Expand').click()
+                    if scale == 1:
+                        # Native control click only focuses the readonly field. Space
+                        # expands it, and neither action may start the collector.
+                        combo = page.get_by_role('combobox', name='Sort By')
+                        combo.locator('input').click()
+                        assert combo.get_attribute('aria-expanded')=='false'
+                        assert combo.locator('input').evaluate('el=>document.activeElement===el')
+                        page.keyboard.press('Space')
+                        assert combo.get_attribute('aria-expanded')=='true'
+                        assert worker.evaluate('transitions.at(-1)')=='switch'
+                        assert len(worker.evaluate('packets'))==n
+                    else:
+                        page.get_by_role('button',name='Expand').click()
                     page.get_by_role('option',name='Most Popular' if code=='popular' else 'Top Rated').click()
                     page.get_by_text('New dress').wait_for()
                     # The popup is absent until the first export.

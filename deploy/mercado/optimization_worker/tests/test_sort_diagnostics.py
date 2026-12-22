@@ -69,6 +69,16 @@ class SortTests(unittest.TestCase):
             ['capture_start','model_visible','button_found','expand_start','menu_open','select_start',
              'verify_unknown','terminal'])
 
+    def test_native_expansion_records_keyboard_separately_without_requiring_image(self):
+        rows = self.dispatch([marker('handoff_ready'), marker('ax_target'), marker('expand_start'),
+            *tool('click', []), marker('expand_sent'), marker('space_start'),
+            *tool('pressKey', []), marker('menu_open'), marker('ax_target'), marker('select_start'),
+            *tool('click', []), marker('select_sent'), marker('terminal')])
+        self.assertIn(('sort_keyboard', 'expand:returned'), rows)
+        self.assertEqual([v for k,v in rows if k=='sort_mouse'], ['expand:returned','select:returned'])
+        self.assertNotIn('sort_capture', dict(rows))
+        self.assertIn(('agent_shein_sort', 'ax_target'), rows)
+
     def test_tool_return_does_not_prove_visibility(self):
         rows = self.dispatch([marker('capture_start'), *tool('getScreenshot', [dict(type='text',text='PRIVATE')]),
             *tool('getScreenshot', [dict(type='image',mimeType='image/png',data='PRIVATE')]),
@@ -110,6 +120,16 @@ class SortTests(unittest.TestCase):
         self.assertEqual(capture_status(dict(content=[dict(type='text', text='image_decoded')])), 'no_image')
 
 class HandoffTest(unittest.TestCase):
+    def test_native_target_does_not_report_missing_screenshot(self):
+        from optimization_worker.shein_sort_diagnostics import SortDiagnostics
+        diag = SortDiagnostics()
+        diag.extension('switch')
+        diag.observe('ax_target')
+        self.assertIsNone(diag.interruption())
+        diag.observe('space_start')
+        diag.observe('menu_unknown')
+        self.assertIsNone(diag.receipt(('browser_end','pressKey:returned:2'), {}))
+
     def test_sort_trace_942(self):
         from optimization_worker.shein_sort_diagnostics import SortDiagnostics
         diag = SortDiagnostics()

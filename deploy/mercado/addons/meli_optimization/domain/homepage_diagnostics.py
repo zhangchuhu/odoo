@@ -12,7 +12,7 @@ PAGE_REASONS = {
     'sort_unconfirmed': '当前选中排序未达到任务要求',
     'sort_refresh_unconfirmed': '排序已切换，未确认商品列表刷新',
     'term_marker_mismatch': '当前标签未识别任务标记',
-    'homepage_controls_missing': '任务标记已核对，首页采集控件仍不可用',
+    'homepage_controls_missing': '搜索页通信或首页采集控件不可用',
 }
 DISPATCH_REASONS = {
     'bridge_tempfile_denied': '查询或提交进度时创建临时文件被拒绝',

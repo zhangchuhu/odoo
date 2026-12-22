@@ -278,7 +278,14 @@ def direct_collection_prompt(action, *, search_ready=False, preparation_record=N
                 '保留同一 visual_profile、strategy 和 design_profile。禁止补词、截断或修改。'
                 '仅在 search_next 分配正式搜索后输入完整词，忽略下拉建议，不读取或截图联想词。')
         browser_check = ''
-        if platform == 'shein-us' and payload.get('search_group_schema') == 5 and rounds:
+        if search_flow:
+            browser_check = (
+                '先核对普通 Chrome 窗口，必要时用窗口菜单定位，无需预先打开 SHEIN。勿操作无痕或无关标签。'
+                '大型页面每次只做一步，仅核对任务相关信息。用站内搜索框真实搜索。'
+                '受控桥 exec_command 返回 session_id 表示仍在执行，用 write_stdin 空输入等待原会话完成，'
+                '遵守取消和任务预算。禁止把空输出当作失败或重复发送命令。'
+            )
+        elif platform == 'shein-us' and payload.get('search_group_schema') == 5 and rounds:
             browser_check = (
                 '若前台为无痕或非任务窗口，只通过窗口菜单定位普通 SHEIN 窗口，勿读取或编辑无关页面。'
                 '用站内搜索框真实搜索，核对搜索词和首页。大型页面的电脑操作每次只做一步，状态只输出任务相关行。'
@@ -296,8 +303,7 @@ def direct_collection_prompt(action, *, search_ready=False, preparation_record=N
                 '不做候选图片视觉判断，不打开详情补查指标，按返回的搜索或图库步骤继续。'
             )
         tab_instructions = (
-            '在唯一匹配的 SHEIN 首页结果标签打开扩展。无匹配时新开站点标签进行站内搜索。若同词有多个结果标签则暂停。'
-            if search_flow else
+            '' if search_flow else
             '当前模式无需绑定窗口或连接旧采集器。首次搜索自行新开目标站点标签并在该标签实际搜索；已有多个同名结果页时一律新开，不需运营选择。后续只使用本轮已核对的标签。按返回的 fragment 操作。')
         instructions = (
             f'采集平台 {platform}，按 {bridge} 的 card-only-v1 小节执行。已有 gallery_step 时直接从该步恢复。'

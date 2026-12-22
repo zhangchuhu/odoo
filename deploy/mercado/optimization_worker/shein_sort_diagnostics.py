@@ -11,6 +11,7 @@ MAX_CAPTURE_EVENT = 12 * 1024 * 1024
 MARKERS = frozenset("""
     focus_timeout target_changed binding_conflict binding_failed handoff_ready
     popup_closed screenshot located expand_sent select_sent verified begin_sent first_batch terminal
+    receiver_missing receiver_retry ax_target image_target space_start space_sent space_failed
     capture_start model_visible model_missing model_unreadable
     button_found button_missing button_ambiguous already_selected
     expand_start expand_failed menu_open menu_closed menu_unknown
@@ -77,7 +78,7 @@ class SortDiagnostics:
 
     def __init__(self):
         self.active = False
-        self.mouse = None
+        self.pending_input = None
         self.missing = None
 
     def extension(self, event):
@@ -87,26 +88,28 @@ class SortDiagnostics:
         if event in ('armed','collecting'):
             self.missing = None
             self.active = False
-            self.mouse = None
+            self.pending_input = None
 
     def interruption(self):
         return self.missing
 
     def observe(self, marker):
-        if marker in ('model_visible','model_missing','model_unreadable','first_batch'):
+        if marker == 'handoff_ready':
+            self.active = True
+        if marker in ('ax_target','model_visible','model_missing','model_unreadable','first_batch'):
             self.missing = None
         if marker == 'capture_start' and self.missing:
             self.missing = 'capture_unconfirmed'
         if marker == 'capture_start':
             self.active = True
-        if marker in ('expand_start', 'select_start'):
-            self.mouse = marker.split('_')[0]
-        elif marker in ('expand_sent', 'select_sent', 'expand_failed', 'select_failed',
+        if marker in ('expand_start', 'select_start', 'space_start'):
+            self.pending_input = marker.split('_')[0]
+        elif marker in ('space_sent', 'space_failed', 'expand_sent', 'select_sent', 'expand_failed', 'select_failed',
                         'menu_open', 'menu_closed', 'menu_unknown', 'verify_pending'):
-            self.mouse = None
+            self.pending_input = None
         if marker in ('terminal', 'begin_sent', 'verified', 'first_batch'):
             self.active = False
-            self.mouse = None
+            self.pending_input = None
 
     def receipt(self, signal, item):
         if not self.active or signal[0] != 'browser_end':
@@ -117,6 +120,9 @@ class SortDiagnostics:
             if self.missing:
                 self.missing = 'model_visibility_unknown' if value == 'image_decoded' else None
             return 'sort_capture', value
-        if action == 'click' and self.mouse:
-            target, self.mouse = self.mouse, None
+        if action == 'pressKey' and self.pending_input == 'space':
+            self.pending_input = None
+            return 'sort_keyboard', 'expand:' + status
+        if action == 'click' and self.pending_input in ('expand', 'select'):
+            target, self.pending_input = self.pending_input, None
             return 'sort_mouse', target + ':' + status

@@ -42,8 +42,21 @@ globalThis.SheinSortSession=(()=>{
        !tab.active||!now?.active||now.id!==tab.id||now.windowId!==tab.windowId||
        now.url!==tab.url||SheinTerm.homeQuery(now.url)!==SheinTerm.normalize(b.query))
       throw Error('sort_target_changed');
-    const cap=await bounded(api.tabs.sendMessage(tab.id,{type:'SHEIN_SORT_CAPABILITIES'})).catch(()=>null);
-    if(cap?.mode!==mode||cap.sort_capability!==capability||cap.visual_capability!=='visual-native-v1'||!cap.document_id)
+    let cap;
+    try{
+      cap=await bounded(api.tabs.sendMessage(tab.id,{type:'SHEIN_SORT_CAPABILITIES'}));
+    }catch(error){
+      // Only initial discovery can diagnose an orphaned content script.
+      // Never suggest a reload after a document has participated in binding.
+      if(error?.message!=='Could not establish connection. Receiving end does not exist.')
+        throw Error('message_unavailable');
+      if(documentId||b.id)throw Error('sort_target_changed');
+      if(now.status!=='complete'||now.pendingUrl)throw Error('message_unavailable');
+      await uniqueTab(api,tab,b);
+      throw Error('sort_receiver_missing');
+    }
+    if(!cap)throw Error('message_unavailable');
+    if(cap.mode!==mode||cap.sort_capability!==capability||cap.visual_capability!=='visual-native-v1'||!cap.document_id)
       throw Error('sort_extension_upgrade_required');
     if(documentId&&cap.document_id!==documentId)throw Error('document_changed');
     if(cap.blocked)throw Error('verification_required');

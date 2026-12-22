@@ -42,6 +42,37 @@ class SearchInstructions(unittest.TestCase):
                 for token in ('Most Popular','Top Rated','Sort By',manifest['name']):
                     self.assertNotIn(token, other)
 
+    def test_native_entry_and_address_repair_are_scoped_to_site_navigation(self):
+        for quick in (False, True):
+            text = prompt(quick)
+            for token in ('super+t', 'super+l', 'app.paste("https://us.shein.com/")',
+                          'https//us.shein.com/', '仅纠正一次', '禁止修改搜索结果网址',
+                          '不依赖 getBrowser', 'session_id', 'write_stdin'):
+                self.assertIn(token, text)
+            self.assertNotIn('禁止编辑地址栏', text)
+            self.assertNotIn('只通过窗口菜单定位普通 SHEIN 窗口', text)
+            self.assertNotIn('super+t', prompt(quick, mx=True))
+            self.assertNotIn('super+t', prompt(quick, gallery=True))
+
+    def test_missing_receiver_is_distinct_from_upgrade_or_unknown_delivery(self):
+        for quick in (False, True):
+            text = prompt(quick)
+            self.assertIn('sort_receiver_missing', text)
+            self.assertIn('仅刷新原标签一次', text)
+            self.assertIn('没有 sort_handoff', text)
+            self.assertIn('sort_extension_upgrade_required', text)
+
+    def test_native_controls_before_image_fallback_in_both_modes(self):
+        for quick in (False, True):
+            text = prompt(quick)
+            self.assertLess(text.index('state=switch'), text.index('click(id)'))
+            self.assertLess(text.index('click(id)'), text.index('click([x,y])'))
+            for token in ('ax_target', 'image_target', 'app.pressKey("space")',
+                          '菜单明确关闭', '组合框 (settable) Sort By', '焦点', '选择最多一次', '不得补点'):
+                self.assertIn(token, text)
+            for old in ('禁止用控件编号定位', '未看到可用图立即停手', '仅限 macOS Chrome 2×'):
+                self.assertNotIn(old, text)
+
     def test_same_search_in_both_modes(self):
         from test_homepage_flow import Flow
         from optimization_worker.shein_homepage import instructions
@@ -107,7 +138,7 @@ class SortHandoff(unittest.TestCase):
             self.assertLess(text.index('请关闭弹窗等待核验'),text.index('click([x,y])'))
             for token in ('0.9.1','新截图','不得重选','自动采集',
                           'popup_closed','menu_closed',
-                          'button_ambiguous','model_visible','无需点击','macOS Chrome 2×','原图','不得补点','已展开不点触发器'):
+                          'button_ambiguous','model_visible','无需点击','macOS Chrome','原图','不得补点','已展开不点触发器'):
                 self.assertIn(token,text)
             for other in (prompt(quick,mx=True),prompt(quick,gallery=True)):
                 self.assertNotIn('visual-native-v1',other)

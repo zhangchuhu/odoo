@@ -12,6 +12,12 @@ window.counts={trigger:0,selected:0};
 if(mode==='selected')input.value='Most Popular';
 function openMenu(){menu.hidden=false;combo.setAttribute('aria-expanded','true');}
 if (mode==='nativeClick') {
+  input.onkeydown=e=>{
+    if(e.isTrusted && e.key===' ' && document.activeElement===input && menu.hidden){
+      e.preventDefault();
+      openMenu();
+    }
+  };
   const arrow=document.createElement('button');
   arrow.textContent='Expand';
   combo.append(arrow);
