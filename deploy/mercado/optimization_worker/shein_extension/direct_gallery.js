@@ -20,12 +20,12 @@ const SheinDirectGallery = (() => {
     if (!visualOnly && !current) throw Error('gallery_image_not_loaded：未能确定唯一的当前大图');
     const photos=thumbnails.map((thumbnail,order)=>({order,thumbnail,source:null}));
     const observation={identity,detail_url:url.href,variant,photos};
+    const selected=photos.length===1 ? 0 : thumbnails.indexOf(page.activeThumbnail);
     if (visualOnly) {
-      // Without a selected position the visual review can use its thumbnail fallback.
-      if (photos.length===1) photos[0].source=current;
+      if (selected>=0) photos[selected].source=current;
       return observation;
     }
-    return {...observation,current};
+    return {...observation,current,selected};
   }
   function packet(pid,message) {
     return {
@@ -70,12 +70,14 @@ const SheinDirectGallery = (() => {
           // During a slide transition Chrome can still show the previous original.
           const source=frame.current;
           const asset=key(source);
-          if (source===previous && !seen.has(asset)) {
+          const switching=frame.selected>=0 && frame.selected!==order;
+          const staleFirst=order===0 && initial.selected>0 && asset===key(initial.current);
+          if (!switching && !staleFirst && source===previous && !seen.has(asset)) {
             photos.push({order,thumbnail,source});
             seen.add(asset);
             break;
           }
-          previous=source;
+          previous=switching || staleFirst ? null : source;
           lastReason='';
         } catch (e) {
           if (!/^(gallery_image_not_loaded|gallery_thumbnail_only)/.test(e.message)) throw e;
@@ -117,6 +119,10 @@ const SheinDirectGallery = (() => {
             if (/^gallery_/.test(error.message)) error.message+=' ['+phase+']';
             throw error;
           }
+          const active=[...document.querySelectorAll(
+            'ul.one-picture__thumbs > li.thumbs-picture__column-active,ul.big-picture__thumbs > li.thumbs-picture__column-active'
+          )].filter(rendered);
+          if (active.length===1) page.activeThumbnail=active[0].querySelector('img')?.currentSrc;
           return collect('shein-us:'+pid,location.href,page,visualOnly);
       }
       function offer({filename,blob},label,verify) {

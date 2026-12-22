@@ -197,6 +197,19 @@ class ShortcutTests(unittest.TestCase):
             self.assertEqual(seen, [('bound','binding_status',{}), ('bound','search_next',{}),
                                     ('bound','seal_suggestions',data)])
 
+    def test_single_gallery_failure_shortcut(self):
+        import io
+        from unittest.mock import patch
+        from optimization_worker import research_bridge_socket as cli
+        with patch.object(cli,'send',return_value={'accepted':True}) as send, patch('sys.stdout',io.StringIO()):
+            with patch('sys.argv',['cli','--socket','x','--gallery-unavailable','shein-us:123']):
+                self.assertEqual(cli.main(),0)
+            send.assert_called_once_with('x',dict(operation='candidate_failure',
+                data=dict(identity='shein-us:123',stage='gallery',code='gallery_not_available')))
+            with patch('sys.argv',['cli','--socket','x','--gallery-unavailable','other:321']):
+                self.assertEqual(cli.main(),1)
+            self.assertEqual(send.call_count,1)
+
     def test_reject_invalid_operation_before_send(self):
         from unittest.mock import patch
         from optimization_worker import research_bridge_socket as cli

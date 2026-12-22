@@ -20,6 +20,12 @@ test('SHEIN binds stable visible originals to clicked positions across unrelated
   assert.throws(()=>view('https://evil.example/1.jpg'));
   assert.throws(()=>collect('shein-us:124',url,{variation:['Black'],photoOrder:[a],rows:[{url:a}]}));
 });
+test('a delayed first slide must not inherit the previously selected original',async()=>{
+  const old={...view(originals[1]),selected:1};
+  const frames=[old,old,{...old,selected:0},{...old,selected:0},view(originals[0]),view(originals[0])];
+  const result=await walk(old,()=>frames.shift()||view(originals[1]),()=>{},async()=>{});
+  assert.deepEqual(result.photos.map(p=>p.source),originals);
+});
 test('visual mode reads stable variant thumbnails before originals are available',()=>{
  const page={variation:['Color: Blue'],photoOrder:[b,a],rows:[]};
  assert.equal(collect(id,url,page,true).photos[0].thumbnail,b);
@@ -110,6 +116,9 @@ test('SHEIN reports rejection branches without exposing image sources',()=>{
     return readVisibleGallery('shein-us',doc,el=>!el.hidden);
   }
   assert.equal(read([image]).rows[0].url,a);
+  const label={...image,currentSrc:b,closest:s=>s.includes('.locate-labels')?{}:null};
+  assert.deepEqual(read([image,label],false).rows.map(row=>row.url),[a]);
+  assert.deepEqual(read([image,label],true).rows.map(row=>row.url),[a]);
   const small={...image,naturalWidth:224,naturalHeight:298};
   assert.throws(()=>read([small],false),/gallery_thumbnail_only.*主图库.*500px 1/);
   assert.throws(()=>read([{...image,complete:false},{...image,hidden:true}]),

@@ -5,7 +5,7 @@ async function popup(f,delay=0){
   let deliver;
   const status=new Promise(resolve=>{deliver=resolve;});
   function element(){return {style:{},append(){},setAttribute(){},replaceChildren(){},set id(id){buttons[id]=this;}};}
-  const chrome={tabs:f.chrome.tabs,windows:f.chrome.windows,runtime:{getManifest:()=>({version:'0.10.5'}),sendMessage:async msg=>{
+  const chrome={tabs:f.chrome.tabs,windows:f.chrome.windows,runtime:{getManifest:()=>({version:'0.10.6'}),sendMessage:async msg=>{
     actions.push(msg.action);if(delay)await status;
     return f.action(msg.action,msg);
   }}};

@@ -2,6 +2,7 @@
 import argparse
 import json
 import os
+import re
 from pathlib import Path
 import socket
 import stat
@@ -133,10 +134,17 @@ def send(path,message):
 def main():
     parser = argparse.ArgumentParser(allow_abbrev=False)
     parser.add_argument('--socket', required=True)
-    parser.add_argument('--operation', choices=('binding_status', 'search_next'))
+    shortcut = parser.add_mutually_exclusive_group()
+    shortcut.add_argument('--operation', choices=('binding_status', 'search_next'))
+    shortcut.add_argument('--gallery-unavailable', metavar='SHEIN_IDENTITY')
     args = parser.parse_args()
     try:
-        if args.operation:
+        if args.gallery_unavailable is not None:
+            if not re.fullmatch(r'shein-us:[0-9]+', args.gallery_unavailable):
+                raise ValueError('Invalid SHEIN identity')
+            message = {'operation':'candidate_failure', 'data':{
+                'identity':args.gallery_unavailable, 'stage':'gallery', 'code':'gallery_not_available'}}
+        elif args.operation:
             message = {'operation': args.operation, 'data': {}}
         else:
             raw = sys.stdin.buffer.read(_MAX+1)

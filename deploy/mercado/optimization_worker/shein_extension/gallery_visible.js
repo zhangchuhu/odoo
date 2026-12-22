@@ -142,6 +142,8 @@ function readVisibleGallery(platform, doc, isVisible, visualOnly=false, isRender
     if (!mercado) {
       // SHEIN keeps neighboring slides (and video posters) laid out inside the
       // swiper even when they are clipped. Only the slide under its center is current.
+      // SHEIN overlays large transparent promotional labels on the current slide.
+      if (img.closest('.locate-labels, .locate-labels__img, .detailpromotionbelt-shaped, .detailpromotionbelt-bg')) continue;
       if (img.closest('[class*="video-player"], video')) { excluded.video++; continue; }
       const swiper = img.closest('.simple-swiper__container');
       if (swiper) {
