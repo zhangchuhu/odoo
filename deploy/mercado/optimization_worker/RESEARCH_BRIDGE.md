@@ -17,6 +17,17 @@ Stop on duplicate targets.
 For every new or corrected SHEIN query, ignore suggestions and submit only
 with the Search button. Enter/Return is reserved for address bar navigation.
 
+Reuse an already verified matching first page. When an editable search field is
+present, skip the entry click. Only on the settled US storefront root, in the
+original foreground tab with no pending submission or obstruction, a Search
+container may have a button but no editable field. Click its unique enabled
+Search button once with `await app.click(searchEntryId)`. Wait for the same
+tab to settle and read a fresh `getAXState`. Locate the editable Search
+combobox or text field on the home page or a US `/pdsearch/` page. Treat a
+default query as old input. Never sort or collect its results. Stop on
+ambiguity, a challenge, or unexpected navigation. If the field is still
+missing, report `search_input_missing`. Never retry the entry click.
+
 1. Replace the entire site search value with `await app.setValue(inputId, query)`.
 2. Read the input again with `getAXState`. Require its full Value to equal
    the assigned query exactly. If old text remains, correct and recheck once.

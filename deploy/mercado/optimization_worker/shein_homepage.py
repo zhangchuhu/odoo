@@ -5,13 +5,19 @@ from pathlib import Path
 
 _SITE_SEARCH = (
     '首次搜索、换词和纠错均按以下顺序逐步执行。仅地址栏导航可按 Return，站内搜索禁止按回车（Enter 或 Return），忽略联想。'
+    '先用 getAXState 核对页面。已核实匹配的结果页直接复用。已有可编辑输入框时跳过入口，直接填词。'
+    '仅在美国站首页 https://us.shein.com/ 加载稳定、原任务标签在前台、无遮挡、没有可编辑输入框且尚未提交时，'
+    '若站内 container Search 中只有提示和唯一可用的 Search 按钮，单独执行 await app.click(searchEntryId) 一次打开搜索。'
+    '等待原标签页面稳定，用新的 getAXState 核对网址并重新定位输入框，不得重复点击入口。'
+    '允许停留首页或进入美国站 /pdsearch/ 默认词结果页。此时只取可编辑的 Search 组合框或文本栏，默认词不得用于排序或采集。'
+    '入口不明确、出现验证或跳转异常就停止。核对后仍无输入框才报 search_input_missing。'
     '用 getAXState 定位唯一可见的站内搜索输入框，执行 await app.setValue(inputId, query) 替换全部旧词，不粘贴或追加。'
     '单独重新读取 getAXState，核对输入框的完整 Value 与 query 逐字一致，不能用占位符或部分匹配代替。'
     '旧词残留或内容不符时不得点击，可重新定位后用 setValue 纠正并复核一次，仍不一致则停止。'
     '核对通过后，从最新控件树定位同一搜索框关联的唯一可用 Search 按钮，单独执行 await app.click(searchButtonId) 一次。按钮缺失、不可用或不唯一时停止。'
     '等待页面加载稳定，重新读取结果标题 Search results for，核对引号内完整词与 query 一致（仅忽略大小写及空白差异），'
     '同时核对结果网址的搜索词和第 1 页。复用已有结果页也必须通过相同核验，匹配时无需再次搜索。'
-    '输入框变化不能证明结果已更新。点击后结果不明或标题仍不匹配时不得重复提交，不绑定、不排序。'
+    '输入框变化不能证明结果已更新。提交任务词后结果不明或标题仍不匹配时不得重复提交，不绑定、不排序。'
     '无未决操作时按实际情况报告 page_unreadable，输入框缺失用 search_input_missing，无法确定 Search 按钮用 homepage_controls_missing，未确认结果用 results_not_visible。'
 )
 

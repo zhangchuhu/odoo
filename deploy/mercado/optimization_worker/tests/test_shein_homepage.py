@@ -67,6 +67,28 @@ class SearchInstructions(unittest.TestCase):
             self.assertNotIn('super+t', prompt(quick, mx=True))
             self.assertNotIn('super+t', prompt(quick, gallery=True))
 
+    def test_button_only_homepage_opens_search_once_before_filling(self):
+        # #961 saw container Search and a button. #871 got a settable
+        # combobox on a default results page only after the entry click.
+        entry = 'await app.click(searchEntryId)'
+        for quick in (False, True):
+            with self.subTest(quick=quick):
+                text = prompt(quick)
+                before, fill, after = text.partition('await app.setValue(inputId, query)')
+                self.assertTrue(fill)
+                self.assertEqual(text.count(entry), 1)
+                guard, click, follow = before.partition(entry)
+                self.assertTrue(click)
+                for condition in ('仅在美国站首页', '没有可编辑输入框', '唯一可用的 Search 按钮',
+                                  '已有可编辑输入框时跳过入口'):
+                    self.assertIn(condition, guard)
+                for check in ('getAXState', '默认词', '不得重复点击入口', 'search_input_missing'):
+                    self.assertIn(check, follow)
+                self.assertNotIn('app.click(searchButtonId)', before)
+                self.assertLess(after.index('完整 Value'), after.index('app.click(searchButtonId)'))
+                self.assertNotIn(entry, prompt(quick, mx=True))
+                self.assertNotIn(entry, prompt(quick, gallery=True))
+
     def test_shein_search_replaces_and_checks_value_before_button_submit(self):
         for quick in (False, True):
             text = prompt(quick)
