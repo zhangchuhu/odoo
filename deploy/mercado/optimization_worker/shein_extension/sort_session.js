@@ -3,7 +3,8 @@
 // completes asynchronously, even if Chrome closes the original popup.
 globalThis.SheinSortSession=(()=>{
   const mode='native-sort-v5',capability='controls-v1';
-  const open=new Set(['arming','native_active','verifying','verified']);
+  const waiting=new Set(['bound_wait','waiting_focus']);
+  const open=new Set([...waiting,'arming','starting','native_active','verifying','verified']);
   const actions=['status','attach'];
   async function ensureFocused(api,tab){
     const focused=await api.windows.getLastFocused();
@@ -12,11 +13,11 @@ globalThis.SheinSortSession=(()=>{
   }
   async function context(api,phase,tab,b,doc){
     const result=await bounded(api.runtime.sendNativeMessage('local.odoo.collector_binding',{
-      operation:'shein_sort_context',phase,tab_id:tab.id,window_id:tab.windowId,
+      operation:'shein_sort_context',phase:phase==='confirm'?'attach':phase,tab_id:tab.id,window_id:tab.windowId,
       query:b.query,document_id:doc,term_id:b.id,offset:b.offset,sort_code:b.sort
     }));
     if(!result?.ok||result.protocol!==mode||
-       result.next!==({attach:'armed',before_begin:'begin',resume:'resume'})[phase])
+       result.next!==({attach:'armed',confirm:'status',before_begin:'begin',resume:'resume'})[phase])
       throw Error('sort_binding_conflict');
   }
   const keyOf=b=>'sort:v5:'+b.id+':'+b.offset+':'+b.sort;
@@ -86,7 +87,12 @@ globalThis.SheinSortSession=(()=>{
       })]);
     }finally{clearTimeout(timer);}
   }
-  function create(api,sessionId,lock,begin){
+  function create(api,sessionId,lock,begin,clock={now:()=>performance.now(),schedule:setTimeout}){
+    // Events may arrive while the action lock is held across Chrome calls.
+    const live=new Map();
+    function assertCurrent(s){
+      if(live.get(s.attempt)?.lost)throw Error('sort_target_changed');
+    }
     const {session,local}=api.storage;
     const get=async(store,key)=>(await store.get(key))[key];
     async function persist(key,s){
@@ -110,6 +116,7 @@ globalThis.SheinSortSession=(()=>{
       }catch{} // Events have no authority and are never retried.
     }
     async function stop(key,s,reason,state='unknown'){
+      live.delete(s.attempt);
       transition(s,state);s.reason=reason;s.elapsed_ms=Date.now()-s.since;
       await persist(key,s);
       await trace(s,reason);
@@ -195,6 +202,9 @@ globalThis.SheinSortSession=(()=>{
       try{
         const source=await api.tabs.get(s.tab);
         await uniqueTab(api,source,b);
+        const prior=await inspect(source,b);
+        if(!await matches(s,source,prior)||prior.sort_attempt!==s.attempt||prior.selected!==b.sort)throw Error();
+        assertCurrent(s);
         await context(api,'before_begin',source,b,s.document_id);
         const current=await load(key);
         if(current?.revision!==s.revision||current.attempt!==s.attempt||current.state!=='verified')throw Error();
@@ -207,7 +217,9 @@ globalThis.SheinSortSession=(()=>{
         await persist(key,s);
         const final=await inspect(tab,b);
         if(final.sort_attempt!==s.attempt||final.selected!==b.sort||!await matches(s,tab,final))throw Error();
+        assertCurrent(s);
         await begin(tab,b,s.document_id);
+        live.delete(s.attempt);
         transition(s,'collecting');
         await session.set({[key]:s});
         await local.remove(key);
@@ -243,8 +255,64 @@ globalThis.SheinSortSession=(()=>{
       const s={mode,term_id:b.id,offset:b.offset,target:b.sort,binding:b,
         tab:tab.id,window:tab.windowId,session:await sessionId(),document_id:cap.document_id,
         since,selected:cap.selected,attempt:crypto.randomUUID(),owner:'native',selection_state:'none',
-        state:'arming',phase:'arming',begin_count:0};
+        state:'bound_wait',phase:'bound_wait',begin_count:0};
+      live.set(s.attempt,{tab:s.tab,window:s.window,url:tab.url,stage:'bound_wait',epoch:0});
       await persist(key,s);
+      return s;
+    }
+    async function popupClosed(first,shown){
+      if(!first)return;
+      const key=keyOf({id:first.term_id,offset:first.offset,sort:first.target});
+      const s=await load(key);
+      if(s?.state!=='bound_wait'||s.attempt!==first.attempt||s.revision!==first.revision)return;
+      const token=live.get(s.attempt);
+      if(!shown||!token||token.lost)return stop(key,s,'sort_target_changed','blocked');
+      token.stage='waiting_focus';
+      transition(s,'waiting_focus');
+      await persist(key,s);
+      const deadline=clock.now()+3000,revision=s.revision;
+      let stable=null;
+      // Sleep outside the action lock. Each sample re-enters with the original revision.
+      const sample=()=>lock(async()=>{
+        const current=await load(key);
+        if(current?.state!=='waiting_focus'||current.attempt!==s.attempt||current.revision!==revision)return;
+        try{
+          assertCurrent(current);
+          const win=await api.windows.getLastFocused();
+          if(win.focused&&(win.id!==s.window||win.type!=='normal'))throw Error('sort_target_changed');
+          if(win.focused){
+            const tab=await api.tabs.get(s.tab);
+            if(tab.url!==token.url||tab.windowId!==s.window)throw Error('sort_target_changed');
+            const epoch=token.epoch;
+            await inspectTarget(api,tab,s.binding,s.document_id);
+            assertCurrent(current);
+            if(epoch===token.epoch&&stable===epoch&&clock.now()<=deadline)
+              return await armAfterFocus(key,current,tab,token);
+            stable=epoch===token.epoch?epoch:null;
+          }else stable=null;
+          const left=deadline-clock.now();
+          if(left<=0)return await stop(key,current,'sort_focus_timeout','blocked');
+          clock.schedule(sample,Math.min(150,left));
+        }catch(e){
+          const reason=['verification_required','sort_binding_conflict','sort_wrong_page'].includes(e.message)?
+            e.message:'sort_target_changed';
+          await stop(key,current,reason,'blocked');
+        }
+      }).catch(()=>{});
+      clock.schedule(sample,0);
+    }
+    async function armAfterFocus(key,s,tab,token){
+      const b=s.binding;
+      await uniqueTab(api,tab,b);
+      await context(api,'confirm',tab,b,s.document_id);
+      await ensureFocused(api,tab);
+      const cap=await inspectTarget(api,tab,b,s.document_id);
+      if(!await matches(s,tab,cap)||s.selected!==cap.selected)throw Error('sort_target_changed');
+      token.stage='arming';
+      transition(s,'arming');
+      await persist(key,s);
+      await ensureFocused(api,tab);
+      assertCurrent(s);
       try{
         const r=await bounded(api.tabs.sendMessage(tab.id,request(s,b,'SHEIN_SORT_ARM')));
         if(r?.attempt!==s.attempt||r.document_id!==s.document_id)throw Error();
@@ -256,11 +324,14 @@ globalThis.SheinSortSession=(()=>{
         const current=await bounded(inspect(tab,b));
         if(current.sort_attempt!==s.attempt||!await matches(s,tab,current)||!s.selected||
            s.selected!==r.selected||s.selected!==current.selected)throw Error();
+        assertCurrent(s);
         diagnostics(s,current);
         if(r.state==='already_selected'&&s.selected===b.sort)await verify(key,s,b,true);
         else if(r.state==='armed'&&s.selected!==b.sort&&current.native_pending===true){
           transition(s,'native_active');s.selection_state='reserved';
           await persist(key,s);
+          assertCurrent(s);
+          await trace(s,'switch');
         }else throw Error();
       }catch{await stop(key,s,'sort_action_unconfirmed');}
       return s;
@@ -287,6 +358,8 @@ globalThis.SheinSortSession=(()=>{
         s={state:'unknown',reason:'sort_action_unconfirmed'};
       }else if(s&&['arming','starting'].includes(s.state)){
         await stop(key,s,'sort_action_unconfirmed');
+      }else if(s&&waiting.has(s.state)){
+        if(!live.has(s.attempt))await stop(key,s,'sort_target_changed','blocked');
       }else if(s&&open.has(s.state)){
         diagnostics(s,cap);
         if(cap.sort_attempt!==s.attempt)await stop(key,s,'sort_action_unconfirmed');
@@ -295,7 +368,7 @@ globalThis.SheinSortSession=(()=>{
         await uniqueTab(api,tab,b);
         await context(api,'attach',tab,b,cap.document_id);
         s=await start(tab,b,cap,key,since);
-        if(s.state==='native_active'){await trace(s,'switch');next='switch';}
+        if(s.state==='bound_wait')next='close_popup';
       }
       if(s?.state==='collecting')next='collecting';
       if(['unknown','blocked'].includes(s?.state))next='blocked';
@@ -304,21 +377,29 @@ globalThis.SheinSortSession=(()=>{
         sort_state:{...safe,term_id:b.id,offset:b.offset,target:b.sort,selected:cap.selected,
           elapsed_ms:s?.elapsed_ms??(s?.since?Math.max(0,Date.now()-s.since):0)}};
     }
-    // A toolbar popup keeps its parent window. Switching windows revokes
-    // outstanding attempts even when the original window later regains focus.
     function invalidateWhere(invalid){
+      for(const token of live.values()){
+        if(invalid(token,token.stage))token.lost=true;
+      }
       void lock(async()=>{
         for(const [key,s] of Object.entries(await session.get(null))){
-          if(!key.startsWith('sort:v5:')||s.mode!==mode||!open.has(s.state)||!invalid(s))continue;
-          if((await load(key))?.attempt===s.attempt)await stop(key,s,'window_unavailable');
+          if(!key.startsWith('sort:v5:')||s.mode!==mode||!open.has(s.state)||!invalid(s,s.state))continue;
+          if((await load(key))?.attempt===s.attempt)await stop(key,s,waiting.has(s.state)?'sort_target_changed':'window_unavailable');
         }
       }).catch(()=>{});
     }
-    api.windows?.onFocusChanged?.addListener(id=>invalidateWhere(s=>s.window!==id));
+    api.windows?.onFocusChanged?.addListener(id=>{
+      for(const token of live.values())token.epoch++;
+      invalidateWhere((s,stage)=>s.window!==id&&!(waiting.has(stage)&&id===-1));
+    });
+    api.tabs.onUpdated?.addListener((id,change)=>{
+      if(change.status==='loading'||change.url)invalidateWhere(s=>s.tab===id);
+    });
+    api.tabs.onDetached?.addListener(id=>invalidateWhere(s=>s.tab===id));
     api.tabs.onActivated?.addListener(({windowId,tabId})=>
       invalidateWhere(s=>s.window===windowId&&s.tab!==tabId));
     api.tabs.onRemoved?.addListener(id=>invalidateWhere(s=>s.tab===id));
-    return {action,observed,stable:(m,sender)=>observed(m,sender,true)};
+    return {action,popupClosed,observed,stable:(m,sender)=>observed(m,sender,true)};
   }
   return {create,discover,context,ensureFocused,uniqueTab,keyOf,visualCapabilities,mode,actions};
 })();

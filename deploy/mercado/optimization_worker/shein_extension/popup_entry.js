@@ -33,12 +33,21 @@
         {start:term.fullPage?'采集当前首页':term.viewport!=null?'读取本批卡片':'开始连续采集'}),export:'导出已保存批次',finishSaved:'原标签已关闭，结束并补交',status:'刷新状态'};
     const buttons={};
     const label=code=>({popular:'Most Popular',rated:'Top Rated',recommend:'Recommend'})[code]||'未知';
+    let port;
+    function attach(message){
+      return new Promise((resolve,reject)=>{
+        port=chrome.runtime.connect({name:'shein-sort-popup'});
+        port.onMessage.addListener(resolve);
+        port.onDisconnect.addListener(()=>reject(Error('message_unavailable')));
+        port.postMessage(message);
+      });
+    }
     function render(result,action){
       const s=result.sort_state;
       if(result.mode!==mode||result.page_mode!==mode||result.sort_capability!=='controls-v1'||
         s?.target!==term.sort||s.term_id!==term.id||s.offset!==term.offset)throw Error('sort_extension_upgrade_required');
-      const switching=action==='attach'&&result.next==='switch'&&s.state==='native_active';
-      const notice=switching?'请切换为 '+label(term.sort):
+      const switching=action==='attach'&&result.next==='close_popup'&&s.state==='bound_wait';
+      const notice=switching?'已绑定 · 目标 '+label(term.sort)+' · 请关闭弹窗等待核验':
         result.next==='blocked'?'已暂停':
         result.next==='collecting'?'正在采集，无需点击':
         s.state==='native_active'?'已建立监听，请勿重复点击':'正在核验，无需点击';
@@ -48,6 +57,7 @@
       status.textContent=[notice,result.exported?'已导出':'',s.reason||result.error||result.paused||result.reason,
         '已存批数 '+(result.count??term.offset)].filter(Boolean).join('\n');
       payload.textContent=JSON.stringify(result,null,2);
+      if(switching&&!closed)port.postMessage({type:'displayed',attempt:s.attempt});
       if(!closed&&!switching&&(['arming','verifying','starting'].includes(s.state)||result.running))
         timer=setTimeout(()=>act('status'),1000);
     }
@@ -56,7 +66,7 @@
       clearTimeout(timer);
       busy=true;
       try{
-        const send=a=>chrome.runtime.sendMessage({type:'SHEIN_TERM_ACTION',mode,action:a,
+        const send=a=>(a==='attach'?attach:message=>chrome.runtime.sendMessage(message))({type:'SHEIN_TERM_ACTION',mode,action:a,
           document_id:doc,window:tab.windowId,query:term.query,offset:term.offset,target:term.sort,
           id:term.id,tab:tab.id});
         let result=await send(action);

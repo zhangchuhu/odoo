@@ -9,7 +9,7 @@ test('pending without popup, one capture even after duplicate observations and r
   await f.reply();await f.stable();
   assert.equal(f.started.length,1);
   assert.equal((await f.act()).next,'collecting');
-  assert.deepEqual(f.api.calls,['attach','before_begin']);
+  assert.deepEqual(f.api.calls,['attach','confirm','before_begin']);
 });
 test('already selected auto starts with initial proof only',async()=>{
   const f=fixture();f.cap.selected='popular';await f.act();
@@ -79,6 +79,27 @@ test('same offset must resume the persisted attempt without another arm or begin
   const r=await f.act('attach',null,{},'same');
   assert.equal(r.next,'collecting');
   assert.equal(f.api.arm.attempt,original);
-  assert.deepEqual(f.api.calls,['attach','before_begin','resume']);
+  assert.deepEqual(f.api.calls,['attach','confirm','before_begin','resume']);
   assert.equal(f.started.length,1);
+});
+test('focus loss before start receipt does not consume it',async()=>{
+  const f=fixture();await f.act();await f.observe();
+  const query=f.api.tabs.query;
+  f.api.tabs.query=async o=>{if(o.url)f.focus(false);return query(o);};
+  await f.reply();
+  assert.ok(!f.api.calls.includes('before_begin'));
+  assert.equal(f.started.length,0);
+});
+test('lost focus after receipt forbids start or replay',async()=>{
+  const f=fixture();await f.act();await f.observe();
+  const send=f.api.runtime.sendNativeMessage;
+  f.api.runtime.sendNativeMessage=async(h,m)=>{
+    const r=await send(h,m);
+    if(m.phase==='before_begin')f.focus(false);
+    return r;
+  };
+  await f.reply();f.focus(true);
+  await f.act();
+  assert.equal(f.api.calls.filter(x=>x==='before_begin').length,1);
+  assert.equal(f.started.length,0);
 });

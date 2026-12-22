@@ -325,6 +325,32 @@
     if(active.has(b.id)||(old&&!resumable(old,b)))throw Error('term_binding_conflict');
     await begin(tab,b,null,doc);
   });
+  // A single port owns the first attach. Disconnect can only request a fresh
+  // foreground check, and only after that popup displayed this exact attempt.
+  chrome.runtime.onConnect?.addListener(port=>{
+    if(port.name!=='shein-sort-popup'||port.sender?.id!==chrome.runtime.id||
+       port.sender.url!==chrome.runtime.getURL('popup_entry.html'))return;
+    let started=false,closed=false,shown=false,first;
+    port.onDisconnect.addListener(()=>{
+      closed=true;
+      void lock(()=>sorting.popupClosed(first,shown)).catch(()=>{});
+    });
+    port.onMessage.addListener(m=>{
+      if(closed)return;
+      if(started){
+        if(first&&m?.type==='displayed'&&m.attempt===first.attempt)shown=true;
+        return;
+      }
+      if(m?.type!=='SHEIN_TERM_ACTION'||m.action!=='attach'||!m.document_id)return;
+      started=true;
+      void lock(async()=>{
+        if(closed)return;
+        const result=await action(m);
+        if(result.next==='close_popup')first=result.sort_state;
+        if(!closed)port.postMessage(result);
+      }).catch(e=>{if(!closed)port.postMessage({error:e.message});});
+    });
+  });
   async function action(m){
     const tab=await chrome.tabs.get(m.tab);
     const linkKey='worker-search:'+tab.id;
@@ -433,6 +459,7 @@
       return true;
     }
     if(m?.type!=='SHEIN_TERM_ACTION'||sender.id!==chrome.runtime.id||sender.url!==chrome.runtime.getURL('popup_entry.html'))return false;
+    if(m.action==='attach'){respond({error:'sort_extension_upgrade_required'});return false;}
     lock(()=>action(m)).then(respond,e=>respond({error:e.message}));
     return true;
   });

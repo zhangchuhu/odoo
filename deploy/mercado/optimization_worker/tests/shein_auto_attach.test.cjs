@@ -1,15 +1,16 @@
 const test=require('node:test'),assert=require('node:assert/strict');
 const {fixture}=require('./sort_fixture.cjs');
 test('942 closing the popup and reopening never cancels or repeats switch',async()=>{
-  const f=fixture();
+  const f=fixture({manual:true});
   assert.equal((await f.act('status')).next,'waiting');
-  assert.equal((await f.act()).next,'switch');
+  assert.equal((await f.act()).next,'close_popup');
+  await f.closePopup();await f.advance(300);
   const attempt=f.api.arm.attempt;
   f.restart();
   assert.equal((await f.act()).next,'waiting');
   assert.equal(f.api.arm.attempt,attempt);
   assert.equal((await f.act('status')).sort_state.state,'native_active');
-  assert.deepEqual(f.api.calls,['attach']);
+  assert.deepEqual(f.api.calls,['attach','confirm']);
   assert.equal(await f.observe(1),false);
 });
 test('same selection needs no click',async()=>{
@@ -22,3 +23,38 @@ test('wrong tab or rejected binding never arms',async()=>{
   await assert.rejects(f.act());f.tab.active=true;f.api.denied=true;
   await assert.rejects(f.act());assert.ok(!f.api.arm);
 });
+test('949 waits outside the popup for two stable original foreground samples',async()=>{
+  const f=fixture({manual:true});
+  f.focus(false);
+  assert.equal((await f.act()).next,'close_popup');
+  assert.equal(f.armCount(),0);
+  assert.equal((await f.act()).next,'waiting');
+  await f.closePopup();
+  await f.advance(500);
+  assert.equal(f.armCount(),0);
+  f.focus(true);
+  await f.advance(300);
+  assert.equal(f.armCount(),1);
+  assert.equal(f.started.length,0);
+  await f.closePopup();
+  await f.advance(500);
+  assert.equal(f.armCount(),1);
+});
+for(const fault of ['timeout','switch','tab','reload','early','restart','stale','cancel']){
+  test('no arm on handoff '+fault,async()=>{
+    const f=fixture({manual:true});
+    await f.act();
+    if(fault==='restart')f.restart();
+    if(fault==='cancel')f.api.denied=true;
+    if(fault==='timeout')f.focus(false);
+    await f.closePopup(fault!=='early');
+    if(fault==='switch'){f.focus(true,7);f.focus(true);}
+    if(fault==='tab'){f.activate(88);f.activate(4);}
+    if(fault==='reload')f.reload();
+    if(fault==='stale')f.cap.document_id='new';
+    await f.advance(3200);
+    assert.equal(f.armCount(),0);
+    assert.equal(f.started.length,0);
+    if(fault==='timeout')assert.equal((await f.act('status')).sort_state.reason,'sort_focus_timeout');
+  });
+}
