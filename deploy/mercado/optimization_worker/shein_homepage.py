@@ -55,7 +55,7 @@ def instructions() -> str:
         '关闭弹窗，报告 SHEIN_SORT:popup_closed。调用 binding_status，核对 binding.sort_handoff 的 term_id、offset、sort_code 与当前轮次一致，offset 对应 start_batch。'
         '若 state 为 bound_wait 或 waiting_focus，等待 3 秒后仅再只读查一次。仅 state=switch 且原窗口原标签在前台时，'
         '报告 SHEIN_SORT:handoff_ready，重新截图定位。verifying 或 collecting 等待自动采集，不操作鼠标。'
-        'blocked 时按 reason 停止。未点击且确认为 sort_focus_timeout 时报告 SHEIN_SORT:focus_timeout 并以 sort_focus_timeout 暂停。'
+        'blocked 时按 reason 停止。监听建立前 sort_changed 按 sort_target_changed、sort_ambiguous 按 homepage_controls_missing 处理。未点击且确认为 sort_focus_timeout 时报告 SHEIN_SORT:focus_timeout 并以 sort_focus_timeout 暂停。'
         '未点击时 sort_target_changed、sort_binding_conflict 分别报告 SHEIN_SORT:target_changed、SHEIN_SORT:binding_conflict。'
         '状态缺失、仍等待或回执不明时停止并保留断点，不推断已点击，不重开弹窗，不手动启动。'
         '显示正在核验或正在采集则无需点击网页，关闭弹窗等待自动采集。已选中零点击。'

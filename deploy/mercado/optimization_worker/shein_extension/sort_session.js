@@ -91,7 +91,8 @@ globalThis.SheinSortSession=(()=>{
     // Events may arrive while the action lock is held across Chrome calls.
     const live=new Map();
     function assertCurrent(s){
-      if(live.get(s.attempt)?.lost)throw Error('sort_target_changed');
+      const token=live.get(s.attempt);
+      if(!token||token.lost)throw Error('sort_target_changed');
     }
     const {session,local}=api.storage;
     const get=async(store,key)=>(await store.get(key))[key];
@@ -250,6 +251,10 @@ globalThis.SheinSortSession=(()=>{
       const key=keyOf({id:m.id,offset:m.offset,sort:m.code}),s=await load(key),b=s?.binding;
       if(!b||b.query!==m.query||b.id!==m.id||b.sort!==m.code||b.offset!==m.offset||
          s.attempt!==m.attempt||s.document_id!==m.document_id||s.tab!==tab.id||s.window!==tab.windowId)return false;
+      // A restarted MV3 worker may only continue the recorded attempt. Restore
+      // synchronous event tracking before any asynchronous proof or receipt work.
+      if(!live.has(s.attempt)&&['native_active','verifying'].includes(s.state))
+        live.set(s.attempt,{tab:s.tab,window:s.window,stage:s.state,epoch:0,query:b.query});
       if(stable&&s.state==='verifying'&&s.tab===tab.id&&s.window===tab.windowId){
         check(key,s,b);
         return true;
@@ -272,7 +277,7 @@ globalThis.SheinSortSession=(()=>{
         tab:tab.id,window:tab.windowId,session:await sessionId(),document_id:cap.document_id,
         since,selected:cap.selected,attempt:crypto.randomUUID(),owner:'native',selection_state:'none',
         state:'bound_wait',phase:'bound_wait',begin_count:0};
-      live.set(s.attempt,{tab:s.tab,window:s.window,url:tab.url,stage:'bound_wait',epoch:0});
+      live.set(s.attempt,{tab:s.tab,window:s.window,url:tab.url,query:b.query,stage:'bound_wait',epoch:0});
       await persist(key,s);
       try{await handoff(s,'bound_wait');}
       catch{await stop(key,s,'sort_binding_conflict','blocked');}
@@ -311,8 +316,14 @@ globalThis.SheinSortSession=(()=>{
             assertCurrent(current);
             if(epoch===token.epoch&&stable===epoch&&clock.now()<=deadline){
               const elapsed=clock.now()-start;
-              await trace(current,elapsed<500?'focus_fast':elapsed<1500?'focus_recovered':'focus_slow');
-              return await armAfterFocus(key,current,tab,token);
+              const b=current.binding;
+              await uniqueTab(api,tab,b);
+              await context(api,'confirm',tab,b,current.document_id);
+              const cap=await inspectTarget(api,tab,b,current.document_id);
+              if(!await matches(current,tab,cap)||current.selected!==cap.selected)throw Error('sort_target_changed');
+              assertCurrent(current);
+              // Focus can bounce during the native round trip. Discard both samples.
+              if(epoch===token.epoch)return await armAfterFocus(key,current,tab,token,elapsed);
             }
             stable=epoch===token.epoch?epoch:null;
           }else stable=null;
@@ -327,16 +338,13 @@ globalThis.SheinSortSession=(()=>{
       }).catch(()=>{});
       clock.schedule(sample,0);
     }
-    async function armAfterFocus(key,s,tab,token){
+    async function armAfterFocus(key,s,tab,token,elapsed){
       const b=s.binding;
-      await uniqueTab(api,tab,b);
-      await context(api,'confirm',tab,b,s.document_id);
-      await ensureFocused(api,tab);
-      const cap=await inspectTarget(api,tab,b,s.document_id);
-      if(!await matches(s,tab,cap)||s.selected!==cap.selected)throw Error('sort_target_changed');
       token.stage='arming';
       transition(s,'arming');
       await persist(key,s);
+      await trace(s,elapsed<500?'focus_fast':elapsed<1500?'focus_recovered':'focus_slow');
+      await uniqueTab(api,tab,b);
       await ensureFocused(api,tab);
       assertCurrent(s);
       try{
@@ -356,12 +364,18 @@ globalThis.SheinSortSession=(()=>{
         else if(r.state==='armed'&&s.selected!==b.sort&&current.native_pending===true){
           transition(s,'native_active');s.selection_state='reserved';
           await persist(key,s);
+          await uniqueTab(api,tab,b);
+          await ensureFocused(api,tab);
           assertCurrent(s);
+          token.switchSent=true;
           await handoff(s,'switch');
           assertCurrent(s);
           await trace(s,'switch');
         }else throw Error();
-      }catch{await stop(key,s,'sort_action_unconfirmed');}
+      }catch(e){
+        await stop(key,s,e.message==='sort_binding_conflict'&&s.state==='native_active'&&!token.switchSent?
+          'sort_binding_conflict':'sort_action_unconfirmed');
+      }
       return s;
     }
     async function action(m,tab,b,resume=false,continueSaved){
@@ -406,12 +420,14 @@ globalThis.SheinSortSession=(()=>{
           elapsed_ms:s?.elapsed_ms??(s?.since?Math.max(0,Date.now()-s.since):0)}};
     }
     function invalidateWhere(invalid){
-      for(const token of live.values()){
+      const unaffected=new Set();
+      for(const [attempt,token] of live){
         if(invalid(token,token.stage))token.lost=true;
+        else unaffected.add(attempt);
       }
       void lock(async()=>{
         for(const [key,s] of Object.entries(await session.get(null))){
-          if(!key.startsWith('sort:v5:')||s.mode!==mode||!open.has(s.state)||!invalid(s,s.state))continue;
+          if(!key.startsWith('sort:v5:')||s.mode!==mode||!open.has(s.state)||unaffected.has(s.attempt)||!invalid(s,s.state))continue;
           if((await load(key))?.attempt===s.attempt)await stop(key,s,waiting.has(s.state)?'sort_target_changed':'window_unavailable');
         }
       }).catch(()=>{});
@@ -420,8 +436,15 @@ globalThis.SheinSortSession=(()=>{
       for(const token of live.values())token.epoch++;
       invalidateWhere((s,stage)=>s.window!==id&&!(waiting.has(stage)&&id===-1));
     });
+    function tabChanged(id,url){
+      const query=url&&SheinTerm.homeQuery(url);
+      invalidateWhere(s=>s.tab===id||(query&&query===SheinTerm.normalize(s.query||s.binding?.query||'')));
+    }
+    api.tabs.onCreated?.addListener(tab=>{
+      if(tab.url||tab.pendingUrl)tabChanged(tab.id,tab.pendingUrl||tab.url);
+    });
     api.tabs.onUpdated?.addListener((id,change)=>{
-      if(change.status==='loading'||change.url)invalidateWhere(s=>s.tab===id);
+      if(change.status==='loading'||change.url)tabChanged(id,change.url);
     });
     api.tabs.onDetached?.addListener(id=>invalidateWhere(s=>s.tab===id));
     api.tabs.onActivated?.addListener(({windowId,tabId})=>

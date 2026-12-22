@@ -82,3 +82,36 @@ test('handoff states follow the first popup and require Worker acknowledgement',
     }
   }
 });
+for(const overlap of ['confirm','arm','bounce','sibling']){
+  test('no stale switch when original tab changes during '+overlap,async()=>{
+    const f=fixture({manual:true});
+    const {api,tab}=f,send=api.runtime.sendNativeMessage,toPage=api.tabs.sendMessage;
+    const states=[];
+    let changed=false;
+    api.tabs.query=async q=>q.url&&changed&&['confirm','arm'].includes(overlap)?[tab,{...tab,id:33}]:[tab];
+    api.runtime.sendNativeMessage=async(h,m)=>{
+      if(m.phase==='handoff')states.push(m.state);
+      if(!changed&&m.phase==='attach'&&api.calls.length&&overlap!=='arm'){
+        changed=true;
+        if(overlap==='bounce'){f.focus(false);f.focus(true);}
+        if(overlap==='sibling'){f.navigateSibling(tab.url);f.navigateSibling('about:blank');}
+      }
+      return send(h,m);
+    };
+    api.tabs.sendMessage=async(id,m)=>{
+      if(overlap==='arm'&&m.type==='SHEIN_SORT_ARM')changed=true;
+      return toPage(id,m);
+    };
+    await f.act();await f.closePopup();await f.advance(150);
+    assert.equal(changed,true);
+    assert.equal(states.includes('switch'),false);
+    assert.equal(f.armCount(),overlap==='arm'?1:0);
+    if(overlap==='bounce'){
+      await f.advance(299);
+      assert.equal(f.armCount(),0);
+      await f.advance(1);
+      assert.equal(f.armCount(),1);
+      assert.equal(states.at(-1),'switch');
+    }else assert.equal(states.at(-1),'blocked');
+  });
+}

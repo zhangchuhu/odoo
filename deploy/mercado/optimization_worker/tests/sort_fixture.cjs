@@ -37,6 +37,7 @@ function fixture({manual=false}={}){
   const focus=(value,id=2)=>{focused=value;windowId=id;events.focus(value?id:-1);};
   const activate=tabId=>events.activate({tabId,windowId:2});
   const reload=()=>events.update(4,{status:'loading'});
+  const navigateSibling=url=>events.update(33,{url});
   async function advance(ms){
     const until=now+ms;await chain;
     while(job&&job.at<=until){
@@ -72,6 +73,6 @@ function fixture({manual=false}={}){
     resolve(api.proof={...m,state:reason?'unknown':'verified',reason,proof:{round_id:id,sort_code:'popular',query:'dress',page:1,refresh}});
     await new Promise(r=>setImmediate(r));await chain;
   };
-  return {focus,activate,reload,closePopup,advance,armCount:()=>arms,tab,cap,act,stable:()=>lock(()=>session.stable(api.arm,{tab,frameId:0,url:tab.url})),api,observe,requests,started,reply,restart(){session=create();}};
+  return {focus,activate,reload,navigateSibling,closePopup,advance,armCount:()=>arms,tab,cap,act,stable:()=>lock(()=>session.stable(api.arm,{tab,frameId:0,url:tab.url})),api,observe,requests,started,reply,restart(){session=create();}};
 }
 module.exports={fixture,key,mode};

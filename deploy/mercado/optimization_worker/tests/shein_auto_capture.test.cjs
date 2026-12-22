@@ -103,3 +103,22 @@ test('lost focus after receipt forbids start or replay',async()=>{
   assert.equal(f.api.calls.filter(x=>x==='before_begin').length,1);
   assert.equal(f.started.length,0);
 });
+test('restart still tracks a focus loss during the last check before the start receipt',async()=>{
+  const f=fixture();await f.act();f.restart();await f.observe();
+  const send=f.api.tabs.sendMessage,host=f.api.runtime.sendNativeMessage;
+  let verified=false,bounced=false;
+  f.api.runtime.sendNativeMessage=async(h,m)=>{
+    if(m.phase==='verified')verified=true;
+    return host(h,m);
+  };
+  f.api.tabs.sendMessage=async(id,m)=>{
+    if(verified&&!bounced&&m.type==='SHEIN_SORT_CAPABILITIES'){
+      bounced=true;f.focus(false);f.focus(true);
+    }
+    return send(id,m);
+  };
+  await f.reply();
+  assert.equal(bounced,true);
+  assert.equal(f.api.calls.includes('before_begin'),false);
+  assert.equal(f.started.length,0);
+});

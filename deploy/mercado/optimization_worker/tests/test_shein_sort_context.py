@@ -39,6 +39,17 @@ class SortTest(unittest.TestCase):
         self.assertIsNone(gate.status(ctx))
         self.assertFalse(update('blocked'))
 
+    def test_arm_page_changed_reaches_terminal_blocked(self):
+        gate = SortGate(lambda: CONTEXT, PEER)
+        msg = dict(MSG,native_origin=ORIGIN)
+        self.assertTrue(gate.handle(msg)['ok'])
+        handoff = dict(msg,phase='handoff',attempt=ATTEMPT)
+        for state in ('bound_wait','waiting_focus'):
+            self.assertTrue(gate.handle(dict(handoff,state=state))['ok'])
+        self.assertTrue(gate.handle(dict(handoff,state='blocked',reason='sort_changed'))['ok'])
+        self.assertEqual(gate.status(CONTEXT)['reason'],'sort_changed')
+        self.assertFalse(gate.handle(dict(handoff,state='switch'))['ok'])
+
     def test_fresh_or_current_only(self):
         self.assertTrue(current_task(CLAIM, []))
         retry = dict(CLAIM, lease_epoch=2)

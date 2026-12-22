@@ -24,7 +24,7 @@ FOCUS_EVENTS = {'focus_fast','focus_recovered','focus_slow'} | {
     for window in ('same','other') for kind in ('normal','other')
 }
 STOP_REASONS = ('sort_focus_timeout', 'sort_target_changed', 'sort_binding_conflict',
-                'sort_action_unconfirmed', 'sort_refresh_unconfirmed', 'sort_unconfirmed',
+                'sort_action_unconfirmed', 'sort_refresh_unconfirmed', 'sort_unconfirmed', 'sort_changed',
                 'verification_required', 'sort_wrong_page', 'sort_ambiguous', 'window_unavailable')
 
 
@@ -148,9 +148,7 @@ class SortGate:
         if set(m) != fields | {'term_id','offset','sort_code'} or type(m['offset']) is not int:
             return reject
         if m['operation'] == 'shein_sort_event':
-            if (m['phase'] not in (*FOCUS_EVENTS, *STOP_REASONS, 'switch','initial','observed','verified','collecting','window_unavailable',
-                                   'sort_action_unconfirmed','sort_changed','sort_wrong_page','sort_ambiguous',
-                                   'sort_unconfirmed','sort_refresh_unconfirmed','verification_required')
+            if (m['phase'] not in (*FOCUS_EVENTS, *STOP_REASONS, 'switch','initial','observed','verified','collecting')
                     or not self.bound or self.bound[:3] != (m['term_id'],m['offset'],m['sort_code'])
                     or self.bound[4:] != (m['tab_id'],m['window_id'],m['document_id'])):
                 return reject
