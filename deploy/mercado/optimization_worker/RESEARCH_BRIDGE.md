@@ -17,7 +17,9 @@ Stop on duplicate targets.
 For every new or corrected SHEIN query, ignore suggestions and submit only
 with the Search button. Enter/Return is reserved for address bar navigation.
 
-Reuse an already verified matching first page. When an editable search field is
+Reuse an already verified matching first page. An extra or missing word
+means a different query. Leave unrelated tabs untouched and open a fresh
+task tab when no exact match exists. When an editable search field is
 present, skip the entry click. Only on the settled US storefront root, in the
 original foreground tab with no pending submission or obstruction, a Search
 container may have a button but no editable field. Click its unique enabled
@@ -31,10 +33,17 @@ missing, report `search_input_missing`. Never retry the entry click.
 1. Replace the entire site search value with `await app.setValue(inputId, query)`.
 2. Read the input again with `getAXState`. Require its full Value to equal
    the assigned query exactly. If old text remains, correct and recheck once.
-   Never submit a mismatch or rely on placeholder text.
+   A focused search field can render its changed text inline after
+   “搜索文本字段 (settable)” without a literal Value: label. Verify the same
+   field and its focused row agree on the entire assigned text. An explicit
+   Value: takes precedence. Ignore placeholders, accessible names and the
+   previous results heading. Never submit a mismatch.
 3. From the new state, click the unique enabled Search button for that input
-   once with `await app.click(searchButtonId)`. Stop if the button is missing,
-   disabled or ambiguous.
+   once with `await app.click(searchButtonId)`. When AX omits the button,
+   a fresh same-window screenshot may instead identify the unique, enabled
+   magnifier beside that field for a single precise click. Never try both.
+   Stop if missing, disabled or ambiguous. For unverifiable text or submit
+   controls use code `page_unreadable` with symptom `homepage_controls_missing`.
 4. Wait for the results to settle. Verify the complete query in the visible
    “Search results for” heading (ignoring only case and whitespace differences),
    the results URL and page one. Apply this check to reused tabs without resubmitting.

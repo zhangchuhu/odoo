@@ -89,6 +89,21 @@ class SearchInstructions(unittest.TestCase):
                 self.assertNotIn(entry, prompt(quick, mx=True))
                 self.assertNotIn(entry, prompt(quick, gallery=True))
 
+    def test_stale_similar_tab_and_inline_search_field_value(self):
+        # #961: a different tab contained an extra "slit". AX then returned
+        # "48 搜索文本字段 (settable) <query>" without a literal Value: label.
+        for quick in (False, True):
+            with self.subTest(quick=quick):
+                text = prompt(quick)
+                before, submit, after = text.partition('await app.click(searchButtonId)')
+                self.assertTrue(submit)
+                self.assertLess(before.index('多词、少词或近似词均不匹配'), before.index('super+t'))
+                check = before.split('await app.setValue(inputId, query)')[1]
+                for token in ('搜索文本字段 (settable)', '同一输入框', '完整文本', 'Value:',
+                              '新截图', '放大镜', '不得猜测'):
+                    self.assertIn(token, check)
+                self.assertIn('Search results for', after)
+
     def test_shein_search_replaces_and_checks_value_before_button_submit(self):
         for quick in (False, True):
             text = prompt(quick)

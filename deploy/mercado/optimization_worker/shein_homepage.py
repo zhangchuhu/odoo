@@ -13,12 +13,16 @@ _SITE_SEARCH = (
     '入口不明确、出现验证或跳转异常就停止。核对后仍无输入框才报 search_input_missing。'
     '用 getAXState 定位唯一可见的站内搜索输入框，执行 await app.setValue(inputId, query) 替换全部旧词，不粘贴或追加。'
     '单独重新读取 getAXState，核对输入框的完整 Value 与 query 逐字一致，不能用占位符或部分匹配代替。'
+    '完整值可在 Value: 后，也可直接显示在“搜索文本字段 (settable)”后。后者须核对同一输入框写入后变化的完整文本与焦点行一致且等于 query，无需字面 Value: 标签。'
+    '有明确 Value: 时以其为准。不得把控件名、联想或旧结果标题当成输入值。提交前标题仍是旧词属于正常现象。'
     '旧词残留或内容不符时不得点击，可重新定位后用 setValue 纠正并复核一次，仍不一致则停止。'
-    '核对通过后，从最新控件树定位同一搜索框关联的唯一可用 Search 按钮，单独执行 await app.click(searchButtonId) 一次。按钮缺失、不可用或不唯一时停止。'
+    '核对通过后，从最新控件树定位同一搜索框关联的唯一可用 Search 按钮。'
+    '若控件树未标出按钮，先用原窗口新截图核实该输入框旁唯一明确可用的搜索放大镜，只有能精确定位时才可按截图点击一次。'
+    '不得猜测或补点。控件树已定位时只单独执行 await app.click(searchButtonId) 一次。两种点击二选一。按钮缺失、不可用或不唯一时停止。'
     '等待页面加载稳定，重新读取结果标题 Search results for，核对引号内完整词与 query 一致（仅忽略大小写及空白差异），'
     '同时核对结果网址的搜索词和第 1 页。复用已有结果页也必须通过相同核验，匹配时无需再次搜索。'
     '输入框变化不能证明结果已更新。提交任务词后结果不明或标题仍不匹配时不得重复提交，不绑定、不排序。'
-    '无未决操作时按实际情况报告 page_unreadable，输入框缺失用 search_input_missing，无法确定 Search 按钮用 homepage_controls_missing，未确认结果用 results_not_visible。'
+    '无未决操作时报告 code=page_unreadable，不得用作 symptom。输入框缺失用 symptom=search_input_missing，输入值或 Search 按钮无法核实用 homepage_controls_missing，未确认结果用 results_not_visible。'
 )
 
 
@@ -66,7 +70,7 @@ def instructions() -> str:
         '确证低版本报告 extension_version_unsupported。此时不要打开采集弹窗。'
         '同词续采先核对原任务标签。已触发采集或回执不明先只读查状态，禁止重触发。'
         '仅当已分配搜索、本轮尚未排序和采集且无未决操作时导航。下一排序优先复用上一轮已确认的同词首页。不依赖 getBrowser、createBrowserTab 或标签枚举接口。'
-        '先核对普通窗口。已有唯一匹配的 SHEIN 首页结果标签则直接复用，同词多个标签暂停。'
+        '先核对普通窗口。已有唯一匹配的 SHEIN 首页结果标签则直接复用，同词多个标签暂停。仅整词序列一致才算同词，忽略大小写和空白差异。多词、少词或近似词均不匹配，不改写其他任务的旧结果页。'
         '无匹配时在普通窗口用 app.pressKey("super+t") 新建任务标签，确认新标签后用 app.pressKey("super+l") 定位地址栏，'
         '用 app.paste("https://us.shein.com/") 粘贴首页网址再按 Return，不用 typeText 输入网址。'
         '核实实际网址。若本轮新标签明确显示 https//us.shein.com/ 等输入错误，仅纠正一次，重新选中地址栏粘贴完整首页网址并核对。'
