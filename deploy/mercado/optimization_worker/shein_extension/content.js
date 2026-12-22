@@ -382,7 +382,7 @@
     chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       if(message?.type==='SHEIN_SORT_CAPABILITIES'){
         documentId ||= crypto.randomUUID();
-        sendResponse({mode:SheinSortControls.mode,document_id:documentId,
+        sendResponse({mode:SheinSortControls.mode,document_id:documentId,sort_capability:"controls-v1",visual_capability:"visual-native-v1",
           selected:SheinSort.readSort(document),blocked:!!detectBlockingWall()});
         return false;
       }

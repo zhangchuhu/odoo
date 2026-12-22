@@ -1,78 +1,91 @@
-const test=require('node:test'),assert=require('node:assert/strict');
-require('../shein_extension/term_collection.js');
-require('../shein_extension/sort_session.js');
-const id='a'.repeat(64),mode='native-sort-v5',key='sort:v5:'+id+':0:popular';
-function fixture({manual=false,firstTickDelay=0}={}){
-  const tab={id:4,windowId:2,active:true,url:'https://us.shein.com/pdsearch/dress/?src=normal'};
-  const b={id,query:'dress',offset:0,fullPage:true,sort:'popular',viewport:null,anchor:[],anchorY:null},requests=[],started=[];
-  const storage=()=>{const data={};return {get:async k=>structuredClone(k?{[k]:data[k]}:data),
-    set:async o=>Object.assign(data,structuredClone(o)),remove:async k=>delete data[k]}};
-  const cap={mode,visual_capability:'visual-native-v1',sort_capability:'controls-v1',document_id:'doc',selected:'recommend',native_pending:true};
-  const api={windows:{get:async id=>({id,type:'normal'}),getLastFocused:async()=>({id:2,focused:true,type:'normal'})},calls:[],runtime:{sendNativeMessage:async(host,m)=>{
-    if(m.operation==='shein_sort_event')return {ok:true};
-    if(m.phase==='handoff')return {ok:!api.denied,protocol:mode,next:m.state};
-    const confirm=m.phase==='attach'&&api.calls.includes('attach');
-    api.calls.push(confirm?'confirm':m.phase);
-    return api.denied?{ok:false}:{ok:true,protocol:mode,next:confirm?'status':m.phase==='attach'?'armed':m.phase==='resume'?'resume':'begin'};
-  }},storage:{local:storage(),session:storage()},tabs:{get:async()=>tab,query:async()=>[tab],
-    sendMessage:async(t,m)=>{
-      if(m.type==='SHEIN_SORT_CAPABILITIES')return cap;
-      if(m.type==='SHEIN_SORT_VALIDATE')return {state:'valid',document_id:cap.document_id};
-      if(m.type==='SHEIN_SORT_CANCEL')return {};
-      if(m.type==='SHEIN_SORT_RECHECK')return api.stale?null:api.proof;
-      if(m.type==='SHEIN_SORT_ARM'){
-        arms++;api.arm=m;cap.sort_attempt=m.attempt;
-        return api.lost?null:{...m,selected:cap.selected,state:cap.selected===b.sort?'already_selected':'armed'};
-      }
-      return new Promise(resolve=>requests.push({m,resolve}));
-    }}};
-  let chain=Promise.resolve(),now=0,job,arms=0,first,focused=true,windowId=2;
-  const clock={now:()=>now,schedule(fn,delay){job={fn,at:now+delay+firstTickDelay};firstTickDelay=0;}};
-  const events={};
-  const listen=name=>({addListener(fn){events[name]=fn;}});
-  api.windows.getLastFocused=async()=>({id:windowId,focused,type:'normal'});
-  api.windows.onFocusChanged=listen('focus');
-  api.tabs.onActivated=listen('activate');
-  api.tabs.onUpdated=listen('update');
-  const focus=(value,id=2)=>{focused=value;windowId=id;events.focus(value?id:-1);};
-  const activate=tabId=>events.activate({tabId,windowId:2});
-  const reload=()=>events.update(4,{status:'loading'});
-  const navigateSibling=url=>events.update(33,{url});
-  async function advance(ms){
-    const until=now+ms;await chain;
-    while(job&&job.at<=until){
-      const current=job;job=null;now=current.at;await current.fn();await chain;
-    }
-    now=until;
-  }
-  async function closePopup(shown=true){
-    await lock(()=>session.popupClosed(first,shown));
-    await advance(0);
-  }
-  function lock(fn){const r=chain.then(fn);chain=r.catch(()=>{});return r;}
-  const create=()=>SheinSortSession.create(api,async()=>'session',lock,async(...args)=>started.push(args),clock);
-  let session=create();
-  const sendAction=(action='attach',native_result,extra={},resume=false)=>lock(()=>session.action({mode,action,document_id:'doc',offset:0,target:'popular',window:2,query:'dress',attempt:api.arm?.attempt,native_result,...extra},tab,b,resume));
-  async function act(...args){
-    const result=await sendAction(...args);
-    if(result.next==='close_popup'){
-      first=result.sort_state;
-      if(!manual){
-        await closePopup();await advance(200);
-        return sendAction('status');
-      }
-    }
-    return result;
-  }
-  const observe=(frameId=0)=>lock(()=>{
-    cap.selected_at??=Date.now();
-    return session.observed(api.arm,{tab,frameId,url:tab.url});
-  });
-  const reply=async(refresh='changed',reason)=>{
-    const {m,resolve}=requests.shift();cap.selected='popular';
-    resolve(api.proof={...m,state:reason?'unknown':'verified',reason,proof:{round_id:id,sort_code:'popular',query:'dress',page:1,refresh}});
-    await new Promise(r=>setImmediate(r));await chain;
+const assert=require('node:assert/strict');
+const id='a'.repeat(64);
+// Exercise the service worker listener with a shared durable store and fresh
+// globals for each simulated Chrome service-worker lifetime.
+function databaseFixture(){
+  const stores={};
+  const db={
+    createObjectStore(name){stores[name]=new Map();},
+    transaction(){
+      const tx={objectStore(name){
+        const store=stores[name];
+        const write=()=>queueMicrotask(()=>tx.oncomplete?.());
+        return {
+          get(key){
+            const req={result:structuredClone(store.get(JSON.stringify(key)))};
+            queueMicrotask(()=>req.onsuccess());return req;
+          },
+          put(value,key){store.set(JSON.stringify(key),structuredClone(value));write();},
+          add(value,key){assert.ok(!store.has(JSON.stringify(key)));this.put(value,key);},
+          delete(range){
+            for(const key of store.keys())if(JSON.parse(key)[0]===range[0][0])store.delete(key);
+            write();
+          },
+        };
+      }};return tx;
+    },
   };
-  return {focus,activate,reload,navigateSibling,closePopup,advance,armCount:()=>arms,tab,cap,act,stable:()=>lock(()=>session.stable(api.arm,{tab,frameId:0,url:tab.url})),api,observe,requests,started,reply,restart(){session=create();}};
+  return {stores,open(){
+    const req={result:db};queueMicrotask(()=>{
+      if(!stores.terms)req.onupgradeneeded();
+      req.onsuccess();
+    });return req;
+  }};
 }
-module.exports={fixture,key,mode};
+function worker(db,tab,respondToTab,files,platform="SHEIN"){
+  const vm=require('node:vm'),fs=require('node:fs'),path=require('node:path');
+  let listener,activeTab=tab,queue=Promise.resolve();
+  const event={addListener(){}};
+  const chrome={
+    windows:{getLastFocused:async()=>({id:tab.windowId,focused:true,type:'normal'})},
+    storage:{session:{get:async()=>({})},local:{get:async()=>({})}},
+    tabs:{get:async()=>tab,query:async()=>[activeTab],onUpdated:event,onActivated:event,
+      sendMessage:async(_id,msg)=>respondToTab(msg),captureVisibleTab:async()=>'data:image/jpeg;base64,YQ=='},
+    downloads:{download:async({filename,url})=>{files.set(filename,JSON.parse(Buffer.from(url.split(',')[1],'base64')));}},
+    runtime:{id:'extension',getManifest:()=>({version:'0.5.5'}),getURL:p=>'chrome-extension://extension/'+p,onMessage:{addListener(fn){listener=fn;}}},
+  };
+  const context=vm.createContext({chrome,Blob,atob,URL,TextEncoder,crypto:require('node:crypto').webcrypto,
+    indexedDB:db,IDBKeyRange:{bound:(a,b)=>[a,b]},navigator:{locks:{request:(_key,fn)=>queue=queue.then(fn,fn)}},
+    setTimeout:(fn)=>setTimeout(fn,0),sessionId:async()=>'browser-session',
+    FileReader:class{async readAsDataURL(blob){this.result='data:application/json;base64,'+Buffer.from(await blob.arrayBuffer()).toString('base64');this.onload();}},
+  });
+  for(const file of ['term_collection',...(platform==='SHEIN'?['sort_session']:[]),'term_background']){
+    vm.runInContext(fs.readFileSync(path.join(__dirname,(platform==='SHEIN'?'../shein_extension':'../chrome_extension'),file+'.js'),'utf8'),context);
+  }
+  return {chrome,probe(target,session){
+    return new Promise(resolve=>{
+      const sender={id:'extension',url:chrome.runtime.getURL('collector.html')+'?tab='+target+'&popup_session='+session};
+      if(!listener({type:'SHEIN_SORT_PROBE'},sender,resolve))resolve(null);
+    });
+  },switchAway(){activeTab={id:99};},action(action,extra={}){
+    return new Promise(resolve=>listener({type:platform+'_TERM_ACTION',action,id,tab:tab.id,mode:'marker-sort-v1',...extra},
+      {id:'extension',url:chrome.runtime.getURL('popup_entry.html')},resolve));
+  }};
+}
+
+function fixture(){
+  const db=databaseFixture(),files=new Map(),nativeCalls=[];
+  const tab={id:1,windowId:2,active:true,url:'https://us.shein.com/pdsearch/dress/#codex-term='+id+'~dress~0~homepage~sort=popular'};
+  const cap={mode:'marker-sort-v1',document_id:'doc',selected:'popular'};
+  let moves=0;
+  const respond=m=>{
+    if(m.type==='SHEIN_SORT_CAPABILITIES')return cap;
+    if(m.type==='SHEIN_SORT_CONFIRM')return {sort_code:cap.selected,sort_label:'Most Popular',
+      query:'dress',page:1,round_id:id,refresh:'initial'};
+    if(m.type==='SHEIN_TERM_SCROLL'){moves++;return {ok:true};}
+    return {document_id:cap.document_id,page_url:tab.url,search_query:'dress',next_y:800,
+      checkpoint:{scroll_y:0,step:800},at_end:true,observations:[{product_id:'1',bbox:[0,0,10,10],is_ad:false,sales_text:'600 sold'}]};
+  };
+  const w=worker(db,tab,respond,files);
+  w.chrome.runtime.sendNativeMessage=async(...args)=>{nativeCalls.push(args);throw Error('unexpected native call');};
+  return {db,tab,cap,files,nativeCalls,...w,beginCount:()=>moves,restart:()=>worker(db,tab,respond,files),
+    async finish(){
+      for(let i=0;i<100;i++){
+        const result=await w.action('status');
+        if(!result.running&&result.exported)return result;
+        await new Promise(resolve=>setTimeout(resolve,3));
+      }
+      throw Error('missing export');
+    }};
+}
+module.exports={databaseFixture,worker,id,fixture};
