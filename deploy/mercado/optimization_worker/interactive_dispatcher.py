@@ -1110,9 +1110,7 @@ class Dispatcher:
                     def trace_bridge(operation,accepted):
                         if accepted and search_diag:
                             search_diag.receipt(operation)
-                            if operation.startswith('binding_status:sort_q'):
-                                sort_diag.active = True
-                            elif operation in ('search_term_save','page_blocked','search_term_pending'):
+                            if operation.partition(':')[0] in ('search_term_save','page_blocked','search_term_pending'):
                                 sort_diag.observe('terminal')
                         if accepted and operation=='reserve_captcha_attempt':events['captcha_active']=True
                         if accepted and operation=='page_blocked':events['captcha_active']=False

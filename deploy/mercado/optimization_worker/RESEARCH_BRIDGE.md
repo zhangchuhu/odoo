@@ -3,7 +3,7 @@
 ## Dual-platform card-only-v1 snapshots
 
 For sorted SHEIN search, verify the enabled extension name, load path, ID
-and version (at least 0.9.1) in Chrome extension details. Use only the matching
+and version (0.10.0, marker-sort-v1) in Chrome extension details. Use only the matching
 SHEIN 运营中心绑定版 action. The ordinary collector.html panel is also present
 in the current version. Never infer an outdated extension from this panel.
 For SHEIN sorted searches, use the normal Chrome window even if the browser
@@ -11,7 +11,7 @@ tab API is unavailable. Reuse the unique matching first page. When absent,
 only for a newly issued search with no pending action, open a new tab with
 Cmd+T, select its address bar with Cmd+L and paste `https://us.shein.com/`.
 Check the actual URL. Correct a mistyped address in that new tab once by
-pasting the full URL again. Never edit a search result URL or add task markers.
+pasting the full URL again. Preserve the actual path and query parameters.
 Stop on duplicate targets.
 
 For every new or corrected SHEIN query, ignore suggestions and submit only
@@ -29,18 +29,13 @@ with the Search button. Enter/Return is reserved for address bar navigation.
    the results URL and page one. Apply this check to reused tabs without resubmitting.
 
 If the heading is stale or submission is uncertain, stop without clicking again,
-binding or sorting. Only after verification open the extension once on the
-original results tab. Keep the URL unchanged.
-The extension retrieves the issued round directly from the local Worker. Close
-the first matching popup when it asks to close. Check binding.sort_handoff in
-binding_status for this exact term, offset and sort. If still in bound_wait or
-waiting_focus, wait three seconds and read once more. Only switch allows
-native input after checking the original foreground search tab. Never click on
-a missing, stale, blocked, verifying or collecting reply.
-Do not paste task identifiers or acknowledgements into Chrome. This applies to
-both quick and visual selection, including resumption. On initial discovery only, extension 0.9.2 can report
-`sort_receiver_missing`. Follow the bounded recovery below before retrying.
-Pause on any other binding error or uncertain action.
+binding or sorting. In both modes operate Sort By directly. Read the selected
+value and confirm a settled, refreshed list before applying the issued
+`step.fragment` to the original tab. Skip clicks for an already selected value.
+Recheck the exact URL fragment, title, first page and sort. Open the matching
+extension and check the term ID, query, sort and starting batch. Only when
+ready, click **采集当前首页** once. Opening the popup only reads status.
+Do not restart on uncertain delivery. Reconcile saved batches first.
 
 Use the task's Chrome tab and the platform popup for the batch protocol.
 This mode requires no legacy window registration or “连接当前任务” action.
@@ -159,7 +154,13 @@ after acknowledgement. Never use suggestion fallback for an access block.
 
 Start on the selected platform's verified search results tab. Use the source reference and sealed plan. Follow the Worker term, protocol-specific popup controls and exact exported packet filename. Reconcile an interrupted export against that term's last confirmed batch. Do not register a dedicated browser window for this mode. Search actions and receipt checks follow the continuous-search section below using the current platform's extension.
 
-For `homepage-continuous-v1` with SHEIN sort_code, use the unchanged page and automatic binding described above. Reuse the same tab for the next sort. The extension checks terminal receipts automatically. If there is no matching Worker, do not start manually. For an unsorted step only, use the returned fragment and **采集当前首页**. Stay on page one while the extension scrolls and saves screenshots. Import all exported shards in sequence. On Mercado the Worker also unlocks card visual review for a partial homepage after two attempts without progress at the same checkpoint. Follow its returned stage. On a SHEIN sorted retry the extension gets the checkpoint from the Worker. Only apply a fragment to unsorted steps that explicitly return one. A partial homepage is recorded separately from an evidenced end or empty page. Follow round_end and gallery instructions below.
+For `homepage-continuous-v1` with SHEIN sort_code, follow the order above.
+Submit original exports in sequence via `search_term_save`. Reconcile uncertain
+writes via `search_term_pending`. Only after the Worker confirms that exact
+terminal round and count, replace its fragment with the returned `ack_fragment`
+and click **确认 Worker 回执**. The next step may already refer to another sort.
+Reuse the original tab for that sort after acknowledging the previous one.
+For unsorted steps use the supplied fragment and **采集当前首页**. Stay on page one while the extension scrolls and saves screenshots. Import all exported shards in sequence. On Mercado the Worker also unlocks card visual review for a partial homepage after two attempts without progress at the same checkpoint. Follow its returned stage. A partial homepage is recorded separately from an evidenced end or empty page. Follow round_end and gallery instructions below.
 
 For a Worker step with protocol `homepage-batch-v1`, verify the popup reports the same protocol. Apply the exact fragment on the verified results tab and click **读取本批卡片** once. The extension positions the viewport, saves one screenshot and exports the batch. Submit the exact downloaded packet and acknowledge its terminal receipt as described below. A terminal packet receipt releases only that viewport's cache. Follow the returned stage before moving the page again. Only a new search step authorizes another viewport. Reusing a fragment reuses the same position. Preserve progress and report an interrupted stage. At `round_end` follow the handoff below.
 
@@ -515,7 +516,7 @@ BLIND_LABELS=/本地路径/labels.json 读取，输出含初始三词加权同�
 
 仅当 search_next 或分片保存返回 visual_batch 时，调用 visual_batch_next({})，在同一次判断中查看源图和每个 path，按各自 identity 独立记录。visual_batch_save 提交 batch_id 和 items，保留每件 identity、receipt_id、photo_sha256、submission_id，去掉 path，加入 features 对象和 differences 可见差异字符串数组，禁止填分。按 next_stage 再取批次或 search_next。超时先核对状态。round_end 遵守上方 round_submission 分流规则。不能用旧版逐件回执或提前下载图库。
 
-若返回 sort_code，核对 SHEIN 0.9.1 和两端 controls-v1、visual-native-v1、native-sort-v5。在搜索首页直接打开扩展，由扩展向本机 Worker 获取并绑定当前轮次。禁止修改搜索网址或输入任何任务标记。每词串行完成 Most Popular 和 Top Rated。收到前一页终包确认后才进入下一页。排序不设独立倒计时，计入任务总预算。新绑定 SHEIN 任务 55 分钟停止新轮次或评分批次，60 分钟总预算。历史 SHEIN 排序任务不再恢复。
+若返回 sort_code，核对 SHEIN 0.10.0、marker-sort-v1。先核实标题、词和首页，由 Codex 操作原生排序。确认选中值及列表稳定后才设置 Worker 返回的标记，打开扩展并单击采集。每词串行完成 Most Popular 和 Top Rated。收到前一页终包确认后才进入下一页。排序不设独立倒计时，计入任务总预算。新绑定 SHEIN 任务 55 分钟停止新轮次或评分批次，60 分钟总预算。历史 SHEIN 排序任务不再恢复。
 
 #### 试运行与验收
 
@@ -595,18 +596,17 @@ export PYTHONPATH="$PWD/deploy/mercado"
 
 ### SHEIN 首页恢复
 
-沿用最近一次确认的排序和批次。仅在尚未启动采集且原窗口、标签、搜索词、首页均可验证时打开扩展，由扩展向 Worker 获取当前断点。禁止改写搜索结果网址或补写标记。点击或提交结果不明时，先核实原状态并对账，禁止重复点击或重新采集。
-
-仅当首次绑定报 `sort_receiver_missing`，关闭弹窗并只读核对 `binding_status`。确认 sort_context 的 term_id、query_index、sort_code 匹配，offset 和 start_batch 均为 0，没有 sort_handoff，本轮未执行排序或采集，无未决操作、登录或验证阻塞，唯一匹配的原搜索首页仍在前台，才可刷新原标签一次。等待加载完成，核对原网址、词、页和窗口，重开扩展一次。条件不全、再次失败、版本不符或超时则暂停。扩展本身不会刷新页面。
+先核对已保存批次与回执。仅已暂停、前缀全部确认且无未决操作时，按最新批号和锚点续采。点击或写入结果未知仅查状态和文件，禁止重启。
+仅当明确 sort_receiver_missing、本轮未启动、无未决回执且唯一原结果页可核实时，允许刷新一次。重新核对标题、词、首页、排序和标记。仍有异常则停止。
 
 ### SHEIN 原生排序
 
-仅在 SHEIN_VISUAL_NATIVE_SORT=1 时开始。弹窗首次显示正确目标并提示“请关闭弹窗等待核验”时关闭。扩展通过私有 shein-sort.sock 核实任务、租约和预算，原窗口连续两次获焦后建立监听。只在同一轮 binding.sort_handoff.state=switch 且原页在前台时操作。已选中零点击，已展开跳过触发器。重复打开只查看状态。
+仅在 SHEIN_VISUAL_NATIVE_SORT=1 时开始。核实页面后报告 sort_page_ready，已选中不点，已展开跳过触发器。
 
 优先通过最新 getAXState 定位唯一、可见、可用的 Sort By 控件，点击一次后重新检查。仅当点击成功但只获焦，菜单稳定关闭且焦点仍在同一 Sort By 选择控件时，按一次空格。组合框显示 settable 且值为排序项时可以操作，焦点在文本编辑框或状态不明时禁止按键。重新确认关联菜单中唯一、完整匹配目标的可见选项，最多点击一次。动作报错或结果未知，禁止改用其他方式重试。
 
-控件树信息不全时单独执行 `await app.getScreenshot()`，仅在实际看到当前窗口清晰新图后用原图定位。焦点、窗口、页面变化后不复用旧图或控件编号。证据冲突、遮挡或用户干预时停止。禁止保存定位图、坐标或控件树。扩展确认目标排序与商品列表刷新后自动采集。只有 collecting 时检查采集进度。
+控件树信息不全时单独执行 `await app.getScreenshot()`，仅在实际看到当前窗口清晰新图后用原图定位。焦点、窗口、页面变化后不复用旧图或控件编号。证据冲突、遮挡或用户干预时停止。禁止保存定位图、坐标或控件树。核对已选值、列表刷新和稳定状态，确认后报告 sort_value_checked。仅替换原网址片段为 step.fragment，重新核对后打开扩展。
 
 每一步按任务提示输出独立的 `SHEIN_SORT:` 标记。工具返回、图像解码、模型看见图片、定位按钮、实际点击、展开菜单和扩展验证分别记录。没有观察结果的步骤保持未知。点击回执不能证明菜单已展开。菜单展开也不能证明排序已切换。
 
-确认未选择时，缺图或目标不明确选 visual_ambiguous，报告 sort_native_unavailable。未展开选 visual_menu_unopened，报告 sort_native_menu_unopened。点「未选择，记录阻塞」只记录失败。选择可能已发生时只能 CHECK。visual_arrow、visual_option、visual_both 只描述点击方式。扩展仍须确认原词、首页、排序和列表稳定刷新才可采集。
+缺少可靠定位报 sort_native_unavailable，菜单未展开报 sort_native_menu_unopened，值不匹配报 sort_unconfirmed，未刷新报 sort_refresh_unconfirmed，标记不符报 term_marker_mismatch。只有无在途写入时才登记暂停。

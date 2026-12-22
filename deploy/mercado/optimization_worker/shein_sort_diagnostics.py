@@ -9,8 +9,8 @@ from PIL import Image
 # Only the active sorting window can inspect a large native screenshot receipt.
 MAX_CAPTURE_EVENT = 12 * 1024 * 1024
 MARKERS = frozenset("""
-    focus_timeout target_changed binding_conflict binding_failed handoff_ready
-    popup_closed screenshot located expand_sent select_sent verified begin_sent first_batch terminal
+    sort_page_ready sort_value_checked marker_checked popup_ready receipt_confirmed cache_acknowledged
+    screenshot located expand_sent select_sent verified begin_sent first_batch terminal
     receiver_missing receiver_retry ax_target image_target space_start space_sent space_failed
     capture_start model_visible model_missing model_unreadable
     button_found button_missing button_ambiguous already_selected
@@ -81,22 +81,15 @@ class SortDiagnostics:
         self.pending_input = None
         self.missing = None
 
-    def extension(self, event):
-        if event == 'switch':
-            self.missing = 'stopped_before_capture'
-            self.active = True
-        if event in ('armed','collecting'):
-            self.missing = None
-            self.active = False
-            self.pending_input = None
-
     def interruption(self):
         return self.missing
 
     def observe(self, marker):
-        if marker == 'handoff_ready':
+        if marker == 'sort_page_ready':
+            self.missing = 'stopped_before_capture'
+            self.pending_input = None
             self.active = True
-        if marker in ('ax_target','model_visible','model_missing','model_unreadable','first_batch'):
+        if marker in ('already_selected','sort_value_checked','ax_target','model_visible','model_missing','model_unreadable','first_batch'):
             self.missing = None
         if marker == 'capture_start' and self.missing:
             self.missing = 'capture_unconfirmed'
@@ -107,7 +100,7 @@ class SortDiagnostics:
         elif marker in ('space_sent', 'space_failed', 'expand_sent', 'select_sent', 'expand_failed', 'select_failed',
                         'menu_open', 'menu_closed', 'menu_unknown', 'verify_pending'):
             self.pending_input = None
-        if marker in ('terminal', 'begin_sent', 'verified', 'first_batch'):
+        if marker in ('terminal', 'sort_value_checked', 'begin_sent', 'verified', 'first_batch'):
             self.active = False
             self.pending_input = None
 

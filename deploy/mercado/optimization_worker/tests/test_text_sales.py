@@ -66,5 +66,5 @@ class ModeBoundaries(unittest.TestCase):
             self.assertEqual('本地排名' in text, quick)
             self.assertNotIn('开始原生排序',text)
             self.assertNotIn('请切换为', text)
-            self.assertLess(text.index('binding.sort_handoff'), text.index('state=switch'))
-            self.assertLess(text.index('state=switch'), text.index('本地排名' if quick else 'visual_batch_next'))
+            self.assertLess(text.index('sort_value_checked'), text.index('step.fragment'))
+            self.assertLess(text.index('step.fragment'), text.index('本地排名' if quick else 'visual_batch_next'))

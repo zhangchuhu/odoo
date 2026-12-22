@@ -117,7 +117,7 @@ def bridge_detail(operation, message, response):
         symptom = diagnostic.get('symptom') if isinstance(diagnostic, dict) else None
         if symptom in ('sort_binding_conflict','sort_focus_timeout','sort_target_changed',
                        'sort_native_unavailable','sort_native_menu_unopened','sort_action_unconfirmed',
-                       'sort_unconfirmed','sort_refresh_unconfirmed'):
+                       'sort_unconfirmed','sort_refresh_unconfirmed','term_marker_mismatch','homepage_controls_missing'):
             return symptom
     if operation == 'page_blocked' and code in ('browser_unavailable', 'login_required', 'captcha_required', 'page_unreadable'):
         return code

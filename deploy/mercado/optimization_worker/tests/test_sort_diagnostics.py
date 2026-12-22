@@ -34,8 +34,8 @@ def picture():
 
 
 class SortTests(unittest.TestCase):
-    def test_focus_events_are_bounded(self):
-        self.assertEqual(_sort_events('SHEIN_SORT:focus_timeout\nSHEIN_SORT:private_url'),['focus_timeout'])
+    def test_marker_events_are_bounded(self):
+        self.assertEqual(_sort_events('SHEIN_SORT:marker_checked\nSHEIN_SORT:private_url'),['marker_checked'])
 
     def dispatch(self, events):
         store = Store()
@@ -70,7 +70,7 @@ class SortTests(unittest.TestCase):
              'verify_unknown','terminal'])
 
     def test_native_expansion_records_keyboard_separately_without_requiring_image(self):
-        rows = self.dispatch([marker('handoff_ready'), marker('ax_target'), marker('expand_start'),
+        rows = self.dispatch([marker('sort_page_ready'), marker('ax_target'), marker('expand_start'),
             *tool('click', []), marker('expand_sent'), marker('space_start'),
             *tool('pressKey', []), marker('menu_open'), marker('ax_target'), marker('select_start'),
             *tool('click', []), marker('select_sent'), marker('terminal')])
@@ -119,11 +119,17 @@ class SortTests(unittest.TestCase):
         self.assertEqual(capture_status(dict(content=content)), 'image_decoded')
         self.assertEqual(capture_status(dict(content=[dict(type='text', text='image_decoded')])), 'no_image')
 
-class HandoffTest(unittest.TestCase):
+class DirectSortTest(unittest.TestCase):
+    def test_direct_markers(self):
+        from optimization_worker.shein_sort_diagnostics import sort_events
+        events = ['sort_page_ready','sort_value_checked','marker_checked','popup_ready',
+                  'receipt_confirmed','cache_acknowledged']
+        self.assertEqual(sort_events('\n'.join('SHEIN_SORT:'+k for k in events+['handoff_ready'])),events)
+
     def test_native_target_does_not_report_missing_screenshot(self):
         from optimization_worker.shein_sort_diagnostics import SortDiagnostics
         diag = SortDiagnostics()
-        diag.extension('switch')
+        diag.observe('sort_page_ready')
         diag.observe('ax_target')
         self.assertIsNone(diag.interruption())
         diag.observe('space_start')
@@ -133,8 +139,7 @@ class HandoffTest(unittest.TestCase):
     def test_sort_trace_942(self):
         from optimization_worker.shein_sort_diagnostics import SortDiagnostics
         diag = SortDiagnostics()
-        diag.extension('switch')
-        diag.observe('popup_closed')
+        diag.observe('sort_page_ready')
         self.assertEqual(diag.interruption(), 'stopped_before_capture')
         diag.observe('capture_start')
         self.assertEqual(diag.interruption(), 'capture_unconfirmed')
@@ -142,5 +147,5 @@ class HandoffTest(unittest.TestCase):
         self.assertEqual(diag.interruption(), 'model_visibility_unknown')
         diag.observe('model_visible')
         self.assertIsNone(diag.interruption())
-        diag.extension('collecting')
+        diag.observe('begin_sent')
         self.assertIsNone(diag.interruption())

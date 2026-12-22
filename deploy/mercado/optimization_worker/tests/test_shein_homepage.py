@@ -23,16 +23,29 @@ def prompt(quick=False, mx=False, gallery=False):
 
 @patch.dict(os.environ, SHEIN_VISUAL_NATIVE_SORT="1")
 class SearchInstructions(unittest.TestCase):
+    def test_marker_sort_order(self):
+        for quick in (True, False):
+            text = prompt(quick)
+            keys = ('app.setValue(inputId, query)', 'app.click(searchButtonId)',
+                    'Search results for', 'sort_page_ready', 'sort_value_checked',
+                    'step.fragment', '打开采集扩展', '采集当前首页', 'search_term_save',
+                    'ack_fragment', '确认 Worker 回执')
+            start = text.index(keys[0])
+            for key in keys:
+                start = text.index(key, start) + len(key)
+            for removed in ('binding.sort_handoff', 'bound_wait', 'state=switch', '请关闭弹窗等待核验'):
+                self.assertNotIn(removed, text)
+
     def test_extension_identity_and_context(self):
         manifest = json.loads((Path(__file__).parents[1]/'shein_extension/manifest.json').read_text())
         for quick in (False, True):
             text = prompt(quick)
             self.assertIn(manifest['name'], text)
             self.assertIn('「'+manifest['action']['default_title']+'」', text)
-            self.assertIn('0.9.1', text)
+            self.assertIn('0.10.0', text)
             self.assertIn('collector.html', text)
             self.assertIn('不选择 Collect SHEIN evidence', text)
-            self.assertLess(text.index('sort_label'), text.index('请关闭弹窗等待核验'))
+            self.assertLess(text.index('sort_label'), text.index('step.fragment'))
             for token in ('校准','恒等映射','shein_native_hit_test','visual_uncalibrated','2原图像素'):
                 self.assertNotIn(token, text)
             for token in ('await app.getScreenshot()', 'model_visible', 'model_missing', 'button_found',
@@ -46,7 +59,7 @@ class SearchInstructions(unittest.TestCase):
         for quick in (False, True):
             text = prompt(quick)
             for token in ('super+t', 'super+l', 'app.paste("https://us.shein.com/")',
-                          'https//us.shein.com/', '仅纠正一次', '禁止修改搜索结果网址',
+                          'https//us.shein.com/', '仅纠正一次', '禁止修改路径和查询参数',
                           '不依赖 getBrowser', 'session_id', 'write_stdin'):
                 self.assertIn(token, text)
             self.assertNotIn('禁止编辑地址栏', text)
@@ -58,7 +71,7 @@ class SearchInstructions(unittest.TestCase):
         for quick in (False, True):
             text = prompt(quick)
             steps = ('await app.setValue(inputId, query)', '完整 Value 与 query 逐字一致',
-                     'await app.click(searchButtonId)', 'Search results for', '从工具栏打开上述扩展')
+                     'await app.click(searchButtonId)', 'Search results for', '打开采集扩展')
             positions = [text.index(step) for step in steps]
             self.assertEqual(positions, sorted(positions))
             self.assertIn('禁止按回车', text)
@@ -77,13 +90,13 @@ class SearchInstructions(unittest.TestCase):
             text = prompt(quick)
             self.assertIn('sort_receiver_missing', text)
             self.assertIn('仅刷新原标签一次', text)
-            self.assertIn('没有 sort_handoff', text)
+            self.assertIn('无未决回执', text)
             self.assertIn('sort_extension_upgrade_required', text)
 
     def test_native_controls_before_image_fallback_in_both_modes(self):
         for quick in (False, True):
             text = prompt(quick)
-            self.assertLess(text.index('state=switch'), text.index('click(id)'))
+            self.assertLess(text.index('sort_page_ready'), text.index('click(id)'))
             self.assertLess(text.index('click(id)'), text.index('click([x,y])'))
             for token in ('ax_target', 'image_target', 'app.pressKey("space")',
                           '菜单明确关闭', '组合框 (settable) Sort By', '焦点', '选择最多一次', '不得补点'):
@@ -100,9 +113,9 @@ class SearchInstructions(unittest.TestCase):
             self.addCleanup(flow.doCleanups)
             case = flow.make('global-pool-v2',quick=quick)
             step = case.step()
-            self.assertNotIn('fragment',step)
-            self.assertNotIn('fragment',prompt(quick).split('进入图库')[0])
-            self.assertNotIn('#codex-term',prompt(quick))
+            self.assertTrue(step['fragment'].startswith('#codex-term='))
+            self.assertIn('step.fragment',prompt(quick))
+            self.assertIn('不得重新触发采集', prompt(quick))
             text = prompt(quick)
             self.assertEqual(text.count(instructions()), 1)
             common.append((text.split(instructions())[0], [step[k] for k in
@@ -114,7 +127,7 @@ class SearchInstructions(unittest.TestCase):
         text = prompt()
         for token in ('sort_native_menu_unopened', 'sort_unconfirmed', 'sort_refresh_unconfirmed',
                       'sort_wrong_page', 'homepage_controls_missing', 'search_term_pending',
-                      'search_term_save', '最多一次', '自动采集', '请关闭弹窗等待核验'):
+                      'search_term_save', '最多一次', '采集当前首页', '准备就绪'):
             self.assertIn(token, text)
 
     def test_terminal_receipt_can_supply_next_sort(self):
@@ -129,12 +142,12 @@ class SearchInstructions(unittest.TestCase):
         self.assertTrue('小型控制消息' in text)
         self.assertTrue('原文件重定向' in text)
 
-class SortHandoff(unittest.TestCase):
+class DirectSort(unittest.TestCase):
     @patch.dict(os.environ, SHEIN_VISUAL_NATIVE_SORT="1")
     def test_native_only(self):
         for quick in (True, False):
             text = prompt(quick)
-            self.assertLess(text.index('自动绑定'), text.index('请关闭弹窗等待核验'))
+            self.assertLess(text.index('sort_value_checked'), text.index('step.fragment'))
             for old in ('切换排序并采集首页','交给原生控件','needs_native','can_take_over'):
                 self.assertNotIn(old,text)
             for old in ('native-sort-v3','grant=true','native_active','owner','attempt','开始原生排序',
@@ -150,13 +163,13 @@ class SortHandoff(unittest.TestCase):
             for obsolete in ('remaining_ms','原始 90 秒','最多观察 2 秒','准备最多 5 秒','每一步优先','仅用控件'):
                 self.assertNotIn(obsolete,text)
             self.assertIn('每次网页鼠标动作',text)
-            self.assertLess(text.index('binding.sort_handoff'),text.index('await app.getScreenshot()'))
-            for token in ('waiting_focus','sort_focus_timeout','sort_target_changed','sort_binding_conflict'):
+            self.assertLess(text.index('sort_page_ready'),text.index('await app.getScreenshot()'))
+            for token in ('marker_checked','popup_ready','sort_target_changed','term_marker_mismatch'):
                 self.assertIn(token,text)
-            self.assertLess(text.index('请关闭弹窗等待核验'),text.index('click([x,y])'))
-            for token in ('0.9.1','新截图','不得重选','自动采集',
-                          'popup_closed','menu_closed',
-                          'button_ambiguous','model_visible','无需点击','macOS Chrome','原图','不得补点','已展开不点触发器'):
+            self.assertLess(text.index('click([x,y])'),text.index('step.fragment'))
+            for token in ('0.10.0','新截图','不得重选','确认 Worker 回执',
+                          'cache_acknowledged','menu_closed',
+                          'button_ambiguous','model_visible','零点击','macOS Chrome','原图','不得补点','已展开不点触发器'):
                 self.assertIn(token,text)
             for other in (prompt(quick,mx=True),prompt(quick,gallery=True)):
                 self.assertNotIn('visual-native-v1',other)
