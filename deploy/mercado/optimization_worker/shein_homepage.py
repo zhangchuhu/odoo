@@ -60,7 +60,10 @@ def instructions() -> str:
                 'symptom=sort_native_unavailable 报告暂停。')
     extension = Path(__file__).resolve().with_name('shein_extension')
     return (
-        '以 search_next 或 search_term_save 最新有效回执为准。仅在 protocol=homepage-continuous-v1、stage=search 且带 sort_code 时按以下流程操作。非终止分片先对账和续传，不得重新触发采集。仅已暂停、已导出前缀全部确认且无在途分片时，按最新 search_next 的批号和锚点从断点续采。终止回执直接给出新排序或新词时按新步骤核验。'
+        '以 search_next 或 search_term_save 最新有效回执为准。仅在 protocol=homepage-continuous-v1、stage=search 且带 sort_code 时按以下流程操作。非终止分片先对账和续传，不得重新触发采集。'
+        '当最新 search_next 返回 start_batch=batch_index>0 且带锚点时，Worker 已确认此前批次。批号大于零本身不表示本轮已启动。'
+        '原任务页无片段、没有未决操作时，核对标题、词、首页和排序后，先设标记再查状态。不要提前打开无标记的弹窗或要求旧轮次显示已暂停。'
+        '同一轮已导出分片须先对账，全部确认且无在途分片才可续采。终止回执直接给出新排序或新词时按新步骤核验。'
         '以当前回执指定的词、排序和起始批次为准。每词只采第 1 页，先 Most Popular，再 Top Rated。'
         '禁止采 Recommend，已完成的排序不重采。'
         '根据已核实的扩展信息和当前工具栏核对已启用的「SHEIN 运营中心绑定版采集器」，'
@@ -87,6 +90,7 @@ def instructions() -> str:
         '禁止修改路径和查询参数。粘贴完整网址，核对后仅地址栏按 Return。重新核对完整标记、标题、词、首页和当前排序，'
         '标记不符报 term_marker_mismatch，页面错误 sort_wrong_page 或换页报 sort_target_changed。核实后报 SHEIN_SORT:marker_checked。'
         '从工具栏打开采集扩展，普通 collector.html 只读提示不代表任务就绪。若弹窗空白，每秒只读一次，最多等 15 秒，超时先对账。核对轮次 ID、词、目标排序、起始批次、版本和准备就绪，报 SHEIN_SORT:popup_ready。'
+        '断点续采核对当前 term_id 对应的 state=ready、running=false、count=offset=start_batch 且无待交文件。已确认前缀的新轮次可从该锚点首次启动，不重采前缀。'
         '仅就绪且本轮尚未启动时单击「采集当前首页」一次，报 begin_sent。等待本轮下载，保持任务页为原窗口的活动标签，不切换该窗口的标签或导航。其他窗口可获焦。可保留或重开弹窗，只刷新状态，正在采集时等待，禁止补点。'
         '仅明确 sort_receiver_missing 时报告 receiver_missing，确认本轮未启动、无未决回执或写入、原标签唯一且无阻塞，'
         '才能关闭弹窗仅刷新原标签一次。报 receiver_retry，从核对标题、排序和本轮标记重新开始。'

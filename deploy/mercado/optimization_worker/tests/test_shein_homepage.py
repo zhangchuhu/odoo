@@ -55,6 +55,21 @@ class SearchInstructions(unittest.TestCase):
                 for token in ('Most Popular','Top Rated','Sort By',manifest['name']):
                     self.assertNotIn(token, other)
 
+    def test_confirmed_checkpoint_binds_before_reading_popup(self):
+        for quick in (False, True):
+            text = prompt(quick)
+            self.assertNotIn('仅已暂停、已导出前缀全部确认', text)
+            keys = ('start_batch=batch_index>0', 'Worker 已确认', '先设标记再查状态',
+                    'sort_value_checked', 'step.fragment', '打开采集扩展',
+                    'state=ready', 'running=false', 'count=offset=start_batch',
+                    '采集当前首页')
+            pos = 0
+            for key in keys:
+                pos = text.index(key, pos) + len(key)
+            self.assertIn('回执不明先只读查状态', text)
+            self.assertNotIn('先设标记再查状态', prompt(quick, mx=True))
+            self.assertNotIn('先设标记再查状态', prompt(quick, gallery=True))
+
     def test_native_entry_and_address_repair_are_scoped_to_site_navigation(self):
         for quick in (False, True):
             text = prompt(quick)
