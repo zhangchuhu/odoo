@@ -26,13 +26,8 @@
       busy=true;
       for(const button of Object.values(buttons))button.disabled=true;
       try{
-        const start=sorted&&action==='start';
-        const release=start&&!(await chrome.windows.get(windowId)).focused;
-        const receipt=chrome.runtime.sendMessage({type:'SHEIN_TERM_ACTION',action,
+        const result=await chrome.runtime.sendMessage({type:'SHEIN_TERM_ACTION',action,
           mode,id:term.id,tab:tab.id,windowId,url:tab.url,documentId});
-        // Dispatch once before returning focus. The background owns the request.
-        if(release)window.close();
-        const result=await receipt;
         if(!result||result.error&&result.count==null)throw Error(result?.error||'message_unavailable');
         if(action==='status'){
           const compatible=term.ack?['homepage-continuous-v1','homepage-batch-v1','continuous-v1'].includes(result.protocol):
@@ -44,12 +39,6 @@
         if(sorted&&ready){
           if(!result.documentId)throw Error('document_changed');
           documentId=result.documentId;
-        }
-        // A progress check must not hold the original window out of focus
-        // while the writer is waiting to capture the next viewport.
-        if(sorted&&action==='status'&&result.running&&!(await chrome.windows.get(windowId)).focused){
-          window.close();
-          return;
         }
         const idle=!result.running&&!result.acknowledged;
         if(buttons.start)buttons.start.disabled=sorted?!ready:!idle;

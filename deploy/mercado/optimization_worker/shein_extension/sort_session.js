@@ -6,10 +6,6 @@ globalThis.SheinSortSession=(()=>{
     const win=await api.windows.get(tab.windowId).catch(()=>null);
     if(!win||win.id!==tab.windowId||win.type!=='normal'||win.incognito)
       throw Error('sort_window_invalid');
-    return win;
-  }
-  async function ensureFocused(api,tab){
-    if(!(await targetWindow(api,tab)).focused)throw Error('window_unavailable');
   }
   async function checkTab(api,tab){
     const current=await api.tabs.query({active:true,windowId:tab.windowId});
@@ -18,28 +14,13 @@ globalThis.SheinSortSession=(()=>{
        now.id!==tab.id||now.url!==tab.url)throw Error('sort_target_changed');
     if(now.pendingUrl)throw Error('sort_navigation_pending');
   }
-  // Only an explicit start or its active writer may wait for focus.
-  // Never focus a window or activate a tab.
-  async function awaitForeground(api,tab){
-    const interval=150, attempts=20;
-    const deadline=Date.now()+interval*attempts;
-    for(let sample=0;sample<=attempts;sample++){
-      await checkTab(api,tab);
-      const win=await targetWindow(api,tab);
-      if(Date.now()>deadline)break;
-      if(win.focused)return;
-      if(sample<attempts)await new Promise(resolve=>setTimeout(resolve,interval));
-    }
-    throw Error('sort_focus_timeout');
-  }
   function visualCapabilities(cap){
     return {mode,page_mode:cap?.mode===mode?mode:null,visual_capability:'visual-native-v1',
       page_visual_capability:cap?.mode===mode&&cap.sort_capability==='controls-v1'&&
         cap.visual_capability==='visual-native-v1'?'visual-native-v1':null};
   }
-  async function inspect(api,tab,b,{readOnly=false}={}){
-    if(readOnly)await targetWindow(api,tab);
-    else await ensureFocused(api,tab);
+  async function inspect(api,tab,b){
+    await targetWindow(api,tab);
     await checkTab(api,tab);
     let cap;
     try{cap=await api.tabs.sendMessage(tab.id,{type:'SHEIN_SORT_CAPABILITIES',id:b.id,code:b.sort,query:b.query,offset:b.offset});}
@@ -63,5 +44,5 @@ globalThis.SheinSortSession=(()=>{
        !['initial','loaded','changed','replaced'].includes(p.refresh))throw Error('sort_unconfirmed');
     return p;
   }
-  return {mode,visualCapabilities,ensureFocused,awaitForeground,inspect,proof};
+  return {mode,visualCapabilities,checkTab,inspect,proof};
 })();

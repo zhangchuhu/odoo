@@ -62,32 +62,14 @@
   chrome.tabs.onActivated.addListener(info=>{
     for(const watch of watched.values())if(watch.window===info.windowId)watch.epoch++;
   });
-  chrome.windows?.onFocusChanged?.addListener(id=>{
-    for(const watch of watched.values()){
-      if(watch.window===id)continue;
-      // No focused Chrome window can be a momentary popup transition. Drop
-      // the interrupted frame. A real switch to another window stays latched.
-      watch.epoch++;
-      if(id!==chrome.windows.WINDOW_ID_NONE)watch.focusLost=true;
-    }
-  });
   chrome.tabs.onUpdated.addListener((id,change,tab)=>{
     if(change.status==='loading'||change.url){
       for(const watch of watched.values())if(watch.tab===id)watch.epoch++;
     }
   });
   async function bound(s){
-    if(s.sortDocument){
-      const watch=watched.get(s.id);
-      if(watch?.focusLost)throw Error('window_unavailable');
-      const target={id:s.tab,windowId:s.window,url:s.url};
-      try{await SheinSortSession.awaitForeground(chrome,target);}
-      catch(e){
-        if(e.message==='sort_focus_timeout')throw Error('window_unavailable');
-        throw e;
-      }
-      if(watch?.focusLost)throw Error('window_unavailable');
-    }
+    // captureVisibleTab targets the selected tab in this specific window.
+    if(s.sortDocument)return SheinSortSession.checkTab(chrome,{id:s.tab,windowId:s.window,url:s.url});
     const [tab]=await chrome.tabs.query({active:true,windowId:s.window});
     if(tab?.id!==s.tab||tab.url!==s.url)throw Error('window_unavailable');
   }
@@ -199,9 +181,7 @@
   async function confirmBatch(s){
     if(!s.sortDocument)return;
     const tab={id:s.tab,windowId:s.window,url:s.url};
-    // A progress popup can briefly own focus between capture and commit.
-    await bound(s);
-    if(await SheinSortSession.inspect(chrome,tab,s,{readOnly:true})!==s.sortDocument)throw Error('document_changed');
+    if(await SheinSortSession.inspect(chrome,tab,s)!==s.sortDocument)throw Error('document_changed');
     await SheinSortSession.proof(chrome,tab,s,s.sortDocument);
     await bound(s);
   }
@@ -328,12 +308,11 @@
         !(await chrome.tabs.query({})).some(t=>t.id===s.tab&&t.windowId===s.window));
     const ready=!s||prefix||zero;
     if(m.action==='status'){
-      const documentId=sorted&&ready?await SheinSortSession.inspect(chrome,tab,b,{readOnly:true}):undefined;
+      const documentId=sorted&&ready?await SheinSortSession.inspect(chrome,tab,b):undefined;
       const state=ready?'ready':active.has(b.id)?'running':s.acknowledged?'acknowledged':
         s.reason?'terminal':s.paused?'paused':'interrupted';
       return {protocol:b.fullPage||s?.fullPage?'homepage-continuous-v1':
         b.viewport!=null||s?.viewport!=null?'homepage-batch-v1':'continuous-v1',
-        lastStartError:ready?errors.get(b.id):undefined,
         mode,state,documentId,id:b.id,query:b.query,sort:b.sort,offset:b.offset,...(s?status(s):{count:b.offset,exported:false,acknowledged:false,running:false})};
     }
     if(active.has(b.id))return status(s);
@@ -346,10 +325,6 @@
     if(sorted&&m.action==='start'){
       if(!ready||active.size)return s?status(s):{error:'collection_busy'};
       if(await read('batches',[b.id,b.offset]))throw Error('term_binding_conflict');
-      // A closed toolbar popup cannot display the reply. Retain a failed
-      // handoff for the next status read without creating a collection.
-      try{await SheinSortSession.awaitForeground(chrome,tab);}
-      catch(e){errors.set(b.id,e.message);throw e;}
       const doc=await SheinSortSession.inspect(chrome,tab,b);
       if(m.documentId!==undefined&&m.documentId!==doc)throw Error('document_changed');
       await SheinSortSession.proof(chrome,tab,b,doc,!!prefix);

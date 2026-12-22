@@ -5,7 +5,7 @@ async function popup(f,delay=0){
   let deliver;
   const status=new Promise(resolve=>{deliver=resolve;});
   function element(){return {style:{},append(){},setAttribute(){},replaceChildren(){},set id(id){buttons[id]=this;}};}
-  const chrome={tabs:f.chrome.tabs,windows:f.chrome.windows,runtime:{getManifest:()=>({version:'0.10.3'}),sendMessage:async msg=>{
+  const chrome={tabs:f.chrome.tabs,windows:f.chrome.windows,runtime:{getManifest:()=>({version:'0.10.4'}),sendMessage:async msg=>{
     actions.push(msg.action);if(delay)await status;
     return f.action(msg.action,msg);
   }}};
@@ -37,27 +37,17 @@ test('no marker or invalid marker cannot launch collection',async()=>{
   }
 });
 
-test('961 popup may own focus during status, but only the original foreground tab can collect',async()=>{
+test('961 popup can retain focus while the original tab collects',async()=>{
   const f=fixture();
-  let closed=0,focus=false,reads=0;
-  f.chrome.windows.getLastFocused=async()=>({id:8,type:'popup',focused:true});
-  f.chrome.windows.get=async id=>{
-    assert.equal(id,2);
-    if(closed && ++reads>=3)focus=true;
-    return {id,type:'normal',focused:focus};
-  };
+  let closed=0;
+  f.chrome.windows.get=async id=>({id,type:'normal',focused:false});
   f.closePopup=()=>closed++;
-  const send=f.chrome.tabs.sendMessage;
-  f.chrome.tabs.sendMessage=async(id,m)=>{
-    if(!focus)assert.equal(m.type,'SHEIN_SORT_CAPABILITIES');
-    return send(id,m);
-  };
   const p=await popup(f);
   assert.equal(p.buttons.startTerm.disabled,false);
   assert.equal(f.db.stores.terms.size,0);
-  assert.equal(closed,0);
   await p.buttons.startTerm.onclick();
-  assert.equal(closed,1);
+  assert.equal(closed,0);
+  assert.ok(p.buttons.startTerm.disabled);
   await f.finish();
   assert.deepEqual(p.actions,['status','start']);
   assert.equal(f.beginCount(),1);
@@ -73,12 +63,12 @@ for(const change of [f=>f.tab.windowId++,f=>f.cap.document_id='new-doc']){
   });
 }
 
-test('961 checking a running writer releases popup focus without interrupting capture',async()=>{
+test('961 checking a running writer keeps progress visible without interrupting capture',async()=>{
   const f=fixture();
   let closed=0,focus=true;
   const win=f.chrome.windows;
   win.get=async id=>({id,type:'normal',focused:focus});
-  f.closePopup=()=>{focus=true;closed++;win.onFocusChanged.fire(f.tab.windowId);};
+  f.closePopup=()=>{focus=true;closed++;win.onFocusChanged.fire?.(f.tab.windowId);};
   const send=f.chrome.tabs.sendMessage;
   let reading;
   const started=new Promise(resolve=>{reading=resolve;});
@@ -90,11 +80,12 @@ test('961 checking a running writer releases popup focus without interrupting ca
   };
   await f.action('start');
   await started;
-  focus=false;win.onFocusChanged.fire(win.WINDOW_ID_NONE);
+  focus=false;win.onFocusChanged.fire?.(win.WINDOW_ID_NONE);
   const p=await popup(f);
+  await p.buttons.statusTerm.onclick();
   resume();
-  assert.deepEqual(p.actions,['status']);
-  assert.equal(closed,1);
+  assert.deepEqual(p.actions,['status','status']);
+  assert.equal(closed,0);
   await f.finish();
   assert.equal(f.files.size,1);
 });

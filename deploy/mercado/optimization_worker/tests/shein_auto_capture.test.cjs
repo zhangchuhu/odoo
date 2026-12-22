@@ -19,50 +19,40 @@ test('document changed during screenshot never commits a batch',async()=>{
   assert.equal(f.db.stores.batches.size,0);
 });
 
-test('losing foreground during capture pauses without saving the screenshot',async()=>{
-  const f=fixture();
-  f.chrome.tabs.captureVisibleTab=async()=>{
-    f.chrome.windows.get=async id=>({id,type:'normal',focused:false});
-    return 'data:image/jpeg;base64,YQ==';
-  };
-  await f.action('start');
-  for(let i=0;i<50;i++){
-    const stored=f.db.stores.terms.get(JSON.stringify(id));
-    if(stored?.paused)break;
-    await new Promise(resolve=>setTimeout(resolve,3));
-  }
-  assert.equal(f.db.stores.terms.get(JSON.stringify(id)).paused,'window_unavailable');
-  assert.equal(f.db.stores.batches.size,0);
-  assert.equal(f.files.size,0);
-});
-
-test('temporary popup focus transition discards the interrupted frame and rechecks the original',async()=>{
+test('871 focus changes leave the current frame and its original window intact',async()=>{
   const f=fixture(),win=f.chrome.windows;
   let captures=0;
-  f.chrome.tabs.captureVisibleTab=async()=>{
-    if(++captures===1){
-      win.onFocusChanged.fire(win.WINDOW_ID_NONE);
-      win.onFocusChanged.fire(f.tab.windowId);
-      return 'data:image/jpeg;base64,Yg==';
-    }
+  f.chrome.tabs.captureVisibleTab=async windowId=>{
+    assert.equal(windowId,f.tab.windowId);
+    captures++;
+    win.onFocusChanged.fire?.(win.WINDOW_ID_NONE);
+    win.onFocusChanged.fire?.(87);
+    win.get=async id=>({id,type:'normal',focused:false});
     return 'data:image/jpeg;base64,YQ==';
   };
   await f.action('start');
   await f.finish();
   assert.equal(f.files.size,1);
   assert.equal([...f.files.values()][0].data.batches[0].screenshot,'YQ==');
-  assert.equal(captures,3);
+  assert.equal(captures,2);
 });
-test('switching to another Chrome window and back still pauses the writer',async()=>{
-  const f=fixture(),win=f.chrome.windows;
-  f.chrome.tabs.captureVisibleTab=async()=>{
-    win.onFocusChanged.fire(87);
-    win.onFocusChanged.fire(f.tab.windowId);
-    return 'data:image/jpeg;base64,YQ==';
-  };
-  await f.action('start');
-  for(let i=0;i<50&&!f.db.stores.terms.get(JSON.stringify(id)).paused;i++)
-    await new Promise(resolve=>setTimeout(resolve,3));
-  assert.equal(f.db.stores.terms.get(JSON.stringify(id)).paused,'window_unavailable');
-  assert.equal(f.db.stores.batches.size,0);
-});
+for(const [reason,change] of [
+  ['sort_target_changed',f=>f.switchAway()],
+  ['sort_target_changed',f=>f.tab.windowId++],
+  ['sort_target_changed',f=>f.tab.url+='-changed'],
+  ['sort_navigation_pending',f=>f.tab.pendingUrl=f.tab.url],
+]){
+  test('discard screenshot when the target changes: '+change,async()=>{
+    const f=fixture();
+    f.chrome.tabs.captureVisibleTab=async()=>{
+      change(f);
+      return 'data:image/jpeg;base64,YQ==';
+    };
+    await f.action('start');
+    for(let i=0;i<50&&!f.db.stores.terms.get(JSON.stringify(id)).paused;i++)
+      await new Promise(resolve=>setTimeout(resolve,3));
+    assert.equal(f.db.stores.terms.get(JSON.stringify(id)).paused,reason);
+    assert.equal(f.db.stores.batches.size,0);
+    assert.equal(f.files.size,0);
+  });
+}

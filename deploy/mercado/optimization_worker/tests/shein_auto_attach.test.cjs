@@ -33,12 +33,12 @@ for(const [reason,change] of [
     assert.equal(f.db.stores.terms.size,0);
   });
 }
-test('persistent focus loss does not create a writer or scroll',async()=>{
+test('871 starts and exports in the original window without foreground focus',async()=>{
   const f=fixture();
   f.chrome.windows.get=async id=>({id,type:'normal',focused:false});
+  f.chrome.windows.getLastFocused=async()=>{throw Error('unexpected foreground lookup');};
   assert.equal((await f.action('status')).state,'ready');
-  assert.equal((await f.action('start')).error,'sort_focus_timeout');
-  assert.equal((await f.action('status')).lastStartError,'sort_focus_timeout');
-  assert.equal(f.db.stores.terms.size,0);
-  assert.equal(f.beginCount(),0);
+  assert.equal((await f.action('start')).running,true);
+  assert.equal((await f.finish()).count,1);
+  assert.equal(f.beginCount(),1);
 });

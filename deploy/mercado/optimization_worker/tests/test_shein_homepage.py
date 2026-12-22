@@ -42,7 +42,7 @@ class SearchInstructions(unittest.TestCase):
             text = prompt(quick)
             self.assertIn(manifest['name'], text)
             self.assertIn('「'+manifest['action']['default_title']+'」', text)
-            self.assertIn('0.10.3', text)
+            self.assertIn('0.10.4', text)
             self.assertIn('collector.html', text)
             self.assertIn('不选择 Collect SHEIN evidence', text)
             self.assertLess(text.index('sort_label'), text.index('step.fragment'))
@@ -205,7 +205,9 @@ class DirectSort(unittest.TestCase):
             for token in ('marker_checked','popup_ready','sort_target_changed','term_marker_mismatch'):
                 self.assertIn(token,text)
             self.assertLess(text.index('click([x,y])'),text.index('step.fragment'))
-            for token in ('0.10.3','新截图','不得重选','确认 Worker 回执',
+            self.assertNotIn('自动关闭',text)
+            self.assertIn('原窗口的活动标签',text)
+            for token in ('0.10.4','新截图','不得重选','确认 Worker 回执',
                           'cache_acknowledged','menu_closed',
                           'button_ambiguous','model_visible','零点击','macOS Chrome','原图','不得补点','已展开不点触发器'):
                 self.assertIn(token,text)
