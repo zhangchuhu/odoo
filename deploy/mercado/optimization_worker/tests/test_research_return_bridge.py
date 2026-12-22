@@ -339,6 +339,11 @@ class Tests(unittest.TestCase):
         diag={'stage':'search','symptom':'results_not_visible','page_type':'search','tab_match':'yes'}
         self.assertEqual(bridge.call(ID,'page_blocked',{'code':'page_unreadable','diagnostic':diag}),{'accepted':True})
         self.assertEqual(captured[0]['diagnostic'],diag)
+        for symptom in ('sort_binding_conflict','sort_focus_timeout','sort_target_changed'):
+            data=dict(code='page_unreadable',diagnostic=dict(diag,page_type='extension',symptom=symptom))
+            self.assertTrue(bridge.call(ID,'page_blocked',data)['accepted'])
+            with self.assertRaises(ValueError):
+                bridge.call(ID,'page_blocked',dict(data,diagnostic=dict(data['diagnostic'],stage='gallery')))
         extended=dict(diag,extension_stage='binding_select',extension_code='select_timeout')
         self.assertEqual(bridge.call(ID,'page_blocked',{'code':'browser_unavailable','diagnostic':extended}),{'accepted':True})
         self.assertEqual(captured[-1]['diagnostic'],extended)

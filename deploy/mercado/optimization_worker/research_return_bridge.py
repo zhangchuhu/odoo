@@ -1045,6 +1045,11 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
                 context = active_sort_context(c, current_record)
                 if context:
                     status['sort_context'] = context
+                    read_handoff = getattr(bridge, 'sort_handoff', None)
+                    if read_handoff and issued_sort and all(issued_sort.get(k)==v for k,v in context.items()):
+                        handoff = read_handoff(context)
+                        if handoff:
+                            status['sort_handoff'] = handoff
             elif selection:
                 status.update(next_operation='plan', queries=selection['queries'])
                 if selection.get('search_term_version')==5:

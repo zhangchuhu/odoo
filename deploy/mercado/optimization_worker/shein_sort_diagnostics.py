@@ -9,6 +9,7 @@ from PIL import Image
 # Only the active sorting window can inspect a large native screenshot receipt.
 MAX_CAPTURE_EVENT = 12 * 1024 * 1024
 MARKERS = frozenset("""
+    focus_timeout target_changed binding_conflict binding_failed handoff_ready
     popup_closed screenshot located expand_sent select_sent verified begin_sent first_batch terminal
     capture_start model_visible model_missing model_unreadable
     button_found button_missing button_ambiguous already_selected

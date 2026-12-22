@@ -10,6 +10,7 @@ function fixture({manual=false}={}){
   const cap={mode,visual_capability:'visual-native-v1',sort_capability:'controls-v1',document_id:'doc',selected:'recommend',native_pending:true};
   const api={windows:{get:async id=>({id,type:'normal'}),getLastFocused:async()=>({id:2,focused:true,type:'normal'})},calls:[],runtime:{sendNativeMessage:async(host,m)=>{
     if(m.operation==='shein_sort_event')return {ok:true};
+    if(m.phase==='handoff')return {ok:!api.denied,protocol:mode,next:m.state};
     const confirm=m.phase==='attach'&&api.calls.includes('attach');
     api.calls.push(confirm?'confirm':m.phase);
     return api.denied?{ok:false}:{ok:true,protocol:mode,next:confirm?'status':m.phase==='attach'?'armed':m.phase==='resume'?'resume':'begin'};

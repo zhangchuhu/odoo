@@ -29,10 +29,10 @@ class SearchInstructions(unittest.TestCase):
             text = prompt(quick)
             self.assertIn(manifest['name'], text)
             self.assertIn('「'+manifest['action']['default_title']+'」', text)
-            self.assertIn('0.9.0', text)
+            self.assertIn('0.9.1', text)
             self.assertIn('collector.html', text)
             self.assertIn('不选择 Collect SHEIN evidence', text)
-            self.assertLess(text.index('sort_label'), text.index('请切换为'))
+            self.assertLess(text.index('sort_label'), text.index('请关闭弹窗等待核验'))
             for token in ('校准','恒等映射','shein_native_hit_test','visual_uncalibrated','2原图像素'):
                 self.assertNotIn(token, text)
             for token in ('await app.getScreenshot()', 'model_visible', 'model_missing', 'button_found',
@@ -65,7 +65,7 @@ class SearchInstructions(unittest.TestCase):
         text = prompt()
         for token in ('sort_native_menu_unopened', 'sort_unconfirmed', 'sort_refresh_unconfirmed',
                       'sort_wrong_page', 'homepage_controls_missing', 'search_term_pending',
-                      'search_term_save', '最多一次', '自动采集', '请切换为'):
+                      'search_term_save', '最多一次', '自动采集', '请关闭弹窗等待核验'):
             self.assertIn(token, text)
 
     def test_terminal_receipt_can_supply_next_sort(self):
@@ -85,7 +85,7 @@ class SortHandoff(unittest.TestCase):
     def test_native_only(self):
         for quick in (True, False):
             text = prompt(quick)
-            self.assertLess(text.index('自动绑定'), text.index('请切换为'))
+            self.assertLess(text.index('自动绑定'), text.index('请关闭弹窗等待核验'))
             for old in ('切换排序并采集首页','交给原生控件','needs_native','can_take_over'):
                 self.assertNotIn(old,text)
             for old in ('native-sort-v3','grant=true','native_active','owner','attempt','开始原生排序',
@@ -101,8 +101,11 @@ class SortHandoff(unittest.TestCase):
             for obsolete in ('remaining_ms','原始 90 秒','最多观察 2 秒','准备最多 5 秒','每一步优先','仅用控件'):
                 self.assertNotIn(obsolete,text)
             self.assertIn('每次网页鼠标动作',text)
-            self.assertLess(text.index('请切换为'),text.index('click([x,y])'))
-            for token in ('0.9.0','新截图','不得重选','自动采集',
+            self.assertLess(text.index('binding.sort_handoff'),text.index('await app.getScreenshot()'))
+            for token in ('waiting_focus','sort_focus_timeout','sort_target_changed','sort_binding_conflict'):
+                self.assertIn(token,text)
+            self.assertLess(text.index('请关闭弹窗等待核验'),text.index('click([x,y])'))
+            for token in ('0.9.1','新截图','不得重选','自动采集',
                           'popup_closed','menu_closed',
                           'button_ambiguous','model_visible','无需点击','macOS Chrome 2×','原图','不得补点','已展开不点触发器'):
                 self.assertIn(token,text)

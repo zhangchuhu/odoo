@@ -1,5 +1,8 @@
 """Only protocol-owned messages may appear in the retry summary."""
 PAGE_REASONS = {
+    'sort_binding_conflict': '搜索页与任务不匹配，未执行排序',
+    'sort_focus_timeout': '搜索窗口未恢复前台，未执行排序',
+    'sort_target_changed': '搜索窗口或标签已切换，未执行排序',
     'extension_identity_unverified': '未能确认正式版 SHEIN 采集扩展',
     'extension_version_unsupported': '已核实扩展版本不支持首页排序',
     'sort_menu_unopened': '未展开 Sort By 菜单',

@@ -10,6 +10,22 @@ from .research_bridge_socket import Server
 
 MODE = 'native-sort-v5'
 SOCKET = 'shein-sort.sock'
+HANDOFF = {
+    None: ('bound_wait',),
+    'bound_wait': ('waiting_focus','blocked'),
+    'waiting_focus': ('switch','verifying','blocked'),
+    'switch': ('verifying','blocked'),
+    'verifying': ('collecting','blocked'),
+    'collecting': (),
+    'blocked': (),
+}
+FOCUS_EVENTS = {'focus_fast','focus_recovered','focus_slow'} | {
+    f'focus_{focus}_{window}_{kind}' for focus in ('focused','unfocused')
+    for window in ('same','other') for kind in ('normal','other')
+}
+STOP_REASONS = ('sort_focus_timeout', 'sort_target_changed', 'sort_binding_conflict',
+                'sort_action_unconfirmed', 'sort_refresh_unconfirmed', 'sort_unconfirmed',
+                'verification_required', 'sort_wrong_page', 'sort_ambiguous', 'window_unavailable')
 
 
 def applies(record):
@@ -36,6 +52,7 @@ class SortGate:
         self.lookup, self.peer, self.trace = lookup, peer, trace
         self.bound = None
         self.started = False
+        self.attempt = self.state = self.reason = None
         self.prefix = ''
         self.seen = set()
         self.receipt = receipt
@@ -63,6 +80,33 @@ class SortGate:
             except Exception:
                 pass  # Telemetry must not change the result of an operation.
 
+    def status(self, ctx):
+        if (not self.bound or not self.state or not ctx or
+                self.bound[:4] != tuple(ctx[k] for k in ('term_id','offset','sort_code','lease_epoch'))):
+            return None
+        result = dict(term_id=ctx['term_id'], offset=ctx['offset'], sort_code=ctx['sort_code'], state=self.state)
+        if self.reason:
+            result['reason'] = self.reason
+        return result
+
+    def handoff(self, m):
+        state, attempt = m['state'], m['attempt']
+        reason = m.get('reason')
+        if (not isinstance(attempt, str) or not re.fullmatch(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}',attempt)
+                or not isinstance(state, str) or state not in HANDOFF
+                or (self.attempt is not None and self.attempt != attempt)
+                or (reason is not None and (state != 'blocked' or reason not in STOP_REASONS))
+                or (state == self.state and reason != self.reason)
+                or (state != self.state and state not in HANDOFF[self.state])
+                or (state == 'collecting' and not self.started)
+                or (self.started and self.state is None)):
+            return dict(ok=False,reason='sort_binding_conflict')
+        self.attempt, self.state, self.reason = attempt, state, reason
+        self.record(state)
+        if reason:
+            self.record(reason)
+        return dict(ok=True,protocol=MODE,next=state)
+
     def handle(self, m):
         reject = dict(ok=False, reason='sort_binding_conflict')
         if (not isinstance(self.peer, str) or not re.fullmatch('[a-p]{32}', self.peer)
@@ -82,6 +126,7 @@ class SortGate:
         if m['operation'] == 'shein_sort_context' and m['phase'] == 'discover':
             if set(m) != fields:
                 return reject
+            self.record('discover_received')
             ctx = self.lookup()
             if not ctx:
                 return dict(ok=False, reason='sort_context_unavailable')
@@ -90,13 +135,18 @@ class SortGate:
             if (self.bound and self.bound[:2] == (ctx['term_id'],ctx['offset'])
                     and self.bound[3:] != (ctx['lease_epoch'],m['tab_id'],m['window_id'],m['document_id'])):
                 return reject
+            self.record(f"q{ctx['query_index']}_{ctx['sort_code']}_discover_matched")
             binding = dict(id=ctx['term_id'], query=ctx['query'], sort=ctx['sort_code'], offset=ctx['offset'],
                            viewport=ctx['viewport'], anchor=ctx['anchor'], anchorY=ctx['anchorY'], fullPage=True)
             return dict(ok=True, protocol=MODE, binding=binding)
+        if m['operation'] == 'shein_sort_context' and m['phase'] == 'handoff':
+            fields.update(('attempt','state'))
+            if 'reason' in m:
+                fields.add('reason')
         if set(m) != fields | {'term_id','offset','sort_code'} or type(m['offset']) is not int:
             return reject
         if m['operation'] == 'shein_sort_event':
-            if (m['phase'] not in ('switch','initial','observed','verified','collecting','window_unavailable',
+            if (m['phase'] not in (*FOCUS_EVENTS, *STOP_REASONS, 'switch','initial','observed','verified','collecting','window_unavailable',
                                    'sort_action_unconfirmed','sort_changed','sort_wrong_page','sort_ambiguous',
                                    'sort_unconfirmed','sort_refresh_unconfirmed','verification_required')
                     or not self.bound or self.bound[:3] != (m['term_id'],m['offset'],m['sort_code'])
@@ -104,7 +154,7 @@ class SortGate:
                 return reject
             self.record(m['phase'])
             return {'ok': True}
-        if m['operation'] != 'shein_sort_context' or m['phase'] not in ('attach','before_begin','resume'):
+        if m['operation'] != 'shein_sort_context' or m['phase'] not in ('attach','handoff','before_begin','resume'):
             return reject
         ctx = self.lookup()
         if not ctx or any(ctx[k] != m[k] for k in ('term_id','offset','sort_code','query')):
@@ -118,13 +168,16 @@ class SortGate:
                 step = 'status'
             else:
                 self.bound, self.started = identity, False
+                self.attempt = self.state = self.reason = None
                 self.prefix = f"q{ctx['query_index']}_{ctx['sort_code']}:"
                 self.seen.clear()
                 step = 'armed'
         elif identity != self.bound:
             return reject
+        elif m['phase'] == 'handoff':
+            return self.handoff(m)
         elif m['phase'] == 'before_begin':
-            if self.started:
+            if self.started or self.state != 'verifying':
                 return reject
             self.save_start(identity)
             self.started = True
@@ -163,9 +216,14 @@ def serial_server(server, bridge, trace):
         return
     private = bridge.sort_private
     peer = private_config(private / 'collector-native.json')['peer_extension_id']
-    with SortServer(private / SOCKET, SortGate(lookup, peer, trace, private/'shein-sort-start.json', getattr(bridge,'sort_receipts',None))) as sort:
+    gate = SortGate(lookup, peer, trace, private/'shein-sort-start.json', getattr(bridge,'sort_receipts',None))
+    with SortServer(private / SOCKET, gate) as sort:
         def serve():
             ready, _, _ = select.select([server.sock, sort.sock], [], [], 1)
             for sock in ready:
                 (sort if sock is sort.sock else server).serve_once()
-        yield serve
+        bridge.sort_handoff = gate.status
+        try:
+            yield serve
+        finally:
+            bridge.sort_handoff = None

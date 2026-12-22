@@ -34,6 +34,9 @@ def picture():
 
 
 class SortTests(unittest.TestCase):
+    def test_focus_events_are_bounded(self):
+        self.assertEqual(_sort_events('SHEIN_SORT:focus_timeout\nSHEIN_SORT:private_url'),['focus_timeout'])
+
     def dispatch(self, events):
         store = Store()
         payload = dict(collection_mode='card-only-v1', homepage_selection={'selection_mode':'text_sales'},

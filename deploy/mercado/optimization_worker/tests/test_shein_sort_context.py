@@ -9,7 +9,36 @@ MSG = dict(query='dress',operation='shein_sort_context', phase='attach', tab_id=
            term_id='b'*64, sort_code='popular', offset=0)
 
 
+ATTEMPT='0f65a3d1-4821-4859-a3a3-e53ddb9176a1'
+
+
 class SortTest(unittest.TestCase):
+    def test_handoff_requires_current_bound_attempt_and_monotonic_state(self):
+        ctx = dict(CONTEXT)
+        gate = SortGate(lambda: ctx, PEER)
+        msg = dict(MSG,native_origin=ORIGIN)
+        def update(state, **kw):
+            return gate.handle(dict(dict(msg,phase='handoff',attempt=ATTEMPT,state=state),**kw))['ok']
+        self.assertFalse(update('bound_wait'))
+        gate.handle(msg)
+        self.assertFalse(update('switch'))
+        self.assertTrue(update('bound_wait'))
+        self.assertTrue(update('bound_wait'))
+        for change in (dict(native_origin=''),dict(attempt='1'+ATTEMPT[1:]),dict(tab_id=3),dict(extra=1)):
+            self.assertFalse(update('waiting_focus',**change))
+        self.assertFalse(update('switch'))
+        self.assertTrue(update('waiting_focus'))
+        self.assertFalse(update('bound_wait'))
+        self.assertTrue(update('switch'))
+        self.assertFalse(gate.handle(dict(msg,phase='before_begin'))['ok'])
+        self.assertTrue(update('blocked'))
+        self.assertFalse(update('verifying'))
+        self.assertFalse(update('switch'))
+        self.assertEqual(gate.status(ctx)['state'],'blocked')
+        ctx['lease_epoch']+=1
+        self.assertIsNone(gate.status(ctx))
+        self.assertFalse(update('blocked'))
+
     def test_fresh_or_current_only(self):
         self.assertTrue(current_task(CLAIM, []))
         retry = dict(CLAIM, lease_epoch=2)
@@ -32,6 +61,8 @@ class SortTest(unittest.TestCase):
         self.assertEqual(send()['next'],'status')
         self.assertFalse(send(tab_id=2)['ok'])
         self.assertFalse(send(document_id='other')['ok'])
+        for state in ('bound_wait','waiting_focus','verifying'):
+            self.assertTrue(send(phase='handoff',attempt=ATTEMPT,state=state)['ok'])
         self.assertTrue(send(phase='before_begin')['ok'])
         self.assertFalse(send(phase='before_begin')['ok'])
         ctx.update(lease_epoch=2)
@@ -63,6 +94,8 @@ class SortTest(unittest.TestCase):
             msg = dict(MSG,native_origin=ORIGIN)
             original = gate()
             self.assertTrue(original.handle(msg)['ok'])
+            for state in ('bound_wait','waiting_focus','verifying'):
+                self.assertTrue(original.handle(dict(msg,phase='handoff',attempt=ATTEMPT,state=state))['ok'])
             self.assertTrue(original.handle(dict(msg,phase='before_begin'))['ok'])
             again = gate()
             self.assertFalse(again.handle(dict(msg,phase='resume',tab_id=44))['ok'])

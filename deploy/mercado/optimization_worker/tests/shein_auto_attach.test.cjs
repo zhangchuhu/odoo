@@ -58,3 +58,27 @@ for(const fault of ['timeout','switch','tab','reload','early','restart','stale',
     if(fault==='timeout')assert.equal((await f.act('status')).sort_state.reason,'sort_focus_timeout');
   });
 }
+test('handoff states follow the first popup and require Worker acknowledgement',async()=>{
+  for(const reject of [null,'bound_wait','waiting_focus','switch','verifying']){
+    const f=fixture({manual:true}),send=f.api.runtime.sendNativeMessage,states=[];
+    f.api.runtime.sendNativeMessage=async(h,m)=>{
+      if(m.phase==='handoff'){
+        states.push(m.state);
+        return {protocol:'native-sort-v5',ok:m.state!==reject,next:m.state};
+      }
+      return send(h,m);
+    };
+    await f.act();
+    assert.deepEqual(states,['bound_wait',...(reject==='bound_wait'?['blocked']:[])]);
+    await f.closePopup();await f.advance(300);
+    if(!reject||reject==='verifying'){
+      await f.observe();
+      if(!reject)await f.reply();
+    }
+    if(!reject)assert.deepEqual(states,['bound_wait','waiting_focus','switch','verifying','collecting']);
+    else{
+      assert.equal(states.at(-1),'blocked');
+      assert.equal(f.started.length,0);
+    }
+  }
+});

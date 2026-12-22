@@ -115,10 +115,21 @@ globalThis.SheinSortSession=(()=>{
         });
       }catch{} // Events have no authority and are never retried.
     }
+    async function handoff(s,state,reason){
+      const reply=await bounded(api.runtime.sendNativeMessage('local.odoo.collector_binding',{
+        operation:'shein_sort_context',phase:'handoff',tab_id:s.tab,window_id:s.window,
+        term_id:s.term_id,query:s.binding.query,offset:s.offset,document_id:s.document_id,
+        sort_code:s.target,attempt:s.attempt,state,...(reason?{reason}:{})
+      }));
+      if(!reply?.ok||reply.protocol!==mode||reply.next!==state)throw Error('sort_binding_conflict');
+    }
     async function stop(key,s,reason,state='unknown'){
+      const token=live.get(s.attempt);
       live.delete(s.attempt);
+      if(token?.focus)await trace(s,['focus',token.focus,token.match,token.kind].join('_'));
       transition(s,state);s.reason=reason;s.elapsed_ms=Date.now()-s.since;
       await persist(key,s);
+      await handoff(s,'blocked',reason).catch(()=>{});
       await trace(s,reason);
       if(!s.begin_count){
         void api.tabs.sendMessage(s.tab,{type:'SHEIN_SORT_CANCEL',mode,attempt:s.attempt,
@@ -195,6 +206,9 @@ globalThis.SheinSortSession=(()=>{
       s.selection_state=initial?'initial':'observed';
       transition(s,'verifying');
       await persist(key,s);
+      try{
+        await handoff(s,'verifying');
+      }catch{return stop(key,s,'sort_action_unconfirmed');}
       await trace(s,s.selection_state);
       check(key,s,b);
     }
@@ -223,6 +237,8 @@ globalThis.SheinSortSession=(()=>{
         transition(s,'collecting');
         await session.set({[key]:s});
         await local.remove(key);
+        // Start is already committed. A lost notification cannot undo it.
+        await handoff(s,'collecting').catch(()=>{});
         await trace(s,'collecting');
       }catch{await stop(key,s,'sort_action_unconfirmed');}
     }
@@ -258,6 +274,8 @@ globalThis.SheinSortSession=(()=>{
         state:'bound_wait',phase:'bound_wait',begin_count:0};
       live.set(s.attempt,{tab:s.tab,window:s.window,url:tab.url,stage:'bound_wait',epoch:0});
       await persist(key,s);
+      try{await handoff(s,'bound_wait');}
+      catch{await stop(key,s,'sort_binding_conflict','blocked');}
       return s;
     }
     async function popupClosed(first,shown){
@@ -270,7 +288,9 @@ globalThis.SheinSortSession=(()=>{
       token.stage='waiting_focus';
       transition(s,'waiting_focus');
       await persist(key,s);
-      const deadline=clock.now()+3000,revision=s.revision;
+      try{await handoff(s,'waiting_focus');}
+      catch{return stop(key,s,'sort_binding_conflict','blocked');}
+      const start=clock.now(),deadline=start+3000,revision=s.revision;
       let stable=null;
       // Sleep outside the action lock. Each sample re-enters with the original revision.
       const sample=()=>lock(async()=>{
@@ -279,6 +299,9 @@ globalThis.SheinSortSession=(()=>{
         try{
           assertCurrent(current);
           const win=await api.windows.getLastFocused();
+          token.focus=win.focused?'focused':'unfocused';
+          token.match=win.id===s.window?'same':'other';
+          token.kind=win.type==='normal'?'normal':'other';
           if(win.focused&&(win.id!==s.window||win.type!=='normal'))throw Error('sort_target_changed');
           if(win.focused){
             const tab=await api.tabs.get(s.tab);
@@ -286,8 +309,11 @@ globalThis.SheinSortSession=(()=>{
             const epoch=token.epoch;
             await inspectTarget(api,tab,s.binding,s.document_id);
             assertCurrent(current);
-            if(epoch===token.epoch&&stable===epoch&&clock.now()<=deadline)
+            if(epoch===token.epoch&&stable===epoch&&clock.now()<=deadline){
+              const elapsed=clock.now()-start;
+              await trace(current,elapsed<500?'focus_fast':elapsed<1500?'focus_recovered':'focus_slow');
               return await armAfterFocus(key,current,tab,token);
+            }
             stable=epoch===token.epoch?epoch:null;
           }else stable=null;
           const left=deadline-clock.now();
@@ -330,6 +356,8 @@ globalThis.SheinSortSession=(()=>{
         else if(r.state==='armed'&&s.selected!==b.sort&&current.native_pending===true){
           transition(s,'native_active');s.selection_state='reserved';
           await persist(key,s);
+          assertCurrent(s);
+          await handoff(s,'switch');
           assertCurrent(s);
           await trace(s,'switch');
         }else throw Error();

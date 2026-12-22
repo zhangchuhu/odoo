@@ -3,12 +3,17 @@
 ## Dual-platform card-only-v1 snapshots
 
 For sorted SHEIN search, verify the enabled extension name, load path, ID
-and version (at least 0.5.4) in Chrome extension details. Use only the matching
+and version (at least 0.9.1) in Chrome extension details. Use only the matching
 SHEIN 运营中心绑定版 action. The ordinary collector.html panel is also present
 in the current version. Never infer an outdated extension from this panel.
 For SHEIN sorted homepage searches, verify the exact query and first page,
 then open the extension once on the original results tab. Keep the URL unchanged.
-The extension retrieves the issued round directly from the local Worker.
+The extension retrieves the issued round directly from the local Worker. Close
+the first matching popup when it asks to close. Check binding.sort_handoff in
+binding_status for this exact term, offset and sort. If still in bound_wait or
+waiting_focus, wait three seconds and read once more. Only switch allows
+native input after checking the original foreground search tab. Never click on
+a missing, stale, blocked, verifying or collecting reply.
 Do not paste task identifiers or acknowledgements into Chrome. This applies to
 both quick and visual selection, including resumption. If binding fails, pause.
 
@@ -483,7 +488,7 @@ BLIND_LABELS=/本地路径/labels.json 读取，输出含初始三词加权同�
 
 仅当 search_next 或分片保存返回 visual_batch 时，调用 visual_batch_next({})，在同一次判断中查看源图和每个 path，按各自 identity 独立记录。visual_batch_save 提交 batch_id 和 items，保留每件 identity、receipt_id、photo_sha256、submission_id，去掉 path，加入 features 对象和 differences 可见差异字符串数组，禁止填分。按 next_stage 再取批次或 search_next。超时先核对状态。round_end 遵守上方 round_submission 分流规则。不能用旧版逐件回执或提前下载图库。
 
-若返回 sort_code，核对 SHEIN 0.9.0 和两端 controls-v1、visual-native-v1、native-sort-v5。在搜索首页直接打开扩展，由扩展向本机 Worker 获取并绑定当前轮次。禁止修改搜索网址或输入任何任务标记。每词串行完成 Most Popular 和 Top Rated。收到前一页终包确认后才进入下一页。排序不设独立倒计时，计入任务总预算。新绑定 SHEIN 任务 55 分钟停止新轮次或评分批次，60 分钟总预算。历史 SHEIN 排序任务不再恢复。
+若返回 sort_code，核对 SHEIN 0.9.1 和两端 controls-v1、visual-native-v1、native-sort-v5。在搜索首页直接打开扩展，由扩展向本机 Worker 获取并绑定当前轮次。禁止修改搜索网址或输入任何任务标记。每词串行完成 Most Popular 和 Top Rated。收到前一页终包确认后才进入下一页。排序不设独立倒计时，计入任务总预算。新绑定 SHEIN 任务 55 分钟停止新轮次或评分批次，60 分钟总预算。历史 SHEIN 排序任务不再恢复。
 
 #### 试运行与验收
 
@@ -567,7 +572,7 @@ export PYTHONPATH="$PWD/deploy/mercado"
 
 ### SHEIN 排序原生接管的视觉定位
 
-仅在 SHEIN_VISUAL_NATIVE_SORT=1 时开始。Codex 打开工具栏扩展一次，后台通过私有 shein-sort.sock 核实任务、租约和预算并建立监听。仅在弹窗首次显示“请切换为”及正确目标时关闭弹窗后截图操作。已选中零点击。重复打开只查看状态。Worker 再次确认任务有效且扩展确认目标与列表刷新后自动采集。开关关闭时暂停，旧任务不迁移。
+仅在 SHEIN_VISUAL_NATIVE_SORT=1 时开始。Codex 打开工具栏扩展一次，后台通过私有 shein-sort.sock 核实任务、租约和预算。绑定不依赖全局焦点。弹窗首次显示正确目标并提示“请关闭弹窗等待核验”时关闭。后台等原窗口连续两次获焦后建立监听。只在当前轮次 binding.sort_handoff.state=switch 且原页在前台时重新截图操作。已选中零点击。重复打开只查看状态。Worker 再次确认任务有效且扩展确认目标与列表刷新后自动采集。开关关闭时暂停，旧任务不迁移。
 
 在 macOS Chrome 2× 普通窗口、90% 或 100% 缩放下直接使用当前应用窗口最新原图。无需另开测试页。单独执行 `await app.getScreenshot()`，确认确实看到本轮清晰图像后才可定位。只点击唯一箭头一次，菜单已开则跳过。展开后重新取图，原生点击唯一目标文字一次。无法核实就停止。禁止保存定位图、坐标或控件树。弹窗关闭后后台继续验证。只有 collecting 时检查采集进度。
 

@@ -8,7 +8,7 @@ import test_homepage_flow as flow_cases
 from optimization_worker import native_collector_host as native
 from optimization_worker.research_bridge_socket import Server
 from optimization_worker.shein_sort_context import MODE, SOCKET, serial_server
-from test_shein_sort_context import ORIGIN, PEER, MSG
+from test_shein_sort_context import ORIGIN, PEER, MSG, ATTEMPT
 
 
 class Integration(unittest.TestCase):
@@ -28,8 +28,10 @@ class Integration(unittest.TestCase):
                 with patch.dict('os.environ', SHEIN_VISUAL_NATIVE_SORT='0'), serial_server(control,bridge,events.append):
                     self.assertFalse((root/SOCKET).exists())
                 with patch.dict('os.environ', SHEIN_VISUAL_NATIVE_SORT='1'), serial_server(control,bridge,events.append) as serve:
-                    def send(step, phase='attach', op='shein_sort_context'):
+                    def send(step, phase='attach', op='shein_sort_context',state=None):
                         msg = dict(MSG,query=step['query'],term_id=step['term_id'],sort_code=step['sort_code'],phase=phase,operation=op)
+                        if state:
+                            msg.update(attempt=ATTEMPT,state=state)
                         if phase=='discover':
                             del msg['term_id'],msg['offset'],msg['sort_code']
                         result = worker.submit(native.forward,root/SOCKET,msg,origin=ORIGIN)
@@ -52,9 +54,18 @@ class Integration(unittest.TestCase):
                     self.assertEqual(send(first)['next'],'armed')
                     self.assertFalse(send(first,'begin','shein_sort_event')['ok'])
                     self.assertTrue(send(first,'switch','shein_sort_event')['ok'])
+                    def status():
+                        return bridge.call(case.id,'binding_status',{})['binding'].get('sort_handoff')
+                    self.assertIsNone(status())  # telemetry does not authorize input
+                    for state in ('bound_wait','waiting_focus','switch','verifying'):
+                        self.assertTrue(send(first,'handoff',state=state)['ok'])
+                        self.assertEqual(status(),dict(term_id=first['term_id'],offset=0,sort_code='popular',state=state))
                     self.assertEqual(send(first,'before_begin')['next'],'begin')
+                    self.assertTrue(send(first,'handoff',state='collecting')['ok'])
                     second = flow.send(case,first,600)
                     self.assertEqual(second['sort_code'],'rated')
+                    self.assertIsNone(status())
+                    self.assertFalse(send(first,'handoff',state='switch')['ok'])
                     self.assertTrue(acknowledged(first['term_id'],1))
                     self.assertFalse(acknowledged(first['term_id'],2))
                     self.assertFalse(acknowledged(second['term_id'],1))
