@@ -76,14 +76,15 @@ def _keyword_marker_matches(href, platform, owner):
 def keyword_page(directory, message, grant, platform, epoch, owner):
     from .detail_link_tabs import database
 
-    def target_result(reason, response=None):
+    def outcome(reason, response=None):
         # Only fixed stage codes. Do not retain URLs, owner tokens or card data.
+        command = 'keyword_target' if message['operation'] == 'detail_link_target' else 'keyword_receipt'
         try:
             with database(directory.parents[1]) as db:
                 db.execute("""INSERT INTO events(job,number,command,result,win,tab,reason)
-                    SELECT job,number,'keyword_target',?,win,tab,? FROM tabs
+                    SELECT job,number,?,?,win,tab,? FROM tabs
                     WHERE owner=? AND attempt=?""",
-                    ('accepted' if response else 'rejected', reason, owner, epoch))
+                    (command, 'accepted' if response else 'rejected', reason, owner, epoch))
         except sqlite3.Error:
             pass
         return response or {'ok':False}
@@ -92,11 +93,11 @@ def keyword_page(directory, message, grant, platform, epoch, owner):
     href = message['href']
     code = grant['keyword_sort']
     if platform != grant['platform'] or code not in keywords.ROUNDS[platform]:
-        return target_result('platform_mismatch')
+        return outcome('platform_mismatch')
     if not keywords.matches_page(grant, href):
-        return target_result('search_mismatch')
+        return outcome('search_mismatch')
     if not _keyword_marker_matches(href, platform, owner):
-        return target_result('marker_mismatch')
+        return outcome('marker_mismatch')
     binding = directory/'tab'
     if message['operation'] == 'detail_link_target':
         try:
@@ -104,23 +105,26 @@ def keyword_page(directory, message, grant, platform, epoch, owner):
                 out.write(href)
         except FileExistsError:
             if binding.read_text() != href:
-                return target_result('page_changed')
-        return target_result('marked_page_bound' if urlsplit(href).fragment else 'sorted_page_bound',
-                             {'ok':True, 'target':grant, 'epoch':epoch})
+                return outcome('page_changed')
+        return outcome('marked_page_bound' if urlsplit(href).fragment else 'sorted_page_bound',
+                       {'ok':True, 'target':grant, 'epoch':epoch})
     data = message['data']
-    if (message['operation'] != 'detail_link_receipt' or binding.read_text() != href
-            or not isinstance(data,dict) or data.get('href') != href or data.get('sort') != code
+    if not binding.exists() or binding.read_text() != href:
+        return outcome('page_changed')
+    if isinstance(data, dict) and data.get('href') != href:
+        return outcome('receipt_url_mismatch')
+    if (message['operation'] != 'detail_link_receipt' or not isinstance(data,dict) or data.get('sort') != code
             or data.get('query') != grant['query'] or type(data.get('page')) is not int
             or data['page'] != 1 or data.get('complete') is not True):
-        return {'ok':False}
+        return outcome('receipt_invalid')
     cards = data.get('cards')
     if (not isinstance(cards,list) or (not cards and data.get('no_results') is not True)
             or (cards and data.get('no_results')) or any(not isinstance(c,dict) for c in cards)):
-        return {'ok':False}
+        return outcome('cards_invalid')
     with (directory/'pending').open('x') as out:
         json.dump(data,out)
     os.link(directory/'pending',directory/'receipt')
-    return {'ok':True}
+    return outcome('saved', {'ok':True})
 
 
 def receive(private, message, platform):

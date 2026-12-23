@@ -71,7 +71,9 @@ def capture(job, private, check_active, *, keyword_sort=None):
             (f'通过原生界面 Sort By 选择 {sort}，已选中则不再点击。等待商品列表刷新，确认所选排序和关键词正确。'
              '若切换排序清除了网址末尾标记，仅在切换前已核实标记且仍为原窗口、原标签、同词首页时继续。'
              if keyword_sort != 'default' else '保留搜索默认排序。') +
+            '原页可能显示上一次的成功或失败提示，点击前的提示不属于本次操作。'
             '点击扩展按钮“采集搜索首页”一次，等它自动滚动到页尾并显示“首页已回传”，期间不要操作。'
+            '等待本次按钮重新启用再判断失败。若看到“首页回传失败”，准确回复 KEYWORD_SUBMIT。'
             '按钮不存在回复 EXTENSION_UNAVAILABLE。采集失败时读取按钮旁的提示，按下方对应错误回复，'
             '无法区分时回复 RECEIPT_FAILED。不得自行编写商品数据。'
             '搜索词与地址 ' + json.dumps([target['query'], url],ensure_ascii=False))
@@ -194,6 +196,9 @@ def capture(job, private, check_active, *, keyword_sort=None):
             raise Verification('等待人工验证，请在原生 Chrome 完成验证后点击重试')
         if status['extension']:
             raise RuntimeError('原生 Chrome 未加载当前版本采集器，请重载对应扩展后重试')
+        if keyword_sort:
+            LOG.info('keyword job=%s sort=%s reason=%s bound=%s pending=%s', job_id, keyword_sort,
+                     status['reason'], (directory/'tab').exists(), (directory/'pending').exists())
         if status['reason']=='WINDOW_UNAVAILABLE':
             raise WindowUnavailable(reasons[status['reason']])
         if keyword_sort and status['reason'] in (None, 'RECEIPT_FAILED'):

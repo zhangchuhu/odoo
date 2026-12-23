@@ -79,6 +79,9 @@ class KeywordTest(TestCase):
             msg.update(operation='detail_link_receipt', data=data, epoch=epoch)
             self.assertFalse(send(epoch='c'*32))
             self.assertFalse(send(data=dict(data, sort='rated')))
+            self.assertFalse(send(data=dict(data, href=url)))
+            self.assertFalse(send(data=dict(data, href=sorted_url + '#odoo-detail-link=' + 'e'*32)))
+            self.assertFalse(send(data=dict(data, href=sorted_url.replace('sort=8', 'sort=7'))))
             self.assertFalse(send(href=sorted_url+'&new=1', data=dict(data, href=sorted_url+'&new=1')))
             self.assertTrue(send())
             self.assertFalse(send())
@@ -88,6 +91,11 @@ class KeywordTest(TestCase):
             self.assertIn('search_mismatch', events)
             self.assertIn('platform_mismatch', events)
             self.assertIn('sorted_page_bound', events)
+            with tabs.database(private) as db:
+                receipts = [r[0] for r in db.execute("SELECT reason FROM events WHERE command='keyword_receipt'")]
+            self.assertIn('receipt_url_mismatch', receipts)
+            self.assertIn('receipt_invalid', receipts)
+            self.assertEqual(receipts.count('saved'), 1)
             self.assertNotIn(cmd['owner'], str(events))
             self.assertNotIn(query, str(events))
             tabs.end_attempt(private, job.id, epoch)
