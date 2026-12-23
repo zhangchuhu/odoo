@@ -251,3 +251,10 @@ test('library facets use accessible controls and label the collected item', () =
     assert.match(facets,/entry.platform_label/);
     assert.match(facets,/标题推断/);
 });
+test('picker shares filters and pager and makes off-page selections visible', () => {
+    const xml = readFileSync(new URL('../addons/meli_optimization/static/src/workbench.xml', import.meta.url), 'utf8');
+    const picker = xml.split('class="mw-library-dialog"')[1].split('class="mw-library-selected-title"')[0];
+    for (const token of ['LibraryFilters','LibraryPagination','LibraryCategory','查看已选','清空','libraryTargetOffPage']) {
+        assert.ok(picker.includes(token), token);
+    }
+});

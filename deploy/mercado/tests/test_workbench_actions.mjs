@@ -287,7 +287,7 @@ test('library selection submits target indices and uses current snapshot sources
 });
 test('late library chooser does not reopen after leaving a product', async () => {
     const ui=fixture();ui.navigationVersion=0;let resolve;
-    ui.loadLibrary=()=>new Promise(r=>resolve=r);
+    ui.readLibraryPage=()=>new Promise(r=>resolve=r);
     const request=ui.selectLibrary();ui.back();resolve();await request;
     assert.equal(ui.state.modal,'');
 });
@@ -1151,7 +1151,7 @@ async function mixedView(originals=[16,12]) {
     ui.state.section = 'cases';
     ui.state.detail = {id:3, revision:4, snapshot:{id:7, source_images:originals.map(artifact_id => ({artifact_id}))}};
     ui.rpc = async (method,[id]) => {
-        if (method === 'workbench_library') return {rows:[{id:5}]};
+        if (method === 'workbench_library') return {rows:[{id:5}],total:1,offset:0,limit:20};
         if (method === 'workbench_garments') return garmentPage(6);
         if (method === 'workbench_garment_detail') return {...garmentDetail(id,9),
             lines:Array.from({length:10},(_,i)=>({id:id*10+i}))};
@@ -1162,7 +1162,7 @@ async function mixedView(originals=[16,12]) {
         throw Error(method);
     };
     await ui.selectLibrary();
-    await ui.chooseLibrary(ui.state.library[0]);
+    await ui.chooseLibrary(ui.state.libraryPicker.rows[0]);
     await ui.toggleLibrary(3);
     return ui;
 }
@@ -1665,4 +1665,70 @@ test('late library scope response is ignored', async () => {
     await ui.selectLibraryFacet(list,'style','dress');
     assert.deepEqual(list.rows,[]);
     assert.equal(list.applied.style,'');
+});
+
+test('picker matches main page and drops responses after close', async () => {
+    const ui=fixture(), calls=[];
+    ui.state.garments={enabled:false};
+    ui.rpc=async (name,args)=>{
+        calls.push(args);
+        return {rows:[{id:1}],total:1,limit:20,offset:0,facets:{styles:[],platforms:[]}};
+    };
+    await ui.applyLibraryFilters();
+    await ui.selectLibrary();
+    assert.deepEqual(calls[0],calls[1]);
+    const picker=ui.state.libraryPicker;
+    assert.notEqual(ui.state.libraryMain,picker);
+    await ui.selectLibraryFacet(picker,'style','dress');
+    assert.equal(ui.state.libraryMain.applied.style,'');
+    assert.equal(picker.applied.style,'dress');
+    ui.rpc=async()=>{ui.state.modal='';return {rows:[{id:2}],total:1,offset:0,limit:20};};
+    await ui.selectLibraryFacet(picker,'style','pants');
+    assert.equal(picker.rows[0].id,1);
+});
+test('picker preserves selected targets across pages and submits in original order', async () => {
+    const ui=await mixedView();
+    await ui.toggleLibrary(1);
+    const list=ui.state.libraryPicker;
+    let sent;
+    ui.rpc=async (method,args)=>{
+        if (method==='workbench_library') return {rows:[{id:9}],total:30,limit:20,offset:args[3]};
+        if (method==='workbench_garment_generate') sent=args[0];
+    };
+    ui.load=async()=>{};
+    await ui.selectLibraryFacet(list,'platform','temu');
+    await ui.goToLibraryPage(1,list);
+    assert.equal(list.page,1);
+    assert.equal(ui.libraryTargetOffPage,true);
+    await ui.submitGarmentGeneration();
+    assert.equal(sent.library_id,5);
+    assert.deepEqual(sent.indices,[3,1]);
+});
+test('picker replaces targets without losing sources, invalidates late previews and guards retry', async () => {
+    const ui=await mixedView(), mix=ui.state.garments.mix;
+    mix.company={id:2,version_id:4,lines:[{id:66}]};
+    ui.confirmLibraryReplacement=()=>false;
+    await ui.chooseLibrary({id:9});
+    assert.equal(ui.state.librarySelection.id,5);
+    ui.confirmLibraryReplacement=()=>true;
+    mix.retry='unknown'; mix.key='original';
+    ui.clearLibrarySelection();
+    await ui.chooseLibrary({id:9});
+    assert.equal(ui.state.librarySelection.id,5);
+    assert.equal(mix.key,'original');
+    mix.retry='';
+    let finish;
+    ui.rpc=()=>new Promise(r=>{finish=r;});
+    const preview=ui.chooseLibrary({id:9});
+    assert.equal(ui.state.librarySelection.id,9);
+    assert.deepEqual(ui.state.libraryIndices,[]);
+    assert.equal(mix.preview,null);
+    ui.clearLibrarySelection();
+    finish({blockers:[]}); await preview;
+    assert.equal(ui.state.librarySelection,null);
+    assert.equal(mix.preview,null);
+    assert.equal(mix.busy,false);
+    assert.deepEqual(mix.selected,[16,12]);
+    assert.equal(mix.company.id,2);
+    assert.ok(ui.garmentBlockers.length);
 });

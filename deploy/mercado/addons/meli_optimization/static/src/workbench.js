@@ -72,7 +72,7 @@ export class OptimizationWorkbench extends Component {
         this.state = useState({ decisionPages:{}, tokenRows:[], garments:this.newGarments(), loading: false, priceBusy: false, priceProgress: '', metricBusy: false, metricProgress: '', effects: null, effectError: '', effectDraft: {date:'', type:'price', note:''}, effectScope:'listing', error: '', data: null, detail: null, tab: 'snapshot', query: '', page: 0,
             batch: '', status: '', shop: '', site: '', section: 'cases',
             screening: null, screeningShowCases: false, screeningQuery: '', screeningDisposition: '', screeningPage: 0, modal: '', form: {}, variantShops: [], variantForm: {}, variantPreview: null, variantSelection: [], variantResults: null, taskType: 'product.facts',
-            taskValues: {}, selections: {}, imagePlanSelections: {}, preview: null, imagePublishPreview: null, imagePublishVariant: '', imagePublishSkuConfirmed: false, imageDecision: null, collections: [], collectionStartStatus: null, collectionFilters: {query:'',platform:''}, collectionApplied: {}, library: [], librarySelection: null, libraryContext: null, libraryIndices: [], garmentArtifact: '', garmentUploadBusy: false, detailLinkUrl: '', detailLinkPreview: '', detailLinkJobs: [], detailLinkError: '', libraryQuery: '', librarySite: '', libraryMain: makeLibraryList() });
+            taskValues: {}, selections: {}, imagePlanSelections: {}, preview: null, imagePublishPreview: null, imagePublishVariant: '', imagePublishSkuConfirmed: false, imageDecision: null, collections: [], collectionStartStatus: null, collectionFilters: {query:'',platform:''}, collectionApplied: {}, libraryPicker: makeLibraryList(), librarySelection: null, libraryContext: null, libraryIndices: [], garmentArtifact: '', garmentUploadBusy: false, detailLinkUrl: '', detailLinkPreview: '', detailLinkJobs: [], detailLinkError: '', libraryMain: makeLibraryList() });
         Object.assign(this.state, initialList);
         try { const saved = JSON.parse(sessionStorage.getItem(this.imagePlanKey) || '{}'); if (saved && typeof saved === 'object' && !Array.isArray(saved)) this.state.imagePlanSelections = saved; } catch {}
         this.tabs = [['snapshot','商品快照'],['facts','商品事实'],['tasks','任务队列'],['titles','标题候选'],['research','爆款研究'],
@@ -1348,7 +1348,6 @@ export class OptimizationWorkbench extends Component {
             if (current()) await this.refreshGarments();
         } finally { g.uploading = false; }
     }
-    async loadLibrary() { return (await this.rpc('workbench_library',[this.state.libraryQuery,this.state.librarySite])).rows; }
     async viewImportedCandidate(item) {
         return this.perform(async()=>{
             const rows=(await this.rpc('workbench_library',[item.identity.split(':').slice(1).join(':'),''])).rows;
@@ -1369,13 +1368,22 @@ export class OptimizationWorkbench extends Component {
     }
     async fetchLibraryPage(list = this.state.libraryMain, page = list.page, filters = list.applied, scroll = false) {
         const scope = this.libraryScope(), version = this.navigationVersion;
+        const context = this.state.libraryContext;
+        const picker = list === this.state.libraryPicker;
         const request = ++list.requestId;
         const result = await this.readLibraryPage(list, page, filters);
         if (this.disposed || request !== list.requestId || version !== this.navigationVersion ||
             this.libraryScope() !== scope) return;
+        if (picker && (this.state.modal !== 'library-select' || this.state.libraryPicker !== list ||
+            this.state.libraryContext !== context || !context || !this.contextMatches(context) ||
+            context.scope !== scope)) return;
         list.applied = filters;
         this.setLibraryPage(list, result);
-        if (scroll) globalThis.document?.querySelector('.meli-workbench .mw-main')?.scrollTo(0, 0);
+        if (scroll && picker) {
+            globalThis.document?.querySelector('.mw-library-dialog .mw-library-facets')?.scrollIntoView({block:'start'});
+        } else if (scroll) {
+            globalThis.document?.querySelector('.meli-workbench .mw-main')?.scrollTo(0, 0);
+        }
     }
     applyLibraryFilters(list = this.state.libraryMain) {
         return this.perform(() => this.fetchLibraryPage(list, 0, {...list.applied,
@@ -1392,14 +1400,6 @@ export class OptimizationWorkbench extends Component {
     goToLibraryPage(page, list = this.state.libraryMain) {
         if (page < 0 || page >= list.pageCount || page === list.page) return;
         return this.perform(() => this.fetchLibraryPage(list, page, list.applied, true), '', true);
-    }
-    async filterLibrary() {
-        const context = this.state.libraryContext;
-        return this.perform(async () => {
-            const rows = await this.loadLibrary();
-            if (this.state.modal === 'library-select' && context === this.state.libraryContext
-                && this.contextMatches(context) && context.scope === this.libraryScope()) this.state.library = rows;
-        });
     }
     async recollectLibrary(entry) {
         return this.perform(async()=>{
@@ -1426,9 +1426,11 @@ export class OptimizationWorkbench extends Component {
             snapshot_id:this.state.detail.snapshot?.id,scope:this.libraryScope()};
         const modal = this.state.modal;
         return this.perform(async () => {
-            const rows = await this.loadLibrary();
+            const picker = makeLibraryList();
+            const result = await this.readLibraryPage(picker, 0, picker.applied);
             if (!this.contextMatches(context) || context.scope !== this.libraryScope() || modal !== this.state.modal) return;
-            Object.assign(this.state,{library:rows,libraryContext:context,librarySelection:null,libraryIndices:[],
+            this.setLibraryPage(picker, result);
+            Object.assign(this.state,{libraryPicker:picker,libraryContext:context,librarySelection:null,libraryIndices:[],
                 garmentArtifact:'',modal:'library-select'});
             const g = this.state.garments;
             if (!g?.enabled) return;
@@ -1438,14 +1440,40 @@ export class OptimizationWorkbench extends Component {
                 key:null,error:'',retry:'',busy:false,previewRequest:0};
         });
     }
-    chooseLibrary(entry) {
-        if (this.state.loading || this.state.librarySelection?.id === entry.id) return;
-        this.state.librarySelection = entry;
+    get libraryTargetOffPage() {
+        const chosen = this.state.librarySelection;
+        return Boolean(chosen && !this.state.libraryPicker.rows.some(row => row.id === chosen.id));
+    }
+    get libraryRetryPending() {
+        return Boolean(this.state.garments?.enabled && this.state.garments.mix?.retry);
+    }
+    showLibrarySelection() {
+        globalThis.document?.querySelector('.mw-library-dialog .mw-library-selected-title')?.scrollIntoView({block:'start'});
+    }
+    confirmLibraryReplacement() {
+        return window.confirm('这会清空已勾选的构图，保留服装参考图。继续吗？');
+    }
+    clearLibrarySelection() {
+        if (this.state.loading || this.libraryRetryPending ||
+            (this.state.libraryIndices.length && !this.confirmLibraryReplacement())) return false;
+        this.state.librarySelection = null;
         this.state.libraryIndices = [];
+        const mix = this.state.garments?.mix;
+        if (mix) {
+            mix.previewRequest++;
+            Object.assign(mix,{preview:null, signature:null, busy:false, key:null, error:'', retry:''});
+        }
+        return true;
+    }
+    chooseLibrary(entry) {
+        if (this.state.librarySelection?.id === entry.id) return this.showLibrarySelection();
+        if (!this.clearLibrarySelection()) return;
+        this.state.librarySelection = entry;
+        globalThis.requestAnimationFrame?.(() => this.showLibrarySelection());
         if (this.state.garments?.enabled) return this.previewGarmentSelection();
     }
     toggleLibrary(index) {
-        if (this.state.loading) return;
+        if (this.state.loading || this.libraryRetryPending) return;
         const list = this.state.libraryIndices;
         this.state.libraryIndices = list.includes(index) ? list.filter(i => i !== index) : [...list,index];
         if (this.state.garments?.enabled) return this.previewGarmentSelection();
@@ -1537,6 +1565,7 @@ export class OptimizationWorkbench extends Component {
     get garmentBlockers() {
         const {mix,can_edit} = this.state.garments;
         if (!this.garmentContextCurrent || this.state.modal !== 'library-select') return ['商品、快照或公司已变化，请重新打开选图窗口'];
+        if (!this.state.librarySelection || !this.state.libraryIndices.length) return ['请选择目标构图'];
         if (mix.company?.expired) return ['公司图库版本已变化，请重新选择或清空公司图'];
         if (mix.error) return [mix.error];
         if (mix.busy) return ['正在核对图片和颜色…'];

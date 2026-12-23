@@ -337,3 +337,26 @@
     .mw-library-search label:first-child { flex-basis: 100%; }
   }
 }
+
+.meli-workbench .mw-library-dialog {
+  .mw-library-chosen {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 12px;
+    background: #f0f5ff;
+    border: 1px solid #ccdafa;
+    border-radius: 6px;
+    padding: 10px 14px;
+    img { width: 44px; height: 54px; object-fit: contain; }
+    > div { flex: 1; min-width: 150px; }
+    strong { color: #2956ae; }
+  }
+  .mw-library-selected-title { scroll-margin-top: 108px; }
+  .mw-library-category { margin-top: 6px; gap: 2px; small { margin: 0; } }
+  .mw-library-pages { margin: 0; padding: 12px 0; }
+  .mw-library-select-table-wrap { margin-top: 0; }
+}
