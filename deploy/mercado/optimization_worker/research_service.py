@@ -209,13 +209,17 @@ def run_local_gallery(store, client, journal, request, *, dispatcher=None):
     try:
         step = next_gallery_step(record)
         bridge.call(request, 'gallery_advance', {})
-        if dispatcher is not None and (step['stage'] == 'reconcile_image'
+        from .direct_collection_mode import gallery_mode
+        if dispatcher is not None and (gallery_mode(record) == 'worker_auto'
+                                       or step['stage'] == 'reconcile_image'
                                       or record['collector_pending'].get('gallery_failure_intent')):
             current = store.inspect(request)
             pending = current.get('collector_pending', {})
             uploads = pending.get('candidate_uploads', {})
             if (current.get('state') == 'candidate_images_pending' and not current.get('retired')
                     and not pending.get('gallery_failure_intent')
+                    and all(v.get('state') not in ('unknown','pending','sending')
+                            for v in pending.get('candidate_imports',{}).values())
                     and all(u.get('state') == 'confirmed' and u.get('artifact_id') for u in uploads.values())):
                 dispatcher.acknowledge_reconciliation(request)
         return True

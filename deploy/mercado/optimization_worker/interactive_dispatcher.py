@@ -956,7 +956,37 @@ class Dispatcher:
             # The durable invocation fence already records the unknown outcome.
             self._volatile_failure = {'code': category, 'exit_code': exit_code}
 
+    def acknowledge_gallery_checkpoint(self, request, checkpoint):
+        # Called only after the host has verified ownership and receipts.
+        with closing(sqlite3.connect(self.journal)) as db, db:
+            return db.execute("UPDATE invocations SET status='reconciled' "
+                              "WHERE request_id=? AND checkpoint=? AND status='unknown'",
+                              (request, checkpoint)).rowcount == 1
+
+    def _acknowledge_auto(self, request, gallery_retry):
+        # tick() reserves at most one outstanding invocation per request. If
+        # that invariant is broken, preserve every fence for reconciliation.
+        with closing(sqlite3.connect(self.journal)) as db:
+            unknown = db.execute("SELECT checkpoint FROM invocations WHERE request_id=? AND status='unknown'",
+                                 (request,)).fetchall()
+            if len(unknown) == 1:
+                return self.acknowledge_gallery_checkpoint(request, unknown[0][0])
+            if unknown or not gallery_retry:
+                return False
+            # Operator/verification recovery may retry only the last completed
+            # browser checkpoint, never every finished item in this request.
+            with db:
+                return db.execute("""UPDATE invocations SET status='reconciled'
+                    WHERE request_id=? AND status='finished' AND checkpoint=(
+                        SELECT checkpoint FROM invocation_telemetry
+                        WHERE request_id=? AND stage='process' AND code='started'
+                        ORDER BY id DESC LIMIT 1)""", (request,request)).rowcount == 1
+
     def acknowledge_reconciliation(self, request, *, gallery_retry=False):
+        if os.environ.get('OPTIMIZATION_SHEIN_GALLERY_MODE') == 'worker_auto':
+            from .direct_collection_mode import gallery_mode
+            if gallery_mode(self.store.inspect(request)) == 'worker_auto':
+                return self._acknowledge_auto(request, gallery_retry)
         with closing(sqlite3.connect(self.journal)) as db, db:
             db.execute("UPDATE invocations SET status='reconciled' WHERE request_id=? AND status='unknown'", (request,))
             if gallery_retry:

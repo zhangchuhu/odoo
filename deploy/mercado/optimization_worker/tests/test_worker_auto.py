@@ -107,3 +107,89 @@ class AutoHandoff(AutoCase):
             self.assertTrue(gallery_advanced(case.id,first,case.store.inspect(case.id)))
             with self.assertRaises(ValueError):
                 bridge.call(case.id,'gallery_advance',{})
+
+
+from test_gallery_executor import ExecutorCase
+from optimization_worker.research_service import run_local_gallery
+
+
+class AutoRecovery(ExecutorCase):
+    mode = AUTO
+
+    def setUp(self):
+        super().setUp()
+        self.pending = self.record['collector_pending']
+        self.pending['result'].update(ranking_manifest=dict(k=1,proof_version=2),evidence=[dict(source='archive')])
+        self.save()
+
+    def advance(self, dispatcher=None):
+        return run_local_gallery(self.store,self.client,self.tmp/'journal',self.request,dispatcher=dispatcher)
+
+    def test_host_only_until_import(self):
+        self.assertTrue(self.advance())
+        self.assertEqual(len(self.uploads),5)
+        self.assertEqual(self.imports,[self.identity])
+        self.assertFalse(self.advance())
+
+    def test_restart_after_second_photo(self):
+        for n in range(2):
+            self.receipt(self.identity,n)
+        self.advance()
+        self.assertEqual(self.uploads,[(self.identity,n) for n in [2,3,4]])
+
+    def test_timeout_after_server_commit(self):
+        from contextlib import closing
+        import sqlite3
+        from optimization_worker.interactive_dispatcher import Dispatcher
+        self.pending['result']['ranking_manifest']['k'] = 2
+        self.pending['result']['candidates'].append(dict(self.candidate,item_id='456'))
+        self.save()
+        for n in range(3):
+            self.receipt(self.identity,n,'unknown' if n==2 else 'confirmed')
+        path = self.tmp/'dispatch'
+        d = Dispatcher(path,self.store)
+        with closing(sqlite3.connect(path)) as db, db:
+            for checkpoint in ('unrelated','prior'):
+                db.execute("INSERT INTO invocations VALUES(?,?,'unknown')",(self.request,checkpoint))
+        with patch('optimization_worker.candidate_image_upload.reconcile',
+                   side_effect=lambda *a,**kw:self.receipt(self.identity,kw['order'])) as reconcile:
+            self.assertTrue(self.advance(d))
+            reconcile.assert_called_once()
+        self.assertEqual(self.uploads,[(self.identity,3),(self.identity,4)])
+        with closing(sqlite3.connect(path)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM invocations WHERE status='unknown'").fetchone()[0],2)
+            d.acknowledge_gallery_checkpoint(self.request,'prior')
+            self.assertEqual(db.execute("SELECT checkpoint FROM invocations WHERE status='unknown'").fetchall(),[('unrelated',)])
+
+    def test_pending_failure_across_leases(self):
+        self.pending.pop('gallery_manifests')
+        self.pending['result']['candidates'].append(dict(self.candidate,item_id='456'))
+        self.save()
+        self.bridge=self.reopen()
+        step=self.socket()['binding']['gallery_step']
+        failure=dict(identity=self.identity,stage='gallery',code='gallery_not_available',attempt_id=step['attempt_id'])
+        self.client.request.side_effect=TimeoutError()
+        self.assertFalse(self.socket('candidate_failure',**failure)['accepted'])
+        self.assertEqual(self.socket()['binding']['gallery_step']['stage'],'worker')
+        self.client.request.side_effect=lambda m,p,b:{k:b['failure'][k] for k in ('identity','attempt_id')}
+        self.advance()
+        self.assertEqual([c.args[2]['failure']['attempt_id'] for c in self.client.request.call_args_list],
+                         [step['attempt_id']]*2)
+        self.bridge=self.reopen()
+        retry=self.socket()['binding']['gallery_step']
+        self.assertNotEqual(retry['attempt_id'],step['attempt_id'])
+        self.assertEqual(self.socket('candidate_failure',**dict(failure,attempt_id=retry['attempt_id']))['failure']['decision'],'skipped')
+        self.assertEqual(self.socket()['binding']['gallery_step']['stage'],'worker')
+        self.bridge=self.reopen()
+        self.assertEqual(self.socket()['binding']['gallery_step']['identity'],'shein-us:456')
+
+    def test_budget_during_upload(self):
+        from optimization_worker.ranked_import import park
+        def stop(*args, **kw):
+            self.send(*args,**kw)
+            park(self.record,'ranked_budget_exhausted',self.identity)
+            self.save()
+        with patch('optimization_worker.candidate_image_upload.send',side_effect=stop):
+            self.advance()
+        self.assertEqual(self.uploads,[(self.identity,0)])
+        self.assertFalse(self.advance())

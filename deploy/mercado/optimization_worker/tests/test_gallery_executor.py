@@ -5,7 +5,7 @@ from test_quick_gallery import GalleryCase, quick
 from optimization_worker.interactive_dispatcher import research_prompt
 
 
-class Executor(GalleryCase):
+class ExecutorCase(GalleryCase):
     mode = 'worker'
 
     def setUp(self):
@@ -46,6 +46,8 @@ class Executor(GalleryCase):
         self.record['state'] = 'resolved'
         self.save()
 
+
+class Executor(ExecutorCase):
     def test_advance_one_item(self):
         self.assertEqual(self.socket()['binding']['gallery_step'], dict(stage='worker', identity=self.identity))
         self.assertEqual(self.uploads, [])
