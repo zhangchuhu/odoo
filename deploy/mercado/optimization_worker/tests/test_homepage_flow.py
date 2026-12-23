@@ -689,6 +689,30 @@ class Flow(unittest.TestCase):
         self.assertEqual(progress['pool_limit'],2)
         self.assertTrue(hp.valid_progress(progress,1,m))
 
+    def test_visual_set_manifest_recomputes_unknown_and_conflicting_counts(self):
+        from optimization_worker.domain import canonical_hash
+        from test_homepage_profiles import SKIRT
+        case = self.make()
+        self.send(case, self.send(case, case.step(), 1500), 1500)
+        with patch('optimization_worker.gallery_download.fetch_verified_source', return_value=self.jpeg):
+            batch = case.bridge.call(case.id, 'visual_batch_next', {})['visual']
+            item, = batch['items']
+            item.pop('path')
+            item.update(features=dict(DRESS, length='long'), differences=[])
+            case.bridge.call(case.id, 'visual_batch_save', batch)
+        self.assertEqual(case.step()['round_submission'], 'gallery')
+        result = case.store.inspect(case.id)['collector_pending']['result']
+        m = result['ranking_manifest']
+        m.update(profile='skirt_set.v1', profiles=['skirt_set.v1'])
+        decision, = m['decisions'].values()
+        for before, after, expected in [(None, None, True), ('two', None, True), (None, 'two', True),
+                                        ('one', None, False), (None, 'three', False)]:
+            with self.subTest(source=before, candidate=after):
+                m['source'] = hp.profiles.normalize_observation(m['profile'], dict(SKIRT, piece_count=before))
+                decision['features'] = dict(SKIRT, piece_count=after)
+                m['digest'] = canonical_hash({k:v for k,v in m.items() if k != 'digest'})
+                self.assertEqual(hp.valid_manifest(m, 7, case.claim['id'], case.claim['snapshot_id'], 1), expected)
+
     def test_full_flow(self):
         case=self.make()
         step=self.send(case,self.send(case,case.step(),1500),1500)

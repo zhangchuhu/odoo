@@ -59,31 +59,22 @@ def enabled(policy):
 
 
 def score_for(policy, source, candidate, level):
-    return score(policy['profile'], source, candidate, level,
+    return score(policy['profile'], source, candidate, level, platform=policy.get('platform'),
                  weights_version=global_pool.WEIGHTS if global_pool.active(policy) else 'legacy')
 
 
 def source_review_reasons(policy, source):
     """Return None for an admissible source, otherwise the reasons for review."""
     evidence = score_for(policy, source, source, 'competitor')
-    if evidence['eligibility'] == 'qualified':
-        return None
-    # Quick ranking only uses source text features. Preserve unknown counts
-    # without relaxing visual comparisons or accepting malformed counts.
-    if (policy['platform'] == 'shein-us' and global_pool.active(policy) and global_pool.text_sales(policy)
-            and policy['profile'] in ('pants_set.v1', 'skirt_set.v1')
-            and evidence['eligibility'] == 'review' and evidence['reasons'] == ['piece_count']
-            and source.get('piece_count') in (None, {'status': 'unknown', 'value': None})):
-        return None
-    return evidence['reasons']
+    return None if evidence['eligibility'] == 'qualified' else evidence['reasons']
 
 
-def score(profile, source, candidate, level, *, weights_version='legacy'):
+def score(profile, source, candidate, level, *, weights_version='legacy', platform=None):
     if weights_version not in ('legacy',global_pool.WEIGHTS):
         raise ValueError('Unknown scoring table')
     extra = {} if weights_version == 'legacy' else dict(weights_version=weights_version)
     if profile != 'dress.v1':
-        return dict(profiles.score(profile, source, candidate, level, **extra), version=VERSION, profile=profile, **extra)
+        return dict(profiles.score(profile, source, candidate, level, platform=platform, **extra), version=VERSION, profile=profile, **extra)
     result = vr.score_dress(source, candidate, {}, level, **extra)
     result.pop('market')
     result.pop('total')
@@ -201,7 +192,7 @@ def valid_ranked_item(item):
                    else 'admission' not in item and value['eligibility'] == 'qualified')
         return (allowed and item['sort_code'] in required_sorts(item['platform'])
                 and value == score(value['profile'],source,candidate,item['selection_reason'],
-                                   weights_version=value.get('weights_version','legacy')))
+                                   platform=item['platform'], weights_version=value.get('weights_version','legacy')))
     except (ValueError, KeyError, TypeError, AttributeError):
         return False
 
@@ -228,8 +219,11 @@ def valid_manifest(manifest, company, task, snapshot, k):
         if limited:
             reasons.update(('ad','quota_excluded'))
         quick = global_pool.text_sales(m)
+        shein_set = m['platform'] == 'shein-us' and m.get('profile') in ('skirt_set.v1', 'pants_set.v1')
+        if (quick or shein_set) and source_review_reasons(m, m['source']) is not None:
+            return False
         if quick:
-            if not shared or source_review_reasons(m, m['source']) is not None:
+            if not shared:
                 return False
             reasons.add('category_conflict')
         last_seen = 0

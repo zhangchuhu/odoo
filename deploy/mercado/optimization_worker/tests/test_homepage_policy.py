@@ -37,20 +37,20 @@ class Policy(unittest.TestCase):
             config = dict(shein='apparel', profiles='skirt_set.v1,pants_set.v1', shortlist='global-pool-v2')
             settings = self.snap['homepage_selection'] = dict(hp.settings('shein-us', config.get), k=1)
             unknown = dict(source, piece_count=None)
-            with self.subTest(category=category):
-                with self.assertRaisesRegex(ValueError, 'piece_count'):
-                    freeze_homepage_policy(self.rec, self.claim, unknown)
-                hp.global_pool.configure_text_sales(settings)
-                for count in ('one', 'three', 'four'):
-                    with self.assertRaisesRegex(ValueError, 'piece_count'):
-                        freeze_homepage_policy(self.rec, self.claim, dict(source, piece_count=count))
-                for bottom in (None, 'pants' if source == SKIRT else 'skirt'):
-                    with self.assertRaisesRegex(ValueError, 'bottom_type'):
-                        freeze_homepage_policy(self.rec, self.claim, dict(unknown, bottom_type=bottom))
-                known = freeze_homepage_policy(self.rec, self.claim, source)
-                self.assertEqual(known['source']['piece_count']['value'], 'two')
-                policy = freeze_homepage_policy(self.rec, self.claim, unknown)
-                self.assertEqual(policy['source']['piece_count'], dict(status='unknown', value=None))
+            for mode in ('visual', 'text_sales'):
+                if mode == 'text_sales':
+                    hp.global_pool.configure_text_sales(settings)
+                with self.subTest(category=category, mode=mode):
+                    for count in ('one', 'three', 'four'):
+                        with self.assertRaisesRegex(ValueError, 'piece_count'):
+                            freeze_homepage_policy(self.rec, self.claim, dict(source, piece_count=count))
+                    for bottom in (None, 'pants' if source == SKIRT else 'skirt'):
+                        with self.assertRaisesRegex(ValueError, 'bottom_type'):
+                            freeze_homepage_policy(self.rec, self.claim, dict(unknown, bottom_type=bottom))
+                    known = freeze_homepage_policy(self.rec, self.claim, source)
+                    self.assertEqual(known['source']['piece_count']['value'], 'two')
+                    policy = freeze_homepage_policy(self.rec, self.claim, unknown)
+                    self.assertEqual(policy['source']['piece_count'], dict(status='unknown', value=None))
 
     def test_pool_snapshot(self):
         self.snap['homepage_selection']=hp.settings('shein-us',dict(shein='dress',batch='5',shortlist='global-pool-v2').get)

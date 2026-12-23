@@ -75,6 +75,13 @@ def design(policy):
     if 'design' in policy:
         source=policy['design']
         primary=dict(source['primary'])
+        if (policy.get('platform') == 'shein-us' and policy.get('profile') == 'skirt_set.v1'
+                and policy.get('rules_version')):
+            # Ranked cards have no independent structure field. Their synthetic
+            # two_piece label is checked via piece_count in the shared scorer.
+            primary['structure'] = None
+            if primary['components'] is None:
+                primary['components'] = primary_for(policy['source'], policy)['components']
         if primary['components'] is None:
             primary['components']={'status':'not_applicable'}
         return dict(source,primary=primary)

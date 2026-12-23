@@ -75,7 +75,11 @@ def normalize_observation(profile, raw):
     return result
 
 
-def score(profile, source, candidate, level, *, weights_version='legacy'):
+def _unknown_count(raw):
+    return raw.get('piece_count') in (None, {'status': 'unknown', 'value': None})
+
+
+def score(profile, source, candidate, level, *, weights_version='legacy', platform=None):
     from .global_pool import STRUCTURE, WEIGHTS as version
     weights = {'legacy': WEIGHTS, version: STRUCTURE}[weights_version][profile]
     a, b = normalize_observation(profile, source), normalize_observation(profile, candidate)
@@ -89,7 +93,12 @@ def score(profile, source, candidate, level, *, weights_version='legacy'):
             if status == 'difference':
                 conflicts.append(key)
             elif status == 'unknown':
-                unknown.append(key)
+                # Keep the observation unknown. Only an explicit incompatible
+                # count conflicts with a SHEIN set. Invalid values still need review.
+                optional = (key == 'piece_count' and platform == 'shein-us'
+                            and (x or _unknown_count(source)) and (y or _unknown_count(candidate)))
+                if not optional:
+                    unknown.append(key)
         if x:
             weight = weights.get(key, 0)
             total += weight

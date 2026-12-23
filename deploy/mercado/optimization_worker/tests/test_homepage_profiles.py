@@ -37,6 +37,55 @@ class Profiles(unittest.TestCase):
         with self.assertRaises(ValueError):
             hp.score('bottom.v1',BOTTOM,dict(BOTTOM,collar='v_neck'),'competitor')
 
+    def test_shein_set_count_in_visual_scoring_and_item_replay(self):
+        for profile, sample in [('pants_set.v1', SET), ('skirt_set.v1', SKIRT),
+                                ('pants_set.v1', dict(SET, category='womens_shorts_set',
+                                                      bottom_type='shorts', pants_length='short'))]:
+            policy = hp.settings('shein-us', dict(shein='apparel', profiles=profile, shortlist='global-pool-v2').get)
+            policy.update(profile=profile, selection_mode='visual')
+            for before, after in [(None, None), (None, 'two'), ('two', None),
+                                  ('one', None), (None, 'three'), ('three', 'two'), ('two', 'one')]:
+                with self.subTest(category=sample['category'], before=before, after=after):
+                    source = hp.profiles.normalize_observation(profile, dict(sample, piece_count=before))
+                    candidate = dict(sample, piece_count=after)
+                    ranking = hp.score_for(policy, source, candidate, 'competitor')
+                    if {before, after} & {'one', 'three'}:
+                        self.assertEqual(ranking['eligibility'], 'reject')
+                        self.assertIn('piece_count', ranking['reasons'])
+                    else:
+                        self.assertEqual(ranking['parts']['piece_count']['status'], 'unknown')
+                        self.assertEqual(ranking['eligibility'], 'qualified')
+                        self.assertTrue(hp.valid_ranked_item(dict(platform='shein-us', sort_code='popular',
+                            ranking=ranking, selection_reason='competitor')))
+            unknown = dict(sample, piece_count=None)
+            for candidate, status in [(dict(unknown, top_type=None), 'review'),
+                                      (dict(unknown, category='dress'), 'reject'),
+                                      (dict(unknown, piece_count='four'), 'review')]:
+                self.assertEqual(hp.score_for(policy, unknown, candidate, 'competitor')['eligibility'], status)
+            mx = dict(policy, platform='mercado-libre-mx')
+            self.assertEqual(hp.score_for(mx, unknown, unknown, 'competitor')['eligibility'], 'review')
+
+    def test_shein_skirt_comparison_keeps_unknown_count_out_of_structure(self):
+        from optimization_worker.skirt_set_visual import VERSION
+        for count, other, components in [(None, 'two', None), (None, None, 'top and skirt'),
+                                         ('two', None, ['top', 'skirt'])]:
+            with self.subTest(source=count, candidate=other):
+                source = dict(SKIRT, piece_count=count, top_type='top')
+                profile = 'skirt_set.v1'
+                primary = dict(category=SKIRT['category'], components=components, length='midi',
+                               sleeve_length='short', shoulders=None, silhouette='a_line', fit=None,
+                               structure='two_piece' if count else 'button front')
+                policy = dict(platform='shein-us', profile=profile, version=hp.VERSION, rules_version=VERSION,
+                              source=hp.profiles.normalize_observation(profile, source),
+                              design=dict(primary=primary, secondary=[], styles=[], occasions=[]))
+                candidate = dict(source, piece_count=other)
+                def level(features):
+                    return assess_visual(*observations(policy, features), homepage_rounds=True,
+                                         rules_version=VERSION)['level']
+                self.assertEqual(level(candidate), 'competitor')
+                self.assertEqual(level(dict(candidate, skirt_length='mini')), 'reject')
+                self.assertEqual(level(dict(candidate, bottom_type='pants')), 'reject')
+
     def test_opt_in(self):
         cfg=hp.settings('shein-us',{'shein':'apparel','profiles':'pants_set.v1,top.v1,bogus'}.get)
         self.assertEqual(cfg['profiles'],['dress.v1','pants_set.v1','top.v1'])
