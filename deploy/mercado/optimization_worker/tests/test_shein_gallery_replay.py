@@ -93,11 +93,17 @@ class SearchToGallery(unittest.TestCase):
         case.client.request.side_effect = lambda m,p,b: {k:b['failure'][k] for k in ('identity','attempt_id')}
         def step():
             return case.bridge.call(case.id,'binding_status',{})['binding']['gallery_step']
-        first = step()
+        from optimization_worker.interactive_dispatcher import gallery_advanced
+        rec = case.store.inspect(case.id)
+        with patch('optimization_worker.ranked_pool.put', side_effect=AssertionError('status wrote state')):
+            first = step()
         self.assertIn('attempt_id', first)
         failure = dict(identity=first['identity'],stage='gallery',code='gallery_not_available',
                        attempt_id=first['attempt_id'])
         self.assertEqual(case.bridge.call(case.id,'candidate_failure',failure)['failure']['decision'],'retry')
+        retry = case.store.inspect(case.id)
+        self.assertTrue(gallery_advanced(case.id,rec,retry))
+        self.assertFalse(gallery_advanced(case.id,retry,retry))
         self.assertTrue(step()['gallery_retry'])
         winner = case.store.inspect(case.id)['collector_pending']['result']['candidates'][0]
         variant = json.dumps([winner['raw_url'],[],['Color: Black']])
@@ -106,6 +112,7 @@ class SearchToGallery(unittest.TestCase):
                                         source='https://img.sheincdn.com/large/99.webp')])
         case.bridge.call(case.id,'direct_gallery_manifest',dict(identity=first['identity'],observation=observation))
         self.assertEqual(step()['stage'],'worker')
+        self.assertTrue(gallery_advanced(case.id,retry,case.store.inspect(case.id)))
         with self.assertRaises(ValueError):
             case.bridge.call(case.id,'candidate_failure',failure)
         # Only network boundaries are simulated. Use the real upload, readback,
@@ -123,3 +130,48 @@ class SearchToGallery(unittest.TestCase):
         self.assertEqual(reply['gallery']['stage'],'complete')
         self.assertEqual(case.client.import_research_candidate.call_count,1)
         self.assertEqual(case.store.inspect(case.id)['result']['homepage_gallery_counts']['imported'],1)
+
+    @patch.dict(os.environ, OPTIMIZATION_SHEIN_GALLERY_MODE='worker')
+    def test_transfer_failure_intent(self):
+        from test_homepage_flow import Flow
+        from optimization_worker import frozen_gallery
+        flow=Flow()
+        self.addCleanup(flow.doCleanups)
+        case=flow.quick_gallery_case()
+        case.claim['lease_token']='test'
+        step = case.bridge.call(case.id,'binding_status',{})['binding']['gallery_step']
+        case.client.request.side_effect = TimeoutError()
+        with self.assertRaises(TimeoutError):
+            case.bridge.call(case.id,'candidate_failure',dict(identity=step['identity'],stage='gallery',
+                code='gallery_not_available',attempt_id=step['attempt_id']))
+        original=case.store.inspect(case.id)
+        cp=dict(frozen_gallery.describe(original),confirmed=[],skips=[],next=step['identity'])
+        for attempts in ([step['attempt_id']],[]):
+            cp['failures']={step['identity']:attempts}
+            pending,_=frozen_gallery.compose(original,[original],cp)
+            self.assertNotIn('gallery_failure_intent',pending)
+            self.assertEqual([f['attempt_id'] for f in pending['gallery_failures'][step['identity']]],attempts)
+
+    @patch.dict(os.environ, OPTIMIZATION_SHEIN_GALLERY_MODE='worker')
+    def test_signed_skip_handoff(self):
+        from test_homepage_flow import Flow
+        from optimization_worker.interactive_dispatcher import gallery_advanced
+        flow = Flow()
+        self.addCleanup(flow.doCleanups)
+        case = flow.quick_gallery_case()
+        case.claim['lease_token'] = 'test'
+        case.client.request.side_effect = lambda m,p,b: {k:b['failure'][k] for k in ('identity','attempt_id')}
+        initial = case.store.inspect(case.id)
+        def step():
+            return case.bridge.call(case.id,'binding_status',{})['binding']['gallery_step']
+        first = step()['identity']
+        for decision in ('retry', 'skipped'):
+            previous = case.store.inspect(case.id)
+            current = step()
+            self.assertEqual(current['identity'], first)
+            failure = dict(identity=first,stage='gallery',code='gallery_not_available',
+                           attempt_id=current['attempt_id'])
+            self.assertEqual(case.bridge.call(case.id,'candidate_failure',failure)['failure']['decision'],decision)
+            self.assertTrue(gallery_advanced(case.id,previous,case.store.inspect(case.id)))
+        self.assertEqual(step()['identity'], 'shein-us:12347')
+        self.assertTrue(gallery_advanced(case.id,initial,case.store.inspect(case.id)))

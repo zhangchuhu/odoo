@@ -774,11 +774,42 @@ def gallery_advanced(request, previous, current):
                 or previous['collector_pending']['digest'] != digest):
             return False
         old_step = next_gallery_step(previous)
+        from .direct_collection_mode import gallery_mode
+        if old_step['stage'] == 'manifest' and gallery_mode(current) == 'worker':
+            from .research_result_candidates import gallery_attempt
+            pid = old_step['identity']
+            prior = previous['collector_pending'].get('gallery_failures', {}).get(pid, [])
+            failures = pending.get('gallery_failures', {}).get(pid, [])
+            if failures != prior:
+                attempt_record = dict(previous, collector_pending=dict(previous['collector_pending']))
+                if not len(prior) < len(failures) <= 2 or failures[:len(prior)] != prior:
+                    return False
+                for index in range(len(prior),len(failures)):
+                    attempt_record['collector_pending']['gallery_failures'] = {pid:failures[:index]}
+                    row = failures[index]
+                    if (row['attempt_id'] != gallery_attempt(attempt_record,old_step)
+                            or row['code'] != 'gallery_not_available' or row['stage'] != 'gallery'):
+                        return False
+                if len(failures) == 2:
+                    return (dict(identity=pid,reason='retry_exhausted') in pending.get('gallery_skips',[])
+                            and next_step.get('identity') != pid)
+                if old_step == next_step:
+                    return not pending.get('gallery_failure_intent')
         if old_step == next_step or old_step['stage'] == 'finish':
             return False
         identity = old_step['identity']
         if old_step['stage'] == 'manifest':
             manifest = pending['gallery_manifests'][identity]
+            if manifest.get('gallery_evidence') and gallery_mode(current) != 'legacy':
+                from .gallery_evidence_v2 import validate_gallery_evidence
+                from .direct_gallery import verify_reviewed_gallery
+                proof = manifest['gallery_evidence']
+                validate_gallery_evidence(proof,'shein-us',identity,manifest['images'])
+                verify_reviewed_gallery(current,dict(identity=identity,manifest=manifest,gallery_evidence=proof))
+                candidate = next(row for row in pending['result']['candidates']
+                                 if row['platform']+':'+row['item_id'] == identity)
+                return (canonical_hash(proof) == manifest['evidence_sha256']
+                        and manifest['detail_url'] == candidate['url'] and proof['variant'] == manifest['variant'])
             return bool(manifest['detail_url'] == old_step['detail_url'] and manifest['images']
                         and manifest['screenshot_path'] and len(manifest['screenshot_sha256']) == 64)
         order = old_step['order']

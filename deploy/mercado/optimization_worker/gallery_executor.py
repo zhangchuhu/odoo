@@ -98,10 +98,12 @@ def advance_gallery_step(store, client, journal, request, *, deadline, claim, le
                     if next_gallery_step(current) == step:
                         return _pause(store, request, current, identity, renew, 'page_unreadable')
                     raise
-                except (APIError, OSError, ValueError):
+                except (APIError, OSError, ValueError) as exc:
                     # A lost response after saving the upload intent permits lookup only.
                     current = store.inspect(request)
                     after = next_gallery_step(current) or {}
+                    if after == step and isinstance(exc, OSError) and not isinstance(exc, TimeoutError):
+                        return _pause(store, request, current, identity, renew, 'page_unreadable')
                     if after.get('stage') != 'reconcile_image' or after.get('identity') != identity:
                         raise
             else:
@@ -114,5 +116,11 @@ def advance_gallery_step(store, client, journal, request, *, deadline, claim, le
                     # Ranked import queries have their own bounded retry/parking policy.
                     return {'stage': 'worker'}
                 return _pause(store, request, current, identity or '', renew)
+    except ValueError:
+        # require_gallery_budget already persisted the pause. Do not trip the service-wide gate.
+        current = store.inspect(request)
+        if current.get('state') == 'waiting' and current.get('reason') == 'ranked_budget_exhausted':
+            return {'stage': 'paused'}
+        raise
     finally:
         gallery_deadline.reset(token)

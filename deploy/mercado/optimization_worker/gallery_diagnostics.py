@@ -142,7 +142,7 @@ def usage_summary(db, request, confirmed):
     rows = db.execute("""SELECT stage, code FROM invocation_telemetry WHERE request_id=?
         AND stage IN ('gallery_mode','prompt_chars','source_attached','process','usage_tokens',
                       'codex_event','bridge') ORDER BY id""", (request,))
-    launches = turns = samples = retries = skips = 0
+    launches = successful = turns = samples = retries = skips = 0
     totals = [0,0,0]
     prompts = []
     modes = set()
@@ -153,6 +153,8 @@ def usage_summary(db, request, confirmed):
             prompts.append(int(code))
         elif stage == 'process' and code == 'started':
             launches += 1
+        elif stage == 'process' and code == 'ok':
+            successful += 1
         elif stage == 'codex_event' and code == 'turn_completed':
             turns += 1
         elif stage == 'bridge' and code.startswith('candidate_failure:'):
@@ -165,4 +167,4 @@ def usage_summary(db, request, confirmed):
                 max_prompt_chars=max(prompts,default=None), retry_receipts=retries, skip_receipts=skips,
                 input_tokens=totals[0] if samples else None, cached_input_tokens=totals[1] if samples else None,
                 output_tokens=totals[2] if samples else None,
-                tokens_per_item=round((totals[0]+totals[2])/confirmed,1) if confirmed and samples and samples==turns else None)
+                tokens_per_item=round((totals[0]+totals[2])/confirmed,1) if confirmed > 0 and launches and launches == successful == samples == turns else None)

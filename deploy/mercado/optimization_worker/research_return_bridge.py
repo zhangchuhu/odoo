@@ -844,7 +844,7 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
             except Exception:
                 pass
 
-    def budget(record,c,waiting=False):
+    def budget(record,c,waiting=False,*,preview=False):
         import sqlite3
         import time
         from contextlib import closing
@@ -853,6 +853,9 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
         if not item.get('ranked_policy'):
             return False
         key=(request_id,item['digest'],c['lease_epoch'])
+        if preview:
+            with closing(sqlite3.connect(ledger_path.resolve().as_uri()+'?mode=ro',uri=True,timeout=1)) as db:
+                return heartbeat(db,key,record.get('ranked_resume'),time.time(),fence=lambda:claim()==c,preview=True)
         with closing(sqlite3.connect(ledger_path,timeout=1)) as db,db:
             db.execute('BEGIN IMMEDIATE')
             from .ranked_pool import initialize
@@ -1052,6 +1055,11 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
     def binding_status(c,data):
         nonlocal last_progress
         current_record = store.inspect(request_id)
+        from .direct_collection_mode import gallery_mode
+        mode = gallery_mode(current_record)
+        if mode != 'legacy' and (current_record.get('retired') or current_record.get('state') not in ('prepared','candidate_images_pending')):
+            stage = 'complete' if current_record.get('state') == 'resolved' else 'paused'
+            return dict(anchor_required=False, gallery_step=dict(stage=stage))
         if is_direct_collection(current_record) and current_record.get('state') == 'prepared':
             # The direct collector has no native broker or window anchor. Report
             # the request's durable step, including a prior accepted suggestion read.
@@ -1090,7 +1098,7 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
             step=next_gallery_step(current_record)
             if current_record['collector_pending'].get('gallery_failure_intent'):
                 return {'anchor_required':False, 'gallery_step':{'stage':'worker','identity':step['identity']}}
-            if step and step.get('stage') in ('manifest','image','import') and budget(current_record,c):
+            if step and step.get('stage') in ('manifest','image','import') and budget(current_record,c,preview=mode != 'legacy'):
                 page_blocked(c,dict(code='ranked_budget_exhausted'))
                 return {'anchor_required':False,'gallery_step':{'stage':'paused','reason':'ranked_budget_exhausted'}}
             if step and step.get('stage')=='manifest' and current_record.get('collector_evidence'):
@@ -1099,9 +1107,8 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
                 if step['identity'].startswith('shein-us:'):
                     failures=current_record['collector_pending'].get('gallery_failures',{})
                     step['gallery_retry']=bool(failures.get(step['identity']))
-            from .direct_collection_mode import gallery_mode
             from .gallery_executor import owns_step
-            if gallery_mode(current_record) == 'worker' and step['stage'] == 'manifest':
+            if mode == 'worker' and step['stage'] == 'manifest':
                 from .research_result_candidates import gallery_attempt
                 step['attempt_id'] = gallery_attempt(current_record, step)
                 step['gallery_retry'] = bool(current_record['collector_pending'].get('gallery_failures', {}).get(step['identity']))
@@ -1110,7 +1117,7 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
                 if 'identity' in step:
                     status['identity'] = step['identity']
                 return {'anchor_required':False, 'gallery_step':status}
-            return {'anchor_required':False, 'gallery_step':public_gallery_step(step, gallery_mode(current_record))}
+            return {'anchor_required':False, 'gallery_step':public_gallery_step(step, mode)}
         item=current_record.get('collector_plan') or {}
         plan=item.get('plan') or {};queries=plan.get('queries')
         ledger=TabReceiptStore(str(ledger_path));binding=ledger.current_binding(request_id)

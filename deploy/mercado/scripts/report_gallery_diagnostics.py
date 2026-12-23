@@ -58,7 +58,8 @@ def report(directory, task, epoch=None):
         path = (Path(directory) / 'research-scoped-dispatch.sqlite').resolve()
         with closing(sqlite3.connect(path.as_uri()+'?mode=ro', uri=True)) as db:
             events = timeline(db, scope[0])
-            usage = usage_summary(db, scope[0], confirmed)
+            recovered = len((record if resolved else pending).get('gallery_recoveries', {}))
+            usage = usage_summary(db, scope[0], max(0, confirmed-recovered))
         reason = record.get('reason')
         return dict(task=task, epoch=claim['lease_epoch'], snapshot=claim['snapshot_id'],
                     import_attempts=imports.get(identity,{}).get('attempts',0),

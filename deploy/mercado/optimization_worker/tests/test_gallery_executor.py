@@ -137,3 +137,38 @@ class Executor(GalleryCase):
         with patch('optimization_worker.gallery_recovery.recover_candidate', side_effect=recover):
             self.call('gallery_advance')
         self.assertEqual(self.uploads, [])
+
+    def test_registered_budget_pause_returns_progress(self):
+        from optimization_worker.research_service import run_local_gallery
+        from optimization_worker.ranked_import import park, BUDGET
+        def hit_limit(*args, **kwargs):
+            park(self.record,BUDGET,self.identity)
+            self.save()
+            raise ValueError('Ranked gallery budget exhausted')
+        with patch('optimization_worker.gallery_executor.send_current_image', side_effect=hit_limit):
+            self.assertTrue(run_local_gallery(self.store,self.client,self.tmp/'journal',self.request))
+        self.assertFalse(self.uploads)
+
+    def test_unknown_invocation_acknowledged_after_confirmed_readback(self):
+        import sqlite3
+        from contextlib import closing
+        from optimization_worker.research_service import run_local_gallery
+        from optimization_worker.interactive_dispatcher import Dispatcher
+        self.record['collector_pending']['result']['candidates'].append(dict(self.candidate,item_id='456'))
+        self.save()
+        self.receipt(self.identity,0,'unknown')
+        path = self.tmp/'old'
+        dispatcher = Dispatcher(path,self.store)
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute('INSERT INTO invocations VALUES (?,?,?)',(self.request,'old','unknown'))
+        with patch('optimization_worker.candidate_image_upload.reconcile',
+                   side_effect=lambda *a,**kw:self.receipt(self.identity, kw['order'])):
+            self.assertTrue(run_local_gallery(self.store,self.client,self.tmp/'journal',self.request,dispatcher=dispatcher))
+        with closing(sqlite3.connect(path)) as db:
+            self.assertEqual(db.execute("SELECT status FROM invocations").fetchone(),('reconciled',))
+
+    def test_invalid_image_does_not_escape_to_host(self):
+        from optimization_worker.research_service import run_local_gallery
+        with patch('optimization_worker.candidate_image_upload.send',side_effect=OSError('image decode')):
+            self.assertTrue(run_local_gallery(self.store,self.client,self.tmp/'journal',self.request))
+        self.assertEqual(self.store.inspect(self.request)['state'],'waiting')

@@ -193,7 +193,7 @@ def isolate_prepared_research(store, request, diagnostic=None):
         return True
 
 
-def run_local_gallery(store, client, journal, request):
+def run_local_gallery(store, client, journal, request, *, dispatcher=None):
     """Use the same guarded handler as the socket before starting any browser."""
     from .direct_collection_mode import is_shein_quick_gallery
     from .gallery_executor import owns_step
@@ -210,7 +210,17 @@ def run_local_gallery(store, client, journal, request):
     bridge = build_bridge(request, client, store, journal, progress_only=True,
                           ledger_path_override=Path(journal).parent/'collector-bindings.sqlite')
     try:
+        step = next_gallery_step(record)
         bridge.call(request, 'gallery_advance', {})
+        if dispatcher is not None and (step['stage'] == 'reconcile_image'
+                                      or record['collector_pending'].get('gallery_failure_intent')):
+            current = store.inspect(request)
+            pending = current.get('collector_pending', {})
+            uploads = pending.get('candidate_uploads', {})
+            if (current.get('state') == 'candidate_images_pending' and not current.get('retired')
+                    and not pending.get('gallery_failure_intent')
+                    and all(u.get('state') == 'confirmed' and u.get('artifact_id') for u in uploads.values())):
+                dispatcher.acknowledge_reconciliation(request)
         return True
     finally:
         bridge.close()
@@ -517,7 +527,8 @@ def continue_scoped_startup(client, task_id, store, journal, dispatcher):
                                                   'candidate_uploads', 'gallery_manifests', 'uploads', 'result'))
     elif host.get('state') == 'candidate_images_pending' and isinstance(pending, dict):
         uploads = pending.get('candidate_uploads', {})
-        replayable = (pending.get('ledger_v1') is True and host.get('collector_artifact_id')
+        replayable = (not pending.get('gallery_failure_intent')
+                      and pending.get('ledger_v1') is True and host.get('collector_artifact_id')
                       and pending.get('artifact_id') == host['collector_artifact_id']
                       and isinstance(uploads, dict) and all(isinstance(u, dict) and u.get('state') == 'confirmed'
                                                               and u.get('artifact_id') for u in uploads.values()))
@@ -708,7 +719,7 @@ def main():
             if not active:
                 return False
             request = active[0]['request_id']
-            advanced = run_local_gallery(store, client, journal, request)
+            advanced = run_local_gallery(store, client, journal, request, dispatcher=dispatcher)
             if not advanced:
                 advanced = process_candidate_import_step(store, client, journal, request, dispatcher=dispatcher)
             if advanced and store.inspect(request).get('state') == 'candidate_images_pending':

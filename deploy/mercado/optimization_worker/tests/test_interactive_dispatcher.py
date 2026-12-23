@@ -1,4 +1,5 @@
 import subprocess
+from contextlib import closing
 import tempfile
 from pathlib import Path
 import unittest
@@ -70,7 +71,7 @@ class StopDiagnosticTests(unittest.TestCase):
                 kwargs['stdout'].write((json.dumps(event)+'\n').encode())
                 return subprocess.CompletedProcess(args[0],0)
             self.assertEqual(Dispatcher(path,Store(),runner=runner,host_probe=lambda:True).tick(),'unknown')
-            with sqlite3.connect(path) as db:
+            with closing(sqlite3.connect(path)) as db:
                 rows=db.execute("SELECT code FROM invocation_telemetry WHERE stage='agent_stop_signal'").fetchall()
                 self.assertIn(('screenshot_unavailable',),rows)
                 self.assertIn(('manual_action_reported',),rows)
@@ -86,7 +87,7 @@ class ProcessTelemetryTest(unittest.TestCase):
                 kwargs['stderr'].write(b'secret-token')
                 return subprocess.CompletedProcess(args[0],1)
             self.assertEqual(Dispatcher(path,Store(),runner=runner,host_probe=lambda:True).tick(),'unknown')
-            with sqlite3.connect(path) as db:
+            with closing(sqlite3.connect(path)) as db:
                 rows=db.execute('select stage,code,elapsed_ms,stderr_present from invocation_telemetry order by id').fetchall()
             self.assertEqual(rows[0][0:2],('process','started'))
             self.assertIn(('process','nonzero'),[(r[0],r[1]) for r in rows])

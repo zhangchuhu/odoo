@@ -96,6 +96,8 @@ def compose(original, records, cp):
         # row. Validate the full ledger before selecting any subset.
         _confirmed_images(record['collector_pending'])
     pending = deepcopy(original['collector_pending'])
+    # A new fenced lease can trust only the server's committed attempt IDs.
+    pending.pop('gallery_failure_intent', None)
     for field in ('candidate_imports','candidate_uploads','gallery_lookup_misses','gallery_recoveries',
                   'gallery_manifests','gallery_failures'):
         pending[field] = {}
@@ -109,6 +111,13 @@ def compose(original, records, cp):
     for identity, attempts in cp['failures'].items():
         rows = {}
         for record in records:
+            from .research_result_candidates import gallery_attempt
+            intent = record['collector_pending'].get('gallery_failure_intent') or {}
+            if intent.get('identity') == identity and intent.get('attempt_id') in attempts:
+                if (intent['attempt_id'] != gallery_attempt(record, dict(stage='manifest',identity=identity))
+                        or intent.get('code') != 'gallery_not_available' or intent.get('stage') != 'gallery'):
+                    raise ValueError('Unverified failure handoff')
+                rows[intent['attempt_id']] = {k:intent[k] for k in ('stage','code','attempt_id')}
             for attempt in record['collector_pending'].get('gallery_failures',{}).get(identity,[]):
                 rows[attempt['attempt_id']] = attempt
         pending['gallery_failures'][identity] = [deepcopy(rows[a]) for a in attempts]

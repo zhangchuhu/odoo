@@ -272,3 +272,24 @@ class Metrics(unittest.TestCase):
                 self.assertNotIn('SECRET',str(rows))
                 from optimization_worker.gallery_diagnostics import usage_summary
                 self.assertEqual(usage_summary(db,'r1',2)['tokens_per_item'],55)
+
+
+class FinalStatus(GalleryCase):
+    def test_terminal_status_is_small(self):
+        for state, stage in [('resolved','complete'),('waiting','paused'),('unknown','paused')]:
+            self.record.update(state=state,reason='page_unreadable')
+            self.save()
+            status = self.call()['binding']
+            self.assertEqual(set(status), {'gallery_step','anchor_required'})
+            self.assertEqual(status['gallery_step']['stage'],stage)
+
+    def test_usage_after_interruption(self):
+        import sqlite3
+        from contextlib import closing
+        from optimization_worker.gallery_diagnostics import usage_summary
+        with closing(sqlite3.connect(':memory:')) as db:
+            db.execute('CREATE TABLE invocation_telemetry(id INTEGER PRIMARY KEY, request_id,stage,code)')
+            for stage, code in [('process','started'),('process','timeout'),('process','started'),
+                                ('codex_event','turn_completed'),('usage_tokens','20:15:10'),('process','ok')]:
+                db.execute('INSERT INTO invocation_telemetry(request_id,stage,code) VALUES(?,?,?)',(self.request,stage,code))
+            self.assertIsNone(usage_summary(db,self.request,2)['tokens_per_item'])

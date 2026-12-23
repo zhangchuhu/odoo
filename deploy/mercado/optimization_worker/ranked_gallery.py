@@ -72,8 +72,14 @@ def decorate(db,key,config,result):
         result.pop('reason',None)
 
 
-def heartbeat(db,scope,marker,now,*,fence,waiting=False):
-    data=pool.tick(db,scope,now,fence=fence,waiting=waiting)
+def heartbeat(db,scope,marker,now,*,fence,waiting=False,preview=False):
+    if preview:
+        pool.guard(fence)
+        data = pool.state(db,scope)
+        if 'tick' in data:
+            data['elapsed'] += max(0, now-data['tick'])
+    else:
+        data=pool.tick(db,scope,now,fence=fence,waiting=waiting)
     from .domain import homepage_selection as hp
     if hp.enabled(data['policy']):
         if marker and marker != data.get('resume_marker'):
@@ -83,9 +89,11 @@ def heartbeat(db,scope,marker,now,*,fence,waiting=False):
                 else:
                     data['extension'] = data.get('extension',0) + HOMEPAGE_RESUME_SECONDS
             data['resume_marker'] = marker
-            pool.put(db,scope,data)
+            if not preview:
+                pool.put(db,scope,data)
         return data['elapsed'] >= data['policy']['budget'] + data.get('extension',0)
     if marker and marker!=data.get('resume_marker') and data.get('frozen'):
         data.update(resume_marker=marker,deadline=data['elapsed']+300)
-        pool.put(db,scope,data)
+        if not preview:
+            pool.put(db,scope,data)
     return pool.decide_next(dict(data,rows=[]),None)['stage']=='paused'
