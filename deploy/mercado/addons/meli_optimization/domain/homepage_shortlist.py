@@ -81,7 +81,7 @@ def category_conflict(profile, title):
     return bottom == 'skirt' if profile == 'pants_set.v1' else bottom in ('pants', 'shorts')
 
 
-def text_score(profile, source, title):
+def text_score(profile, source, title, *, ignored_axes=()):
     match = _words(title)
     src = homepage_profiles.normalize_observation(profile, source)
     def same(axis, key=None):
@@ -101,6 +101,7 @@ def text_score(profile, source, title):
     axes = [('category',30,category), ('structure',20,structure), ('length',15,length),
             ('collar',10,same('collar')), ('sleeve_length',10,same('sleeve_length')),
             ('texture',10,same('texture')), ('style',5,same('style'))]
+    axes = [axis for axis in axes if axis[0] not in ignored_axes]
     return sum(w for _,w,ok in axes if ok), [key for key,_,ok in axes if ok]
 
 

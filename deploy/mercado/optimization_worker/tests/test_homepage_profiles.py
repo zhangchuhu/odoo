@@ -121,3 +121,54 @@ class SetCategory(unittest.TestCase):
         for count in ('one','two','three',None):
             raw = dict(SKIRT, category='set', piece_count=count)
             self.assertEqual(hp.profiles.canonical_set_features(raw)['piece_count'], count)
+
+
+def set_policy(profile='skirt_set.v1'):
+    settings = hp.settings('shein-us',dict(shein='apparel', profiles=profile, shortlist='global-pool-v2').get)
+    settings['shortlist']['set_rules'] = 'shein-set-v1'
+    return dict(settings, profile=profile, k=5, selection_mode='visual')
+
+
+class SetRules(unittest.TestCase):
+    def test_set_lengths_invariant(self):
+        policy = set_policy()
+        original = dict(SKIRT, piece_count=None, waist=None)
+        expected = hp.score_for(policy, original, original, 'competitor')
+        self.assertEqual(expected['eligibility'], 'qualified')
+        self.assertEqual(expected['source_weight'], 64)
+        self.assertNotIn('skirt_length', expected['parts'])
+        self.assertNotIn('sleeve_length', expected['parts'])
+        for sleeve in ('short','long',None):
+            for length in ('mini','knee','midi','long',None):
+                other = dict(original, category='set', sleeve_length=sleeve, skirt_length=length)
+                self.assertEqual(expected,hp.score_for(policy, original, other,'competitor'))
+        for change in (dict(piece_count='one'),dict(piece_count='three'),dict(category='dress'),
+                       dict(bottom_type='pants'), dict(top_type='vest')):
+            self.assertEqual(hp.score_for(policy, original, dict(original, **change),'competitor')['eligibility'],'reject')
+        self.assertEqual(hp.score_for(policy,original,dict(original,skirt_shape=None),'competitor')['eligibility'],'review')
+        pants=set_policy('pants_set.v1')
+        self.assertEqual(hp.score_for(pants,SET,dict(SET,category='set',sleeve_length=None),'competitor')['matched_weight'],90)
+        self.assertIn('pants_length',hp.score_for(pants,SET,dict(SET,pants_length=None),'competitor')['reasons'])
+
+    def test_set_coverage_boundaries(self):
+        for profile,minimum in [('skirt_set.v1',53), ('pants_set.v1',63)]:
+            for total in (minimum-1,minimum):
+                self.assertEqual(hp.profiles.source_covered(profile,'shein-set-v1',total),total==minimum)
+                score=dict(profile=profile, weights_version='shein-set-v1', source_weight=total, eligibility='record',
+                           comparable_weight=total, matched_weight=total//2, reasons=[])
+                self.assertEqual(hp.reservable(score),total==minimum)
+        self.assertFalse(hp.profiles.source_covered('skirt_set.v1','structure-v2',69))
+
+    def test_title_lengths_invariant(self):
+        scores=[hp.shortlist.text_score('skirt_set.v1', SKIRT, title, ignored_axes=('length','sleeve_length'))
+                for title in ('long sleeve midi skirt set', 'short sleeve mini skirt set')]
+        self.assertEqual(scores[0],scores[1])
+        self.assertEqual(scores[0][1],['category'])
+
+    def test_old_policy_unchanged(self):
+        policy = set_policy()
+        policy['shortlist'].pop('set_rules')
+        score = hp.score_for(policy, SKIRT, dict(SKIRT,skirt_length='mini'), 'competitor')
+        self.assertEqual(score['eligibility'],'reject')
+        self.assertEqual(score['source_weight'],100)
+        self.assertEqual(score['weights_version'],'structure-v2')

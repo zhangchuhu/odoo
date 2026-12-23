@@ -92,17 +92,39 @@ def canonical_set_features(features):
     return result
 
 
+IGNORED_SET_FIELDS = {
+    'skirt_set.v1': ('sleeve_length', 'skirt_length'),
+    'pants_set.v1': ('sleeve_length',),
+}
+
+
+def source_covered(profile, weights_version, source_weight):
+    from .global_pool import SET_RULES, STRUCTURE
+    possible = 100
+    if weights_version == SET_RULES:
+        possible = sum(w for k, w in STRUCTURE[profile].items() if k not in IGNORED_SET_FIELDS[profile])
+    return source_weight * 100 >= possible * 70
+
+
 def _unknown_count(raw):
     return raw.get('piece_count') in (None, {'status': 'unknown', 'value': None})
 
 
 def score(profile, source, candidate, level, *, weights_version='legacy', platform=None):
-    from .global_pool import STRUCTURE, WEIGHTS as version
-    weights = {'legacy': WEIGHTS, version: STRUCTURE}[weights_version][profile]
+    from .global_pool import SET_RULES, STRUCTURE, WEIGHTS as version
+    weights = {'legacy': WEIGHTS, version: STRUCTURE, SET_RULES: STRUCTURE}[weights_version][profile]
+    ignored = ()
+    if weights_version == SET_RULES:
+        if platform != 'shein-us' or profile not in IGNORED_SET_FIELDS:
+            raise ValueError('Unexpected set scoring rules')
+        ignored = IGNORED_SET_FIELDS[profile]
+        candidate = canonical_set_features(candidate)
     a, b = normalize_observation(profile, source), normalize_observation(profile, candidate)
     conflicts, unknown, parts = [], [], {}
     total = comparable = matched = 0
     for key in a:
+        if key in ignored:
+            continue
         x, y = a[key]['value'], b[key]['value']
         status = 'unknown' if not x or not y else 'match' if x == y else 'difference'
         parts[key] = dict(source=x, candidate=y, status=status)
@@ -141,7 +163,7 @@ def score(profile, source, candidate, level, *, weights_version='legacy', platfo
     critical = {'pants_set.v1': ('pants_shape', 'pants_length'), 'skirt_set.v1': ('skirt_shape',),
                 'top.v1': ('silhouette', 'collar'), 'bottom.v1': ('bottom_shape',)}
     unknown.extend(key for key in critical[profile] if parts[key]['status'] == 'unknown')
-    if total < 70:
+    if not source_covered(profile, weights_version, total):
         unknown.append('source_coverage')
     if comparable * 5 < total * 4:
         unknown.append('candidate_coverage')

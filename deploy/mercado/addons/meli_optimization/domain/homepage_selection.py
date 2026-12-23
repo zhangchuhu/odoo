@@ -58,9 +58,23 @@ def enabled(policy):
     return isinstance(policy, dict) and policy.get('version') == VERSION
 
 
+def uses_set_rules(policy):
+    return (global_pool.active(policy) and policy.get('platform') == 'shein-us'
+            and policy.get('selection_mode', 'visual') == 'visual'
+            and policy.get('profile') in profiles.IGNORED_SET_FIELDS
+            and policy['shortlist'].get('set_rules') == global_pool.SET_RULES)
+
+
+def ignored_set_fields(policy):
+    return profiles.IGNORED_SET_FIELDS[policy['profile']] if uses_set_rules(policy) else ()
+
+
 def score_for(policy, source, candidate, level):
+    weights = global_pool.WEIGHTS if global_pool.active(policy) else 'legacy'
+    if uses_set_rules(policy):
+        weights = global_pool.SET_RULES
     return score(policy['profile'], source, candidate, level, platform=policy.get('platform'),
-                 weights_version=global_pool.WEIGHTS if global_pool.active(policy) else 'legacy')
+                 weights_version=weights)
 
 
 def source_review_reasons(policy, source):
@@ -70,7 +84,7 @@ def source_review_reasons(policy, source):
 
 
 def score(profile, source, candidate, level, *, weights_version='legacy', platform=None):
-    if weights_version not in ('legacy',global_pool.WEIGHTS):
+    if weights_version not in ('legacy',global_pool.WEIGHTS,global_pool.SET_RULES):
         raise ValueError('Unknown scoring table')
     extra = {} if weights_version == 'legacy' else dict(weights_version=weights_version)
     if profile != 'dress.v1':
@@ -97,7 +111,8 @@ def ordered_ids(rows):
 
 def reservable(value):
     return (value['eligibility'] in ('record', 'exclude') and not value['reasons']
-            and value['source_weight'] >= 70 and value['comparable_weight'] * 5 >= value['source_weight'] * 4
+            and profiles.source_covered(value.get('profile'), value.get('weights_version'), value['source_weight'])
+            and value['comparable_weight'] * 5 >= value['source_weight'] * 4
             and value['matched_weight'] * 100 < value['source_weight'] * 75)
 
 

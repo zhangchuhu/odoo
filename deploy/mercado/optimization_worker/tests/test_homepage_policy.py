@@ -85,3 +85,16 @@ class Policy(unittest.TestCase):
         from optimization_worker.ranked_pool import freeze_policy
         with self.assertRaises(HomepageUnavailable):
             freeze_policy(self.rec,self.claim,{})
+
+    def test_new_set_source(self):
+        from test_homepage_profiles import SKIRT, set_policy
+        settings = self.snap['homepage_selection'] = dict(set_policy(),k=1)
+        self.plan.update(category=SKIRT['category'],design_profile={'primary':dict(category=SKIRT['category'],sleeve_length='long')})
+        source = dict(SKIRT,piece_count=None,skirt_length=None,waist=None)
+        result = freeze_homepage_policy(self.rec,self.claim,source)
+        self.assertIsNone(result['source']['sleeve_length']['value'])
+        self.assertEqual(source['sleeve_length'],'short')
+        for bad in ('invalid', None):
+            settings['shortlist']['set_rules'] = bad
+            with self.assertRaises(ValueError):
+                freeze_homepage_policy(self.rec,self.claim,source)

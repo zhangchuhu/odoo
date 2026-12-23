@@ -4,6 +4,7 @@ from .contracts import canonical_hash
 VERSION = 'global-pool-v2'
 ADMISSION = 'global-fill-v2'
 WEIGHTS = 'structure-v2'
+SET_RULES = 'shein-set-v1'
 LIMIT = 50
 STRUCTURE = {
     'dress.v1': dict(silhouette=16, fit=10, collar=15, length=15, sleeve_length=6, sleeve_shape=4,
@@ -16,10 +17,15 @@ STRUCTURE = {
 PROFILES = ('dress.v1', 'pants_set.v1', 'skirt_set.v1')
 
 
-def policy(platform):
+def policy(platform, *, set_rules=None):
     from .homepage_selection import required_sorts
-    return dict(version=VERSION, limit=LIMIT, sorts=list(required_sorts(platform)),
-                text_share=80, weights_version=WEIGHTS)
+    result = dict(version=VERSION, limit=LIMIT, sorts=list(required_sorts(platform)),
+                  text_share=80, weights_version=WEIGHTS)
+    if set_rules is not None:
+        if platform != 'shein-us' or set_rules != SET_RULES:
+            raise ValueError('Invalid set rules')
+        result['set_rules'] = SET_RULES
+    return result
 
 
 def text_sales(data):
@@ -45,7 +51,8 @@ def validate(data):
     quick = text_sales(data)
     if type(data.get('k')) is not int or not 1 <= data['k'] <= LIMIT:
         raise ValueError('Invalid target')
-    expected = text_policy(data['platform'], data['k']) if quick else policy(data['platform'])
+    expected = text_policy(data['platform'], data['k']) if quick else policy(
+        data['platform'], set_rules=data['shortlist'].get('set_rules'))
     if (data.get('selection_mode', 'visual') not in ('visual','text_sales')
             or data.get('admission') != ('text-sales-v1' if quick else ADMISSION)
             or canonical_hash(data['shortlist']) != canonical_hash(expected)
@@ -159,6 +166,8 @@ def select_term(policy, exposures, prior_picks):
     validate(policy)
     if text_sales(policy):
         return _local_term(policy, exposures, prior_picks)
+    from .homepage_selection import ignored_set_fields
+    ignored = {'length' if k == 'skirt_length' else k for k in ignored_set_fields(policy)}
     sorts = policy['sorts']
     groups = {code: {} for code in sorts}
     prior = {p[0] for p in prior_picks}
@@ -177,7 +186,8 @@ def select_term(policy, exposures, prior_picks):
         elif pid in prior or pid in groups[code]:
             row[4] = 'duplicate'
         else:
-            groups[code][pid] = row, *text_score(policy['profile'], policy['source'], card['title'])
+            groups[code][pid] = row, *text_score(
+                policy['profile'], policy['source'], card['title'], ignored_axes=ignored)
 
     eligible = len(set().union(*groups.values()))
     n = min(LIMIT - len(prior), eligible)
