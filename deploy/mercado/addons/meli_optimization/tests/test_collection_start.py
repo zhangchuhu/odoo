@@ -971,3 +971,23 @@ class SheinGroupCreation(TransactionCase):
         for invalid in [dict(search_group_schema=5), dict(search_audience='other'), dict(platform='invalid')]:
             with self.assertRaises(ValidationError):
                 cases.workbench_collection_create(dict(values, **invalid))
+
+    def test_new_shein_visual_snapshot(self):
+        params = self.env['ir.config_parameter'].sudo()
+        params.set_param('meli_optimization.homepage_rounds','1')
+        params.set_param('meli_optimization.homepage_visual_shein','apparel')
+        params.set_param('meli_optimization.homepage_visual_profiles','skirt_set.v1,pants_set.v1')
+        params.set_param('meli_optimization.homepage_visual_mx','dress.v1')
+        cases = self.env['meli.optimization.case']
+        def create(platform='shein-us',mode='visual'):
+            values = dict(source_sku='SKU', image_data=IMAGE, image_mime='image/png', selection_mode=mode,
+                          platform=platform,min_sold=500,min_reviews=0,min_rating=0,result_limit=5,search_audience='women')
+            result = cases.workbench_collection_create(values)
+            return self.env['meli.optimization.snapshot'].browse(result['snapshot']['id'])
+        key = 'meli_optimization.shein_set_rules'
+        params.set_param(key,'off')
+        old = create()
+        params.set_param(key,'shein-set-v1')
+        for snap in (old, create('mercado-libre-mx'),create(mode='text_sales')):
+            self.assertNotIn('set_rules',snap.payload['homepage_selection']['shortlist'])
+        self.assertEqual(create().payload['homepage_selection']['shortlist']['set_rules'],'shein-set-v1')

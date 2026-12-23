@@ -332,6 +332,12 @@
                   <t t-if="item.matches.length">（<t t-esc="item.matches.join('、')"/>）</t>
                 </t>
                 <t t-if="item.score !== null"> · <t t-esc="item.selection_mode === 'text_sales' ? '综合分' : '相似度'"/> <t t-esc="item.score"/></t> · <t t-esc="item.reason"/>
+                <t t-if="item.raw_category">
+                  · 品类 <t t-esc="item.raw_category"/>
+                  <t t-if="item.raw_category !== item.effective_category">
+                    → <t t-esc="item.effective_category || '待确认'"/>（上装 <t t-esc="item.top_type || '未知'"/>，下装 <t t-esc="item.bottom_type || '未知'"/>）
+                  </t>
+                </t>
                 <t t-if="item.differences?.length"> · 差异 <t t-esc="item.differences.join('、')"/></t>
                 <t t-if="item.missing?.length"> · 未知 <t t-esc="item.missing.join('、')"/></t>
               </div>

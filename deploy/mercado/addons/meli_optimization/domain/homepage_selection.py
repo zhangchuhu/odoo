@@ -488,6 +488,11 @@ def decision_page(result, page):
             row.update(reason='图片不可用',score=None)
         else:
             v = score_for(manifest,manifest['source'],d['features'],d['level'])
+            if uses_set_rules(manifest):
+                raw = profiles.normalize_observation(manifest['profile'], d['features'])
+                row.update(raw_category=raw['category']['value'],
+                           effective_category=v['parts']['category']['candidate'],
+                           top_type=raw['top_type']['value'], bottom_type=raw['bottom_type']['value'])
             reason = {'reject':'硬条件不符','review':'待复核','qualified':'已入选' if pid in selected else '未入选'}
             row.update(reason=reason.get(v['eligibility'],'相似度不足'),score=v['visual']/10000,
                        differences=[key for key,part in v['parts'].items() if part['status']=='difference'],

@@ -90,3 +90,29 @@ class Pool(unittest.TestCase):
             self.assertTrue(gp.active(frozen))
             self.assertEqual(frozen['profiles'],[])
             self.assertIsNone(hp.snapshot_settings('shein-us',get,ordinary_v5=False))
+
+
+class SetPolicies(unittest.TestCase):
+    def test_wrong_set_version_rejected(self):
+        from test_homepage_profiles import set_policy
+        p=set_policy()
+        gp.validate(p)
+        for bad in (dict(p,platform='mercado-libre-mx'),dict(p,selection_mode='text_sales'),
+                    dict(p,shortlist=dict(p['shortlist'],set_rules='other'))):
+            with self.assertRaises(ValueError):
+                gp.validate(bad)
+
+    def test_legacy_set_replay(self):
+        from test_homepage_profiles import set_policy, SKIRT
+        p=dict(set_policy(),source=SKIRT)
+        rows=cards('popular',range(56))
+        for r in rows:
+            r['card']['title']='short sleeve midi skirt set'
+        picks=gp.select_term(p,rows,[])['picks']
+        for r in rows:
+            r['card']['title']='long sleeve mini skirt set'
+        self.assertEqual(picks,gp.select_term(p,rows,[])['picks'])
+        del p['shortlist']['set_rules']
+        for r in rows:
+            r['card']['title']='short sleeve midi skirt set'
+        self.assertNotEqual(picks,gp.select_term(p,rows,[])['picks'])

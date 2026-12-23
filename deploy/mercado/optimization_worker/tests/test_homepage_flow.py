@@ -819,3 +819,39 @@ class Flow(unittest.TestCase):
             last=self.send(case,self.send(case,case.step(),None),None)
         self.assertNotEqual(last.get('round_submission'),'complete')
         self.assertEqual(case.store.inspect(case.id)['state'],'waiting')
+
+
+    def test_set_manifest_roundtrip(self):
+        from optimization_worker import ranked_pool
+        from test_homepage_profiles import SKIRT, set_policy
+        original = ranked_pool.freeze_policy
+        def freeze(*args):
+            # Reuse the sealed four-query fixture and replace only the scoring template.
+            policy = original(*args)
+            source = dict(SKIRT, piece_count=None, waist=None, skirt_length=None, sleeve_length=None)
+            policy.update(set_policy(), source=hp.profiles.normalize_observation('skirt_set.v1', source))
+            policy['k'] = 1
+            policy.pop('design')
+            return policy
+
+        with patch.object(ranked_pool, 'freeze_policy', side_effect=freeze):
+            case, key = self.global_case([1,1,1,1])
+        with patch('optimization_worker.gallery_download.fetch_verified_source',return_value=self.jpeg):
+            for index in range(4):
+                batch=case.bridge.call(case.id,'visual_batch_next',{})['visual']
+                self.assertEqual(batch.pop('rules')['profile'],'skirt_set.v1')
+                item,=batch['items']
+                item.pop('path')
+                features=dict(SKIRT,category='set',piece_count=None,waist=None,top_length=None)
+                del features['skirt_length'],features['sleeve_length']
+                item.update(features=features,differences=[])
+                case.bridge.call(case.id,'visual_batch_save',batch)
+                step=case.step()
+        self.assertEqual(step['round_submission'],'gallery')
+        result=case.store.inspect(case.id)['collector_pending']['result']
+        m=result['ranking_manifest']
+        self.assertTrue(hp.valid_manifest(m,7,case.claim['id'],case.claim['snapshot_id'],1))
+        self.assertTrue(all(hp.bound_item(m, i) for i in result['candidates']))
+        row=hp.decision_page(result,0)['rows'][0]
+        self.assertEqual((row['raw_category'],row['effective_category']),('set','womens_skirt_set'))
+        self.assertFalse(set(row['missing']+row['differences']) & {'skirt_length','sleeve_length'})

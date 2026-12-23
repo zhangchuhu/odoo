@@ -1582,6 +1582,11 @@ class CollectionWorkbench(models.Model):
                         policy['k'] = config['result_limit']
                         if ordinary_v5:
                             policy['selection_mode'] = mode
+                            if (mode == 'visual' and config['platform'] == 'shein-us'
+                                    and audience in (None, 'women')
+                                    and params.get_param('meli_optimization.shein_set_rules') == homepage_selection.global_pool.SET_RULES):
+                                policy['shortlist'] = homepage_selection.global_pool.policy(
+                                    config['platform'], set_rules=homepage_selection.global_pool.SET_RULES)
                             if mode == 'text_sales':
                                 if not policy['profiles']:
                                     raise ValidationError('当前平台还没有开放快速采集的品类')
