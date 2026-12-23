@@ -1149,6 +1149,83 @@ class LibraryCase(TransactionCase):
         self.assertEqual(rows[len(expected)-1]['snapshot'], {'revision': 'new'})
         self.assertLessEqual(queries, 8)
 
+    def _facet_entries(self, count):
+        detail = self.collection()
+        return self.env['meli.optimization.library']._append([{
+            'company_id':self.env.company.id, 'case_id':detail['id'], 'snapshot_id':detail['snapshot']['id'],
+            'name':f'item-{i}', 'site_id':'MLM', 'result_hash':str(i),
+            'payload':{'source_snapshot':{'source_sku':'shared'}, 'images':[],
+                       'research_candidate':{'item_id':f'ID-{i}', 'platform':'shein-us', 'title':'Skirt Set'}},
+        } for i in range(count)])
+
+    def test_library_facets_before_paging(self):
+        entries = self._facet_entries(23)
+        for entry, title in zip(entries[-2:], ['Vestido Azul', 'Conjunto Falda']):
+            entry._set({'payload':{'research_candidate':{'title':title, 'platform':'Temu'}}})
+        def page(offset=0, **filters):
+            return self.ui.workbench_library('', '', dict(filters, withFacets=True), offset, 20)
+        first = page()
+        self.assertIn('facets', first)
+        self.assertEqual(first['total'], 23)
+        self.assertEqual(first['facets'], page(20)['facets'])
+        result = page(style='skirt_set', platform='temu')
+        self.assertEqual(result['total'], 1)
+        self.assertEqual(result['rows'][0]['style_label'], '半裙套装')
+        self.assertEqual(result['rows'][0]['style_source'], 'title')
+        for dim, expected in [('platforms',{'':22,'shein-us':21,'temu':1}),
+                              ('styles',{'':2,'dress':1,'skirt_set':1})]:
+            counts = {x['key']:x['count'] for x in result['facets'][dim] if x['count']}
+            self.assertEqual(counts, expected)
+        self.assertEqual(page(200, query='半裙套装')['offset'], 20)
+        self.assertEqual(page(query=' id-12 ')['total'], 1)
+        self.assertEqual(page(query='shared')['total'], 21)
+        self.assertEqual(page(platform='SHEIN US')['total'], 21)
+        self.assertEqual(page(100, dateFrom='2020-01-01')['offset'], 0)
+        for invalid in [dict(style='bad'), dict(platform='bad'), dict(dateFrom='2026-02-10',dateTo='2026-02-01')]:
+            with self.assertRaises(ValidationError):
+                page(**invalid)
+
+    def test_library_facet_visibility(self):
+        entries = self._facet_entries(3)
+        entries[0]._set({'collection_archived':True})
+        company = self.env['res.company'].create({'name':'Foreign library'})
+        entries[1]._set({'company_id':company.id})
+        last = entries[2]
+        self.env['meli.optimization.detail.link'].create({
+            'company_id':last.company_id.id, 'case_id':last.case_id.id, 'snapshot_id':last.snapshot_id.id, 'library_id':last.id,
+            'request_key':uuid.uuid4().hex, 'url':'https://us.shein.com/example-p-123.html',
+            'target':{'item':'123'}, 'state':'done', 'observed_metadata':{'listed_at':'2026-11-30'}})
+        page = self.ui.workbench_library('', '', {'withFacets':True})
+        self.assertEqual(page['facets']['styles'][0]['count'], 1)
+        self.assertEqual(page['rows'][0]['id'], last.id)
+        dated = self.ui.workbench_library('', '', {'withFacets':True,'dateFrom':'2026-11-30','dateTo':'2026-11-30'})
+        self.assertEqual(dated['total'], 1)
+        self.assertEqual(dated['rows'][0]['listed_at'], '2026-11-30')
+
+    def test_library_facets_legacy_and_ratings(self):
+        entry = self._rated_entry()
+        payload = dict(entry.payload)
+        payload.pop('research_candidate')
+        entry._set({'name':'MLM1', 'payload':payload})
+        page = self.ui.workbench_library('', '', {'withFacets':True, 'platform':'MLM', 'style':'unknown'})
+        self.assertEqual(page['total'], 1)
+        self.assertEqual(page['rows'][0]['research_metadata_origin'], 'legacy_backfill')
+        self.assertEqual(page['rows'][0]['rating_text'], 4.7)
+        self.assertNotIn('research_candidate', entry.payload)
+
+    def test_library_facet_query_budget(self):
+        costs = []
+        for extra in [20, 180]:
+            self._facet_entries(extra)
+            self.env.flush_all()
+            self.env.invalidate_all(flush=False)
+            before = self.env.cr.sql_log_count
+            page = self.ui.workbench_library('', '', {'withFacets':True}, 0, 20)
+            costs.append(self.env.cr.sql_log_count - before)
+            self.assertEqual(len(page['rows']), 20)
+            self.assertEqual(page['facets']['styles'][0]['count'], page['total'])
+        self.assertLessEqual(costs[1], costs[0]+2, costs)
+
     def _rated_entry(self):
         detail = self.collection()
         task, _ = self.gallery(detail)
@@ -1206,6 +1283,9 @@ class LibraryCase(TransactionCase):
         self.assertEqual((page['total'], page['offset']), (2, 1))
         self.assertEqual([row['id'] for row in page['rows']], [other.id])
         self.assertEqual([row['id'] for row in self.ui.workbench_library()['rows']], [replacement.id, other.id])
+        faceted = self.ui.workbench_library('', '', {'withFacets':True})
+        self.assertEqual([r['id'] for r in faceted['rows']], [replacement.id, other.id])
+        self.assertEqual(faceted['facets']['styles'][0]['count'], 2)
         replacement._set({'collection_archived': True})
         self.assertEqual(self.ui.workbench_library('', '', {}, 1, 1)['rows'][0]['id'], original.id)
 

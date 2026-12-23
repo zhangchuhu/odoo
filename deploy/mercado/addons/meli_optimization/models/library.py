@@ -1,5 +1,6 @@
 """Persistent verified gallery library. URLs are provenance, never fetch targets."""
 import base64
+from collections import Counter, defaultdict
 import copy
 import hashlib
 import io
@@ -18,6 +19,7 @@ from .optimization import PREFIX, ExactJson, bounded, MAX_BINARY
 from ..domain import canonical_hash, validate_gallery, validate_result, card_v3_tier_valid
 from ..domain.operator_progress import merge_progress
 from ..domain.historical_rating import historical_rating
+from ..domain import library_categories as categories
 
 
 _logger = logging.getLogger(__name__)
@@ -2108,6 +2110,110 @@ class CollectionWorkbench(models.Model):
                 row.update(rating_text=rating, rating_observed_at=observed,
                            rating_source='verified_historical_evidence')
 
+    def _library_summaries(self, entries):
+        """Only project searchable metadata for authorized, non-superseded IDs."""
+        if not entries:
+            return {}
+        entries.flush_recordset(['payload', 'company_id', 'collection_archived'])
+        self.env.cr.execute("""
+            SELECT id, payload->'research_candidate',
+                   payload->'source_snapshot'->>'source_sku',
+                   payload->'source_snapshot'->>'seller_sku',
+                   payload ? 'research_candidate'
+              FROM meli_optimization_library
+             WHERE company_id = %s AND collection_archived IS NOT TRUE AND id = ANY(%s)
+        """, [self.env.company.id, entries.ids])
+        return {key: {'source_snapshot': {'source_sku': sku or seller},
+                      **({'research_candidate': candidate} if frozen else {})}
+                for key, candidate, sku, seller, frozen in self.env.cr.fetchall()}
+
+    def _legacy_library_matches(self, entries):
+        matches = defaultdict(list)
+        if entries:
+            tasks = self.env[PREFIX + 'task'].search_fetch([
+                ('company_id', '=', self.env.company.id), ('case_id', 'in', entries.case_id.ids),
+                ('snapshot_id', 'in', entries.snapshot_id.ids), ('task_type', '=', 'research.bestseller'),
+                ('state', '=', 'succeeded')], ['case_id', 'snapshot_id', 'result'])
+            for task in tasks:
+                for item in (task.result or {}).get('candidates', []):
+                    if isinstance(item, dict):
+                        matches[task.case_id.id, task.snapshot_id.id, str(item.get('item_id'))].append(item)
+        return matches
+
+    def _library_rows(self, entries, payloads, faceted):
+        # Repeat link collections can add observations without rewriting frozen galleries.
+        supplements = {}
+        links = self.env[PREFIX+'detail.link'].sudo().search_fetch([
+            ('company_id', '=', self.env.company.id), ('state', '=', 'done'),
+            ('library_id', 'in', entries.ids)], ['library_id', 'observed_metadata'], order='write_date, id')
+        for link in links:
+            values = supplements.setdefault(link.library_id.id, {})
+            for key in ('price_display', 'price_observed_at', 'sold_display', 'rating_display',
+                        'rating_observed_at', 'reviews_display', 'listed_at', 'visual_features', 'feature_source'):
+                field = (link.observed_metadata or {}).get(key)
+                if field is not None and field != '':
+                    values[key] = field
+        legacy = entries.filtered(lambda e: 'research_candidate' not in payloads[e.id])
+        matches = self._legacy_library_matches(legacy)
+        rows = []
+        candidates = {}
+        for e in entries:
+            payload = payloads[e.id]
+            source = payload.get('source_snapshot') or {}
+            candidate = payload.get('research_candidate') or {}
+            origin = 'import_frozen' if candidate else 'unknown'
+            if 'research_candidate' not in payload:
+                items = matches[e.case_id.id, e.snapshot_id.id, e.name]
+                candidate = items[0] if len(items) == 1 else {}
+                origin = 'legacy_backfill' if candidate else 'unknown'
+            if e.id in supplements:
+                candidate = {**candidate, **supplements[e.id]}
+            def value(*keys):
+                for key in keys:
+                    if candidate.get(key) is not None:
+                        return candidate[key]
+                return False
+            title = value('title')
+            if value('platform') == 'temu' and isinstance(title, str):
+                # The shipping badge can be rendered inside the product heading.
+                title = re.sub(r'^Fastest delivery:\s*\d+\s+BUSINESS DAYS?\s*', '', title)
+            candidates[e.id] = candidate
+            rows.append({'id': e.id, 'name': e.name, 'company_id': e.company_id.id,
+                'research_metadata_origin': origin,
+                'source_sku': source.get('source_sku') or source.get('seller_sku') or False,
+                'price': value('price_display', 'price'), 'listed_at': value('listed_at', 'listing_date'),
+                'platform': value('platform'), 'title': title, 'url': value('url'),
+                'sales_text': value('sold_display'), 'reviews_text': value('reviews_display', 'review_count'),
+                'rating_text': value('rating_display', 'rating'),
+                'rating_observed_at': candidate.get('rating_observed_at') or candidate.get('observed_at'),
+                'price_observed_at': candidate.get('price_observed_at'),
+                'rating_source': candidate.get('rating_source'),
+                'feature_source': value('feature_source'), 'visual_features': value('visual_features', 'visual_category')})
+            if faceted:
+                platform = categories.platform_key(value('platform'))
+                style, source_type = categories.classify_style(dict(candidate, title=title))
+                rows[-1].update(style_key=style, style_label=categories.STYLES[style],
+                                style_source=source_type, platform_key=platform,
+                                platform_label=categories.PLATFORMS[platform],
+                                item_id=value('item_id'))
+        return rows, candidates
+
+    def _library_facets(self, rows, style, platform):
+        # Count each dimension without its own selection, retaining the other one.
+        styles = Counter(r['style_key'] for r in rows if not platform or r['platform_key'] == platform)
+        platforms = Counter(r['platform_key'] for r in rows if not style or r['style_key'] == style)
+        visible = {'skirt_set', 'pants_set', 'dress', style} | {r['style_key'] for r in rows}
+
+        def options(labels, counts, keys):
+            return [{'key': '', 'label': '全部', 'count': sum(counts.values())}] + [
+                {'key': key, 'label': label, 'count': counts[key]}
+                for key, label in labels.items() if key in keys]
+
+        return {'styles': options(categories.STYLES, styles, visible),
+                'platforms': options(categories.PLATFORMS, platforms,
+                                     {'shein-us', 'mercado-libre-mx', 'temu', platform}
+                                     | {r['platform_key'] for r in rows})}
+
     @api.model
     def workbench_library(self, query='', site='', filters=None, offset=0, page_size=50):
         self._authorize('worker')
@@ -2131,74 +2237,63 @@ class CollectionWorkbench(models.Model):
         def page_offset(total):
             return offset if offset < total else max(0, (total - 1) // page_size) * page_size
 
+        faceted = filters.get('withFacets') is True
+        if faceted:
+            style = str(filters.get('style') or '')
+            if style and style not in categories.STYLES:
+                raise ValidationError('无效的服装款式')
+            if platform:
+                platform = categories.platform_key(platform)
+                if platform == 'unknown' and platform_key(filters.get('platform')) != 'unknown':
+                    raise ValidationError('无效的来源平台')
+            if start and end and start > end:
+                raise ValidationError('上架起始日期不能晚于结束日期')
+
         # For an unfiltered page, fetch full payloads and supplements only for its rows.
         filtered = bool(query_text or platform or start or end)
         total = len(entries)
-        if paginated and not filtered:
+        if paginated and not filtered and not faceted:
             offset = page_offset(total)
             entries = entries.browse(entries.ids[offset:offset + page_size])
-        entries.fetch(['payload', 'site_id', 'result_hash', 'gallery_state'])
-        # Repeat link collections can add observations without rewriting frozen galleries.
-        supplements = {}
-        links = self.env[PREFIX+'detail.link'].sudo().search_fetch([
-            ('company_id', '=', self.env.company.id), ('state', '=', 'done'),
-            ('library_id', 'in', entries.ids)], ['library_id', 'observed_metadata'], order='write_date, id')
-        for link in links:
-            values = supplements.setdefault(link.library_id.id, {})
-            for key in ('price_display', 'price_observed_at', 'sold_display', 'rating_display',
-                        'rating_observed_at', 'reviews_display', 'listed_at', 'visual_features', 'feature_source'):
-                field = (link.observed_metadata or {}).get(key)
-                if field is not None and field != '':
-                    values[key] = field
-        rows = []
-        candidates = {}
-        for e in entries:
-            payload = e.payload or {}
-            source = payload.get('source_snapshot') or {}
-            candidate = payload.get('research_candidate') or {}
-            if e.id in supplements:
-                candidate = {**candidate, **supplements[e.id]}
-            origin = 'import_frozen' if candidate else 'unknown'
-            if 'research_candidate' not in payload:
-                matches = self._library_candidates(e.case_id, e.snapshot_id, e.name)
-                candidate = matches[0] if len(matches) == 1 else {}
-                origin = 'legacy_backfill' if candidate else 'unknown'
-            def value(*keys):
-                for key in keys:
-                    if candidate.get(key) is not None:
-                        return candidate[key]
-                return False
-            title = value('title')
-            if value('platform') == 'temu' and isinstance(title, str):
-                # The shipping badge can be rendered inside the product heading.
-                title = re.sub(r'^Fastest delivery:\s*\d+\s+BUSINESS DAYS?\s*', '', title)
-            candidates[e.id] = candidate
-            rows.append({'id': e.id, 'name': e.name, 'site_id': e.site_id, 'result_hash': e.result_hash,
-                'payload': payload, 'company_id': e.company_id.id, 'gallery_state': e.gallery_state or 'legacy',
-                'research_metadata_origin': origin,
-                'source_sku': source.get('source_sku') or source.get('seller_sku') or False,
-                'source_image_artifact_ids': source.get('source_image_artifact_ids') or [],
-                'price': value('price_display', 'price'), 'listed_at': value('listed_at', 'listing_date'),
-                'platform': value('platform'), 'title': title, 'url': value('url'),
-                'sales_text': value('sold_display'), 'reviews_text': value('reviews_display', 'review_count'),
-                'rating_text': value('rating_display', 'rating'),
-                'rating_observed_at': candidate.get('rating_observed_at') or candidate.get('observed_at'),
-                'price_observed_at': candidate.get('price_observed_at'),
-                'rating_source': candidate.get('rating_source'),
-                'feature_source': value('feature_source'), 'visual_features': value('visual_features', 'visual_category')})
-        if filtered:
-            rows = [r for r in rows if (not query_text or any(query_text in str(r.get(k) or '').casefold()
-                        for k in ('source_sku', 'title', 'url', 'visual_features'))) and
-                    (not platform or platform == platform_key(r.get('platform'))) and
-                    (not start or (r['listed_at'] and str(r['listed_at'])[:10] >= start)) and
-                    (not end or (r['listed_at'] and str(r['listed_at'])[:10] <= end))]
+        if faceted:
+            payloads = self._library_summaries(entries)
+        else:
+            entries.fetch(['payload', 'site_id', 'result_hash', 'gallery_state'])
+            payloads = {e.id: e.payload or {} for e in entries}
+        rows, candidates = self._library_rows(entries, payloads, faceted)
+        if filtered or faceted:
+            keys = ('source_sku', 'title', 'url', 'visual_features')
+            if faceted:
+                keys += ('name', 'item_id', 'style_label')
+            rows = [r for r in rows if (not query_text or any(
+                query_text in str(r.get(k) or '').casefold() for k in keys)) and
+                (not start or (r['listed_at'] and str(r['listed_at'])[:10] >= start)) and
+                (not end or (r['listed_at'] and str(r['listed_at'])[:10] <= end))]
+            if faceted:
+                facets = self._library_facets(rows, style, platform)
+                rows = [r for r in rows if (not style or style == r['style_key'])
+                        and (not platform or platform == r['platform_key'])]
+            elif platform:
+                rows = [r for r in rows if platform == platform_key(r['platform'])]
             total = len(rows)
             offset = page_offset(total)
             rows = rows[offset:offset + page_size]
-        self._restore_library_ratings(entries, rows, candidates)
+        page = entries.browse([r['id'] for r in rows])
+        if faceted:
+            page.fetch(['payload', 'site_id', 'result_hash', 'gallery_state'])
+        for entry, row in zip(page, rows):
+            payload = entry.payload or {}
+            source = payload.get('source_snapshot') or {}
+            row.update(site_id=entry.site_id, result_hash=entry.result_hash, payload=payload,
+                       gallery_state=entry.gallery_state or 'legacy',
+                       source_image_artifact_ids=source.get('source_image_artifact_ids') or [])
+        self._restore_library_ratings(page, rows, candidates)
         if not paginated:
             return {'rows': rows}
-        return {'rows': rows, 'total': total, 'limit': page_size, 'offset': offset}
+        result = {'rows': rows, 'total': total, 'limit': page_size, 'offset': offset}
+        if faceted:
+            result['facets'] = facets
+        return result
 
     @api.model
     def workbench_library_generate(self, case_id, library_id, indices, source_artifact_ids, expected_revision=None):
