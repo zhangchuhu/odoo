@@ -60,6 +60,7 @@ export class OptimizationWorkbench extends Component {
         onWillUnmount(() => this.unregisterStore?.());
         this.orm = useService('orm');
         this.notification = useService('notification');
+        this.storeSelection = useService('meli_store_selection');
         this.locationKey = `meli.optimization.workbench.location.v1:${session.uid || 'anonymous'}`;
         this.imagePlanKey = `meli.optimization.image-plans.v1:${session.uid || 'anonymous'}`;
         let storedLocation;
@@ -72,7 +73,7 @@ export class OptimizationWorkbench extends Component {
         this.state = useState({ decisionPages:{}, tokenRows:[], garments:this.newGarments(), loading: false, priceBusy: false, priceProgress: '', metricBusy: false, metricProgress: '', effects: null, effectError: '', effectDraft: {date:'', type:'price', note:''}, effectScope:'listing', error: '', data: null, detail: null, tab: 'snapshot', query: '', page: 0,
             batch: '', status: '', shop: '', site: '', section: 'cases',
             screening: null, screeningShowCases: false, screeningQuery: '', screeningDisposition: '', screeningPage: 0, modal: '', form: {}, variantShops: [], variantForm: {}, variantPreview: null, variantSelection: [], variantResults: null, taskType: 'product.facts',
-            taskValues: {}, selections: {}, imagePlanSelections: {}, preview: null, imagePublishPreview: null, imagePublishVariant: '', imagePublishSkuConfirmed: false, imageDecision: null, collections: [], collectionStartStatus: null, collectionFilters: {query:'',platform:''}, collectionApplied: {}, library: [], librarySelection: null, libraryContext: null, libraryIndices: [], garmentArtifact: '', garmentUploadBusy: false, detailLinkUrl: '', detailLinkPreview: '', detailLinkJobs: [], detailLinkError: '', libraryQuery: '', librarySite: '', libraryFilters: {query:'', platform:'', dateFrom:'', dateTo:''}, libraryApplied: {}, libraryPage: 0, libraryPageSize: 20, libraryTotal: 0, libraryResults: [] });
+            taskValues: {}, selections: {}, imagePlanSelections: {}, preview: null, imagePublishPreview: null, imagePublishVariant: '', imagePublishSkuConfirmed: false, imageDecision: null, collections: [], collectionStartStatus: null, collectionFilters: {query:'',platform:''}, collectionApplied: {}, library: [], librarySelection: null, libraryContext: null, libraryIndices: [], garmentArtifact: '', garmentUploadBusy: false, detailLinkUrl: '', detailLinkPreview: '', detailLinkJobs: [], detailLinkError: '', libraryQuery: '', librarySite: '', libraryFilters: {query:'', platform:'', dateFrom:'', dateTo:''}, libraryApplied: {}, libraryPage: 0, libraryPageSize: 20, libraryTotal: 0, libraryResults: [], shippingStores: [], shippingFilters: {store:'', query:'', status:'', shipping_date:''}, shippingApplied: {}, shippingRows: [], shippingTotal: 0, shippingPlan: null, shippingSku: '', shippingScanBusy: false, shippingHighlight: null, shippingPage: 0, shippingPageSize: 20, pendingDeletePlanId: null, shippingCreateForm: {name:'', plan_name:'', store:'', shipping_date:'', note:''} });
         Object.assign(this.state, initialList);
         try { const saved = JSON.parse(sessionStorage.getItem(this.imagePlanKey) || '{}'); if (saved && typeof saved === 'object' && !Array.isArray(saved)) this.state.imagePlanSelections = saved; } catch {}
         this.tabs = [['snapshot','商品快照'],['facts','商品事实'],['tasks','任务队列'],['titles','标题候选'],['research','爆款研究'],
@@ -658,6 +659,7 @@ export class OptimizationWorkbench extends Component {
             const screening = section === 'cases' && !detailId && data.screening_batch_ids?.includes(batch)
                 ? await this.rpc('workbench_screening_results', [batch, this.state.screeningQuery, this.state.screeningDisposition, this.state.screeningPage])
                 : null;
+            const shipping = section === 'shipping' ? await this.loadShippingData() : null;
             const detail = detailId ? await this.rpc('workbench_detail',[detailId]) : null;
             if (!current()) return;
             this.state.data = data;
@@ -670,6 +672,7 @@ export class OptimizationWorkbench extends Component {
             if (section === 'detailLinks' && !detailId) return this.refreshDetailLinkJobs();
             if (collections) this.state.collections = collections;
             if (library) this.setLibraryPage(library);
+            if (shipping) { this.state.shippingRows = shipping.rows; this.state.shippingTotal = shipping.total; }
             if (detail) {
                 this.state.detail = detail;
                 this.state.selections = {}; this.state.preview = null;
@@ -760,7 +763,7 @@ export class OptimizationWorkbench extends Component {
         this.state.screeningPage = 0;
         return this.filter();
     }
-    back() { this.navigationVersion++; this.state.detail=null; this.state.preview=null; this.state.modal=''; }
+    back() { this.navigationVersion++; this.state.detail=null; this.state.preview=null; this.state.modal=''; this.state.shippingPlan=null; this.state.shippingSku=''; }
     backToList() {
         this.back();
         if (this.state.section === 'cases' && this.state.batch && !this.screeningResult) return this.refresh();
@@ -1390,6 +1393,227 @@ export class OptimizationWorkbench extends Component {
     async goToLibraryPage(page) {
         if (page < 0 || page >= this.libraryPageCount || page === this.state.libraryPage) return;
         return this.perform(() => this.fetchLibraryPage(page, this.state.libraryApplied, true));
+    }
+    currentShippingStoreId() {
+        const selection = this.storeSelection && this.storeSelection.enabled ? this.storeSelection.selection : null;
+        if (selection && selection !== 'unassigned') return selection;
+        return this.state.shippingStores[0] ? this.state.shippingStores[0].id : '';
+    }
+    async loadShippingData() {
+        if (!this.state.shippingStores.length) {
+            this.state.shippingStores = await this.orm.searchRead('meli.independent.store', [['state','=','connected']], ['name','site'], {order:'name asc'});
+            if (!this.state.shippingFilters.store) {
+                this.state.shippingFilters.store = this.currentShippingStoreId();
+            }
+        }
+        const applied = this.state.shippingApplied || {};
+        const chosen = applied.store || this.state.shippingFilters.store;
+        const shopId = chosen ? Number(chosen) : 0;
+        if (!shopId) {
+            return {rows: [], total: 0};
+        }
+        const result = await this.rpc('workbench_shipping_plan_list', [shopId, this.state.shippingPage * this.state.shippingPageSize, this.state.shippingPageSize, (applied.query || '').trim(), applied.status || '', applied.shipping_date || '']);
+        if (!result || !result.success) {
+            return {rows: [], total: 0};
+        }
+        return {rows: result.rows || [], total: result.total || 0};
+    }
+    async loadShipping() {
+        const {rows, total} = await this.loadShippingData();
+        this.state.shippingRows = rows; this.state.shippingTotal = total;
+    }
+    applyShippingFilters() { this.state.shippingApplied = {...this.state.shippingFilters}; this.state.shippingPage = 0; return this.perform(() => this.loadShipping()); }
+    async shippingPageBy(delta) { this.state.shippingPage += delta; return this.perform(() => this.loadShipping()); }
+    resetShippingFilters() { if (this.state.loading) return; this.state.shippingFilters = {store: this.state.shippingStores[0] ? this.state.shippingStores[0].id : '', query: '', status: '', shipping_date: ''}; return this.applyShippingFilters(); }
+    shippingShopId() {
+        const chosen = this.state.shippingApplied.store || this.state.shippingFilters.store;
+        return chosen ? Number(chosen) : (this.state.shippingStores[0] ? this.state.shippingStores[0].id : 0);
+    }
+    createShippingPlan() {
+        const now = new Date();
+        const pad = n => String(n).padStart(2, '0');
+        const code = String(now.getFullYear()) + pad(now.getMonth() + 1) + pad(now.getDate()) + pad(now.getHours()) + pad(now.getMinutes()) + pad(now.getSeconds());
+        this.state.shippingCreateForm = {
+            name: code,
+            plan_name: '',
+            store: this.state.shippingFilters.store || this.currentShippingStoreId(),
+            shipping_date: new Date().toISOString().slice(0, 10),
+            note: '',
+        };
+        this.state.modal = 'shipping-create';
+    }
+    async submitShippingPlan() {
+        const f = this.state.shippingCreateForm;
+        const planName = (f.plan_name || '').trim();
+        if (!planName) { this.notification.add('请填写计划名称', {type:'warning'}); return; }
+        if (!f.store) { this.notification.add('请选择发货店铺', {type:'warning'}); return; }
+        if (!f.shipping_date) { this.notification.add('请选择发货时间', {type:'warning'}); return; }
+        return this.perform(async () => {
+            const detail = await this.rpc('workbench_shipping_plan_create', [Number(f.store), planName, f.shipping_date, f.note || '', f.name || '']);
+            this.state.modal = '';
+            this.state.shippingPlan = detail;
+            this.state.shippingSku = '';
+            this.focusShippingScan();
+            return this.loadShipping();
+        });
+    }
+    async deleteShippingPlan(planId) {
+        this.state.pendingDeletePlanId = planId;
+        this.state.modal = 'shipping-delete';
+    }
+    async confirmDeleteShippingPlan() {
+        const planId = this.state.pendingDeletePlanId;
+        this.state.modal = '';
+        this.state.pendingDeletePlanId = null;
+        if (!planId) return;
+        return this.perform(async () => {
+            await this.rpc('workbench_shipping_plan_delete', [planId]);
+            this.notification.add('发货计划已删除', {type:'success'});
+            return this.loadShipping();
+        });
+    }
+    async openShippingPlan(planId) {
+        return this.perform(async () => {
+            this.state.shippingPlan = await this.rpc('workbench_shipping_plan_detail', [planId]);
+            this.state.shippingSku = '';
+            this.focusShippingScan();
+        });
+    }
+    backShippingPlans() {
+        this.state.shippingPlan = null;
+        this.state.shippingSku = '';
+        return this.loadShipping();
+    }
+    focusShippingScan() {
+        requestAnimationFrame(() => {
+            const input = document.querySelector('.mw-shipping-scan-input');
+            if (input) input.focus();
+        });
+    }
+    async scanShippingSku() {
+        const sku = (this.state.shippingSku || '').trim();
+        if (!sku || !this.state.shippingPlan || this.state.shippingScanBusy) return;
+        this.state.shippingScanBusy = true; this.state.error = '';
+        try {
+            // 本地查重：命中数量 +1、高亮并移到第一行，不调后端、不落库
+            const rows = this.state.shippingPlan.rows;
+            const existing = rows.find(r => (r.inventory_id || '') === sku);
+            if (existing) {
+                existing.quantity += 1;
+                const index = rows.indexOf(existing);
+                if (index > 0) {
+                    rows.splice(index, 1);
+                    rows.unshift(existing);
+                }
+                this.state.shippingSku = '';
+                this.highlightShippingRow(existing.id);
+                return;
+            }
+            const result = await this.rpc('workbench_shipping_plan_scan', [this.state.shippingPlan.id, sku]);
+            if (result && result.success) {
+                const line = result.line;
+                line.id = this.tempShippingId();
+                this.state.shippingPlan.rows.unshift(line);
+                this.state.shippingSku = '';
+                this.highlightShippingRow(line.id);
+            }
+        } catch (error) {
+            this.state.error = error.data?.message || error.message || '扫码录入失败';
+            this.notification.add(this.state.error, { type:'danger' });
+        } finally {
+            this.state.shippingScanBusy = false;
+            this.focusShippingScan();
+        }
+    }
+    async updateShippingLine(lineId, quantity) {
+        const q = Number(quantity);
+        if (!Number.isInteger(q) || q < 1) {
+            this.notification.add('数量必须为不小于 1 的整数', {type:'warning'});
+            return;
+        }
+        const row = this.state.shippingPlan.rows.find(r => r.id === lineId);
+        if (row) row.quantity = q;
+    }
+    async deleteShippingLine(lineId) {
+        this.state.shippingPlan.rows = this.state.shippingPlan.rows.filter(r => r.id !== lineId);
+    }
+    async copyShippingInventory(text) {
+        if (!text) return;
+        try {
+            await navigator.clipboard.writeText(text);
+            this.notification.add('已复制 ML代码：' + text, {type:'success'});
+        } catch (e) {
+            this.notification.add('复制失败，请手动复制', {type:'warning'});
+        }
+    }
+    highlightShippingRow(lineId) {
+        this.state.shippingHighlight = lineId;
+        const id = lineId;
+        setTimeout(() => { if (this.state.shippingHighlight === id) this.state.shippingHighlight = null; }, 1200);
+    }
+    shippingStats() {
+        const rows = (this.state.shippingPlan && this.state.shippingPlan.rows) || [];
+        return {
+            skuCount: rows.length,
+            productCount: rows.reduce((n, r) => n + (Number(r.quantity) || 0), 0),
+            totalPrice: rows.reduce((n, r) => n + (Number(r.price) || 0) * (Number(r.quantity) || 0), 0).toFixed(2),
+        };
+    }
+    tempShippingId() {
+        this._shippingTempSeq = (this._shippingTempSeq || 0) + 1;
+        return 'tmp-' + Date.now() + '-' + this._shippingTempSeq;
+    }
+    currentShippingItems() {
+        return (this.state.shippingPlan.rows || []).map(r => ({
+            inventory_id: r.inventory_id || '',
+            seller_sku: r.seller_sku || '',
+            user_product_id: r.user_product_id || '',
+            item_id: r.item_id || '',
+            title: r.title || '',
+            image_url: r.image_url || '',
+            price: r.price,
+            site_id: r.site_id || '',
+            spec: r.spec || '',
+            quantity: r.quantity,
+        }));
+    }
+    async saveShippingPlan() {
+        if (!this.state.shippingPlan) return;
+        return this.perform(async () => {
+            const result = await this.rpc('workbench_shipping_plan_save', [this.state.shippingPlan.id, this.currentShippingItems()]);
+            if (result && result.success) {
+                this.state.shippingPlan = result.detail;
+                this.notification.add('已保存草稿', {type:'success'});
+            }
+        });
+    }
+    async pushShippingPlan() {
+        if (!this.state.shippingPlan) return;
+        this.state.modal = 'shipping-push';
+    }
+    async confirmPushShippingPlan() {
+        if (!this.state.shippingPlan) { this.state.modal = ''; return; }
+        return this.perform(async () => {
+            const saved = await this.rpc('workbench_shipping_plan_save', [this.state.shippingPlan.id, this.currentShippingItems()]);
+            if (!(saved && saved.success)) {
+                this.notification.add('保存明细失败，无法推送', {type:'danger'});
+                return;
+            }
+            const result = await this.rpc('workbench_shipping_plan_push', [this.state.shippingPlan.id]);
+            if (!(result && result.success)) {
+                this.notification.add((result && result.error) || '推送美客多失败', {type:'danger'});
+                return;
+            }
+            this.state.modal = '';
+            this.state.shippingPlan = result.detail;
+            this.notification.add('推送成功，物流ID：' + result.process_id, {type:'success'});
+        });
+    }
+    async refreshShippingPlan() {
+        if (!this.state.shippingPlan) return;
+        return this.perform(async () => {
+            this.state.shippingPlan = await this.rpc('workbench_shipping_plan_detail', [this.state.shippingPlan.id]);
+        });
     }
     async filterLibrary() {
         const context = this.state.libraryContext;

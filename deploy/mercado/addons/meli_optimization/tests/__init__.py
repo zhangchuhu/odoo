@@ -33,3 +33,7 @@ from . import test_store_scope, test_screening_run
 from . import test_ranked_gallery
 from . import test_shein_groups
 from . import test_homepage_selection_odoo
+
+from . import test_shipping_plan
+from . import test_shipping_workbench
+from . import test_shipping_e2e
