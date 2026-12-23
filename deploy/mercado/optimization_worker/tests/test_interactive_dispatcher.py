@@ -156,7 +156,9 @@ class DispatcherTests(unittest.TestCase):
         self.assertIn('常规视觉预算 30 个',prompt)
         self.assertIn('只按 next_candidate 给出的下一步推进，直到返回 finish',prompt)
     def test_card_v3_progress_preserves_page_checkpoint_count(self):
-        store=Store();dispatcher=Dispatcher('unused',store,progress_probe=lambda _:(1,0,0,8,4))
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        store=Store();dispatcher=Dispatcher(Path(tmp.name)/'dispatch.sqlite',store,progress_probe=lambda _:(1,0,0,8,4))
         self.assertEqual(dispatcher._verified_progress('r'),(1,0,0,8,4))
         dispatcher.progress_probe=lambda _:(1,0,0,8,-1)
         with self.assertRaises(ValueError):dispatcher._verified_progress('r')

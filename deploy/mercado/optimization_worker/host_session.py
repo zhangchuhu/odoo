@@ -539,9 +539,11 @@ class SessionStore:
                 continue
             if r['state'] == 'waiting' and r.get('reason') == 'manual_review_binding_required':
                 continue
-            paths = list(r['images'].values())
+            from .direct_collection_mode import resume_without_source
+            images = {} if resume_without_source(r) else r['images']
+            paths = list(images.values())
             action = {'request_id': r['request_id'], 'task_type': r['task_type'], 'payload': r['payload'],
-                      'context': r['context'], 'image_paths': r['images'], 'input_digests': self._digests(paths),
+                      'context': r['context'], 'image_paths': images, 'input_digests': self._digests(paths),
                       'state': r['state']}
             if r.get('usage'):
                 _check_usage(r)
