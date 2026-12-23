@@ -85,6 +85,27 @@ def gallery_wait_reason(record, code):
     return 'ranked_browser_retry'
 
 
+def public_gallery_step(step, mode):
+    """Expose only the data required for the current browser operation."""
+    if mode == 'legacy':
+        return step
+    stage = step['stage']
+    if stage == 'manifest':
+        url = 'gallery_url' if step.get('gallery_url') else 'detail_url'
+        return dict(stage=stage, identity=step['identity'], **{url: step[url]},
+                    **{key: step[key] for key in ('selected_variant', 'gallery_retry', 'export_prefix',
+                                                  'primary_source') if key in step})
+    if stage in ('image', 'reconcile_image'):
+        return dict(stage=stage, identity=step['identity'], order=step['order'])
+    if stage in ('import', 'reconcile_import'):
+        return dict(stage=stage, identity=step['identity'])
+    if stage in ('finish', 'complete'):
+        return dict(stage=stage)
+    if stage == 'paused':
+        return dict(stage=stage, reason=step['reason'])
+    raise ValueError('Unsupported gallery step')
+
+
 def next_gallery_step(record):
     """Describe the next gallery operation using only committed host receipts."""
     state = record.get('state')
@@ -1066,7 +1087,8 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
                 if step['identity'].startswith('shein-us:'):
                     failures=current_record['collector_pending'].get('gallery_failures',{})
                     step['gallery_retry']=bool(failures.get(step['identity']))
-            return {'anchor_required':False, 'gallery_step':step}
+            from .direct_collection_mode import gallery_mode
+            return {'anchor_required':False, 'gallery_step':public_gallery_step(step, gallery_mode(current_record))}
         item=current_record.get('collector_plan') or {}
         plan=item.get('plan') or {};queries=plan.get('queries')
         ledger=TabReceiptStore(str(ledger_path));binding=ledger.current_binding(request_id)
@@ -1315,6 +1337,9 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
         from .candidate_image_upload import bind_gallery_v2
         record,_=direct_gallery_context(c)
         require_gallery_budget(c,record)
+        step = next_gallery_step(record) or {}
+        if step.get('stage') != 'manifest' or step['identity'] != d['identity']:
+            raise ValueError('Recheck the current gallery manifest')
         event=gallery_event(d['identity'],d['observation'])
         verify_reviewed_gallery(record,event)
         return bind_gallery_v2(store,request_id,c,event,lambda:renew(c))

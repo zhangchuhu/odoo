@@ -645,3 +645,14 @@ export PYTHONPATH="$PWD/deploy/mercado"
 每一步按任务提示输出独立的 `SHEIN_SORT:` 标记。工具返回、图像解码、模型看见图片、定位按钮、实际点击、展开菜单和扩展验证分别记录。没有观察结果的步骤保持未知。点击回执不能证明菜单已展开。菜单展开也不能证明排序已切换。
 
 缺少可靠定位报 sort_native_unavailable，菜单未展开报 sort_native_menu_unopened，值不匹配报 sort_unconfirmed，未刷新报 sort_refresh_unconfirmed，标记不符报 term_marker_mismatch。只有无在途写入时才登记暂停。
+
+### SHEIN quick gallery resume
+
+The host selects the protocol from the signed task scope and its local
+OPTIMIZATION_SHEIN_GALLERY_MODE setting. In compact mode, after search or on
+resume, request binding_status and use only binding.gallery_step. For manifest,
+use gallery_url including the original variant and marker. Use detail_url only
+if gallery_url is absent. For image send only identity and zero-based order
+via direct_gallery_image. For reconcile_image reconcile the original order with
+artifact_id null. The host retains source URLs, receipts and ranked candidates.
+Reject stale steps and read status again before acting on a different product.
