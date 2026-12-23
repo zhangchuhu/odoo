@@ -15,7 +15,7 @@
 ## 上线检查
 
 1. 等在途采集结束。同步同一版本的 Odoo 插件、Mac 采集代码和原生消息宿主。升级 `meli_optimization` 并刷新工作台资源。本功能复用 `meli.optimization.detail.link` 表。
-2. 在运行采集的 Mac Chrome 配置中重新加载现有的两个绑定版扩展。核对 `optimization_worker/chrome_extension` 为 0.2.9，`optimization_worker/shein_extension` 为 0.10.7。沿用原绑定和专用窗口。
+2. 在运行采集的 Mac Chrome 配置中重新加载现有的两个绑定版扩展。核对 `optimization_worker/chrome_extension` 为 0.2.9，`optimization_worker/shein_extension` 为 0.10.8。沿用原绑定和专用窗口。
 3. 重启现有 `local.odoo.optimization-detail-link` 进程。只运行一个消费者。确认普通链接任务仍可见，独立采集和链接采集的列表中没有混入搜索词批次。
 4. 在测试公司各提交一次搜索，核对两平台的范围、去重数量、销量门槛和入库原图。页面排序、搜索词、归属或完整性无法确认时，检查扩展版本和任务页面后再重试。
 

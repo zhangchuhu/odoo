@@ -151,3 +151,29 @@ test('SHEIN walk reports the last failed read and clears stale errors',async()=>
     });
   }
 });
+
+test('keyword and direct link reader retain all stable originals across thumbnail clicks', async () => {
+  const vm=require('node:vm'), fs=require('node:fs');
+  let position=0;
+  const items=[b,a].map((currentSrc,i)=>({
+    getClientRects:()=>[{}],closest:()=>null,scrollIntoView(){},dispatchEvent(){},click(){position=i;},
+    querySelector:s=>s==='img'?{currentSrc,dispatchEvent(){}}:null
+  }));
+  const doc={
+    title:'Dress | SHEIN USA',querySelector:()=>null,
+    querySelectorAll:s=>s.includes('column-active')?[items[position]]:s.startsWith('ul.one-picture')?items:[]
+  };
+  const ctx=vm.createContext({
+    document:doc,location:{href:url},getComputedStyle:()=>({visibility:'visible'}),
+    setTimeout:fn=>fn(), MouseEvent:class {}, URL,
+    SheinDirectGallery:require('../shein_extension/direct_gallery.js'),
+    sheinProductGroup:()=>null,singleGalleryColor:()=>null,
+    SheinHomeSales:{productPrice(){},productReviews(){},productRating(){}},
+    readVisibleGallery:()=>({photoOrder:[b,a],variation:[],variantUnverified:true,
+      activeThumbnail:[b,a][position],rows:[{url:originals[position]}]})
+  });
+  vm.runInContext(fs.readFileSync(require.resolve('../shein_extension/detail_link_read.js'),'utf8'),ctx);
+  const result=await ctx.readDetailLink({platform:'shein-us',item:'123',capture_mode:'current_gallery'});
+  assert.deepEqual(Array.from(result.observation.photos, row=>row.source), originals);
+  assert.deepEqual(Object.keys(result.observation).sort(), ['detail_url','identity','photos','variant']);
+});

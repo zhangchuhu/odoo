@@ -22,48 +22,37 @@ async function readDetailLink(target) {
         if (canonical && !new URL(canonical).pathname.endsWith('-p-' + target.item + '.html'))
             throw Error('页面声明的商品与目标不一致');
         const read = () => readVisibleGallery(target.platform, document, visible);
-        const memory = {};
         const observe = () => {
+            if (location.href !== href) throw Error('采集期间详情链接已变化');
             const page = read();
             if (productLevel) {
                 if (page.variantUnverified) page.variation = [];
                 page.variantUnverified = false;
                 page.productLevel = true;
             }
-            const group = sheinProductGroup(document);
-            const groupColor = singleGalleryColor(group, page.photoOrder);
-            const selectedColor = page.variation.find(value => /^color:/i.test(value))?.split(':').slice(1).join(':').trim();
-            const declared = groupColor && groupColor.toLowerCase() === selectedColor?.toLowerCase()
-                ? group.image.filter(url => !/_thumbnail_/i.test(url)) : [];
-            const photos = [...document.querySelectorAll('.product-intro__gallery img,.product-intro__galleryWrap img,.product-intro__gallery-wrap img,section.main-picture img,.big-picture img')]
-                .filter(img => img.complete && Math.min(img.naturalWidth,img.naturalHeight) >= 500 &&
-                    !img.closest('ul.one-picture__thumbs,ul.big-picture__thumbs,.thumbs-video') &&
-                    /^https:\/\//.test(img.currentSrc) && /(^|\.)(ltwebstatic|sheincdn)\.com$/i.test(new URL(img.currentSrc).hostname))
-                .map(img => img.currentSrc);
-            return SheinDirectGallery.collect(target.platform + ':' + target.item, href, page,
-                [...page.rows.map(row => row.url), ...photos, ...declared], memory);
+            const active = [...document.querySelectorAll(
+                'ul.one-picture__thumbs > li.thumbs-picture__column-active,ul.big-picture__thumbs > li.thumbs-picture__column-active'
+            )].filter(visible);
+            if (active.length === 1) page.activeThumbnail = active[0].querySelector('img')?.currentSrc;
+            return SheinDirectGallery.collect(target.platform + ':' + target.item, href, page);
         };
         const initial = await wait(observe);
-        const thumbs = [...document.querySelectorAll('ul.one-picture__thumbs > li')].filter(el =>
-            visible(el) && el.querySelector('img') && !el.querySelector('.thumbs-video'));
-        for (const photo of initial.photos) {
-            if (observe().photos[photo.order]?.source) continue;
-            const thumb = thumbs.find(el => el.querySelector('img').currentSrc === photo.thumbnail);
-            if (!thumb) throw Error('所选款式的缩略图顺序已变化');
+        const select = thumbnail => {
+            const items = [...document.querySelectorAll('ul.one-picture__thumbs > li,ul.big-picture__thumbs > li')]
+                .filter(el => visible(el) && !el.querySelector('.thumbs-video') &&
+                    el.querySelector('img')?.currentSrc === thumbnail);
+            if (items.length !== 1 || items[0].closest('a[href]')) throw Error('所选款式的缩略图顺序已变化');
+            const thumb = items[0];
             thumb.scrollIntoView({block:'nearest'});
             thumb.dispatchEvent(new MouseEvent('mouseover',{bubbles:true}));
             thumb.dispatchEvent(new MouseEvent('mouseenter'));
             thumb.querySelector('img').dispatchEvent(new MouseEvent('mouseenter'));
             thumb.click();
-            try {
-                await wait(() => observe().photos[photo.order]?.source);
-            } catch (error) {
-                throw Error('第 ' + (photo.order+1) + '/' + initial.photos.length + ' 张未能从当前款式图库核实原图：' + error.message);
-            }
-        }
-        observation = observe();
-        if (initial.variant !== observation.variant ||
-            JSON.stringify(initial.photos.map(p=>p.thumbnail)) !== JSON.stringify(observation.photos.map(p=>p.thumbnail)))
+        };
+        observation = await SheinDirectGallery.walk(initial, observe, select, sleep);
+        const final = observe();
+        if (initial.variant !== final.variant || final.current !== observation.photos.at(-1).source ||
+            JSON.stringify(initial.photos.map(p=>p.thumbnail)) !== JSON.stringify(final.photos.map(p=>p.thumbnail)))
             throw Error('采集期间款式或图库已变化');
         if (!productLevel) evidence = sheinColorEvidence(target, observation, visible);
     } else {
