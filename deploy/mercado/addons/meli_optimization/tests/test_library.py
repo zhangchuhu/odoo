@@ -18,6 +18,43 @@ class LibraryCase(TransactionCase):
         super().setUp()
         self.ui = self.env['meli.optimization.case']
 
+    def test_library_style_aliases(self):
+        from ..domain import library_categories as lc
+        for key, aliases in {
+            'skirt_set': 'womens_skirt_set skirt_set',
+            'pants_set': 'womens_pants_set pants_set shorts_set womens_shorts_set',
+            'top': 'top blouse vest shirt', 'skirt': 'skirt', 'pants': 'pants shorts',
+            'outerwear': 'coat jacket', 'jumpsuit': 'jumpsuit', 'dress': 'dress',
+        }.items():
+            for alias in aliases.split():
+                self.assertEqual(lc.classify_style({'visual_category': alias.upper()}), (key, 'collection'))
+        for alias in ['MLM', 'Mercado Libre México', 'mercado-libre-mx', 'Mercado Libre Mexico']:
+            self.assertEqual(lc.platform_key(alias), 'mercado-libre-mx')
+        self.assertEqual(lc.platform_key(' SHEIN US '), 'shein-us')
+        self.assertEqual(lc.platform_key('Temu'), 'temu')
+        self.assertEqual(lc.platform_key('unsupported'), 'unknown')
+
+    def test_library_title_fallback(self):
+        from ..domain.library_categories import classify_style
+        for style, examples in {
+            'skirt_set': ['Skirt Suit', 'Skirt Set', 'Conjunto Falda Y Sudadera',
+                          'Top And Skirt 2-Piece Set Wedding Guest Dress'],
+            'pants_set': ['Vest + Suit Pants', 'Vest And Wide Leg Pants', 'Conjunto de pantalón y blusa'],
+            'dress': ['Mini Dress, A-Line Skirt', 'Vestido De Manga Linterna'],
+            'top': ['Blusa elegante'], 'pants': ['Suit Pants'], 'skirt': ['Falda larga'],
+        }.items():
+            for title in examples:
+                self.assertEqual(classify_style({'title':title}), (style, 'title'), title)
+        for title in [None, 'Traje De Encaje', '2 Piezas Elegante Conjunto', 'dressing room', 'skirt pants set']:
+            self.assertEqual(classify_style({'title':title,'visual_features':'dress'}), ('unknown','unknown'))
+
+    def test_library_style_conflict(self):
+        from ..domain.library_categories import classify_style
+        candidate = {'visual_category':'womens_skirt_set'}
+        self.assertEqual(classify_style(dict(candidate, title='Vest And Pants Set')), ('unknown','unknown'))
+        self.assertEqual(classify_style(dict(candidate, title='Dress Set')), ('skirt_set','collection'))
+
+
     def test_reuse_requires_identical_ordered_verified_gallery(self):
         from ..models.library import _same_verified_gallery
         image={'source':'https://img.sheincdn.com/a.jpg','sha256':'a'*64,'artifact_id':'1'}
