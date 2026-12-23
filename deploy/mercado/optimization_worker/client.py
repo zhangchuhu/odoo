@@ -1,5 +1,7 @@
 """Bounded stateless HTTP, no redirects/retries or response/credential logging."""
 import base64
+from contextvars import ContextVar
+import time
 import hashlib
 import json
 import urllib.error
@@ -23,6 +25,20 @@ class APIError(RuntimeError):
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
+
+
+# Per-thread deadline. A long gallery batch must not alter other workers' timeouts.
+gallery_deadline = ContextVar('gallery_deadline', default=None)
+
+
+def bounded_timeout(seconds):
+    deadline = gallery_deadline.get()
+    if deadline is None:
+        return seconds
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError('Gallery advance deadline')
+    return min(seconds, remaining)
 
 
 class Client:
@@ -53,7 +69,7 @@ class Client:
         request = urllib.request.Request(self.base_url + path, data=data, method=method,
             headers={'Authorization': 'Bearer ' + self._api_key, 'Content-Type': 'application/json'})
         try:
-            with self._opener.open(request, timeout=self.timeout) as response:
+            with self._opener.open(request, timeout=bounded_timeout(self.timeout)) as response:
                 raw = response.read(self.response_limit + 1)
                 if len(raw) > self.response_limit:
                     raise APIError(response.status)

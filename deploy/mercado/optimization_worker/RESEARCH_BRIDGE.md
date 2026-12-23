@@ -656,3 +656,11 @@ if gallery_url is absent. For image send only identity and zero-based order
 via direct_gallery_image. For reconcile_image reconcile the original order with
 artifact_id null. The host retains source URLs, receipts and ranked candidates.
 Reject stale steps and read status again before acting on a different product.
+
+In worker mode a successfully submitted manifest hands all image operations
+to the host. When binding.gallery_step.stage is worker, use --operation
+gallery_advance with no data. This advances at most the current product,
+including receipt lookup, import and eligible finalization. On accepted=true
+read gallery.stage. Stop on complete, paused or prepared. Otherwise read
+binding_status before continuing. Never submit individual images in this mode.
+If a response is lost, query the durable step before any further action.

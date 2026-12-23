@@ -108,6 +108,11 @@ def send(path,message):
         conn.settimeout(CALL_TIMEOUT);conn.connect(str(path));_send(conn,raw)
         response=json.loads(_recv(conn,65536))
     allowed=({'accepted':True},{'accepted':False}, {'accepted':False,'code':'invalid_plan','guidance':_PLAN_GUIDANCE})
+    if message.get('operation') == 'gallery_advance':
+        from .research_bridge_protocol import valid_gallery_response
+        if response == {'accepted':False} or valid_gallery_response(response):
+            return response
+        raise ValueError('Invalid gallery response')
     if staged_complete(message.get('operation'),response):
         return response
     if (message.get('operation') in ('seal_suggestions','generate_search_terms') and isinstance(response,dict)
@@ -135,7 +140,7 @@ def main():
     parser = argparse.ArgumentParser(allow_abbrev=False)
     parser.add_argument('--socket', required=True)
     shortcut = parser.add_mutually_exclusive_group()
-    shortcut.add_argument('--operation', choices=('binding_status', 'search_next'))
+    shortcut.add_argument('--operation', choices=('binding_status', 'search_next', 'gallery_advance'))
     shortcut.add_argument('--gallery-unavailable', metavar='SHEIN_IDENTITY')
     args = parser.parse_args()
     try:

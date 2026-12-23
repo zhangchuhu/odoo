@@ -101,12 +101,13 @@ def fetch_verified_source(source, platform, *, card_thumbnail=False, slow_retry=
     maximum = 8 * 1024 * 1024
     if not supported_url(source, platform):
         fail('visual_photo_source_invalid', '图片凭证中的原图地址不在平台允许范围内')
-    deadline = time.monotonic() + (42 if slow_retry else 8)
+    from .client import bounded_timeout
+    deadline = time.monotonic() + bounded_timeout(42 if slow_retry else 8)
     timeout = (20, 20) if slow_retry else (3, 4)
     try:
         with requests.Session() as session:
             session.trust_env = False
-            with session.get(source, stream=True, timeout=timeout, allow_redirects=False) as response:
+            with session.get(source, stream=True, timeout=tuple(bounded_timeout(t) for t in timeout), allow_redirects=False) as response:
                 if response.status_code != 200:
                     fail('visual_photo_source_http', f'已核验图片地址返回 HTTP {response.status_code}')
                 mime = response.headers.get('Content-Type', '').split(';', 1)[0].strip().lower()

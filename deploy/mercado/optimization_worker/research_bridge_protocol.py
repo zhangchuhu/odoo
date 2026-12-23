@@ -107,6 +107,12 @@ def staged_complete(operation, response):
             and set(response)=={'accepted','complete'} and response['accepted'] is True and response['complete'] is True)
 
 
+def valid_gallery_response(result):
+    return (isinstance(result, dict) and set(result) == {'accepted','gallery'} and result['accepted'] is True
+            and isinstance(result['gallery'], dict) and set(result['gallery']) == {'stage'}
+            and result['gallery']['stage'] in ('manifest','worker','finish','complete','paused','prepared'))
+
+
 def handle_message(bridge, raw):
     operation = None
     try:
@@ -116,7 +122,7 @@ def handle_message(bridge, raw):
         if not isinstance(message,dict) or set(message)!={'operation','data'} or not isinstance(message['data'],dict):
             return _REJECT
         operation=message['operation']
-        if operation not in ('visual_batch_next','visual_batch_save','search_next','search_save','search_term_save','search_term_pending','direct_visual_unavailable','direct_visual_photo','direct_gallery_image','direct_gallery_manifest','detail_next','detail_save','candidate_failure','generate_search_terms','prepare_suggestions','record_suggestions','suggestions_unavailable','seal_suggestions','home_expansion_options','reserve_captcha_attempt','captcha_attempt_diagnostic','arm_home_verification','visual_candidate_status','submit_visual_verdict','window_blocked','page_blocked','binding_status','seal_expansion','prior_lease_status','plan','submit','submit_staged','manifest','image','image_saved','finish','reconcile_image','reconcile_evidence'):
+        if operation not in ('gallery_advance','visual_batch_next','visual_batch_save','search_next','search_save','search_term_save','search_term_pending','direct_visual_unavailable','direct_visual_photo','direct_gallery_image','direct_gallery_manifest','detail_next','detail_save','candidate_failure','generate_search_terms','prepare_suggestions','record_suggestions','suggestions_unavailable','seal_suggestions','home_expansion_options','reserve_captcha_attempt','captcha_attempt_diagnostic','arm_home_verification','visual_candidate_status','submit_visual_verdict','window_blocked','page_blocked','binding_status','seal_expansion','prior_lease_status','plan','submit','submit_staged','manifest','image','image_saved','finish','reconcile_image','reconcile_evidence'):
             return _REJECT
         data=dict(message['data'])
         if operation == 'plan' and not _valid_plan_input(data): return _PLAN_REJECT
@@ -126,6 +132,8 @@ def handle_message(bridge, raw):
                 data[key]=base64.b64decode(data[key],validate=True)
                 if not 0 < len(data[key]) <= 8*1024*1024: return _REJECT
         result=bridge.call(bridge.request_id,operation,data)
+        if operation == 'gallery_advance':
+            return json.dumps(result).encode() if valid_gallery_response(result) else _REJECT
         if staged_complete(operation,result):
             return b'{"accepted":true,"complete":true}'
         if operation=='candidate_failure' and isinstance(result,dict) and set(result)=={'accepted','failure'} and result['accepted'] is True and result['failure'] in ({'decision':'retry'},{'decision':'skipped'}):

@@ -193,6 +193,29 @@ def isolate_prepared_research(store, request, diagnostic=None):
         return True
 
 
+def run_local_gallery(store, client, journal, request):
+    """Use the same guarded handler as the socket before starting any browser."""
+    from .direct_collection_mode import gallery_mode, is_shein_quick_gallery
+    from .gallery_executor import owns_step
+    from .host_session import UnknownHostRequest
+    from .research_return_bridge import build_bridge, next_gallery_step
+    try:
+        record = store.inspect(request)
+    except UnknownHostRequest:
+        return False
+    if not is_shein_quick_gallery(record) or gallery_mode(record) != 'worker':
+        return False
+    if not owns_step(record, next_gallery_step(record)):
+        return False
+    bridge = build_bridge(request, client, store, journal, progress_only=True,
+                          ledger_path_override=Path(journal).parent/'collector-bindings.sqlite')
+    try:
+        bridge.call(request, 'gallery_advance', {})
+        return True
+    finally:
+        bridge.close()
+
+
 def process_candidate_import_step(store, client, journal, request, *, dispatcher=None):
     from .host_session import UnknownHostRequest, worker_records, fence
     from .candidate_image_upload import import_candidate, finish
@@ -685,7 +708,9 @@ def main():
             if not active:
                 return False
             request = active[0]['request_id']
-            advanced = process_candidate_import_step(store, client, journal, request, dispatcher=dispatcher)
+            advanced = run_local_gallery(store, client, journal, request)
+            if not advanced:
+                advanced = process_candidate_import_step(store, client, journal, request, dispatcher=dispatcher)
             if advanced and store.inspect(request).get('state') == 'candidate_images_pending':
                 try:
                     bridge = build_bridge(request, client, store, journal,

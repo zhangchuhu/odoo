@@ -22,7 +22,7 @@ def expansion_progress_event(broker, request_id, queries):
 
 _UUID = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
 _FIELDS = {'generate_search_terms':{'source_artifact_id','viewed_source_sha256','profile'},
-           'visual_batch_next':set(),'visual_batch_save':{'items','batch_id'},'search_next':set(), 'search_term_pending':{'term_id','confirmed'}, 'search_term_save':{'term_id','first_batch','batches','reason','final_count'}, 'search_save':{'operation_id','observation','screenshot'}, 'direct_visual_photo': {'identity','photo','observation'}, 'direct_visual_unavailable': {'identity','attempt_id'}, 'direct_gallery_manifest': {'identity','observation'}, 'direct_gallery_image': {'identity','order'}, 'detail_next': set(), 'detail_save': {'operation_id','observation'}, 'candidate_failure': {'identity','stage','code'}, 'prepare_suggestions': {'source_artifact_id','viewed_source_sha256','category','anchor'}, 'record_suggestions': {'page_url','prefix','visible_input','state','suggestions','screenshot'}, 'suggestions_unavailable': {'reason'}, 'seal_suggestions': {'profile'}, 'home_expansion_options': set(), 'reserve_captcha_attempt': {'stage','action_id'}, 'captcha_attempt_diagnostic': {'action_id','event'}, 'arm_home_verification': {'stage'}, 'visual_candidate_status': set(), 'submit_visual_verdict': {'submission_id','receipts','status','reason','category','match_level','features'}, 'page_blocked': {'code'}, 'window_blocked': {'code'}, 'binding_status': set(), 'seal_expansion': {'queries'}, 'prior_lease_status': {'request_id'}, 'plan': None, 'submit': None, 'submit_staged': {'observed_at'}, 'manifest': {'identity','manifest','screenshot'},
+           'visual_batch_next':set(),'visual_batch_save':{'items','batch_id'},'search_next':set(), 'search_term_pending':{'term_id','confirmed'}, 'search_term_save':{'term_id','first_batch','batches','reason','final_count'}, 'search_save':{'operation_id','observation','screenshot'}, 'direct_visual_photo': {'identity','photo','observation'}, 'direct_visual_unavailable': {'identity','attempt_id'}, 'direct_gallery_manifest': {'identity','observation'}, 'direct_gallery_image': {'identity','order'}, 'detail_next': set(), 'detail_save': {'operation_id','observation'}, 'candidate_failure': {'identity','stage','code'}, 'prepare_suggestions': {'source_artifact_id','viewed_source_sha256','category','anchor'}, 'record_suggestions': {'page_url','prefix','visible_input','state','suggestions','screenshot'}, 'suggestions_unavailable': {'reason'}, 'seal_suggestions': {'profile'}, 'home_expansion_options': set(), 'reserve_captcha_attempt': {'stage','action_id'}, 'captcha_attempt_diagnostic': {'action_id','event'}, 'arm_home_verification': {'stage'}, 'visual_candidate_status': set(), 'submit_visual_verdict': {'submission_id','receipts','status','reason','category','match_level','features'}, 'page_blocked': {'code'}, 'window_blocked': {'code'}, 'gallery_advance': set(), 'binding_status': set(), 'seal_expansion': {'queries'}, 'prior_lease_status': {'request_id'}, 'plan': None, 'submit': None, 'submit_staged': {'observed_at'}, 'manifest': {'identity','manifest','screenshot'},
            'image_saved': {'identity','order'}, 'image': {'identity','file','screenshot','source','order'}, 'finish': set(),
            'reconcile_image': {'identity','artifact_id','order'}, 'reconcile_evidence': {'artifact_id'}}
 _PAGE_DIAGNOSTIC = {
@@ -350,6 +350,8 @@ class ReturnBridge:
             return {'accepted':True,'failure':result}
         if operation in ('search_next','search_save','search_term_save','search_term_pending','detail_next','detail_save'):
             return {'accepted': True, 'step': result}
+        if operation == 'gallery_advance':
+            return {'accepted':True, 'gallery':result}
         if operation=='binding_status':
             if not isinstance(result,dict): raise ValueError('Invalid binding status')
             return {'accepted':True,'binding':result}
@@ -1088,6 +1090,12 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
                     failures=current_record['collector_pending'].get('gallery_failures',{})
                     step['gallery_retry']=bool(failures.get(step['identity']))
             from .direct_collection_mode import gallery_mode
+            from .gallery_executor import owns_step
+            if owns_step(current_record, step):
+                status = {'stage':'worker'}
+                if 'identity' in step:
+                    status['identity'] = step['identity']
+                return {'anchor_required':False, 'gallery_step':status}
             return {'anchor_required':False, 'gallery_step':public_gallery_step(step, gallery_mode(current_record))}
         item=current_record.get('collector_plan') or {}
         plan=item.get('plan') or {};queries=plan.get('queries')
@@ -1345,27 +1353,23 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
         return bind_gallery_v2(store,request_id,c,event,lambda:renew(c))
 
     def direct_gallery_image(c,d):
-        from .gallery_download import fetch_gallery_original
-        from .visual_candidate import VisualCandidate
-        record,binding=direct_gallery_context(c)
+        from .gallery_executor import owns_step, send_current_image
+        record,_ = direct_gallery_context(c)
         require_gallery_budget(c,record)
-        step=next_gallery_step(record) or {}
-        if (step.get('stage')!='image' or step['identity']!=d['identity'] or
-                type(d['order']) is not int or step['order']!=d['order']):
+        step = next_gallery_step(record) or {}
+        if (step.get('stage') != 'image' or step['identity'] != d['identity'] or
+                type(d['order']) is not int or step['order'] != d['order'] or owns_step(record,step)):
             raise ValueError('Recheck the current gallery step')
-        raw=None
-        if step['order']==0:
-            review=VisualCandidate(ledger_path,(request_id,binding['digest'],c['lease_epoch']),binding['plan'],None,c)
-            manifest=record['collector_pending']['gallery_manifests'][step['identity']]
-            raw=review.reuse_first_photo(store,step['identity'],step['source'],manifest['variant'])
-        if raw is None:
-            raw=fetch_gallery_original(step['source'],binding['plan']['platform'],lambda:renew(c))
-        with tempfile.TemporaryDirectory(prefix='direct-gallery-') as directory:
-            path=Path(directory)/'original'
-            path.write_bytes(raw)
-            require_gallery_budget(c,store.inspect(request_id))
-            return send(store,request_id,c,d['identity'],path,None,client,lambda:renew(c),
-                        source=step['source'],order=d['order'])
+        return send_current_image(store, client, request_id, c, step, ledger_path,
+                                  lambda: renew(c), lambda r: require_gallery_budget(c,r))
+
+    def gallery_advance(c, data):
+        import time
+        from .gallery_executor import advance_gallery_step
+        direct_gallery_context(c)
+        return advance_gallery_step(store, client, journal, request_id, deadline=time.monotonic()+60,
+                                    claim=c, ledger=ledger_path, renew=lambda: renew(c),
+                                    check_budget=lambda r: require_gallery_budget(c,r))
 
     def require_gallery_identity(data):
         record = store.inspect(request_id)
@@ -1474,7 +1478,7 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
 
     handlers={
         'direct_visual_unavailable':direct_visual_unavailable, 'direct_visual_photo':direct_visual_photo, 'direct_gallery_manifest':direct_gallery_manifest,
-        'direct_gallery_image':direct_gallery_image, 'candidate_failure':candidate_failure,
+        'gallery_advance':gallery_advance, 'direct_gallery_image':direct_gallery_image, 'candidate_failure':candidate_failure,
         'prepare_suggestions':prepare_suggestions, 'record_suggestions':record_suggestions, 'suggestions_unavailable':suggestions_unavailable, 'seal_suggestions':lambda c,d:select_terms(c,d,direct=False),
         'generate_search_terms':lambda c,d:select_terms(c,d,direct=True), 'home_expansion_options':home_expansion_options, 'reserve_captcha_attempt':reserve_captcha_attempt, 'captcha_attempt_diagnostic':captcha_attempt_diagnostic, 'arm_home_verification':arm_home_verification, 'window_blocked':window_blocked, 'page_blocked': page_blocked,
         'binding_status':binding_status, 'search_next':direct_search,'search_save':direct_search,'search_term_save':direct_search,'search_term_pending':pending_term,'detail_next':direct_step, 'detail_save':direct_step,
