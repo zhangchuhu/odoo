@@ -36,8 +36,11 @@ class Replay(GalleryCase):
             self.seed(17)
             self.replay(1)
 
-    def replay(self, count):
-        new = []
+    def replay(self, count, *, start=116, existing=8, fail=0):
+        from optimization_worker.research_service import run_local_gallery
+        auto = os.environ.get('OPTIMIZATION_SHEIN_GALLERY_MODE') == 'worker_auto'
+        visits, new = [], []
+        self.client.request.side_effect = lambda m,p,b: {k:b['failure'][k] for k in ('identity','attempt_id')}
         def send(store, request, claim, identity, *a, order, **kw):
             item = store.inspect(request)
             p = item['collector_pending']
@@ -53,15 +56,29 @@ class Replay(GalleryCase):
              patch('optimization_worker.gallery_download.fetch_gallery_original', return_value=b'png'), \
              patch('optimization_worker.candidate_image_upload.finish',side_effect=self.finish):
             self.bridge = self.reopen()
-            for _ in range(40):
+            for _ in range(100):
                 step = next_gallery_step(self.store.inspect(self.request))
                 if step['stage']=='complete':
                     break
+                if auto:
+                    if run_local_gallery(self.store,self.client,self.tmp/'journal',self.request):
+                        continue
+                    self.assertEqual(step['stage'],'manifest')
+                    self.bridge = self.reopen()
                 if step['stage']=='finish':
                     self.call('finish')
                     continue
                 public = self.call()['binding']['gallery_step']
                 if public['stage']=='manifest':
+                    visits.append(public['identity'])
+                    if len(visits) <= fail:
+                        for decision in ('retry','skipped'):
+                            current = self.call()['binding']['gallery_step']
+                            self.assertEqual(current['identity'],public['identity'])
+                            reply = self.call('candidate_failure',identity=public['identity'],stage='gallery',
+                                              code='gallery_not_available',attempt_id=current['attempt_id'])
+                            self.assertEqual(reply['failure']['decision'],decision)
+                        continue
                     with self.store._db() as db:
                         record = self.store._get(db,self.request)
                         record['collector_pending']['gallery_manifests'][public['identity']] = dict(
@@ -72,10 +89,12 @@ class Replay(GalleryCase):
                 else:
                     self.call('direct_gallery_image',identity=public['identity'],order=public['order'])
             self.assertEqual(uploads.call_count, count*5)
-        self.assertEqual(new, ['shein-us:'+str(i) for i in range(116,116+count)])
+        self.assertEqual(new, ['shein-us:'+str(i) for i in range(start,start+count)])
+        self.assertEqual(len(visits),count+fail)
         record = self.store.inspect(self.request)
         self.assertEqual(record['state'],'resolved')
-        self.assertEqual(len(record['collector_pending']['candidate_imports']),8+count)
+        self.assertEqual(len(record['collector_pending']['candidate_imports']),existing+count)
+        return record['collector_pending']
 
     def finish(self, store, request, *a, **kw):
         with store._db() as db:
@@ -85,11 +104,19 @@ class Replay(GalleryCase):
 class SearchToGallery(unittest.TestCase):
     @patch.dict(os.environ, OPTIMIZATION_SHEIN_GALLERY_MODE='worker')
     def test_signed_search_retry_and_manifest(self):
+        self.signed_flow(False)
+
+    def signed_flow(self, auto):
         from test_homepage_flow import Flow
         flow = Flow()
         self.addCleanup(flow.doCleanups)
         case = flow.quick_gallery_case()
         case.claim['lease_token'] = 'test'
+        if auto:
+            from optimization_worker.research_return_bridge import build_bridge
+            case.bridge.close()
+            case.bridge = build_bridge(case.id,case.client,case.store,'unused',ledger_path_override=case.path)
+            self.addCleanup(case.bridge.close)
         case.client.request.side_effect = lambda m,p,b: {k:b['failure'][k] for k in ('identity','attempt_id')}
         def step():
             return case.bridge.call(case.id,'binding_status',{})['binding']['gallery_step']
@@ -110,7 +137,16 @@ class SearchToGallery(unittest.TestCase):
         observation = dict(identity=first['identity'],detail_url=winner['raw_url'],variant=variant,
                            photos=[dict(order=0,thumbnail='https://img.ltwebstatic.com/thumbs/27.jpg',
                                         source='https://img.sheincdn.com/large/99.webp')])
-        case.bridge.call(case.id,'direct_gallery_manifest',dict(identity=first['identity'],observation=observation))
+        data = dict(identity=first['identity'],observation=observation)
+        if auto:
+            from concurrent.futures import ThreadPoolExecutor
+            from optimization_worker.research_bridge_socket import Server, send
+            with Server(case.root/'m',case.bridge) as server, ThreadPoolExecutor(1) as executor:
+                result = executor.submit(send,server.path,dict(operation='direct_gallery_manifest',data=data))
+                self.assertTrue(server.serve_once())
+                self.assertTrue(result.result()['accepted'])
+        else:
+            case.bridge.call(case.id,'direct_gallery_manifest',data)
         self.assertEqual(step()['stage'],'worker')
         self.assertTrue(gallery_advanced(case.id,retry,case.store.inspect(case.id)))
         with self.assertRaises(ValueError):
@@ -126,8 +162,18 @@ class SearchToGallery(unittest.TestCase):
         case.client.import_research_candidate.side_effect = accept
         with patch('optimization_worker.gallery_download.fetch_gallery_original', return_value=png('red')), \
              patch('optimization_worker.ranked_import.exhausted',return_value=False):
-            reply = case.bridge.call(case.id,'gallery_advance',{})
-        self.assertEqual(reply['gallery']['stage'],'complete')
+            if auto:
+                from optimization_worker.research_service import run_local_gallery
+                with self.assertRaises(ValueError):
+                    case.bridge.call(case.id,'gallery_advance',{})
+                target = case.root/'collector-bindings.sqlite'
+                if target != case.path:
+                    target.symlink_to(case.path)
+                self.assertTrue(run_local_gallery(case.store,case.client,case.root/'journal',case.id))
+                self.assertFalse(run_local_gallery(case.store,case.client,case.root/'journal',case.id))
+            else:
+                reply = case.bridge.call(case.id,'gallery_advance',{})
+                self.assertEqual(reply['gallery']['stage'],'complete')
         self.assertEqual(case.client.import_research_candidate.call_count,1)
         self.assertEqual(case.store.inspect(case.id)['result']['homepage_gallery_counts']['imported'],1)
 
@@ -175,3 +221,51 @@ class SearchToGallery(unittest.TestCase):
             self.assertTrue(gallery_advanced(case.id,previous,case.store.inspect(case.id)))
         self.assertEqual(step()['identity'], 'shein-us:12347')
         self.assertTrue(gallery_advanced(case.id,initial,case.store.inspect(case.id)))
+
+
+class AutoReplay(unittest.TestCase):
+    @patch.dict(os.environ, OPTIMIZATION_SHEIN_GALLERY_MODE='worker_auto')
+    def test_signed_search_to_last_import(self):
+        SearchToGallery.signed_flow(self, True)
+
+    def fixture(self, size, resume):
+        case = Replay()
+        self.addCleanup(case.doCleanups)
+        case.setUp()
+        case.seed(size)
+        p = case.record['collector_pending']
+        p['result'].update(ranking_manifest=dict(k=15,proof_version=2),evidence=[dict(source='archive')])
+        p['gallery_skips'] = p['gallery_skips'][:5] if resume else []
+        if resume:
+            pid='shein-us:100'
+            for n in range(4,10):
+                p['gallery_manifests'][pid]['images'].append('old')
+                p['candidate_uploads'][pid+':'+str(n)] = dict(state='confirmed',artifact_id=str(1000+n))
+            self.assertEqual(len(p['candidate_uploads']),45)
+        else:
+            for k in ('gallery_manifests','candidate_uploads','candidate_imports'):
+                p[k]={}
+        case.save()
+        return case
+
+    def test_970_resume(self):
+        case = self.fixture(30,True)
+        with patch.dict(os.environ, OPTIMIZATION_SHEIN_GALLERY_MODE='worker_auto'):
+            p = case.replay(7,start=113)
+            self.assertEqual(len(p['candidate_uploads']),80)
+
+    def test_exhaustion(self):
+        case = self.fixture(14,True)
+        with patch.dict(os.environ, OPTIMIZATION_SHEIN_GALLERY_MODE='worker_auto'):
+            case.replay(1,start=113)
+
+    def test_five_skips_then_fifteen_successes(self):
+        results = []
+        for mode in ('worker','worker_auto'):
+            case = self.fixture(30,False)
+            with patch.dict(os.environ, OPTIMIZATION_SHEIN_GALLERY_MODE=mode):
+                p = case.replay(15,start=105,existing=0,fail=5)
+                self.assertEqual(len(p['gallery_skips']),5)
+                self.assertEqual(case.client.request.call_count,10)
+                results.append((p['gallery_manifests'],p['candidate_imports'],p['candidate_uploads']))
+        self.assertEqual(*results)

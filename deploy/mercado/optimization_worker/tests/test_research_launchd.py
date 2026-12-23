@@ -180,7 +180,7 @@ class GalleryLauncher(unittest.TestCase):
         values = dict(ODOO_API_KEY='test', ODOO_OPTIMIZATION_URL='http://127.0.0.1:8069',
                       OPTIMIZATION_JOURNAL='/unused', OPTIMIZATION_HOST_SESSION='/unused')
         key = 'OPTIMIZATION_SHEIN_GALLERY_MODE'
-        for mode in ('worker','compact','legacy','bad'):
+        for mode in ('worker_auto','worker','compact','legacy','bad'):
             with patch.dict(os.environ,{key:mode}):
                 expected = 'legacy' if mode == 'bad' else mode
                 self.assertEqual(service_environment(values,'/r','/p','/h',scoped=True)[key],expected)

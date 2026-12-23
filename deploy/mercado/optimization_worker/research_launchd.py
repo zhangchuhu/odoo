@@ -36,7 +36,7 @@ GALLERY_ENV = 'OPTIMIZATION_SHEIN_GALLERY_MODE'
 
 def gallery_setting():
     value = os.environ.get(GALLERY_ENV, 'legacy')
-    return value if value in ('legacy','compact','worker') else 'legacy'
+    return value if value in ('legacy','compact','worker','worker_auto') else 'legacy'
 
 
 def four_group_scope():

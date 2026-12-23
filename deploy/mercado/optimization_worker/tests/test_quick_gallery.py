@@ -248,6 +248,13 @@ class Attempts(GalleryCase):
 class Metrics(unittest.TestCase):
     @patch.dict(os.environ, OPTIMIZATION_SHEIN_GALLERY_MODE='worker')
     def test_usage_is_bounded_and_cached_not_counted_twice(self):
+        self.check_usage('worker')
+
+    @patch.dict(os.environ, OPTIMIZATION_SHEIN_GALLERY_MODE='worker_auto')
+    def test_auto_does_not_leak_to_child(self):
+        self.check_usage('worker_auto')
+
+    def check_usage(self, mode):
         import sqlite3
         from contextlib import closing
         class Bridge:
@@ -267,7 +274,7 @@ class Metrics(unittest.TestCase):
             self.assertEqual(d.tick(),'progress')
             with closing(sqlite3.connect(path)) as db:
                 rows = db.execute('SELECT stage,code FROM invocation_telemetry').fetchall()
-                self.assertIn(('gallery_mode','worker'),rows)
+                self.assertIn(('gallery_mode',mode),rows)
                 self.assertIn(('usage_tokens','100:80:10'),rows)
                 self.assertNotIn('SECRET',str(rows))
                 from optimization_worker.gallery_diagnostics import usage_summary

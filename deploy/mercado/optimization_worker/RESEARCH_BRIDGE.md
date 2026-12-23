@@ -704,3 +704,15 @@ In worker_auto, verify the exact completed download in Chrome before calling
 only that regular file under ~/Downloads. Chrome suffixes such as " (12)"
 are valid. Freshness and suffixes alone never establish provenance. The bridge
 still validates the original observation, item, variant and ordered photos.
+
+Enable worker_auto only in the scoped research host. All matching SHEIN US
+text_sales tasks on this host share the mode. After search and after each
+durably accepted manifest the browser invocation ends. Only the local loop
+advances transfers, readbacks, imports and finalization. Keep worker available
+for rollback after pending writes have been reconciled.
+
+Use scripts/report_gallery_diagnostics.py TASK --all-epochs from the
+deployment directory with --directory pointing to the scoped journal directory.
+Input includes cached tokens. When incomplete is true the total is a lower
+bound and per-item cost is suppressed. Intervals in milliseconds overlap
+and must not be added together.
