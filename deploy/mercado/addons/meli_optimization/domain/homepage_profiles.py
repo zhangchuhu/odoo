@@ -62,16 +62,33 @@ def normalize_observation(profile, raw):
         raise ValueError('Invalid apparel observations')
     result = {}
     for key in sorted(keys):
-        value = raw.get(key)
-        if isinstance(value, dict):
-            if value.get('status') == 'not_applicable' and value.get('value') is None:
-                result[key] = dict(status='not_applicable', value=None)
-                continue
-            value = value.get('value') if value.get('status') == 'known' else None
-        value = re.sub(r'[\s/-]+', '_', value.strip().lower()) if isinstance(value, str) else ''
-        value = vr.ALIASES.get('length' if key == 'skirt_length' else key, {}).get(value, value)
-        known = value in OPTIONS[key].split()
-        result[key] = dict(status='known' if known else 'unknown', value=value if known else None)
+        result[key] = _normalize_field(key, raw.get(key))
+    return result
+
+
+def _normalize_field(key, value):
+    if isinstance(value, dict):
+        if value.get('status') == 'not_applicable' and value.get('value') is None:
+            return dict(status='not_applicable', value=None)
+        value = value.get('value') if value.get('status') == 'known' else None
+    value = re.sub(r'[\s/-]+', '_', value.strip().lower()) if isinstance(value, str) else ''
+    value = vr.ALIASES.get('length' if key == 'skirt_length' else key, {}).get(value, value)
+    known = value in OPTIONS[key].split()
+    return dict(status='known' if known else 'unknown', value=value if known else None)
+
+
+SET_BY_BOTTOM = {name: f'womens_{name}_set' for name in BOTTOMS.split()}
+
+
+def canonical_set_features(features):
+    """Only refine a set label supported by the candidate's own components."""
+    result = dict(features)
+    category, top, bottom = (_normalize_field(k, features.get(k))['value']
+                             for k in ('category', 'top_type', 'bottom_type'))
+    if category == 'set' or (top and bottom and category == f'{bottom}_set'):
+        code = SET_BY_BOTTOM.get(bottom) if top else None
+        result['category'] = (_normalize_field('category', code)
+                              if isinstance(features['category'], dict) else code)
     return result
 
 

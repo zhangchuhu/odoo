@@ -90,3 +90,34 @@ class Profiles(unittest.TestCase):
         cfg=hp.settings('shein-us',{'shein':'apparel','profiles':'pants_set.v1,top.v1,bogus'}.get)
         self.assertEqual(cfg['profiles'],['dress.v1','pants_set.v1','top.v1'])
         self.assertIsNone(hp.settings('shein-us',{'shein':'off'}.get))
+
+
+class SetCategory(unittest.TestCase):
+    def test_set_composition(self):
+        for top in hp.profiles.TOPS.split():
+            for bottom in ('skirt','pants','shorts'):
+                raw = dict(category='set', top_type=top, bottom_type=bottom, piece_count=None)
+                canon = hp.profiles.canonical_set_features(raw)
+                self.assertEqual(canon, dict(raw, category=f'womens_{bottom}_set'))
+                self.assertEqual(raw['category'], 'set')
+                self.assertEqual(hp.profiles.canonical_set_features(canon), canon)
+                alias = dict(raw, category=f'{bottom}_set')
+                self.assertEqual(hp.profiles.canonical_set_features(alias), canon)
+        normalized = hp.profiles.normalize_observation('skirt_set.v1',dict(SKIRT,category='set'))
+        self.assertEqual(hp.profiles.canonical_set_features(normalized)['category'],
+                         dict(value='womens_skirt_set',status='known'))
+
+    def test_set_missing_components(self):
+        for change in (dict(top_type=None),dict(bottom_type=None),dict(top_type='invalid')):
+            raw = dict(SKIRT, category='set', **change)
+            self.assertIsNone(hp.profiles.canonical_set_features(raw)['category'])
+
+    def test_explicit_conflict_wins(self):
+        for category in ('dress', 'skirt', 'womens_pants_set', 'pants_set', 'invalid', None):
+            raw = dict(SKIRT, category=category)
+            self.assertEqual(hp.profiles.canonical_set_features(raw), raw)
+
+    def test_piece_count_preserved(self):
+        for count in ('one','two','three',None):
+            raw = dict(SKIRT, category='set', piece_count=count)
+            self.assertEqual(hp.profiles.canonical_set_features(raw)['piece_count'], count)
