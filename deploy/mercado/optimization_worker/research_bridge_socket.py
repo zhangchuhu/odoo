@@ -136,12 +136,50 @@ def send(path,message):
     return response
 
 
+def _gallery_export(path, name):
+    """Read exactly the completed Chrome download confirmed by the operator."""
+    response = send(path, dict(operation='binding_status', data={}))
+    step = response.get('binding', {}).get('gallery_step') or {}
+    identity = step.get('identity', '')
+    prefix = step.get('export_prefix', '')
+    if (response.get('accepted') is not True or step.get('stage') != 'manifest'
+            or not re.fullmatch(r'shein-us:[0-9]+', identity)
+            or prefix != 'shein-gallery-' + identity.split(':')[1] + '-'
+            or not re.fullmatch(re.escape(prefix) + r'[0-9a-f]{32}(?: \([1-9][0-9]*\))?\.json', name)):
+        raise ValueError('Not a current gallery export')
+    start = Path(path).stat().st_ctime_ns
+    directory = os.open(Path.home()/'Downloads', os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+        with os.fdopen(fd, 'rb') as stream:
+            before = os.fstat(fd)
+            if (not stat.S_ISREG(before.st_mode) or not 0 < before.st_size <= _MAX
+                    or before.st_mtime_ns < start or before.st_uid != os.getuid()):
+                raise ValueError('Stale or invalid export')
+            raw = stream.read(_MAX+1)
+            after = os.stat(name, dir_fd=directory, follow_symlinks=False)
+            if (len(raw) != before.st_size or not os.path.samestat(before, after)
+                    or before.st_ctime_ns != after.st_ctime_ns or before.st_mtime_ns != after.st_mtime_ns):
+                raise ValueError('Download changed')
+    finally:
+        os.close(directory)
+    message = json.loads(raw)
+    data = message.get('data') if isinstance(message, dict) else None
+    if (not isinstance(data, dict) or set(message) != {'operation', 'data'}
+            or message['operation'] != 'direct_gallery_manifest' or set(data) != {'identity', 'observation'}
+            or data['identity'] != identity or not isinstance(data['observation'], dict)
+            or data['observation'].get('identity') != identity):
+        raise ValueError('Wrong gallery packet')
+    return message
+
+
 def main():
     parser = argparse.ArgumentParser(allow_abbrev=False)
     parser.add_argument('--socket', required=True)
     shortcut = parser.add_mutually_exclusive_group()
     shortcut.add_argument('--operation', choices=('binding_status', 'search_next', 'gallery_advance'))
     shortcut.add_argument('--gallery-unavailable', metavar='SHEIN_IDENTITY')
+    shortcut.add_argument('--gallery-export', metavar='BASENAME')
     parser.add_argument('--attempt-id')
     args = parser.parse_args()
     try:
@@ -154,6 +192,8 @@ def main():
                 'identity':args.gallery_unavailable, 'stage':'gallery', 'code':'gallery_not_available'}}
             if args.attempt_id:
                 message['data']['attempt_id'] = args.attempt_id
+        elif args.gallery_export is not None:
+            message = _gallery_export(args.socket, args.gallery_export)
         elif args.operation:
             message = {'operation': args.operation, 'data': {}}
         else:

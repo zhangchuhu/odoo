@@ -114,8 +114,10 @@ def _agent_message_topics(message):
     return [name for name,words in topics.items() if any(word in text for word in words)] or ['unclassified']
 
 
-def bridge_instructions(*, search=False) -> str:
+def bridge_instructions(*, search=False, gallery_export=False) -> str:
     cli = shlex.quote(sys.executable) + ' -m optimization_worker.research_bridge_socket --socket "$OPTIMIZATION_RETURN_SOCKET"'
+    file_rule = (f"本次完成的清单使用 `{cli} --gallery-export '实际文件名'`，保留单引号，只传文件名。"
+                 if gallery_export else f'扩展导出分片、截图包和清单用原文件重定向到标准输入，命令为 {cli} < "已核实的实际文件路径"。')
     next_step = f'仅当下一步为 search_next 时用 `{cli} --operation search_next`。' if search else ''
     return (
         '仅使用受控桥。每次只运行当前回执要求的一条命令。禁止 heredoc、here-string 和临时脚本。'
@@ -123,7 +125,7 @@ def bridge_instructions(*, search=False) -> str:
         f'{next_step}'
         "仅小型控制消息将含 operation、data 的对象先 JSON 序列化，再安全引用为单个参数，"
         f"用 printf '%s' 管道传给 {cli}。禁止把网页文本拼成命令。"
-        f'扩展导出分片、截图包和清单用原文件重定向到标准输入，命令为 {cli} < "已核实的实际文件路径"。'
+        f'{file_rule}'
         '禁止把文件内容放进命令行参数。以 accepted=true 为准。写入结果未知先对账，权限拒绝立即停止。'
     )
 
@@ -265,11 +267,15 @@ def _card_gallery_instructions(platform, *, search, mode):
         '必须核对完整 JSON、identity、变体、顺序和所有 source 非空后将原文作为 observation 提交 direct_gallery_manifest。'
         '不能从截图拼接、猜测或自行修改链接。'
     )
+    export = ('从 Chrome 本次下载记录核对已完成的确切文件名，必须为本步 export_prefix 加 32 位小写十六进制字符，'
+              '允许紧接空格和正整数括号如 (1)、 (12)，最后为 .json。无法确定来源则停止，不猜编号。'
+              if mode == 'worker_auto' else
+              '文件名必须为本步 export_prefix 加 32 位小写十六进制字符和 .json 后缀。'
+              '将文件原样重定向到下述受控桥命令的标准输入 < "$HOME/Downloads/实际文件名" 成功清单仅允许 direct_gallery_manifest。')
     packet += (
         '出现「已核对」后，截图定位「导出图库清单」，直接点击链接首行蓝色文字，折行链接的元素中心可能落在空白处。'
         '核对本次下载完成，若未触发下载，用截图定位首行文字重试一次。'
-        '文件名必须为本步 export_prefix 加 32 位小写十六进制字符和 .json 后缀。'
-        '将文件原样重定向到下述受控桥命令的标准输入 < "$HOME/Downloads/实际文件名" 成功清单仅允许 direct_gallery_manifest。'
+        f'{export}'
         '只读本次精确文件，禁止扫描下载目录、拼接截断文本或手写清单。'
         '不要将文本截断报告为浏览器失联。'
     )
@@ -285,7 +291,7 @@ def _card_gallery_instructions(platform, *, search, mode):
         f'{transfer}{packet}'
         f'{fallback}{finish_rule}'
         '任务级验证或登录中断时保留进度并报告。'
-        f'''{bridge_instructions(search=search)}'''
+        f'''{bridge_instructions(search=search, gallery_export=mode == 'worker_auto')}'''
     )
 
 

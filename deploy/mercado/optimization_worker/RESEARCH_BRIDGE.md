@@ -698,3 +698,9 @@ back to the host. Never submit manual images, finish, advance or wait for upload
 Only a confirmed retry permits another extension read of the same product,
 with its new attempt_id. Exit on skipped. Report login, verification or browser
 interruptions through the existing blocked handlers, never as missing galleries.
+
+In worker_auto, verify the exact completed download in Chrome before calling
+`--gallery-export 'BASENAME'`. This checks the live manifest step and reads
+only that regular file under ~/Downloads. Chrome suffixes such as " (12)"
+are valid. Freshness and suffixes alone never establish provenance. The bridge
+still validates the original observation, item, variant and ordered photos.

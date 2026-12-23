@@ -193,3 +193,79 @@ class AutoRecovery(ExecutorCase):
             self.advance()
         self.assertEqual(self.uploads,[(self.identity,0)])
         self.assertFalse(self.advance())
+
+import json
+import unittest
+import tempfile
+from pathlib import Path
+from optimization_worker import research_bridge_socket as cli
+
+
+class AutoExport(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        self.sock = root/'bridge'
+        self.sock.touch()
+        self.download = root/'Downloads'
+        self.download.mkdir()
+        home = patch.object(Path,'home',return_value=root)
+        home.start()
+        self.addCleanup(home.stop)
+        self.stem = 'shein-gallery-123-' + 'a'*32
+        self.step = dict(stage='manifest',identity='shein-us:123',export_prefix='shein-gallery-123-')
+        self.msg = dict(operation='direct_gallery_manifest',data=dict(identity=self.step['identity'],
+                        observation=dict(identity=self.step['identity'],variant='current')))
+        sender = patch.object(cli,'send',return_value=dict(accepted=True,binding=dict(gallery_step=self.step)))
+        self.send = sender.start()
+        self.addCleanup(sender.stop)
+
+    def test_current_numbered_file(self):
+        for suffix in ('',' (1)',' (12)'):
+            name = self.stem+suffix+'.json'
+            (self.download/name).write_text(json.dumps(self.msg))
+            self.assertEqual(cli._gallery_export(self.sock,name),self.msg)
+            (self.download/name).write_text('stale')
+        self.assertIn('--gallery-export', cli_prompt())
+
+    def test_wrong_variant_or_stale_download(self):
+        path = self.download/(self.stem+'.json')
+        for msg in (dict(self.msg,operation='finish'),dict(self.msg,data=dict(self.msg['data'],identity='shein-us:2'))):
+            path.write_text(json.dumps(msg))
+            with self.assertRaises(ValueError):
+                cli._gallery_export(self.sock,path.name)
+        path.write_text(json.dumps(self.msg))
+        os.utime(path,(1,1))
+        with self.assertRaises(ValueError):
+            cli._gallery_export(self.sock,path.name)
+        with path.open('wb') as f:
+            f.truncate(cli._MAX+1)
+        with self.assertRaises(ValueError):
+            cli._gallery_export(self.sock,path.name)
+        path.unlink()
+        path.symlink_to(self.sock)
+        with self.assertRaises((OSError,ValueError)):
+            cli._gallery_export(self.sock,path.name)
+        path.unlink()
+        os.mkfifo(path)
+        with self.assertRaises(ValueError):
+            cli._gallery_export(self.sock,path.name)
+
+    def test_no_directory_scan(self):
+        with patch.object(os,'open') as op,patch.object(os,'listdir') as ls,patch.object(os,'scandir') as scan:
+            for name in ('../'+self.stem+'.json',self.stem.replace('123','124')+'.json',
+                         self.stem+' (0).json',self.stem+'.json.crdownload',self.stem+' (01).json'):
+                with self.assertRaises(ValueError):
+                    cli._gallery_export(self.sock,name)
+            self.step['stage']='worker'
+            with self.assertRaises(ValueError):
+                cli._gallery_export(self.sock,self.stem+'.json')
+            op.assert_not_called()
+            ls.assert_not_called()
+            scan.assert_not_called()
+
+
+def cli_prompt():
+    with patch.dict(os.environ,{KEY:AUTO}):
+        return research_prompt(quick())
