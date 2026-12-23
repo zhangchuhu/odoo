@@ -269,3 +269,61 @@ class AutoExport(unittest.TestCase):
 def cli_prompt():
     with patch.dict(os.environ,{KEY:AUTO}):
         return research_prompt(quick())
+
+
+class AutoMetrics(unittest.TestCase):
+    def setUp(self):
+        import sqlite3
+        self.db = sqlite3.connect(':memory:')
+        self.addCleanup(self.db.close)
+        self.db.execute('CREATE TABLE invocation_telemetry(id INTEGER PRIMARY KEY,request_id,stage,code,timestamp)')
+        self.log('one',('process','started'),('gallery_mode',AUTO),('gallery_stage','not_gallery'),
+                 ('usage_tokens','99:50:1'),('usage_tokens','120:60:8'),('codex_event','turn_completed'),('process','ok'))
+
+    def log(self,req,*events):
+        self.db.executemany('INSERT INTO invocation_telemetry(request_id,stage,code) VALUES(?,?,?)',
+                            [(req,*e) for e in events])
+
+    def test_timeout_usage_incomplete(self):
+        from optimization_worker.gallery_diagnostics import usage_summary
+        self.log('one',('process','started'),('process','timeout'))
+        result = usage_summary(self.db,'one',1)
+        self.assertEqual(result['known_total_tokens'],128)
+        self.assertTrue(result['incomplete'])
+        self.assertIsNone(result['tokens_per_item'])
+        self.assertEqual(result['timeouts'],1)
+
+    def test_two_leases_one_task(self):
+        from optimization_worker.gallery_diagnostics import usage_summary
+        self.log('two',('process','started'),('gallery_stage','manifest'),('bridge','binding_status:ok'),
+                 ('usage_tokens','10:2:4'),('codex_event','turn_completed'),('process','ok'))
+        result = usage_summary(self.db,['one','two'],1)
+        self.assertEqual(result['tokens_per_item'],142)
+        self.assertEqual(result['uncached_input_tokens'],68)
+        self.assertEqual(result['gallery_launches'],1)
+        self.assertEqual(result['binding_queries'],1)
+        self.assertEqual(result['modes'],[AUTO])
+
+    def test_no_probe_for_local_steps(self):
+        from unittest.mock import Mock
+        from optimization_worker.research_service import gallery_dispatch_ready
+        store = Mock()
+        record = quick()
+        record.update(collector_pending=dict(candidate_import_v1=True,result=dict(ranking_manifest={'k':1})))
+        store.inspect.return_value = record
+        probe = Mock(return_value=True)
+        with patch.dict(os.environ,{KEY:AUTO}),patch('optimization_worker.frozen_gallery.local_only',return_value=True):
+            self.assertFalse(gallery_dispatch_ready(record,probe,probe,store,None,'unused'))
+        probe.assert_not_called()
+
+    def test_expired_probe_and_budget(self):
+        from optimization_worker.research_capability_probe import SingleFlightReadiness
+        from test_research_service import RankedDispatchBudgetTest
+        clock=[0]
+        seen=[]
+        guard=SingleFlightReadiness(lambda: seen.append(clock[0]) is None,ttl=2,now=lambda:clock[0])
+        for t in [1,2,3]:
+            clock[0]=t
+            self.assertTrue(guard.ready())
+        self.assertEqual(seen,[1,3])
+        RankedDispatchBudgetTest().test_gate_checks_before_and_after_browser_probe()

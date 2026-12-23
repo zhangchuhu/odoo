@@ -954,6 +954,9 @@ class Dispatcher:
         with suppress(sqlite3.Error), closing(sqlite3.connect(self.journal, timeout=5)) as db, db:
             db.execute('INSERT INTO invocation_telemetry(request_id,checkpoint,timestamp,stage,code,elapsed_ms,stderr_present) VALUES (?,?,?,?,?,?,?)', (request,checkpoint,datetime.now(timezone.utc).isoformat(),stage,code,int((time.monotonic()-started)*1000),int(bool(stderr_present))))
 
+    def gallery_event(self, request, code, started):
+        self._telemetry(request, 'local', 'gallery_host', code, started)
+
     def _diagnostic(self, request, checkpoint, category, exit_code=None):
         try:
             with closing(sqlite3.connect(self.journal)) as db, db:

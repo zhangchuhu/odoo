@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 import sqlite3
 
-from optimization_worker.gallery_diagnostics import usage_summary
+from optimization_worker.gallery_diagnostics import usage_summary, handoff_times
 from optimization_worker import ranked_pool
 from optimization_worker.research_return_bridge import next_gallery_step
 from optimization_worker.search_term_metrics import archived_search
@@ -81,13 +81,59 @@ def report(directory, task, epoch=None):
                     recent_events=events)
 
 
+def all_epochs(directory, task):
+    """Aggregate only validated attempts, never merge candidate state across them."""
+    from optimization_worker.research_result_candidates import all_candidates
+    def connect(name):
+        path = (Path(directory)/('research-scoped-'+name+'.sqlite')).resolve()
+        return closing(sqlite3.connect(path.as_uri()+'?mode=ro', uri=True))
+
+    with connect('worker') as db:
+        epochs = [row[0] for row in db.execute("""SELECT json_extract(record,'$.claim.lease_epoch')
+            FROM runs WHERE json_extract(record,'$.claim.id')=? ORDER BY 1""",(task,))]
+    if not epochs or len(set(epochs)) != len(epochs):
+        raise ValueError('Missing or duplicate epoch')
+    keys, items, images, skipped = set(), set(), set(), set()
+    calls, attempts = [], []
+    with connect('dispatch') as db:
+        db.execute('BEGIN')
+        for epoch in epochs:
+            with archived_search(directory,task,epoch) as (_, scope, record, claim):
+                keys.add((claim['company_id'],claim['snapshot_id'],claim['input_hash']))
+                if len(keys) != 1 or scope[0] in calls or claim['lease_epoch'] != epoch:
+                    raise ValueError('Different task or request')
+                calls.append(scope[0])
+                pending = record.get('collector_pending') or record.get('completed_homepage_gallery') or {}
+                if record.get('state') == 'resolved':
+                    pending = record
+                    confirmed = {r['platform']+':'+r['item_id'] for r in all_candidates(record['result'])
+                                 if r.get('gallery_state','complete') == 'complete'}
+                    if len(confirmed) != record['result']['homepage_gallery_counts']['imported']:
+                        raise ValueError('Ambiguous confirmed items')
+                else:
+                    confirmed = {k for k,v in pending.get('candidate_imports',{}).items()
+                                 if v.get('state') == 'confirmed'}
+                items.update(confirmed)
+                uploads = pending.get('candidate_uploads') or pending.get('candidate_image_receipts',{})
+                images.update(k for k,v in uploads.items() if v.get('state')=='confirmed')
+                skipped.update(v['identity'] for v in pending.get('gallery_skips',[]))
+                usage = usage_summary(db,scope[0],0)
+                attempts.append(dict(epoch=epoch,confirmed=len(confirmed),usage=usage,
+                                     intervals_ms=handoff_times(db,scope[0]) if usage else {}))
+        return dict(task=task, epochs=attempts, confirmed=len(items), confirmed_images=len(images),
+                    skipped=len(skipped), invocation_usage=usage_summary(db,calls,len(items)))
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('task',type=int)
-    parser.add_argument('--epoch',type=int)
+    scope = parser.add_mutually_exclusive_group()
+    scope.add_argument('--epoch',type=int)
+    scope.add_argument('--all-epochs',action='store_true')
     parser.add_argument('--directory',type=Path,default=Path('.local/optimization-codex-worker'))
     args = parser.parse_args()
     try:
-        print(json.dumps(report(args.directory, args.task, args.epoch),ensure_ascii=False))
+        result = all_epochs(args.directory,args.task) if args.all_epochs else report(args.directory,args.task,args.epoch)
+        print(json.dumps(result,ensure_ascii=False))
     except (OSError, sqlite3.Error, KeyError, TypeError, ValueError):
         parser.exit(1, 'Missing, invalid or mismatched task records.\n')

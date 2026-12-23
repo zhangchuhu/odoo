@@ -136,35 +136,93 @@ def usage_code(usage):
 
 
 def usage_summary(db, request, confirmed):
-    """One request only. Historical journals without usage must not report zero cost."""
+    """Use the final counters of each invocation. Never turn missing data into a saving."""
     if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='invocation_telemetry'").fetchone():
         return None
-    rows = db.execute("""SELECT stage, code FROM invocation_telemetry WHERE request_id=?
-        AND stage IN ('gallery_mode','prompt_chars','source_attached','process','usage_tokens',
-                      'codex_event','bridge') ORDER BY id""", (request,))
-    launches = successful = turns = samples = retries = skips = 0
-    totals = [0,0,0]
-    prompts = []
-    modes = set()
-    for stage, code in rows:
-        if stage == 'gallery_mode' and code in ('legacy','compact','worker'):
-            modes.add(code)
-        elif stage == 'prompt_chars' and re.fullmatch('[0-9]{1,12}',code):
-            prompts.append(int(code))
-        elif stage == 'process' and code == 'started':
-            launches += 1
-        elif stage == 'process' and code == 'ok':
-            successful += 1
-        elif stage == 'codex_event' and code == 'turn_completed':
-            turns += 1
-        elif stage == 'bridge' and code.startswith('candidate_failure:'):
-            retries += code.endswith(':retry:ok')
-            skips += code.endswith(':skipped:ok')
-        elif stage == 'usage_tokens' and re.fullmatch('[0-9]{1,12}(:[0-9]{1,12}){2}',code):
-            totals = [a+int(b) for a,b in zip(totals, code.split(':'))]
-            samples += 1
-    return dict(modes=sorted(modes), launches=launches, completed_turns=turns, usage_samples=samples,
-                max_prompt_chars=max(prompts,default=None), retry_receipts=retries, skip_receipts=skips,
-                input_tokens=totals[0] if samples else None, cached_input_tokens=totals[1] if samples else None,
-                output_tokens=totals[2] if samples else None,
-                tokens_per_item=round((totals[0]+totals[2])/confirmed,1) if confirmed > 0 and launches and launches == successful == samples == turns else None)
+    requests = [request] if isinstance(request,str) else list(dict.fromkeys(request))
+    calls, modes, prompts = [], set(), []
+    from collections import Counter
+    bridge = Counter()
+    incomplete = not requests
+    for req in requests:
+        current = None
+        rows = db.execute("""SELECT stage,code FROM invocation_telemetry WHERE request_id=?
+            AND stage IN ('gallery_mode','gallery_stage','prompt_chars','process','usage_tokens',
+                          'codex_event','bridge') ORDER BY id""", (req,))
+        for stage, code in rows:
+            if stage == 'process' and code == 'started':
+                current = dict(status=None, usage=None, turns=0, gallery=None)
+                calls.append(current)
+            elif stage == 'bridge':
+                bridge[code] += 1
+            elif current is None:
+                incomplete = True
+            elif stage == 'process':
+                current['status'] = code
+            elif stage == 'gallery_mode' and code in ('legacy','compact','worker','worker_auto'):
+                modes.add(code)
+            elif stage == 'gallery_stage':
+                current['gallery'] = code != 'not_gallery'
+            elif stage == 'prompt_chars' and re.fullmatch('[0-9]{1,12}',code):
+                prompts.append(int(code))
+            elif stage == 'codex_event' and code == 'turn_completed':
+                current['turns'] += 1
+            elif stage == 'usage_tokens' and re.fullmatch('[0-9]{1,12}(:[0-9]{1,12}){2}',code):
+                counts = list(map(int,code.split(':')))
+                if counts[1] <= counts[0]:
+                    current['usage'] = counts
+        if current is None:
+            incomplete = True
+    incomplete |= any(c['status'] != 'ok' or c['turns'] != 1 or not c['usage'] for c in calls)
+    samples = [c['usage'] for c in calls if c['usage']]
+    inp, cached, out = map(sum,zip(*samples)) if samples else (0,0,0)
+    def receipts(suffix):
+        return sum(n for k,n in bridge.items() if k.startswith('candidate_failure:') and k.endswith(suffix))
+    return dict(modes=sorted(modes), launches=len(calls), completed_turns=sum(c['turns'] for c in calls),
+                usage_samples=len(samples), missing_samples=len(calls)-len(samples), incomplete=incomplete,
+                timeouts=sum(c['status']=='timeout' for c in calls),
+                gallery_launches=sum(c['gallery'] is True for c in calls),
+                search_launches=sum(c['gallery'] is False for c in calls),
+                binding_queries=bridge['binding_status:ok']+bridge['binding_status:rejected'],
+                advance_calls=bridge['gallery_advance:ok']+bridge['gallery_advance:rejected'],
+                image_calls=bridge['direct_gallery_image:ok']+bridge['direct_gallery_image:rejected'],
+                max_prompt_chars=max(prompts,default=None), retry_receipts=receipts(':retry:ok'),
+                skip_receipts=receipts(':skipped:ok'), input_tokens=inp if samples else None,
+                cached_input_tokens=cached if samples else None, uncached_input_tokens=inp-cached if samples else None,
+                output_tokens=out if samples else None, known_total_tokens=inp+out if samples else None,
+                tokens_per_item=round((inp+out)/confirmed,1) if confirmed > 0 and not incomplete else None)
+
+
+def handoff_times(db, request):
+    """Separate overlapping intervals. Keep gaps within a single lease only."""
+    from collections import defaultdict
+    from datetime import datetime
+    spans = defaultdict(list)
+    last = {}
+    def gap(name, start, end):
+        stamp = last.pop(start,None)
+        if stamp and end >= stamp:
+            spans[name].append(round((end-stamp).total_seconds()*1000))
+    for ts, stage, code, elapsed in db.execute("""SELECT timestamp,stage,code,elapsed_ms
+            FROM invocation_telemetry WHERE request_id=? AND stage IN ('bridge','process','gallery_host')
+            ORDER BY id""",(request,)):
+        now = datetime.fromisoformat(ts)
+        if stage == 'bridge' and code == 'direct_gallery_manifest:ok':
+            last['manifest'] = now
+        elif stage == 'process':
+            if code == 'started':
+                gap('import_to_start','import',now)
+                last['browser'] = now
+            else:
+                gap('manifest_to_exit','manifest',now)
+                last['exit'] = now
+                spans['browser'].append(elapsed)
+        elif stage == 'gallery_host':
+            if code == 'local_start':
+                gap('exit_to_local','exit',now)
+            elif code == 'imported':
+                gap('item','browser',now)
+                last['import'] = now
+            elif code in ('probe','transfer','reconcile'):
+                spans[code].append(elapsed)
+    return dict(spans)

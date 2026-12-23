@@ -204,18 +204,32 @@ def run_local_gallery(store, client, journal, request, *, dispatcher=None):
         return False
     if not local_gallery_work(record):
         return False
+    from .direct_collection_mode import gallery_mode
+    track = dispatcher is not None and gallery_mode(record) == 'worker_auto'
+    started = time.monotonic()
+    if track:
+        dispatcher.gallery_event(request, 'local_start', started)
     bridge = build_bridge(request, client, store, journal, progress_only=True,
                           ledger_path_override=Path(journal).parent/'collector-bindings.sqlite')
     try:
         step = next_gallery_step(record)
         bridge.call(request, 'gallery_advance', {})
-        from .direct_collection_mode import gallery_mode
-        if dispatcher is not None and (gallery_mode(record) == 'worker_auto'
+        if dispatcher is not None and (track
                                        or step['stage'] == 'reconcile_image'
                                       or record['collector_pending'].get('gallery_failure_intent')):
             current = store.inspect(request)
             pending = current.get('collector_pending', {})
             uploads = pending.get('candidate_uploads', {})
+            if track:
+                reconcile = step['stage'].startswith('reconcile') or record['collector_pending'].get('gallery_failure_intent')
+                dispatcher.gallery_event(request, 'reconcile' if reconcile else 'transfer', started)
+                before = record['collector_pending'].get('candidate_imports',{})
+                after = pending or current.get('completed_homepage_gallery',{})
+                count = sum(v.get('state')=='confirmed' for v in after.get('candidate_imports',{}).values())
+                if current.get('state') == 'resolved':
+                    count = current.get('homepage_gallery_counts',{}).get('imported',count)
+                if count > sum(v.get('state')=='confirmed' for v in before.values()):
+                    dispatcher.gallery_event(request, 'imported', started)
             if (current.get('state') == 'candidate_images_pending' and not current.get('retired')
                     and not pending.get('gallery_failure_intent')
                     and all(v.get('state') not in ('unknown','pending','sending')
@@ -315,6 +329,10 @@ def gallery_dispatch_ready(action, full_ready, gallery_ready, store, client, jou
     request=action['request_id']
     record=store.inspect(request)
     if record.get('retired') or record['state']!='candidate_images_pending':
+        return False
+    from .frozen_gallery import local_only
+    from .direct_collection_mode import gallery_mode
+    if gallery_mode(record) == "worker_auto" and local_only(record):
         return False
     if not (record.get('collector_plan') or {}).get('ranked_policy'):
         return gallery_ready() is True
@@ -593,7 +611,14 @@ def main():
         else:
             gallery_ready=ready
         def dispatch_ready():
-            return gallery_dispatch_ready(store.next(kinds={'research.bestseller'}),ready,gallery_ready,store,client,journal)
+            action = store.next(kinds={'research.bestseller'})
+            def timed_probe():
+                started = time.monotonic()
+                try:
+                    return gallery_ready()
+                finally:
+                    dispatcher.gallery_event(action['request_id'], 'probe', started)
+            return gallery_dispatch_ready(action,ready,timed_probe,store,client,journal)
         gate=ClaimGate(ready)
         gated_client=GatedClient(client,gate,queue_check=client.has_claimable_research if args.task_id is None else None)
         worker=Worker(gated_client,journal,providers={'research.bestseller':SessionProvider(store)},
