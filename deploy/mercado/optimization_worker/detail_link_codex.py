@@ -69,9 +69,11 @@ def capture(job, private, check_active, *, keyword_sort=None):
             '如遇验证或登录，保留原页并回复 WAIT_VERIFICATION。任务页无法定位回复 WINDOW_UNAVAILABLE。'
             '回到当前页顶部。' +
             (f'通过原生界面 Sort By 选择 {sort}，已选中则不再点击。等待商品列表刷新，确认所选排序和关键词正确。'
+             '若切换排序清除了网址末尾标记，仅在切换前已核实标记且仍为原窗口、原标签、同词首页时继续。'
              if keyword_sort != 'default' else '保留搜索默认排序。') +
             '点击扩展按钮“采集搜索首页”一次，等它自动滚动到页尾并显示“首页已回传”，期间不要操作。'
-            '按钮不存在回复 EXTENSION_UNAVAILABLE，失败回复 RECEIPT_FAILED。不得自行编写商品数据。'
+            '按钮不存在回复 EXTENSION_UNAVAILABLE。采集失败时读取按钮旁的提示，按下方对应错误回复，'
+            '无法区分时回复 RECEIPT_FAILED。不得自行编写商品数据。'
             '搜索词与地址 ' + json.dumps([target['query'], url],ensure_ascii=False))
     else:
         prompt = (
@@ -100,6 +102,14 @@ def capture(job, private, check_active, *, keyword_sort=None):
     }
     if keyword_sort:
         reasons = {key: reasons[key] for key in ('WINDOW_UNAVAILABLE','RECEIPT_FAILED')}
+        reasons.update({
+            'KEYWORD_TARGET': '任务标记或搜索页不匹配',
+            'KEYWORD_SORT': f'{sort} 排序或列表刷新未确认，请等待商品列表加载完成',
+            'KEYWORD_PAGE': '当前页发生变化或需要验证',
+            'KEYWORD_LIST': '无法核对搜索词或结果列表',
+            'KEYWORD_END': '未确认首页末尾，未提交部分结果',
+            'KEYWORD_SUBMIT': '已读取列表，但首页回传失败',
+        })
     prompt += '\n出现其他错误时请根据实际观察以以下之一结束：' + '，'.join(f'{key}（{value}）' for key,value in reasons.items())
     status = {'reason':None,'native' :False,'wait':False,'extension':False}
     def read_events(pipe):
@@ -186,10 +196,12 @@ def capture(job, private, check_active, *, keyword_sort=None):
             raise RuntimeError('原生 Chrome 未加载当前版本采集器，请重载对应扩展后重试')
         if status['reason']=='WINDOW_UNAVAILABLE':
             raise WindowUnavailable(reasons[status['reason']])
+        if keyword_sort and status['reason'] in (None, 'RECEIPT_FAILED'):
+            if not (directory/'tab').exists():
+                raise RuntimeError(f'{sort} 未收到首页授权回执，请核对任务标签页和扩展连接')
+            raise RuntimeError(f'{sort} 已核对任务页，未收到完整列表，请检查排序及页面加载状态')
         if status['reason']:
             raise RuntimeError(reasons[status['reason']])
-        if keyword_sort:
-            raise RuntimeError('未收到完整的搜索首页，请核对搜索词、排序和采集扩展版本')
         raise RuntimeError('Codex 已结束，未收到当前商品的扩展原图清单')
     finally:
         if process and process.poll() is None:

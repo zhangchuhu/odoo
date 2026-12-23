@@ -57,6 +57,21 @@ def product_url(value, platform):
     return parts._replace(fragment=''), fragment
 
 
+def _keyword_marker_matches(href, platform, owner):
+    parts = urlsplit(href)
+    if parts.fragment:
+        return parse_qs(parts.fragment, keep_blank_values=True).get('odoo-detail-link') == [owner]
+    # SHEIN's in-page sort drops the fragment. The installed reader keeps the
+    # original owner in its closure. receive() already verified that owner,
+    # the active attempt and the sender's window/tab. Never infer a new owner.
+    if platform != 'shein-us':
+        return False
+    params = parse_qs(parts.query, keep_blank_values=True)
+    sorts = params.get('sort', [])
+    return (params.get('source') == ['sort'] and params.get('page') == ['1']
+            and len(sorts) == 1 and bool(re.fullmatch(r'[0-9]{1,4}', sorts[0])))
+
+
 def keyword_page(directory, message, grant, platform, epoch, owner):
     from .domain import _domain
     keywords = import_module(_domain.__name__ + '.keyword_collection')
@@ -64,7 +79,7 @@ def keyword_page(directory, message, grant, platform, epoch, owner):
     code = grant['keyword_sort']
     if (platform != grant['platform'] or code not in keywords.ROUNDS[platform]
             or not keywords.matches_page(grant, href)
-            or parse_qs(urlsplit(href).fragment).get('odoo-detail-link') != [owner]):
+            or not _keyword_marker_matches(href, platform, owner)):
         return {'ok':False}
     binding = directory/'tab'
     if message['operation'] == 'detail_link_target':

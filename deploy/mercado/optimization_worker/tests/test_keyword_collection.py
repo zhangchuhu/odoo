@@ -42,6 +42,49 @@ class KeywordTest(TestCase):
             self.assertFalse(send())
             self.assertEqual(json.loads((folder/'receipt').read_text())['cards'],data['cards'])
 
+    def test_shein_sort_strips_fragment_in_bound_tab(self):
+        query = 'Evening Gown Women Dresses Elegant'
+        url = 'https://us.shein.com/pdsearch/Evening%20Gown%20Women%20Dresses%20Elegant/'
+        sorted_url = url + '?sort=8&source=sort&sourceStatus=1&page=1&force_suggest=1'
+        with TemporaryDirectory() as tmp:
+            private = Path(tmp)
+            job = SimpleNamespace(id=34, company_id=SimpleNamespace(id=1), url=url)
+            epoch = 'b' * 32
+            tabs.request(private, job, 'open', epoch)
+            cmd = tabs.row(private, job.id)
+            tabs.exchange(private, dict(profile='0'*32, operation='detail_tab_ack', ticket=cmd['ticket'],
+                                        result='created', win=2, tab=4, session='x'))
+            folder = private/'detail-links'/epoch
+            folder.mkdir(parents=True)
+            grant = dict(platform='shein-us', query=query, keyword_sort='popular')
+            (folder/'grant').write_text(json.dumps(grant))
+            msg = dict(operation='detail_link_target', attempt=cmd['owner'], href=sorted_url, tab_id=4, window_id=2)
+
+            def send(**params):
+                return receive(private, dict(msg, **params), 'shein-us')['ok']
+
+            for bad in [url, sorted_url + '#odoo-detail-link=' + 'f'*32, sorted_url + '#other',
+                        sorted_url.replace('Evening', 'Morning'), sorted_url.replace('page=1', 'page=2'),
+                        sorted_url.replace('source=sort', 'source=other'), sorted_url + '&sort=9',
+                        sorted_url.replace('sort=8', 'sort=invalid')]:
+                with self.subTest(url=bad):
+                    self.assertFalse(send(href=bad))
+            self.assertFalse(send(tab_id=5))
+            self.assertFalse(send(window_id=7))
+            self.assertFalse(send(attempt='e'*32))
+            self.assertFalse(receive(private, msg, 'mercado-libre-mx')['ok'])
+            self.assertTrue(send())
+            data = dict(href=sorted_url, query=query, sort='popular', page=1, complete=True,
+                        cards=[dict(product_id='123')])
+            msg.update(operation='detail_link_receipt', data=data, epoch=epoch)
+            self.assertFalse(send(epoch='c'*32))
+            self.assertFalse(send(data=dict(data, sort='rated')))
+            self.assertFalse(send(href=sorted_url+'&new=1', data=dict(data, href=sorted_url+'&new=1')))
+            self.assertTrue(send())
+            self.assertFalse(send())
+            tabs.end_attempt(private, job.id, epoch)
+            self.assertFalse(send(operation='detail_link_target'))
+
     def test_checkpoint_between_sorts(self):
         job=mock.Mock(destination='keyword')
         job._keyword_next.return_value='rated'

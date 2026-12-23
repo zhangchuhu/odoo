@@ -37,6 +37,7 @@ def exercise(browser, shein):
         Element.prototype.attachShadow = function() { return attach.call(this, {mode:'open'}); };
         window.chrome ||= {};
         window.chrome.runtime = {onMessage:{addListener(){}}, sendMessage:async (msg) => {
+            if (msg.attempt !== 'a'.repeat(32)) throw Error('owner changed');
             if (msg.operation === 'detail_link_target')
                 return {ok:true, epoch:window.sortCode, target:{query:'lace', keyword_sort:window.sortCode}};
             window.result = msg.data;
@@ -49,12 +50,14 @@ def exercise(browser, shein):
         page.evaluate('code => {window.sortCode = code; window.result = null;}', code)
         if code == 'rated':
             page.locator('select').select_option(label='Top Rated')
+            page.evaluate("history.pushState(null, '', '?sort=8&source=sort&sourceStatus=1&page=1&force_suggest=1')")
             page.locator('.product-list').evaluate('(list) => list.replaceWith(list.cloneNode(true))')
         page.get_by_text('采集搜索首页').click()
         page.wait_for_function("""() => window.result ||
             document.querySelector('aside')?.shadowRoot?.textContent.includes('采集失败')""", timeout=25000)
         result = page.evaluate('window.result')
         assert result, page.locator('aside').evaluate('e => e.shadowRoot.textContent')
+        assert result['href'] == page.url
         assert result['sort'] == code and result['page'] == 1 and result['complete']
         assert len(result['cards']) == 20 and all(c['sales_text'] == sales for c in result['cards'])
         print(code, len(result['cards']), flush=True)
