@@ -1357,8 +1357,14 @@ export class OptimizationWorkbench extends Component {
         });
     }
     get filteredLibrary() { return this.state.libraryMain.rows; }
-    readLibraryPage(list, page, filters) {
-        return this.rpc('workbench_library', ['', '', {...filters, withFacets:true}, page * list.pageSize, list.pageSize]);
+    async readLibraryPage(list, page, filters, current = () => true) {
+        try {
+            const result = await this.rpc('workbench_library', ['', '', {...filters, withFacets:true}, page * list.pageSize, list.pageSize]);
+            return current() ? result : null;
+        } catch (error) {
+            if (current()) throw error;
+            return null;
+        }
     }
     setLibraryPage(list, result) {
         Object.assign(list, {
@@ -1371,12 +1377,12 @@ export class OptimizationWorkbench extends Component {
         const context = this.state.libraryContext;
         const picker = list === this.state.libraryPicker;
         const request = ++list.requestId;
-        const result = await this.readLibraryPage(list, page, filters);
-        if (this.disposed || request !== list.requestId || version !== this.navigationVersion ||
-            this.libraryScope() !== scope) return;
-        if (picker && (this.state.modal !== 'library-select' || this.state.libraryPicker !== list ||
-            this.state.libraryContext !== context || !context || !this.contextMatches(context) ||
-            context.scope !== scope)) return;
+        const current = () => !this.disposed && request === list.requestId && version === this.navigationVersion &&
+            this.libraryScope() === scope && (!picker || (this.state.modal === 'library-select' &&
+                this.state.libraryPicker === list && this.state.libraryContext === context && context &&
+                this.contextMatches(context) && context.scope === scope));
+        const result = await this.readLibraryPage(list, page, filters, current);
+        if (!result || !current()) return;
         list.applied = filters;
         this.setLibraryPage(list, result);
         if (scroll && picker) {
@@ -1427,8 +1433,10 @@ export class OptimizationWorkbench extends Component {
         const modal = this.state.modal;
         return this.perform(async () => {
             const picker = makeLibraryList();
-            const result = await this.readLibraryPage(picker, 0, picker.applied);
-            if (!this.contextMatches(context) || context.scope !== this.libraryScope() || modal !== this.state.modal) return;
+            const current = () => !this.disposed && this.contextMatches(context) &&
+                context.scope === this.libraryScope() && modal === this.state.modal;
+            const result = await this.readLibraryPage(picker, 0, picker.applied, current);
+            if (!result || !current()) return;
             this.setLibraryPage(picker, result);
             Object.assign(this.state,{libraryPicker:picker,libraryContext:context,librarySelection:null,libraryIndices:[],
                 garmentArtifact:'',modal:'library-select'});
@@ -1583,7 +1591,7 @@ export class OptimizationWorkbench extends Component {
                 await this.rpc('workbench_garment_generate',[selection,mix.key]);
             } catch (error) {
                 if (!current()) return;
-                if (error.data?.message) mix.error = error.data.message;
+                if (error.data?.message) Object.assign(mix, {error:error.data.message, retry:''});
                 else mix.retry = '提交结果未知。请保留当前选图并重试，系统将复用本次请求。';
                 return;
             }

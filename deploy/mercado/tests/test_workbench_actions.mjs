@@ -1732,3 +1732,28 @@ test('picker replaces targets without losing sources, invalidates late previews 
     assert.equal(mix.company.id,2);
     assert.ok(ui.garmentBlockers.length);
 });
+
+test('definitive rejection of a same-key retry unlocks picker targets', async () => {
+    const ui=await mixedView(), mix=ui.state.garments.mix, keys=[];
+    const sources=[...mix.selected];
+    ui.rpc=async (method,args)=>{
+        keys.push(args[1]);
+        if (keys.length === 1) throw new Error('timeout');
+        throw {data:{name:'odoo.exceptions.ValidationError',message:'invalid target'}};
+    };
+    await ui.submitGarmentGeneration();
+    assert.ok(ui.libraryRetryPending);
+    await ui.submitGarmentGeneration();
+    assert.equal(keys.length,2);
+    assert.equal(keys[0],keys[1]);
+    assert.equal(mix.error,'invalid target');
+    assert.equal(ui.libraryRetryPending,false);
+    ui.confirmLibraryReplacement=()=>true;
+    assert.equal(ui.clearLibrarySelection(),true);
+    assert.deepEqual(mix.selected,sources);
+});
+test('late library errors are discarded on scope change', async () => {
+    const ui=fixture();
+    ui.rpc=async()=>{ui.state.data={company_id:999}; throw new Error('stale');};
+    await ui.fetchLibraryPage();
+});

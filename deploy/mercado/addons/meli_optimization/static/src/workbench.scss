@@ -321,7 +321,7 @@
   }
   .mw-library-search { padding: 16px 24px; gap: 12px; }
   .mw-library-search .mw-actions { margin: 0; }
-  .mw-library-search label:first-child { min-width: min(260px, 100%); }
+  .mw-library-search label:first-child { min-width: unquote("min(260px, 100%)"); }
   .mw-library-category {
     min-width: 7em;
     display: grid;

@@ -1149,6 +1149,24 @@ class LibraryCase(TransactionCase):
         self.assertEqual(rows[len(expected)-1]['snapshot'], {'revision': 'new'})
         self.assertLessEqual(queries, 8)
 
+    def test_library_summary_excludes_images(self):
+        entry = self._facet_entries(1)
+        candidate = dict(entry.payload['research_candidate'], images=[{'url':'image'}],
+                         image={'url':'cover'}, gallery_image_urls=['url'], rating=0)
+        entry._set({'payload':{'research_candidate':candidate}})
+        summary = self.ui._library_summaries(entry)[entry.id]['research_candidate']
+        self.assertEqual(summary, {k:candidate[k] for k in ('item_id', 'title', 'platform', 'rating')})
+        page = self.ui.workbench_library('', '', {'withFacets':True})
+        self.assertEqual(page['rows'][0]['payload']['research_candidate'], candidate)
+
+    def test_library_incompatible_components(self):
+        from ..domain.library_categories import classify_style
+        for category, title in [('dress', 'High Waist Wide Leg Pants'),
+                                ('womens_skirt_set','Pantalón de tiro alto'), ('pants_set','Falda')]:
+            self.assertEqual(classify_style(dict(visual_category=category,title=title)), ('unknown','unknown'))
+        for category, title in [('skirt_set','Blusa'), ('pants_set','Wide leg pants')]:
+            self.assertEqual(classify_style(dict(visual_category=category,title=title)), (category,'collection'))
+
     def _facet_entries(self, count):
         detail = self.collection()
         return self.env['meli.optimization.library']._append([{

@@ -61,8 +61,9 @@ def classify_style(candidate: dict) -> tuple[str, str]:
     key = _ALIASES.get(key, key)
     inferred = _title_style(str(candidate.get('title') or ''))
     if key in STYLES and key != 'unknown':
-        # A single component mentioned in a set title is weak evidence.
-        if inferred in ('dress', 'skirt_set', 'pants_set', 'jumpsuit', 'unknown') and inferred != key:
+        # A set title can name just one of its components.
+        components = {'skirt_set': ('skirt', 'top'), 'pants_set': ('pants', 'top')}
+        if inferred and inferred != key and inferred not in components.get(key, ()):
             return 'unknown', 'unknown'
         return key, 'collection'
     if inferred and inferred != 'unknown':

@@ -2115,14 +2115,23 @@ class CollectionWorkbench(models.Model):
         if not entries:
             return {}
         entries.flush_recordset(['payload', 'company_id', 'collection_archived'])
+        metadata = [
+            'platform', 'item_id', 'title', 'url', 'visual_category', 'visual_features', 'feature_source',
+            'price_display', 'price', 'price_observed_at', 'listed_at', 'listing_date', 'sold_display',
+            'reviews_display', 'review_count', 'rating_display', 'rating', 'rating_source',
+            'rating_observed_at', 'observed_at',
+        ]
         self.env.cr.execute("""
-            SELECT id, payload->'research_candidate',
+            SELECT id, (SELECT jsonb_object_agg(key, value)
+                          FROM jsonb_each(CASE WHEN jsonb_typeof(payload->'research_candidate') = 'object'
+                                              THEN payload->'research_candidate' ELSE '{}'::jsonb END)
+                         WHERE key = ANY(%s)),
                    payload->'source_snapshot'->>'source_sku',
                    payload->'source_snapshot'->>'seller_sku',
                    payload ? 'research_candidate'
               FROM meli_optimization_library
              WHERE company_id = %s AND collection_archived IS NOT TRUE AND id = ANY(%s)
-        """, [self.env.company.id, entries.ids])
+        """, [metadata, self.env.company.id, entries.ids])
         return {key: {'source_snapshot': {'source_sku': sku or seller},
                       **({'research_candidate': candidate} if frozen else {})}
                 for key, candidate, sku, seller, frozen in self.env.cr.fetchall()}
