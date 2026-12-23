@@ -56,7 +56,7 @@ def _unique(pairs):
     return out
 
 
-def _valid_plan_input(data, *, bound=False):
+def _valid_plan_input(data, *, bound=False, snapshot=None):
     """Validate only caller-controlled syntax, before any fenced operation."""
     from .collector_import import _CATEGORIES, disallowed_term
     from .visual_profile import matches_plan_queries, validate_profile
@@ -87,8 +87,8 @@ def _valid_plan_input(data, *, bound=False):
         if (profile != data['visual_profile'] or profile['category_code'] != data['category']
                 or (data.get('strategy')!='card-home-v4' and len(queries)==3 and not matches_plan_queries(profile, data.get('strategy'), queries))): return False
     if data.get('strategy') in ('visual-v2','card-visual-v3','card-home-v4','shein-home-v1'):
-        from .visual_v2_rules import validate_design_profile
-        try: validate_design_profile(data['design_profile'],data['category'])
+        from .visual_v2_rules import validate_plan_design
+        try: validate_plan_design(data, (snapshot or {}) if bound else None)
         except (TypeError,ValueError,KeyError): return False
     return True
 

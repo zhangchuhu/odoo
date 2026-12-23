@@ -86,6 +86,45 @@ class Policy(unittest.TestCase):
         with self.assertRaises(HomepageUnavailable):
             freeze_policy(self.rec,self.claim,{})
 
+    def test_set_source_without_flexible_attributes(self):
+        from test_homepage_profiles import SKIRT, set_policy
+        from test_visual_profile_local import profile
+        from optimization_worker.research_bridge_protocol import _valid_plan_input
+        from optimization_worker.collector_cli import validate_bound_profile
+        from optimization_worker.visual_v2_rules import REQUIRED, FLEXIBLE
+        visual = dict(profile(),category_code=SKIRT['category'],category="women's skirt set",
+                      subtype='skirt set',query_seeds=['skirt set','skirt set flowy hem','casual skirt set'])
+        primary = dict.fromkeys(REQUIRED + FLEXIBLE)
+        primary.update(category=SKIRT['category'],components=['shirt','skirt'])
+        self.plan.update(category=SKIRT['category'],queries=['skirt set'],source_artifact_id='1',result_limit=1,
+                         visual_profile=visual, design_profile=dict(primary=primary,secondary=[],styles=[],occasions=[]))
+        settings = self.snap['homepage_selection'] = dict(set_policy(), k=1)
+        source = dict(SKIRT, top_shape=None, sleeve_length=None, skirt_length=None)
+        self.assertTrue(_valid_plan_input(dict(self.plan, ranked_source=source)))
+        self.assertTrue(_valid_plan_input(self.plan, bound=True, snapshot=self.rec['context']['snapshot']))
+        validate_bound_profile(self.rec['context']['snapshot'], self.plan)
+        policy = freeze_homepage_policy(self.rec,self.claim,source)
+        self.assertEqual(hp.score_for(policy,source,source,'competitor')['source_weight'],59)
+        with self.assertRaisesRegex(ValueError,'source_coverage'):
+            freeze_homepage_policy(self.rec,self.claim,dict(source,waist=None))
+        settings['shortlist'].pop('set_rules')
+        self.assertFalse(_valid_plan_input(self.plan, bound=True, snapshot=self.rec['context']['snapshot']))
+        with self.assertRaisesRegex(ValueError,'flexible'):
+            validate_bound_profile(self.rec['context']['snapshot'], self.plan)
+
+    def test_set_pool_rejects_legacy_digest(self):
+        from test_homepage_profiles import SKIRT, set_policy
+        from optimization_worker.domain import canonical_hash
+        policy = dict(set_policy(),company=1,task=2,snapshot=3,terms='terms',term_count=1,
+                      source=SKIRT,sha='hash',min_sold=100)
+        scope = {k:policy[k] for k in ('company','task','snapshot','platform','sorts','shortlist','admission',
+                                     'threshold','batch','terms','term_count','k','profile','source','sha','min_sold')}
+        def old():
+            return canonical_hash([scope, [], 'terms_exhausted'])
+        self.assertNotEqual(hp.global_pool.digest(policy, [], 'terms_exhausted'),old())
+        policy['shortlist'].pop('set_rules')
+        self.assertEqual(hp.global_pool.digest(policy, [], 'terms_exhausted'),old())
+
     def test_new_set_source(self):
         from test_homepage_profiles import SKIRT, set_policy
         settings = self.snap['homepage_selection'] = dict(set_policy(),k=1)

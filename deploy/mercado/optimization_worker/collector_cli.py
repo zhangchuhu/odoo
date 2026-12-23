@@ -127,8 +127,8 @@ def validate_bound_profile(snapshot, plan, historical=False):
                 and not matches_plan_queries(profile, plan.get('strategy'), plan['queries']))):
         raise ValueError('Plan must use exact visual profile category and queries')
     if plan.get('strategy') in ('visual-v2','card-visual-v3','card-home-v4','shein-home-v1'):
-        from .visual_v2_rules import validate_design_profile
-        validate_design_profile(plan.get('design_profile'), plan['category'])
+        from .visual_v2_rules import validate_plan_design
+        validate_plan_design(plan, snapshot)
 
 
 def validate_new_query_anchor(plan):

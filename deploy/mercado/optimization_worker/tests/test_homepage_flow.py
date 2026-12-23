@@ -845,7 +845,10 @@ class Flow(unittest.TestCase):
                 features=dict(SKIRT,category='set',piece_count=None,waist=None,top_length=None)
                 del features['skirt_length'],features['sleeve_length']
                 item.update(features=features,differences=[])
-                case.bridge.call(case.id,'visual_batch_save',batch)
+                saved=case.bridge.call(case.id,'visual_batch_save',batch)
+                if index==0:
+                    self.assertEqual(case.bridge.call(case.id,'visual_batch_save',batch),saved)
+                    self.assertNotIn('skirt_length',features)
                 step=case.step()
         self.assertEqual(step['round_submission'],'gallery')
         result=case.store.inspect(case.id)['collector_pending']['result']

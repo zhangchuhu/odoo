@@ -23,11 +23,11 @@ def _value(observation):
     return value
 
 
-def validate_source_profile(source, category):
+def validate_source_profile(source, category, *, require_flexible=True):
     if not isinstance(source, dict) or set(source) != set(REQUIRED + FLEXIBLE):
         raise ValueError('Complete visual source field set required')
     values = {name: _value(source[name]) for name in REQUIRED + FLEXIBLE}
-    if values['category'] != category or not any(values[name] is not None for name in FLEXIBLE):
+    if values['category'] != category or (require_flexible and not any(values[name] is not None for name in FLEXIBLE)):
         raise ValueError('Known category and at least one flexible attribute required')
     components = values.pop('components')
     if isinstance(components, list):
@@ -42,10 +42,22 @@ def validate_source_profile(source, category):
     return True
 
 
-def validate_design_profile(design, category):
+def validate_plan_design(plan, snapshot):
+    # The bridge only checks syntax. At binding and recovery the snapshot
+    # decides whether weighted set coverage replaces the flexible-field gate.
+    from .domain import homepage_selection as hp
+    profile = hp.profiles.resolve_profile(plan['category'])
+    defer = False
+    if plan.get('strategy') == 'shein-home-v1' and profile in hp.profiles.IGNORED_SET_FIELDS:
+        settings = (snapshot or {}).get('payload', {}).get('homepage_selection') or {}
+        defer = snapshot is None or hp.uses_set_rules(dict(settings, profile=profile))
+    return validate_design_profile(plan.get('design_profile'), plan['category'], require_flexible=not defer)
+
+
+def validate_design_profile(design, category, *, require_flexible=True):
     if not isinstance(design,dict) or set(design)!={'primary','secondary','styles','occasions'}:
         raise ValueError('Complete visual design profile required')
-    validate_source_profile(design['primary'],category)
+    validate_source_profile(design['primary'],category,require_flexible=require_flexible)
     for key in ('secondary','styles','occasions'):
         labels=design[key]
         if labels is not None and (not isinstance(labels,list) or len(labels)>30

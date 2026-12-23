@@ -238,6 +238,11 @@ def digest(policy, rounds, reason):
     scope = {k:policy[k] for k in ('company','task','snapshot','platform','sorts','shortlist','admission',
                                    'threshold','batch','terms','term_count','k','profile','source','sha','min_sold')}
     evidence = [{k:r[k] for k in ('index','pages','audit','expected','picks','shortlist_counts')} for r in rounds]
+    # Bind the scoring implementation, so pre-version Workers cannot sign
+    # observations for a sealed set pool with their old scoring algorithm.
+    from .homepage_selection import uses_set_rules
+    if uses_set_rules(policy):
+        scope['scoring'] = SET_RULES
     return canonical_hash([scope, evidence, reason])
 
 
