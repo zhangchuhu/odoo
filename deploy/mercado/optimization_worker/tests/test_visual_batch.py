@@ -55,3 +55,54 @@ class Batch(unittest.TestCase):
         self.assertEqual(self.save(self.batch)['retry_ids'],['A'])
         with self.assertRaises(ValueError):
             accept_batch(self.db,SCOPE,self.batch,fence=lambda:False)
+
+
+class SetBatch(unittest.TestCase):
+    def setUp(self):
+        from test_homepage_profiles import SKIRT, set_policy
+        from optimization_worker.skirt_set_visual import VERSION
+        self.source=dict(SKIRT,top_length='regular',piece_count=None)
+        self.policy=dict(set_policy(), source=self.source, rules_version=VERSION,
+                         design=dict(primary=dict(category=SKIRT['category'],components=None,length='long',
+                                                  sleeve_length='long',shoulders=None,silhouette='straight',
+                                                  fit=None,structure=None),
+                                     styles=[],secondary=[],occasions=[]))
+
+    def test_set_batch_rules(self):
+        from optimization_worker.visual_batch import batch_rules
+        rules=batch_rules(self.policy)
+        self.assertEqual(rules['ignored_fields'],['sleeve_length','skirt_length'])
+        self.assertEqual(rules['category_by_bottom']['skirt'],'womens_skirt_set')
+        self.assertEqual(batch_rules(dict(self.policy,profile='pants_set.v1'))['ignored_fields'],['sleeve_length'])
+        self.assertFalse(batch_rules(dict(self.policy,profile='dress.v1')))
+        self.assertFalse(batch_rules(dict(self.policy,selection_mode='text_sales')))
+
+    def test_set_batch_raw_and_effective(self):
+        from optimization_worker.visual_batch import observations,design
+        raw=dict(self.source,category='set')
+        source,candidate,*_=observations(self.policy,raw)
+        self.assertEqual(candidate['category'],'womens_skirt_set')
+        self.assertEqual(raw['category'],'set')
+        self.assertEqual(design(self.policy)['primary'],source)
+        self.assertIsNone(source['length'])
+        self.assertIsNone(candidate['sleeve_length'])
+        self.assertEqual(self.policy['design']['primary']['length'],'long')
+
+    def test_set_replay_same_level(self):
+        from optimization_worker.visual_batch import observations, assess_visual
+        reference=None
+        for length in ('mini','knee','midi','long',None):
+            for sleeve in ('short','long',None):
+                raw=dict(self.source,category='set',skirt_length=length,sleeve_length=sleeve)
+                result=assess_visual(*observations(self.policy,raw),homepage_rounds=True,
+                                     rules_version=self.policy['rules_version'])
+                self.assertNotIn(result['level'],('reject','review'))
+                if reference is None:
+                    reference=result
+                self.assertEqual(result,reference)
+
+    def test_progress_ranks_across_terms(self):
+        from optimization_worker.domain import homepage_selection as hp
+        score=hp.score_for(self.policy,self.source,self.source,'competitor')
+        row=dict(score=score,identity='A',first_seen=1,metrics={'sold_lower_bound':500},exposure={'query_index':1})
+        self.assertEqual(pool.key_for(row),hp.rank_key(row))

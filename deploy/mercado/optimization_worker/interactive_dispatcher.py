@@ -384,12 +384,22 @@ def direct_collection_prompt(action, *, search_ready=False, preparation_record=N
                 '若前台为无痕或非任务窗口，只通过窗口菜单定位普通 SHEIN 窗口，勿读取或编辑无关页面。'
                 '用站内搜索框真实搜索，核对搜索词和首页。大型页面的电脑操作每次只做一步，状态只输出任务相关行。'
             )
+        from .domain import global_pool
+        lengths = '有上装时比较袖长，有裙装时比较裙长。'
+        settings = payload.get('homepage_selection') or {}
+        if (platform == 'shein-us' and not quick
+                and (settings.get('shortlist') or {}).get('set_rules') == global_pool.SET_RULES):
+            lengths = (
+                '女装套装原图和候选均不判断袖长和裙长，对应字段填 null，裤长保留。'
+                '按 visual.rules 独立核实候选组成，上衣配裙、长裤、短裤分别用 womens_skirt_set、'
+                'womens_pants_set、womens_shorts_set，不能照抄目标类别。单品如实填，未知填 null。'
+                'visual_batch_save 仅提交 batch_id 和 items，不回传 rules。单件连衣裙沿用原比较规则。')
         selection_instructions = (
             'global-pool-v2 仅在候选满 50 件或搜索词用尽后逐件评分。'
             '返回 visual_batch 时仅用 visual_batch_next 和 visual_batch_save 逐图绑定并一次提交整批，依 next_stage 继续。'
             '普通 visual 阶段仅调用 visual_candidate_status 取得当前卡片图片，查看文件并调用 submit_visual_verdict。'
             f'若图片清晰但品类或款式不符，提交视觉不匹配{verdict_count}；不可因为款式不符而报缺图。仅缺图、模糊、串图或任务明确指定的颜色不能核实，调用 direct_visual_unavailable({{identity,attempt_id}}) 跳过；确认清晰后才判断款式。'
-            '不得为筛选打开详情、补查销量评论或查看图库。命中上衣模板时记录衣长。有上装时比较袖长，有裙装时比较裙长。参考图明确而候选图看不清时记为未知。'
+            f'不得为筛选打开详情、补查销量评论或查看图库。命中上衣模板时记录衣长。{lengths}参考图明确而候选图看不清时记为未知。'
         )
         if quick:
             selection_instructions = (

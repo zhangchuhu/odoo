@@ -555,6 +555,7 @@ BLIND_LABELS=/本地路径/labels.json 读取，输出含初始三词加权同�
 #### 试运行与验收
 
 快照的 homepage_selection.profiles 仅启用列出的模板。对照 design_profile.primary.category 选择模板，按下面的键完整提交 ranked_source 和每一件 features。原图和候选必须分别观察，未知填 null，明确没有用允许的 none，不补猜。禁用模板按原流程。
+- SHEIN 视觉模式的 shortlist.set_rules=shein-set-v1 优先于以下旧模板的长度要求。套装原图和候选均忽略袖长，裙套装同时忽略裙长，相关字段填 null。保留裙型、裤长、裤型。visual_batch_next 的 visual.rules 仅供读取，visual_batch_save 的 data 只含 batch_id 和 items。按候选实际组成填写 features.category，确认女装上衣与半身裙、长裤、短裤组成套装时分别填 womens_skirt_set、womens_pants_set、womens_shorts_set，不用通用 set，不照抄原图。单品按实际填，组成不明填 null，件数独立观察。单件裙及无此标识的任务沿用原规则。
 - womens_pants_set、womens_shorts_set 对应 pants_set.v1。category、piece_count（one/two/three）、top_type（top/shirt/blouse/vest）、bottom_type（pants/shorts/skirt）、top_length（cropped/regular/long/tunic）、top_shape、collar、sleeve_length、pants_shape、pants_length（short/knee/cropped/ankle/long）、waist、texture、pattern、style。
 - womens_skirt_set 对应 skirt_set.v1。把裤型和裤长两项换为 skirt_shape 和 skirt_length（mini/knee/midi/long）。长短需独立判断。
 - SHEIN 快速采集与视觉相似度筛选中，裙装、长裤和短裤套装若无法确认件数，原图 ranked_source.piece_count 和候选 features.piece_count 分别按实际观察填 null，保留未知并继续采集。明确为 one 或 three 时拦截。仍须独立核对上下装类型、长度等特征。

@@ -162,7 +162,8 @@ def save_decision(db,scope,decision,*,fence):
 
 
 def key_for(row):
-    if hp.global_pool.text_sales(row['score']) or row['score'].get('weights_version') == hp.global_pool.WEIGHTS:
+    if (hp.global_pool.text_sales(row['score'])
+            or row['score'].get('weights_version') in (hp.global_pool.WEIGHTS, hp.global_pool.SET_RULES)):
         return hp.rank_key(row)
     if hp.enabled(row['score']):
         return (row['exposure']['query_index'], *hp.rank_key(row))

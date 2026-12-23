@@ -71,6 +71,23 @@ def reserve_batch(db,scope,size,*,fence):
     return result
 
 
+def batch_rules(policy):
+    ignored = hp.ignored_set_fields(policy)
+    if not ignored:
+        return {}
+    return dict(version=hp.global_pool.SET_RULES, profile=policy['profile'],
+                category_by_bottom=dict(hp.profiles.SET_BY_BOTTOM),
+                top_types=hp.profiles.TOPS.split(), ignored_fields=list(ignored),
+                instruction='独立观察候选。确认女装上衣与下装成套时按下装填具体编码，单品按实际填写，'
+                            '不得照抄源类别。件数独立观察，未知填 null。忽略字段填 null，不比较。')
+
+
+def _without_lengths(primary, policy):
+    for field in hp.ignored_set_fields(policy):
+        primary['length' if field == 'skirt_length' else field] = None
+    return primary
+
+
 def design(policy):
     if 'design' in policy:
         source=policy['design']
@@ -84,8 +101,9 @@ def design(policy):
                 primary['components'] = primary_for(policy['source'], policy)['components']
         if primary['components'] is None:
             primary['components']={'status':'not_applicable'}
-        return dict(source,primary=primary)
-    return dict(primary=primary_for(policy['source'], policy),secondary=[],styles=[],occasions=[])
+        return dict(source, primary=_without_lengths(primary, policy))
+    primary = _without_lengths(primary_for(policy['source'], policy), policy)
+    return dict(primary=primary,secondary=[],styles=[],occasions=[])
 
 
 def primary_for(features, policy):
@@ -112,7 +130,9 @@ def primary_for(features, policy):
 
 def observations(policy,features):
     source=design(policy)
-    candidate=primary_for(features, policy)
+    if hp.uses_set_rules(policy):
+        features = hp.profiles.canonical_set_features(features)
+    candidate = _without_lengths(primary_for(features, policy), policy)
     from .visual_v2_rules import _value
     components=_value(source['primary']['components'])
     if candidate['components'] and components in (['dress'],'single_dress'):
@@ -156,6 +176,9 @@ def accept_batch(db,scope,packet,*,fence):
         found=[i for i in packet['items'] if isinstance(i,dict) and i.get('identity')==pid]
         item=found[0] if len(found)==1 else {}
         features=item.get('features')
+        if isinstance(features, dict) and hp.uses_set_rules(state['policy']):
+            # Never mutate the packet used as the idempotency key.
+            features = {**dict.fromkeys(hp.ignored_set_fields(state['policy'])), **features}
         diff=item.get('differences')
         valid=(item.keys()==expected.keys()|{'features','differences'} and all(item[k]==v for k,v in expected.items())
                and isinstance(diff,list) and len(diff)<=14 and all(isinstance(s,str) and len(s)<=120 for s in diff)
@@ -311,5 +334,8 @@ def dispatch(review,store,directory,packet,*,fence):
                 return dict(items=[],next_stage='paused',reason='homepage_budget_exhausted')
             reservation=reserve_batch(db,review.key,policy['batch'],fence=fence)
             result=dict(reservation,items=[dict(i,path=paths[i['receipt_id']]) for i in reservation['items']])
+            rules = batch_rules(policy)
+            if rules:
+                result['rules'] = rules
         pool.guard(fence)
         return result

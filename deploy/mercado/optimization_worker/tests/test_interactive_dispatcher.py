@@ -1161,3 +1161,15 @@ class SearchFailureTests(unittest.TestCase):
             dispatcher.runner = lambda *a,**k: subprocess.CompletedProcess([],1)
             self.assertEqual(dispatcher.tick(), 'unknown')
             self.assertEqual(dispatcher.failure_diagnostic('r1')['code'], 'process_nonzero')
+
+
+class SetPrompt(unittest.TestCase):
+    def test_set_prompt_no_length_instruction(self):
+        from optimization_worker.interactive_dispatcher import direct_collection_prompt
+        from test_homepage_profiles import set_policy
+        payload=dict(collection_mode='card-only-v1',homepage_selection=set_policy(),
+                     collection_config=dict(platform='shein-us',homepage_rounds=True,full_homepage=True))
+        prompt=direct_collection_prompt(dict(context=dict(snapshot=dict(payload=payload))))
+        self.assertIn('visual.rules',prompt)
+        self.assertIn('womens_skirt_set',prompt)
+        self.assertNotIn('有上装时比较袖长',prompt)
