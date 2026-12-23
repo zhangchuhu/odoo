@@ -82,6 +82,14 @@ class KeywordTest(TestCase):
             self.assertFalse(send(href=sorted_url+'&new=1', data=dict(data, href=sorted_url+'&new=1')))
             self.assertTrue(send())
             self.assertFalse(send())
+            with tabs.database(private) as db:
+                events = [r[0] for r in db.execute("SELECT reason FROM events WHERE command='keyword_target'")]
+            self.assertIn('marker_mismatch', events)
+            self.assertIn('search_mismatch', events)
+            self.assertIn('platform_mismatch', events)
+            self.assertIn('sorted_page_bound', events)
+            self.assertNotIn(cmd['owner'], str(events))
+            self.assertNotIn(query, str(events))
             tabs.end_attempt(private, job.id, epoch)
             self.assertFalse(send(operation='detail_link_target'))
 

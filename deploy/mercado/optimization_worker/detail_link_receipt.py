@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import sqlite3
 from urllib.parse import parse_qs, parse_qsl, urlsplit
 
 from .domain import _domain
@@ -73,14 +74,29 @@ def _keyword_marker_matches(href, platform, owner):
 
 
 def keyword_page(directory, message, grant, platform, epoch, owner):
-    from .domain import _domain
+    from .detail_link_tabs import database
+
+    def target_result(reason, response=None):
+        # Only fixed stage codes. Do not retain URLs, owner tokens or card data.
+        try:
+            with database(directory.parents[1]) as db:
+                db.execute("""INSERT INTO events(job,number,command,result,win,tab,reason)
+                    SELECT job,number,'keyword_target',?,win,tab,? FROM tabs
+                    WHERE owner=? AND attempt=?""",
+                    ('accepted' if response else 'rejected', reason, owner, epoch))
+        except sqlite3.Error:
+            pass
+        return response or {'ok':False}
+
     keywords = import_module(_domain.__name__ + '.keyword_collection')
     href = message['href']
     code = grant['keyword_sort']
-    if (platform != grant['platform'] or code not in keywords.ROUNDS[platform]
-            or not keywords.matches_page(grant, href)
-            or not _keyword_marker_matches(href, platform, owner)):
-        return {'ok':False}
+    if platform != grant['platform'] or code not in keywords.ROUNDS[platform]:
+        return target_result('platform_mismatch')
+    if not keywords.matches_page(grant, href):
+        return target_result('search_mismatch')
+    if not _keyword_marker_matches(href, platform, owner):
+        return target_result('marker_mismatch')
     binding = directory/'tab'
     if message['operation'] == 'detail_link_target':
         try:
@@ -88,8 +104,9 @@ def keyword_page(directory, message, grant, platform, epoch, owner):
                 out.write(href)
         except FileExistsError:
             if binding.read_text() != href:
-                return {'ok':False}
-        return {'ok':True, 'target':grant, 'epoch':epoch}
+                return target_result('page_changed')
+        return target_result('marked_page_bound' if urlsplit(href).fragment else 'sorted_page_bound',
+                             {'ok':True, 'target':grant, 'epoch':epoch})
     data = message['data']
     if (message['operation'] != 'detail_link_receipt' or binding.read_text() != href
             or not isinstance(data,dict) or data.get('href') != href or data.get('sort') != code
