@@ -684,3 +684,17 @@ gallery_failure_intent before rolling back binaries. Do not reset host records.
 The scoped gallery diagnostic report includes invocation_usage for one
 request. Cached input is already included in input. Missing usage is unknown.
 Compare equal targets and similar failure rates, including all leases.
+
+### SHEIN quick worker_auto
+
+This mode applies to ranked text_sales card-only SHEIN US tasks with host-side
+item import. Other modes keep their existing contracts. End search after the
+confirmed round_submission=gallery (or equivalent committed gallery handoff).
+A new browser invocation handles at most one product. Query binding_status,
+verify that item's variant and ordered photos, and submit direct_gallery_manifest.
+On accepted=true exit immediately. On lost response check binding_status at
+most once and exit without repeating the write. A worker stage hands control
+back to the host. Never submit manual images, finish, advance or wait for uploads.
+Only a confirmed retry permits another extension read of the same product,
+with its new attempt_id. Exit on skipped. Report login, verification or browser
+interruptions through the existing blocked handlers, never as missing galleries.

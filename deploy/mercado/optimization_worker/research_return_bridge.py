@@ -376,6 +376,40 @@ def v4_progress_terms(selection, queries):
     return [dict(text=row['text'], source=row['source']) for row in tiers[:len(queries)]]
 
 
+def _auto_browser_handlers(handlers, store, request_id):
+    # Pin one browser invocation to its initial phase and at most one item.
+    # Derive closure from committed state, including when the response was lost.
+    initial = store.inspect(request_id)
+    gallery = initial['state'] == 'candidate_images_pending'
+    first = next_gallery_step(initial) if gallery else None
+    allowed = {'binding_status', 'direct_gallery_manifest', 'candidate_failure',
+               'page_blocked', 'window_blocked', 'arm_home_verification', 'reserve_captcha_attempt'}
+    forbidden = {'gallery_advance', 'direct_gallery_image', 'direct_gallery_manifest',
+                 'candidate_failure', 'manifest', 'image', 'image_saved', 'reconcile_image', 'finish'}
+
+    def guard(operation, handler):
+        def invoke(c, data):
+            current = store.inspect(request_id)
+            if current.get('retired'):
+                raise ValueError('Retired browser request')
+            if gallery:
+                step = next_gallery_step(current)
+                closed = (first.get('stage') != 'manifest' or not step or step.get('stage') != 'manifest'
+                          or step['identity'] != first['identity']
+                          or current['collector_plan'] != initial['collector_plan']
+                          or current['collector_pending'].get('gallery_failure_intent'))
+            else:
+                closed = current['state'] == 'candidate_images_pending'
+            if closed:
+                if operation == 'binding_status':
+                    return {'anchor_required':False, 'gallery_step':{'stage':'worker'}}
+                raise ValueError('Browser handoff already committed')
+            return handler(c, data)
+        return invoke
+    return {op:guard(op, handler) for op,handler in handlers.items()
+            if (op in allowed if gallery else op not in forbidden)}
+
+
 def build_bridge(request_id, client, store, journal, *, ledger_path_override=None, progress_only=False):
     import uuid
     attempt_id=uuid.uuid4().hex
@@ -1584,6 +1618,10 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
         uploads=pending.get('candidate_uploads') or {}
         if not isinstance(uploads,dict) or any(not isinstance(v,dict) or v.get('state')=='unknown' for v in uploads.values()):
             raise ValueError('Image upload requires reconciliation')
+    if not progress_only and os.environ.get('OPTIMIZATION_SHEIN_GALLERY_MODE') == 'worker_auto':
+        from .direct_collection_mode import gallery_mode
+        if gallery_mode(store.inspect(request_id)) == 'worker_auto':
+            handlers = _auto_browser_handlers(handlers, store, request_id)
     bridge=ReturnBridge(request_id,claim,renew,handlers,write_guard=require_live_guard)
     bridge.on_round_event = None
     bridge.poll_progress=poll_progress
