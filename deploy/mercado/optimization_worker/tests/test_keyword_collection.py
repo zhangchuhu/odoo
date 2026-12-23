@@ -1,3 +1,4 @@
+import io
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -73,6 +74,11 @@ class KeywordTest(TestCase):
             self.assertFalse(send(window_id=7))
             self.assertFalse(send(attempt='e'*32))
             self.assertFalse(receive(private, msg, 'mercado-libre-mx')['ok'])
+            self.assertFalse(send())
+            sorted_url = marked_link(sorted_url, cmd['owner'])
+            msg['href'] = sorted_url
+            self.assertFalse(send(href=sorted_url.replace('page=1', 'page=2')))
+            self.assertFalse(send(href=sorted_url.replace('Evening', 'Morning')))
             self.assertTrue(send())
             data = dict(href=sorted_url, query=query, sort='popular', page=1, complete=True,
                         cards=[dict(product_id='123')])
@@ -90,7 +96,7 @@ class KeywordTest(TestCase):
             self.assertIn('marker_mismatch', events)
             self.assertIn('search_mismatch', events)
             self.assertIn('platform_mismatch', events)
-            self.assertIn('sorted_page_bound', events)
+            self.assertIn('marked_page_bound', events)
             with tabs.database(private) as db:
                 receipts = [r[0] for r in db.execute("SELECT reason FROM events WHERE command='keyword_receipt'")]
             self.assertIn('receipt_url_mismatch', receipts)
@@ -100,6 +106,33 @@ class KeywordTest(TestCase):
             self.assertNotIn(query, str(events))
             tabs.end_attempt(private, job.id, epoch)
             self.assertFalse(send(operation='detail_link_target'))
+
+    def test_sort_handoff_only_once_in_original_tab(self):
+        from optimization_worker import detail_link_codex as link
+        job = mock.Mock(id=34, destination='keyword', url='https://us.shein.com/pdsearch/lace/',
+                        target=dict(query='lace', platform='shein-us'))
+        first = dict(result='created', number=1, reason='', win=1, tab=2, session='s', owner='a'*32)
+        for changes, launches in [({}, 2), ({'tab':3}, 1), ({'win':2}, 1), ({'owner':'b'*32}, 1),
+                                  ({'session':'other'}, 1), ({'result':'created'}, 1)]:
+            with (self.subTest(changes=changes), TemporaryDirectory() as tmp,
+                  mock.patch.object(link, 'codex_settings', return_value=dict(env={}, cwd=tmp, mcp_override='x')),
+                  mock.patch.object(link, 'tabs') as coordinator,
+                  mock.patch.object(link, 'chrome_event_verified', return_value=True),
+                  mock.patch.object(link.subprocess, 'Popen') as popen):
+                second = dict(first, number=2, result='reused')
+                second.update(changes)
+                coordinator.row.side_effect = [dict(first), second]
+                def spawn(*args, **kwargs):
+                    child = mock.Mock(returncode=0)
+                    child.stdout = io.StringIO(json.dumps(dict(item=dict(type='agent_message', text='SORT_SELECTED'))))
+                    child.poll.return_value = 0
+                    return child
+                popen.side_effect = spawn
+                with self.assertRaisesRegex(RuntimeError, '排序|原任务页'):
+                    link.capture(job, Path(tmp), lambda: None, keyword_sort='rated')
+                self.assertEqual(popen.call_count, launches)
+                self.assertEqual(coordinator.request.call_count, 2)
+                self.assertEqual(coordinator.end_attempt.call_count, 2)
 
     def test_checkpoint_between_sorts(self):
         job=mock.Mock(destination='keyword')

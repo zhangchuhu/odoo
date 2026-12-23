@@ -50,7 +50,21 @@ def retry_missing_window(status, exit_code, directory):
             and not any((directory/name).exists() for name in ('tab', 'pending', 'receipt')))
 
 
+class _SortSelected(Exception):
+    pass
+
+
 def capture(job, private, check_active, *, keyword_sort=None):
+    try:
+        return _capture_once(job, private, check_active, keyword_sort)
+    except _SortSelected as changed:
+        # The SHEIN SPA drops its fragment on sort. Ask the coordinator to
+        # re-mark the same page before any click, with a fresh receipt epoch.
+        check_active()
+        return _capture_once(job, private, check_active, keyword_sort, original=changed.args[0])
+
+
+def _capture_once(job, private, check_active, keyword_sort, original=None):
     attempt = secrets.token_hex(16)
     directory = private/'detail-links'/attempt
     directory.mkdir(mode=0o700,parents=True)
@@ -68,9 +82,13 @@ def capture(job, private, check_active, *, keyword_sort=None):
             '不新建、关闭或切换窗口和标签，不导航、不改词、不翻页、不注入脚本，不用 shell。'
             '如遇验证或登录，保留原页并回复 WAIT_VERIFICATION。任务页无法定位回复 WINDOW_UNAVAILABLE。'
             '回到当前页顶部。' +
-            (f'通过原生界面 Sort By 选择 {sort}，已选中则不再点击。等待商品列表刷新，确认所选排序和关键词正确。'
-             '若切换排序清除了网址末尾标记，仅在切换前已核实标记且仍为原窗口、原标签、同词首页时继续。'
-             if keyword_sort != 'default' else '保留搜索默认排序。') +
+            (f'若 Sort By 尚未选中 {sort}，通过原生界面选择 {sort}，等列表刷新。'
+             '仅在本次切换了排序，且仍是原窗口、原标签、同词首页、排序正确时，立即回复 SORT_SELECTED 并结束，'
+             '即使排序导致网址末尾标记消失也如此。此时不要点采集按钮，协调器会重新关联原页。'
+             f'若打开时已经选中 {sort}，不要切换排序，直接继续采集。'
+             if keyword_sort != 'default' and original is None else
+             f'本次仅采集 {sort}。不得切换排序，排序不符回复 KEYWORD_SORT。'
+             if original is not None else '保留搜索默认排序。') +
             '原页可能显示上一次的成功或失败提示，点击前的提示不属于本次操作。'
             '点击扩展按钮“采集搜索首页”一次，等它自动滚动到页尾并显示“首页已回传”，期间不要操作。'
             '等待本次按钮重新启用再判断失败。若看到“首页回传失败”，准确回复 KEYWORD_SUBMIT。'
@@ -131,6 +149,8 @@ def capture(job, private, check_active, *, keyword_sort=None):
                         LOG.info('detail_link job=%s native_chrome_verified',job_id)
                     if item.get('type')=='agent_message':
                         msg=item.get('text','').strip()
+                        if msg == 'SORT_SELECTED':
+                            status['reason'] = msg
                         for key in reasons:
                             if key in msg:
                                 status['reason']=key
@@ -160,6 +180,12 @@ def capture(job, private, check_active, *, keyword_sort=None):
             raise Verification('等待平台验证 · 原采集页已保留')
         if binding['result'] not in ('created','reused'):
             raise RuntimeError(binding.get('reason') or '专用窗口协调扩展未应答')
+        scope = tuple(binding.get(k) for k in ('owner', 'session', 'win', 'tab'))
+        if original is not None and (binding['result'] != 'reused' or scope != original):
+            raise RuntimeError('排序后无法确认原任务页，请重试')
+        if keyword_sort in ('popular', 'rated') and binding['result'] == 'reused':
+            prompt += ('\n先执行本条再操作排序或采集按钮：核实任务标记、搜索词与首页后，在该标签页原址刷新一次，'
+                       '等商品加载后重新核对标记和搜索词。不得修改地址或打开新页。')
         if keyword_sort:
             binding['reason'] += ' · 正在采集 ' + sort
         job.write({'message':f"第 {binding['number']} 次执行 · {binding['reason']}"})
@@ -199,6 +225,11 @@ def capture(job, private, check_active, *, keyword_sort=None):
         if keyword_sort:
             LOG.info('keyword job=%s sort=%s reason=%s bound=%s pending=%s', job_id, keyword_sort,
                      status['reason'], (directory/'tab').exists(), (directory/'pending').exists())
+        if status['reason'] == 'SORT_SELECTED':
+            if (keyword_sort in ('popular', 'rated') and original is None and process.returncode == 0
+                    and not any((directory/name).exists() for name in ('tab', 'pending', 'receipt'))):
+                raise _SortSelected(scope)
+            raise RuntimeError('未确认指定排序，已停止重复切换')
         if status['reason']=='WINDOW_UNAVAILABLE':
             raise WindowUnavailable(reasons[status['reason']])
         if keyword_sort and status['reason'] in (None, 'RECEIPT_FAILED'):

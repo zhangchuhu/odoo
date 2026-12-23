@@ -51,6 +51,8 @@ def exercise(browser, shein):
         if code == 'rated':
             page.locator('select').select_option(label='Top Rated')
             page.evaluate("history.pushState(null, '', '?sort=8&source=sort&sourceStatus=1&page=1&force_suggest=1')")
+            assert '#' not in page.url
+            page.evaluate("location.hash = 'odoo-detail-link=' + 'a'.repeat(32)")
             page.locator('.product-list').evaluate('(list) => list.replaceWith(list.cloneNode(true))')
         page.get_by_text('采集搜索首页').click()
         page.wait_for_function("""() => window.result ||
