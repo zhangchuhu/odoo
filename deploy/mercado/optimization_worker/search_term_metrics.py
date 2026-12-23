@@ -15,7 +15,7 @@ _PASS = {'competitor', 'broad_competitor', 'highly_similar'}
 
 
 @contextmanager
-def archived_search(directory, task_id, epoch=None):
+def archived_search(directory, task_id, epoch=None, *, allow_unbound_usage=False):
     """Use exactly one frozen request, never stitch together different attempts."""
     def database(name):
         path = (Path(directory) / (name + '.sqlite')).resolve()
@@ -38,6 +38,12 @@ def archived_search(directory, task_id, epoch=None):
             raise ValueError('Missing host request')
         record = json.loads(row[0])
     binding = record.get('collector_plan') or {}
+    if (allow_unbound_usage and not binding and record.get('request_id') == request
+            and record.get('payload') == claim['payload'] and not record.get('collector_pending')
+            and not record.get('completed_homepage_gallery') and not record.get('result')):
+        # A pre-plan timeout can account for a launch but has no trusted gallery data.
+        yield None, (request, None, claim['lease_epoch']), record, claim
+        return
     digest = canonical_hash({k: v for k, v in binding.items() if k != 'digest'})
     if (binding.get('digest') != digest or binding.get('request_id') != request
             or record.get('request_id') != request or record.get('payload') != claim['payload']

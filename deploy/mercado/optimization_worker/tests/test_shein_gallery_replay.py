@@ -1,6 +1,7 @@
 """Offline gallery resume and search handoff. Network calls replaced by local fixtures."""
 import json
 import os
+import subprocess
 import unittest
 from unittest.mock import patch
 
@@ -51,6 +52,29 @@ class Replay(GalleryCase):
                 new.append(identity)
             with store._db() as db:
                 store._put(db,item)
+        def observe(public):
+            visits.append(public['identity'])
+            if len(visits) <= fail:
+                for decision in ('retry','skipped'):
+                    current = self.call()['binding']['gallery_step']
+                    self.assertEqual(current['identity'],public['identity'])
+                    reply = self.call('candidate_failure',identity=public['identity'],stage='gallery',
+                                      code='gallery_not_available',attempt_id=current['attempt_id'])
+                    self.assertEqual(reply['failure']['decision'],decision)
+                return
+            with self.store._db() as db:
+                record = self.store._get(db,self.request)
+                record['collector_pending']['gallery_manifests'][public['identity']] = dict(
+                    variant='grey',images=['img'+str(i) for i in range(5)])
+                self.store._put(db,record)
+        if auto:
+            from optimization_worker.interactive_dispatcher import Dispatcher
+            def run(args,**kw):
+                public = self.socket()['binding']['gallery_step']
+                self.assertEqual(public['stage'],'manifest')
+                observe(public)
+                return subprocess.CompletedProcess(args,0)
+            dispatcher = Dispatcher(self.tmp/'dispatch',self.store,runner=run,host_probe=lambda:True)
         with patch('optimization_worker.candidate_image_upload.send', side_effect=send) as uploads, \
              patch('optimization_worker.visual_candidate.VisualCandidate.reuse_first_photo', return_value=None), \
              patch('optimization_worker.gallery_download.fetch_gallery_original', return_value=b'png'), \
@@ -68,22 +92,12 @@ class Replay(GalleryCase):
                 if step['stage']=='finish':
                     self.call('finish')
                     continue
+                if auto:
+                    self.assertEqual(dispatcher.tick(),'progress')
+                    continue
                 public = self.call()['binding']['gallery_step']
                 if public['stage']=='manifest':
-                    visits.append(public['identity'])
-                    if len(visits) <= fail:
-                        for decision in ('retry','skipped'):
-                            current = self.call()['binding']['gallery_step']
-                            self.assertEqual(current['identity'],public['identity'])
-                            reply = self.call('candidate_failure',identity=public['identity'],stage='gallery',
-                                              code='gallery_not_available',attempt_id=current['attempt_id'])
-                            self.assertEqual(reply['failure']['decision'],decision)
-                        continue
-                    with self.store._db() as db:
-                        record = self.store._get(db,self.request)
-                        record['collector_pending']['gallery_manifests'][public['identity']] = dict(
-                            variant='grey',images=['img'+str(i) for i in range(5)])
-                        self.store._put(db,record)
+                    observe(public)
                 elif public['stage']=='worker':
                     self.call('gallery_advance')
                 else:
@@ -91,6 +105,13 @@ class Replay(GalleryCase):
             self.assertEqual(uploads.call_count, count*5)
         self.assertEqual(new, ['shein-us:'+str(i) for i in range(start,start+count)])
         self.assertEqual(len(visits),count+fail)
+        if auto:
+            import sqlite3
+            from contextlib import closing
+            from optimization_worker.gallery_diagnostics import usage_summary
+            with closing(sqlite3.connect(dispatcher.journal)) as db:
+                stats = usage_summary(db,self.request,count)
+                self.assertEqual(stats['gallery_launches'],count+fail)
         record = self.store.inspect(self.request)
         self.assertEqual(record['state'],'resolved')
         self.assertEqual(len(record['collector_pending']['candidate_imports']),existing+count)
@@ -139,12 +160,27 @@ class SearchToGallery(unittest.TestCase):
                                         source='https://img.sheincdn.com/large/99.webp')])
         data = dict(identity=first['identity'],observation=observation)
         if auto:
-            from concurrent.futures import ThreadPoolExecutor
-            from optimization_worker.research_bridge_socket import Server, send
-            with Server(case.root/'m',case.bridge) as server, ThreadPoolExecutor(1) as executor:
-                result = executor.submit(send,server.path,dict(operation='direct_gallery_manifest',data=data))
-                self.assertTrue(server.serve_once())
-                self.assertTrue(result.result()['accepted'])
+            from optimization_worker.interactive_dispatcher import Dispatcher
+            from optimization_worker.research_bridge_socket import send, _gallery_export
+            from pathlib import Path
+            def runner(args, **kw):
+                self.assertIn('--gallery-export', kw['input'])
+                sock = kw['env']['OPTIMIZATION_RETURN_SOCKET']
+                folder = case.root/'Downloads'
+                folder.mkdir()
+                name = first['export_prefix']+'a'*32
+                (folder/(name+'.json')).write_text('old')
+                basename = name+' (1).json'
+                (folder/basename).write_text(json.dumps(dict(operation='direct_gallery_manifest',data=data)))
+                with patch.object(Path,'home',return_value=case.root):
+                    self.assertTrue(send(sock,_gallery_export(sock,basename))['accepted'])
+                raise subprocess.TimeoutExpired('test',1)
+            root = str(case.root)
+            dispatcher = Dispatcher(case.root/'dispatch', case.store, runner=runner, host_probe=lambda:True,
+                bridge_factory=lambda request:build_bridge(request,case.client,case.store,'unused',
+                                                            ledger_path_override=case.path),
+                config=dict(home=root,cwd=root,computer_use_cwd=root))
+            self.assertEqual(dispatcher.tick(),'progress')
         else:
             case.bridge.call(case.id,'direct_gallery_manifest',data)
         self.assertEqual(step()['stage'],'worker')
@@ -232,6 +268,7 @@ class AutoReplay(unittest.TestCase):
         case = Replay()
         self.addCleanup(case.doCleanups)
         case.setUp()
+        case.record['payload'] = {}
         case.seed(size)
         p = case.record['collector_pending']
         p['result'].update(ranking_manifest=dict(k=15,proof_version=2),evidence=[dict(source='archive')])

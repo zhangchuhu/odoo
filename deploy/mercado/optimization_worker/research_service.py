@@ -193,6 +193,27 @@ def isolate_prepared_research(store, request, diagnostic=None):
         return True
 
 
+def pending_auto_failure(record):
+    """An unacknowledged attempt belongs to local reconciliation, never a new browser."""
+    from .direct_collection_mode import gallery_mode
+    from .research_result_candidates import gallery_attempt
+    from .research_return_bridge import next_gallery_step
+    if (record.get('retired') or record.get('state') != 'candidate_images_pending'
+            or gallery_mode(record) != 'worker_auto'):
+        return False
+    intent = record['collector_pending'].get('gallery_failure_intent')
+    if not intent:
+        return False
+    step = next_gallery_step(record)
+    return (step['stage'] == 'manifest' and intent == dict(identity=step['identity'], stage='gallery',
+            code='gallery_not_available', attempt_id=gallery_attempt(record, step)))
+
+
+def imports_settled(pending):
+    return all(v.get('state') in ('confirmed','failed','deferred')
+               for v in pending.get('candidate_imports',{}).values())
+
+
 def run_local_gallery(store, client, journal, request, *, dispatcher=None):
     """Use the same guarded handler as the socket before starting any browser."""
     from .gallery_executor import local_gallery_work
@@ -232,8 +253,7 @@ def run_local_gallery(store, client, journal, request, *, dispatcher=None):
                     dispatcher.gallery_event(request, 'imported', started)
             if (current.get('state') == 'candidate_images_pending' and not current.get('retired')
                     and not pending.get('gallery_failure_intent')
-                    and all(v.get('state') not in ('unknown','pending','sending')
-                            for v in pending.get('candidate_imports',{}).values())
+                    and imports_settled(pending)
                     and all(u.get('state') == 'confirmed' and u.get('artifact_id') for u in uploads.values())):
                 dispatcher.acknowledge_reconciliation(request)
         return True
@@ -538,6 +558,9 @@ def continue_scoped_startup(client, task_id, store, journal, dispatcher):
     continue_registered_run(client, row, journal)
     from .frozen_gallery import guard_existing
     guard_existing(store,client,row['claim'],request)
+    host = store.inspect(request)
+    if host.get('retired') or host.get('request_id') != request:
+        return False
     # After the server and the exclusive local service lock establish ownership,
     # retire only the stale invocation of a stage with no unacknowledged write.
     pending = host.get('collector_pending') or {}
@@ -546,7 +569,7 @@ def continue_scoped_startup(client, task_id, store, journal, dispatcher):
                                                   'candidate_uploads', 'gallery_manifests', 'uploads', 'result'))
     elif host.get('state') == 'candidate_images_pending' and isinstance(pending, dict):
         uploads = pending.get('candidate_uploads', {})
-        replayable = (not pending.get('gallery_failure_intent')
+        replayable = (not pending.get('gallery_failure_intent') and imports_settled(pending)
                       and pending.get('ledger_v1') is True and host.get('collector_artifact_id')
                       and pending.get('artifact_id') == host['collector_artifact_id']
                       and isinstance(uploads, dict) and all(isinstance(u, dict) and u.get('state') == 'confirmed'
@@ -702,6 +725,9 @@ def main():
         for sig in (signal.SIGINT,signal.SIGTERM): signal.signal(sig,lambda *_:stop.set())
         def isolate_unknown():
             request = dispatcher.last_unknown_request
+            if pending_auto_failure(store.inspect(request)):
+                # Keep the unknown checkpoint fenced until the original attempt is confirmed.
+                return True
             diagnostic = dispatcher.failure_diagnostic(request)
             if settle_interrupted_upload(store, client, journal, request):
                 dispatcher.acknowledge_reconciliation(request)

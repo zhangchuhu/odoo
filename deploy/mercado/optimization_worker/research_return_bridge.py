@@ -383,7 +383,8 @@ def _auto_browser_handlers(handlers, store, request_id):
     gallery = initial['state'] == 'candidate_images_pending'
     first = next_gallery_step(initial) if gallery else None
     allowed = {'binding_status', 'direct_gallery_manifest', 'candidate_failure',
-               'page_blocked', 'window_blocked', 'arm_home_verification', 'reserve_captcha_attempt'}
+               'page_blocked', 'window_blocked', 'arm_home_verification', 'reserve_captcha_attempt',
+               'captcha_attempt_diagnostic'}
     forbidden = {'gallery_advance', 'direct_gallery_image', 'direct_gallery_manifest',
                  'candidate_failure', 'manifest', 'image', 'image_saved', 'reconcile_image', 'finish'}
 

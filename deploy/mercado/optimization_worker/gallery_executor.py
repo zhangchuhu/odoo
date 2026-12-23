@@ -115,7 +115,7 @@ def advance_gallery_step(store, client, journal, request, *, deadline, claim, le
                     if after.get('stage') != 'reconcile_image' or after.get('identity') != identity:
                         raise
             else:
-                if stage == 'import':
+                if stage in ('import','finish'):
                     check_budget(record)
                 process_candidate_import_step(store, client, journal, request)
             current = store.inspect(request)

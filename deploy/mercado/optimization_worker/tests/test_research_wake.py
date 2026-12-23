@@ -68,6 +68,28 @@ class ResearchWakeTests(unittest.TestCase):
     def resume(self):
         return continue_scoped_startup(self.client, None, self.store, self.journal, self.dispatcher)
 
+    def test_restart_does_not_unlock_conflict_or_pending_import(self):
+        from unittest.mock import patch
+        self.row.update(done=False)
+        self.journal.save(self.row)
+        for conflict in (True,False):
+            with self.store._db() as db:
+                host=self.store._get(db,'original')
+                host.pop('retired',None)
+                pending=dict(ledger_v1=True,artifact_id='55',candidate_imports={})
+                if not conflict:
+                    pending['candidate_imports']['shein-us:123']=dict(state='unknown')
+                host.update(collector_pending=pending,collector_artifact_id='55',state='candidate_images_pending')
+                self.store._put(db,host)
+            def guard(*a):
+                if conflict:
+                    with self.store._db() as db:
+                        self.store._put(db,dict(host,state='waiting',reason='ranked_import_conflict'))
+            with patch('optimization_worker.runtime.continue_registered_run'),patch(
+                    'optimization_worker.frozen_gallery.guard_existing',side_effect=guard):
+                self.assertTrue(self.resume())
+                self.dispatcher.acknowledge_reconciliation.assert_not_called()
+
     def test_exact_recovery_retries_lost_ack_then_keeps_same_search(self):
         self.client.continue_registered_research.side_effect = [
             APIError(503),dict(request_id='original',claim=dict(self.claim,lease_token='new'))]

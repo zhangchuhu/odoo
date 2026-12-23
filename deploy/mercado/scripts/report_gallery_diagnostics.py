@@ -98,7 +98,7 @@ def all_epochs(directory, task):
     with connect('dispatch') as db:
         db.execute('BEGIN')
         for epoch in epochs:
-            with archived_search(directory,task,epoch) as (_, scope, record, claim):
+            with archived_search(directory,task,epoch,allow_unbound_usage=True) as (_, scope, record, claim):
                 keys.add((claim['company_id'],claim['snapshot_id'],claim['input_hash']))
                 if len(keys) != 1 or scope[0] in calls or claim['lease_epoch'] != epoch:
                     raise ValueError('Different task or request')
@@ -118,7 +118,7 @@ def all_epochs(directory, task):
                 images.update(k for k,v in uploads.items() if v.get('state')=='confirmed')
                 skipped.update(v['identity'] for v in pending.get('gallery_skips',[]))
                 usage = usage_summary(db,scope[0],0)
-                attempts.append(dict(epoch=epoch,confirmed=len(confirmed),usage=usage,
+                attempts.append(dict(epoch=epoch,plan_bound=bool(scope[1]),confirmed=len(confirmed),usage=usage,
                                      intervals_ms=handoff_times(db,scope[0]) if usage else {}))
         return dict(task=task, epochs=attempts, confirmed=len(items), confirmed_images=len(images),
                     skipped=len(skipped), invocation_usage=usage_summary(db,calls,len(items)))

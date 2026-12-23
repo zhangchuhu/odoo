@@ -161,6 +161,24 @@ class AutoRecovery(ExecutorCase):
             d.acknowledge_gallery_checkpoint(self.request,'prior')
             self.assertEqual(db.execute("SELECT checkpoint FROM invocations WHERE status='unknown'").fetchall(),[('unrelated',)])
 
+    def test_finish_rechecks_budget(self):
+        import time
+        from optimization_worker.gallery_executor import advance_gallery_step
+        def budget(record):
+            if self.imports:
+                raise ValueError('budget')
+        with self.assertRaisesRegex(ValueError,'budget'):
+            advance_gallery_step(self.store,self.client,self.tmp/'journal',self.request,
+                                 deadline=time.monotonic()+60,claim=self.claim,ledger=self.tmp/'ledger',
+                                 renew=self.fence,check_budget=budget)
+        self.assertEqual(self.imports,[self.identity])
+        self.assertEqual(self.store.inspect(self.request)['state'],'candidate_images_pending')
+
+    def test_automatic_diagnostic_allowed(self):
+        from optimization_worker.research_return_bridge import _auto_browser_handlers
+        handlers = _auto_browser_handlers({'captcha_attempt_diagnostic':lambda *a:None},self.store,self.request)
+        self.assertIn('captcha_attempt_diagnostic',handlers)
+
     def test_pending_failure_across_leases(self):
         self.pending.pop('gallery_manifests')
         self.pending['result']['candidates'].append(dict(self.candidate,item_id='456'))
@@ -171,11 +189,16 @@ class AutoRecovery(ExecutorCase):
         self.client.request.side_effect=TimeoutError()
         self.assertFalse(self.socket('candidate_failure',**failure)['accepted'])
         self.assertEqual(self.socket()['binding']['gallery_step']['stage'],'worker')
+        from optimization_worker.research_service import pending_auto_failure
+        self.assertTrue(pending_auto_failure(self.store.inspect(self.request)))
+        self.claim.update(lease_epoch=2,lease_token='rotated')
         self.client.request.side_effect=lambda m,p,b:{k:b['failure'][k] for k in ('identity','attempt_id')}
         self.advance()
         self.assertEqual([c.args[2]['failure']['attempt_id'] for c in self.client.request.call_args_list],
                          [step['attempt_id']]*2)
         self.bridge=self.reopen()
+        self.assertEqual(self.client.request.call_args.args[2]['lease_epoch'],2)
+        self.assertFalse(pending_auto_failure(self.store.inspect(self.request)))
         retry=self.socket()['binding']['gallery_step']
         self.assertNotEqual(retry['attempt_id'],step['attempt_id'])
         self.assertEqual(self.socket('candidate_failure',**dict(failure,attempt_id=retry['attempt_id']))['failure']['decision'],'skipped')
@@ -315,6 +338,26 @@ class AutoMetrics(unittest.TestCase):
         with patch.dict(os.environ,{KEY:AUTO}),patch('optimization_worker.frozen_gallery.local_only',return_value=True):
             self.assertFalse(gallery_dispatch_ready(record,probe,probe,store,None,'unused'))
         probe.assert_not_called()
+
+    def test_timeout_before_plan(self):
+        import sqlite3
+        from contextlib import closing
+        from scripts.report_gallery_diagnostics import all_epochs
+        with tempfile.TemporaryDirectory() as d:
+            def insert(kind,table,cols,values):
+                with closing(sqlite3.connect(Path(d)/('research-scoped-'+kind+'.sqlite'))) as db,db:
+                    db.execute('CREATE TABLE '+table+'('+cols+')')
+                    db.executemany('INSERT INTO '+table+' VALUES('+','.join('?'*len(values[0]))+')',values)
+            claim = dict(id=1,lease_epoch=1,company_id=3,input_hash='same',snapshot_id=5,payload={})
+            insert('worker','runs','record',[(json.dumps(dict(request_id='a',claim=claim)),)])
+            insert('host','requests','id,record',[('a',json.dumps(dict(request_id='a',payload={},state='unknown')))])
+            insert('dispatch','invocation_telemetry','id,request_id,timestamp,stage,code,elapsed_ms',
+                   [(1,'a','2026-12-23T07:01:00','process','started',0),
+                    (2,'a','2026-12-23T07:31:00','process','timeout',1800000)])
+            report = all_epochs(d,1)
+            self.assertEqual(report['invocation_usage']['timeouts'],1)
+            self.assertTrue(report['invocation_usage']['incomplete'])
+            self.assertFalse(report['epochs'][0]['plan_bound'])
 
     def test_expired_probe_and_budget(self):
         from optimization_worker.research_capability_probe import SingleFlightReadiness
