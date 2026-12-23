@@ -775,7 +775,7 @@ def gallery_advanced(request, previous, current):
             return False
         old_step = next_gallery_step(previous)
         from .direct_collection_mode import gallery_mode
-        if old_step['stage'] == 'manifest' and gallery_mode(current) == 'worker':
+        if old_step['stage'] == 'manifest' and gallery_mode(current) in ('worker', 'worker_auto'):
             from .research_result_candidates import gallery_attempt
             pid = old_step['identity']
             prior = previous['collector_pending'].get('gallery_failures', {}).get(pid, [])

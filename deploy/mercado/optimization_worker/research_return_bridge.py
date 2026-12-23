@@ -592,9 +592,9 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
             after_reconcile()
         return count
     def finish_round(c):
-        from .direct_collection_mode import gallery_mode
+        from .direct_collection_mode import worker_manages_gallery
         current = store.inspect(request_id)
-        if gallery_mode(current) == 'worker' and (current.get('collector_pending') or {}).get('candidate_import_v1'):
+        if worker_manages_gallery(current) and (current.get('collector_pending') or {}).get('candidate_import_v1'):
             raise ValueError('Worker owns finalization')
         if (store.inspect(request_id).get('collector_plan') or {}).get('search_group_digest'):
             poll_progress()
@@ -1108,7 +1108,7 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
                     failures=current_record['collector_pending'].get('gallery_failures',{})
                     step['gallery_retry']=bool(failures.get(step['identity']))
             from .gallery_executor import owns_step
-            if mode == 'worker' and step['stage'] == 'manifest':
+            if mode in ('worker', 'worker_auto') and step['stage'] == 'manifest':
                 from .research_result_candidates import gallery_attempt
                 step['attempt_id'] = gallery_attempt(current_record, step)
                 step['gallery_retry'] = bool(current_record['collector_pending'].get('gallery_failures', {}).get(step['identity']))
@@ -1414,7 +1414,7 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
 
     def candidate_failure(c,d):
         from .research_result_candidates import record_candidate_failure, reserve_failure
-        from .direct_collection_mode import is_direct_collection, gallery_mode
+        from .direct_collection_mode import is_direct_collection, worker_manages_gallery
         record=store.inspect(request_id)
         if is_direct_collection(record):
             direct_gallery_context(c)
@@ -1425,7 +1425,7 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
             require_gallery_identity(d)
         pending = record['collector_pending']
         result = pending['result']
-        reserved = gallery_mode(record) == 'worker' or bool(pending.get('gallery_failure_intent'))
+        reserved = worker_manages_gallery(record) or bool(pending.get('gallery_failure_intent'))
         if not pending.get('gallery_failure_intent'):
             require_gallery_budget(c,record)
         if reserved:
@@ -1539,8 +1539,8 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
     }
     def legacy_gallery_write(handler):
         def run(c, data):
-            from .direct_collection_mode import gallery_mode
-            if os.environ.get('OPTIMIZATION_SHEIN_GALLERY_MODE') == 'worker' and gallery_mode(store.inspect(request_id)) == 'worker':
+            from .direct_collection_mode import worker_manages_gallery
+            if os.environ.get('OPTIMIZATION_SHEIN_GALLERY_MODE') in ('worker', 'worker_auto') and worker_manages_gallery(store.inspect(request_id)):
                 raise ValueError('Worker owns gallery writes')
             return handler(c, data)
         return run

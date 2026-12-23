@@ -195,17 +195,14 @@ def isolate_prepared_research(store, request, diagnostic=None):
 
 def run_local_gallery(store, client, journal, request, *, dispatcher=None):
     """Use the same guarded handler as the socket before starting any browser."""
-    from .direct_collection_mode import is_shein_quick_gallery
-    from .gallery_executor import owns_step
+    from .gallery_executor import local_gallery_work
     from .host_session import UnknownHostRequest
     from .research_return_bridge import build_bridge, next_gallery_step
     try:
         record = store.inspect(request)
     except UnknownHostRequest:
         return False
-    if not is_shein_quick_gallery(record) or record.get('retired'):
-        return False
-    if not record['collector_pending'].get('gallery_failure_intent') and not owns_step(record, next_gallery_step(record)):
+    if not local_gallery_work(record):
         return False
     bridge = build_bridge(request, client, store, journal, progress_only=True,
                           ledger_path_override=Path(journal).parent/'collector-bindings.sqlite')

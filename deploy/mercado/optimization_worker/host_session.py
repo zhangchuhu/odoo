@@ -564,6 +564,9 @@ class SessionStore:
                 action.update(action='retry_generation_service', expected_unknown_at=failure['observed_at'], not_before=failure['not_before'])
             elif r['state'] == 'candidate_images_pending':
                 action['action'] = 'collect_candidate_images'
+                from .direct_collection_mode import gallery_mode
+                if gallery_mode(action) == 'worker_auto' and gallery_mode(r) == 'worker':
+                    action['gallery_compat'] = True
                 action['candidates'] = r['collector_pending']['result']['candidates']
                 action['candidate_uploads'] = r['collector_pending'].get('candidate_uploads', {})
                 action['gallery_manifests'] = {

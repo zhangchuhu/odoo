@@ -31,7 +31,18 @@ def is_shein_quick_gallery(record):
 def gallery_mode(record):
     import os
     mode = os.environ.get('OPTIMIZATION_SHEIN_GALLERY_MODE', 'legacy')
-    return mode if mode in ('compact', 'worker') and is_shein_quick(record) else 'legacy'
+    if mode not in ('compact', 'worker', 'worker_auto') or not is_shein_quick(record):
+        return 'legacy'
+    if mode == 'worker_auto' and record.get('state') == 'candidate_images_pending':
+        pending = record.get('collector_pending')
+        if record.get('gallery_compat') or (pending is not None and
+                (pending.get('candidate_import_v1') is not True or not pending['result'].get('ranking_manifest'))):
+            return 'worker'
+    return mode
+
+
+def worker_manages_gallery(record):
+    return gallery_mode(record) in ('worker', 'worker_auto')
 
 
 def resume_without_source(record):

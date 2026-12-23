@@ -5,15 +5,23 @@ from pathlib import Path
 
 from .client import APIError, gallery_deadline
 from .collector_progress import CollectorProgressError
-from .direct_collection_mode import gallery_mode, is_shein_quick_gallery
+from .direct_collection_mode import worker_manages_gallery, is_shein_quick_gallery
 from .ranked_import import park, UNKNOWN
 
 
 def owns_step(record, step):
     return (not record.get('retired') and is_shein_quick_gallery(record)
-            and gallery_mode(record) == 'worker'
+            and worker_manages_gallery(record)
             and (step['stage'] in ('image', 'reconcile_image', 'import', 'reconcile_import')
                  or (step['stage'] == 'finish' and record['collector_pending'].get('candidate_import_v1') is True)))
+
+
+def local_gallery_work(record):
+    if record.get('retired') or not is_shein_quick_gallery(record):
+        return False
+    from .research_return_bridge import next_gallery_step
+    return bool(record['collector_pending'].get('gallery_failure_intent')
+                or owns_step(record, next_gallery_step(record)))
 
 
 def send_current_image(store, client, request, claim, step, ledger, renew, check_budget):

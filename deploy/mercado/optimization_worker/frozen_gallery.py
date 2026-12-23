@@ -320,6 +320,10 @@ def guard_existing(store,client,claim,request):
 
 
 def local_only(record):
+    from .gallery_executor import local_gallery_work
+    from .direct_collection_mode import gallery_mode
+    if gallery_mode(record) == 'worker_auto' and local_gallery_work(record):
+        return True
     from .research_return_bridge import next_gallery_step
     if record.get('ranked_transfer',{}).get('phase') in ('prepared','authorized'):
         return True
