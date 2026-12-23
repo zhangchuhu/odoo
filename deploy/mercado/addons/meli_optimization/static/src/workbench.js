@@ -5,7 +5,7 @@ import { useService } from '@web/core/utils/hooks';
 import { user } from '@web/core/user';
 import { ScreeningRunPanel } from './screening_run';
 import { session } from '@web/session';
-import { searchGroupRows, rankingDetails, rankingProgressText, rankedTaskVisible, garmentUsage, garmentScope, garmentPrice, candidateRows, displayValue, moveSelection, productFactsView, libraryGalleryLabel, libraryMetadataOrigin, productSourceImages, groupResearchRetries, visibleCollectionTasks, groupImageTasks, imagePlanGroups, imageReviewWaiting, workbenchLocation, workbenchListPosition, collectionSubmission } from './workbench_helpers';
+import { makeLibraryList, searchGroupRows, rankingDetails, rankingProgressText, rankedTaskVisible, garmentUsage, garmentScope, garmentPrice, candidateRows, displayValue, moveSelection, productFactsView, libraryGalleryLabel, libraryMetadataOrigin, productSourceImages, groupResearchRetries, visibleCollectionTasks, groupImageTasks, imagePlanGroups, imageReviewWaiting, workbenchLocation, workbenchListPosition, collectionSubmission } from './workbench_helpers';
 
 const SIZE_CHART_FIELDS = {
     bust:'胸围', waist:'腰围', skirt_length:'裙长', dress_length:'连衣裙长', hip:'臀围',
@@ -72,7 +72,7 @@ export class OptimizationWorkbench extends Component {
         this.state = useState({ decisionPages:{}, tokenRows:[], garments:this.newGarments(), loading: false, priceBusy: false, priceProgress: '', metricBusy: false, metricProgress: '', effects: null, effectError: '', effectDraft: {date:'', type:'price', note:''}, effectScope:'listing', error: '', data: null, detail: null, tab: 'snapshot', query: '', page: 0,
             batch: '', status: '', shop: '', site: '', section: 'cases',
             screening: null, screeningShowCases: false, screeningQuery: '', screeningDisposition: '', screeningPage: 0, modal: '', form: {}, variantShops: [], variantForm: {}, variantPreview: null, variantSelection: [], variantResults: null, taskType: 'product.facts',
-            taskValues: {}, selections: {}, imagePlanSelections: {}, preview: null, imagePublishPreview: null, imagePublishVariant: '', imagePublishSkuConfirmed: false, imageDecision: null, collections: [], collectionStartStatus: null, collectionFilters: {query:'',platform:''}, collectionApplied: {}, library: [], librarySelection: null, libraryContext: null, libraryIndices: [], garmentArtifact: '', garmentUploadBusy: false, detailLinkUrl: '', detailLinkPreview: '', detailLinkJobs: [], detailLinkError: '', libraryQuery: '', librarySite: '', libraryFilters: {query:'', platform:'', dateFrom:'', dateTo:''}, libraryApplied: {}, libraryPage: 0, libraryPageSize: 20, libraryTotal: 0, libraryResults: [] });
+            taskValues: {}, selections: {}, imagePlanSelections: {}, preview: null, imagePublishPreview: null, imagePublishVariant: '', imagePublishSkuConfirmed: false, imageDecision: null, collections: [], collectionStartStatus: null, collectionFilters: {query:'',platform:''}, collectionApplied: {}, library: [], librarySelection: null, libraryContext: null, libraryIndices: [], garmentArtifact: '', garmentUploadBusy: false, detailLinkUrl: '', detailLinkPreview: '', detailLinkJobs: [], detailLinkError: '', libraryQuery: '', librarySite: '', libraryMain: makeLibraryList() });
         Object.assign(this.state, initialList);
         try { const saved = JSON.parse(sessionStorage.getItem(this.imagePlanKey) || '{}'); if (saved && typeof saved === 'object' && !Array.isArray(saved)) this.state.imagePlanSelections = saved; } catch {}
         this.tabs = [['snapshot','商品快照'],['facts','商品事实'],['tasks','任务队列'],['titles','标题候选'],['research','爆款研究'],
@@ -646,12 +646,15 @@ export class OptimizationWorkbench extends Component {
             if (section === 'garments') return this.refreshGarments();
             // These lists only need the existing company and permission context.
             const independentList = section === 'collections' || section === 'library';
+            const main = this.state.libraryMain;
+            const libraryRequest = section === 'library' ? ++main.requestId : null;
+            const libraryScope = this.libraryScope();
             const [data, collections, library] = await Promise.all([
                 independentList && this.state.data ? this.state.data : this.rpc('workbench_overview', [
                     this.state.query, this.state.page, this.state.batch || false, this.state.status, this.state.shop, this.state.site,
                 ]),
                 section === 'collections' ? this.rpc('workbench_collections', []) : null,
-                section === 'library' ? this.readLibraryPage(this.state.libraryPage, this.state.libraryApplied) : null,
+                section === 'library' ? this.readLibraryPage(main, main.page, main.applied) : null,
             ]);
             if (!current()) return;
             const batch = Number(this.state.batch);
@@ -660,6 +663,7 @@ export class OptimizationWorkbench extends Component {
                 : null;
             const detail = detailId ? await this.rpc('workbench_detail',[detailId]) : null;
             if (!current()) return;
+            if (library && (main.requestId !== libraryRequest || this.libraryScope() !== libraryScope)) return;
             this.state.data = data;
             if (section === 'tokens') {
                 if (data.can_manage_tokens) return await this.readTokens();
@@ -669,7 +673,7 @@ export class OptimizationWorkbench extends Component {
             if (!detailId) this.state.screening = screening || null;
             if (section === 'detailLinks' && !detailId) return this.refreshDetailLinkJobs();
             if (collections) this.state.collections = collections;
-            if (library) this.setLibraryPage(library);
+            if (library) this.setLibraryPage(main, library);
             if (detail) {
                 this.state.detail = detail;
                 this.state.selections = {}; this.state.preview = null;
@@ -1353,43 +1357,41 @@ export class OptimizationWorkbench extends Component {
             this.state.librarySelection=entry;this.state.modal='library-detail';
         });
     }
-    get filteredLibrary() { return this.state.libraryResults; }
-    get libraryPageCount() {
-        return Math.ceil(this.state.libraryTotal / this.state.libraryPageSize);
+    get filteredLibrary() { return this.state.libraryMain.rows; }
+    readLibraryPage(list, page, filters) {
+        return this.rpc('workbench_library', ['', '', {...filters, withFacets:true}, page * list.pageSize, list.pageSize]);
     }
-    get libraryPageNumbers() {
-        const first = Math.max(0, Math.min(this.state.libraryPage - 2, this.libraryPageCount - 5));
-        return Array.from({length: Math.min(5, this.libraryPageCount)}, (_, i) => first + i);
+    setLibraryPage(list, result) {
+        Object.assign(list, {
+            rows:result.rows, total:result.total, pageSize:result.limit,
+            page:Math.floor(result.offset / result.limit), facets:result.facets || {styles:[], platforms:[]},
+        });
     }
-    readLibraryPage(page, filters) {
-        const size = this.state.libraryPageSize;
-        return this.rpc('workbench_library', ['', '', filters, page * size, size]);
+    async fetchLibraryPage(list = this.state.libraryMain, page = list.page, filters = list.applied, scroll = false) {
+        const scope = this.libraryScope(), version = this.navigationVersion;
+        const request = ++list.requestId;
+        const result = await this.readLibraryPage(list, page, filters);
+        if (this.disposed || request !== list.requestId || version !== this.navigationVersion ||
+            this.libraryScope() !== scope) return;
+        list.applied = filters;
+        this.setLibraryPage(list, result);
+        if (scroll) globalThis.document?.querySelector('.meli-workbench .mw-main')?.scrollTo(0, 0);
     }
-    setLibraryPage(result) {
-        this.state.libraryResults = result.rows;
-        this.state.libraryTotal = result.total;
-        this.state.libraryPageSize = result.limit;
-        this.state.libraryPage = Math.floor(result.offset / result.limit);
+    applyLibraryFilters(list = this.state.libraryMain) {
+        return this.perform(() => this.fetchLibraryPage(list, 0, {...list.applied,
+            query:list.draft.query, dateFrom:list.draft.dateFrom, dateTo:list.draft.dateTo}), '', true);
     }
-    async fetchLibraryPage(page = this.state.libraryPage, filters = this.state.libraryApplied, scroll = false) {
-        const scope = this.loadScope();
-        const result = await this.readLibraryPage(page, filters);
-        if (this.disposed || this.loadScope() !== scope) return;
-        this.state.libraryApplied = filters;
-        this.setLibraryPage(result);
-        if (scroll) document.querySelector('.meli-workbench .mw-main')?.scrollTo(0, 0);
+    selectLibraryFacet(list, field, key) {
+        return this.perform(() => this.fetchLibraryPage(list, 0, {...list.applied, [field]:key}), '', true);
     }
-    async applyLibraryFilters() {
-        return this.perform(() => this.fetchLibraryPage(0, {...this.state.libraryFilters}));
-    }
-    async resetLibraryFilters() {
+    resetLibraryFilters(list = this.state.libraryMain) {
         if (this.state.loading) return;
-        this.state.libraryFilters = {query:'', platform:'', dateFrom:'', dateTo:''};
-        return this.applyLibraryFilters();
+        list.draft = makeLibraryList().draft;
+        return this.perform(() => this.fetchLibraryPage(list, 0, {...list.draft}), '', true);
     }
-    async goToLibraryPage(page) {
-        if (page < 0 || page >= this.libraryPageCount || page === this.state.libraryPage) return;
-        return this.perform(() => this.fetchLibraryPage(page, this.state.libraryApplied, true));
+    goToLibraryPage(page, list = this.state.libraryMain) {
+        if (page < 0 || page >= list.pageCount || page === list.page) return;
+        return this.perform(() => this.fetchLibraryPage(list, page, list.applied, true), '', true);
     }
     async filterLibrary() {
         const context = this.state.libraryContext;

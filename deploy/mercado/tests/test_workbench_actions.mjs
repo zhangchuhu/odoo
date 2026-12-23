@@ -6,10 +6,10 @@ globalThis.__workbenchHelpers = workbenchHelpers;
 const source = (await readFile(new URL('../addons/meli_optimization/static/src/workbench.js', import.meta.url), 'utf8'))
     .replace(/^import .*;$/gm, '')
     .replace("registry.category('actions').add('meli_optimization.workbench', OptimizationWorkbench);", '');
-const { OptimizationWorkbench } = await import('data:text/javascript,' + encodeURIComponent('class Component {}\nconst { imageReviewWaiting, collectionSubmission, productSourceImages, garmentUsage, garmentScope, garmentPrice, workbenchLocation, displayValue }=globalThis.__workbenchHelpers;\n' + source));
+const { OptimizationWorkbench } = await import('data:text/javascript,' + encodeURIComponent('class Component {}\nconst { makeLibraryList, imageReviewWaiting, collectionSubmission, productSourceImages, garmentUsage, garmentScope, garmentPrice, workbenchLocation, displayValue }=globalThis.__workbenchHelpers;\n' + source));
 function fixture() {
     const ui = Object.create(OptimizationWorkbench.prototype);
-    ui.state = {loading:false, detail:{id:1,revision:1,snapshot:{id:1},artifacts:[]}, selections:{7:[0]},modal:'',preview:null};
+    ui.state = {libraryMain:workbenchHelpers.makeLibraryList(), loading:false, detail:{id:1,revision:1,snapshot:{id:1},artifacts:[]}, selections:{7:[0]},modal:'',preview:null};
     ui.notification = {add(){}};
     return ui;
 }
@@ -321,35 +321,37 @@ test('rapid batch switches install only final scope after pending refresh', asyn
 });
 test('library queries and pages are sent to server', async (t) => {
     const ui=fixture(), calls=[];
-    ui.state.libraryFilters={query:'vestido',platform:'SHEIN US',dateFrom:'',dateTo:''};
-    ui.state.libraryPage=0;
-    ui.state.libraryPageSize=20;
+    const list=ui.state.libraryMain;
+    list.draft.query='vestido';
+    list.applied.platform='shein-us';
+    const expected={...list.draft,platform:'shein-us',withFacets:true};
     ui.rpc=async (method,args)=>{
         calls.push([method,args]);
         return {rows:[{id:args[3]+1}],total:80,limit:20,offset:args[3]};
     };
     await ui.applyLibraryFilters();
-    assert.deepEqual(calls[0],['workbench_library',['','',ui.state.libraryFilters,0,20]]);
-    assert.equal(ui.state.libraryTotal,80);
-    assert.equal(ui.libraryPageCount,4);
+    assert.deepEqual(calls[0],['workbench_library',['','',expected,0,20]]);
+    assert.equal(list.total,80);
+    assert.equal(list.pageCount,4);
     const previous=globalThis.document;
     t.after(()=>{ if(previous===undefined) delete globalThis.document; else globalThis.document=previous; });
     globalThis.document={querySelector:()=>null};
     await ui.goToLibraryPage(1);
-    assert.deepEqual(calls[1],['workbench_library',['','',ui.state.libraryFilters,20,20]]);
-    assert.equal(ui.state.libraryPage,1);
-    assert.equal(ui.state.libraryResults[0].id,21);
+    assert.deepEqual(calls[1],['workbench_library',['','',expected,20,20]]);
+    assert.equal(list.page,1);
+    assert.equal(ui.state.libraryMain.rows[0].id,21);
     assert.equal(ui.state.error,'');
     await ui.goToLibraryPage(4);
     assert.equal(calls.length,2);
 });
 test('busy library request cannot install filters it did not fetch', async () => {
-    const ui=fixture(); let done; ui.state.libraryFilters={query:'first'};ui.state.libraryApplied={};ui.state.libraryPage=0;ui.state.libraryPageSize=50;
+    const ui=fixture(), list=ui.state.libraryMain; let done;
+    list.draft.query='first';
     ui.rpc=()=>new Promise(r=>{done=r;}); const pending=ui.applyLibraryFilters();
-    ui.state.libraryFilters={query:'second'}; await ui.applyLibraryFilters();
-    assert.deepEqual(ui.state.libraryApplied,{});
+    list.draft.query='second'; await ui.applyLibraryFilters();
+    assert.equal(list.applied.query,'');
     done({rows:[],total:0,limit:50,offset:0});await pending;
-    assert.deepEqual(ui.state.libraryApplied,{query:'first'});
+    assert.equal(list.applied.query,'first');
 });
 test('title optimization starts for the current case and does not change a later view', async () => {
     const ui=fixture(); ui.navigationVersion=0; const calls=[]; let resolve;
@@ -849,7 +851,8 @@ test('recording an already matching title uses its preview digest and never requ
 test('collection and gallery lists reuse loaded context and skip unrelated product overview', async () => {
     const ui = fixture(), calls = [];
     const data = {company:'A',can_edit:true,rows:[]};
-    Object.assign(ui.state, {detail:null, data, section:'collections', libraryPage:1, libraryPageSize:20, libraryApplied:{}});
+    Object.assign(ui.state, {detail:null, data, section:'collections'});
+    ui.state.libraryMain.page=1;
     ui.rpc = async (method, args) => {
         calls.push(method);
         if (method === 'workbench_collections') return [{id:123}];
@@ -860,7 +863,7 @@ test('collection and gallery lists reuse loaded context and skip unrelated produ
     assert.deepEqual(ui.state.collections, [{id:123}]);
     ui.state.section = 'library';
     await ui.load();
-    assert.deepEqual(ui.state.libraryResults, [{id:456}]);
+    assert.deepEqual(ui.state.libraryMain.rows, [{id:456}]);
     assert.equal(ui.state.data, data);
     assert.deepEqual(calls, ['workbench_collections', 'workbench_library']);
     ui.state.data = null;
@@ -871,7 +874,7 @@ test('collection and gallery lists reuse loaded context and skip unrelated produ
 
 test('restored gallery requests its page without waiting for the initial overview', async () => {
     const ui = fixture(), calls = [];
-    Object.assign(ui.state, {detail:null, data:null, section:'library', libraryPage:0, libraryPageSize:20, libraryApplied:{}});
+    Object.assign(ui.state, {detail:null, data:null, section:'library'});
     let finish;
     ui.rpc = (method) => {
         calls.push(method);
@@ -1629,4 +1632,37 @@ test('promotion submit blocks store switch even after leaving the activity view'
     assert.equal(await ui.switchStore(2,()=>assert.fail()),false);
     resolve({});
     await pending;
+});
+
+test('library facet clicks apply both dimensions and paging preserves applied filters', async () => {
+    const ui=fixture(), calls=[];
+    const list=ui.state.libraryMain=workbenchHelpers.makeLibraryList();
+    ui.rpc=async (method,args)=>{
+        calls.push(args);
+        return {rows:[{id:args[3]+1}],total:42,offset:args[3],limit:20,facets:{styles:[{key:'dress'}]}};
+    };
+    list.draft.query='azul';
+    await ui.applyLibraryFilters(list);
+    list.draft.query='draft';
+    await ui.selectLibraryFacet(list,'platform','temu');
+    await ui.selectLibraryFacet(list,'style','dress');
+    await ui.goToLibraryPage(1,list);
+    assert.equal(calls.length,4);
+    assert.deepEqual(calls[3],['','',{query:'azul',platform:'temu',style:'dress',dateFrom:'',dateTo:'',withFacets:true},20,20]);
+    assert.equal(list.page,1);
+    assert.equal(list.facets.styles[0].key,'dress');
+    await ui.selectLibraryFacet(list,'style','');
+    assert.equal(list.applied.platform,'temu');
+    assert.equal(list.page,0);
+    await ui.resetLibraryFilters(list);
+    assert.deepEqual(list.applied,workbenchHelpers.makeLibraryList().applied);
+    assert.equal(list.draft.query,'');
+});
+test('late library scope response is ignored', async () => {
+    const ui=fixture(), list=ui.state.libraryMain=workbenchHelpers.makeLibraryList();
+    ui.state.data={company_id:1};
+    ui.rpc=async()=>{ui.state.data.company_id=2;return {rows:[{id:2}],total:1,offset:0,limit:20};};
+    await ui.selectLibraryFacet(list,'style','dress');
+    assert.deepEqual(list.rows,[]);
+    assert.equal(list.applied.style,'');
 });

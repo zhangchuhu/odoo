@@ -344,3 +344,16 @@ export function searchGroupRows(data) {
     return data.rows.map(row => ({...row, name:names[row.group],
         label:[states[row.status], reasons[row.reason]].filter(Boolean).join(" · ")}));
 }
+
+export function makeLibraryList() {
+    const draft = {query:'', platform:'', style:'', dateFrom:'', dateTo:''};
+    return {
+        draft, applied:{...draft}, facets:{styles:[], platforms:[]}, page:0,
+        pageSize:20, rows:[], total:0, requestId:0,
+        get pageCount() { return Math.ceil(this.total / this.pageSize); },
+        get pages() {
+            const first = Math.max(0, Math.min(this.page - 2, this.pageCount - 5));
+            return Array.from({length: Math.min(5, this.pageCount)}, (_, i) => first + i);
+        },
+    };
+}

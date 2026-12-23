@@ -241,3 +241,13 @@ test('mixed plans retain confirmed composition order and show all frozen candida
         {id:'16',source:'公司图 Blue',anchor:false}]);
     assert.equal(group.targetColor,'black');
 });
+
+test('library facets use accessible controls and label the collected item', () => {
+    const xml = readFileSync(new URL('../addons/meli_optimization/static/src/workbench.xml', import.meta.url), 'utf8');
+    const facets = xml.split('t-name="meli_optimization.LibraryFilters"')[1];
+    assert.ok(facets);
+    assert.match(facets,/t-att-aria-pressed/);
+    assert.match(facets,/entry.style_label/);
+    assert.match(facets,/entry.platform_label/);
+    assert.match(facets,/标题推断/);
+});
