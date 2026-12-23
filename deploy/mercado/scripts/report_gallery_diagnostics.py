@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import sqlite3
 
+from optimization_worker.gallery_diagnostics import usage_summary
 from optimization_worker import ranked_pool
 from optimization_worker.research_return_bridge import next_gallery_step
 from optimization_worker.search_term_metrics import archived_search
@@ -52,9 +53,12 @@ def report(directory, task, epoch=None):
         uploads = record.get('candidate_image_receipts', {}) if resolved else pending.get('candidate_uploads', {})
         pool = ranked_pool.state(ledger, scope)
         budget = pool['policy']['budget'] + pool.get('extension', 0)
+        confirmed = (result['homepage_gallery_counts']['imported'] if resolved
+                     else sum(v.get('state')=='confirmed' for v in imports.values()))
         path = (Path(directory) / 'research-scoped-dispatch.sqlite').resolve()
         with closing(sqlite3.connect(path.as_uri()+'?mode=ro', uri=True)) as db:
             events = timeline(db, scope[0])
+            usage = usage_summary(db, scope[0], confirmed)
         reason = record.get('reason')
         return dict(task=task, epoch=claim['lease_epoch'], snapshot=claim['snapshot_id'],
                     import_attempts=imports.get(identity,{}).get('attempts',0),
@@ -63,8 +67,7 @@ def report(directory, task, epoch=None):
                                                  'ranked_budget_exhausted','captcha_required','login_required') else None,
                     processed=ranking['decision_count'] if 'decision_count' in ranking else len(ranking['decisions']),
                     target=ranking['k'],
-                    confirmed=(result['homepage_gallery_counts']['imported'] if resolved
-                               else sum(v.get('state')=='confirmed' for v in imports.values())),
+                    confirmed=confirmed, invocation_usage=usage,
                     confirmed_images=sum(v.get('state')=='confirmed' for v in uploads.values()),
                     pending_step=step.get('stage'), current=identity or None,
                     active_seconds_recorded=round(pool['elapsed'], 1), budget_seconds=budget,

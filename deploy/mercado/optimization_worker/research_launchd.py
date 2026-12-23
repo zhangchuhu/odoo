@@ -31,6 +31,14 @@ def scoped_identity_preflight(client, task_id, *, resume=None, case_id=None):
     except Exception:
         return False
 
+GALLERY_ENV = 'OPTIMIZATION_SHEIN_GALLERY_MODE'
+
+
+def gallery_setting():
+    value = os.environ.get(GALLERY_ENV, 'legacy')
+    return value if value in ('legacy','compact','worker') else 'legacy'
+
+
 def four_group_scope():
     value = os.environ.get('SHEIN_FOUR_GROUP_SNAPSHOTS','off')
     if value not in ('off','all'):
@@ -61,6 +69,7 @@ def service_environment(values, root, private, home, *, scoped=False):
         'OPTIMIZATION_CODEX_PROXY':'http://127.0.0.1:7897',
         'OPTIMIZATION_USE_LIVE_ADAPTERS':'1','OPTIMIZATION_PROBE_CASE_ID':'229'}
     if scoped:
+        result[GALLERY_ENV] = gallery_setting()
         result['SHEIN_FOUR_GROUP_SNAPSHOTS']=four_group_scope()
         result[MODE_ENV] = configured_mode()
         result['SHEIN_AUTO_ROUND_SUBMIT']=auto_round_scope()
@@ -79,6 +88,7 @@ def plist_bytes(root, private, *, scoped=False):
     if type(scoped) is not bool: raise ValueError('Invalid scoped mode')
     variables={'PATH':'/opt/homebrew/bin:/usr/bin:/bin','PYTHONPATH':str(root/'deploy/mercado')}
     if scoped:
+        variables[GALLERY_ENV] = gallery_setting()
         variables['SHEIN_FOUR_GROUP_SNAPSHOTS']=four_group_scope()
         variables[MODE_ENV] = configured_mode()
         variables['SHEIN_AUTO_ROUND_SUBMIT']=auto_round_scope()
@@ -167,6 +177,7 @@ def main():
     os.chdir(root)
     python=str(root/'.venv/bin/python')
     if scoped:
+        print(f'{GALLERY_ENV}={environment[GALLERY_ENV]}', file=sys.stderr, flush=True)
         print(f'{MODE_ENV}={environment[MODE_ENV]}', file=sys.stderr, flush=True)
         print('SHEIN_FOUR_GROUP_SNAPSHOTS='+environment['SHEIN_FOUR_GROUP_SNAPSHOTS']+' revision=1',file=sys.stderr,flush=True)
         print('SHEIN_AUTO_ROUND_SUBMIT='+environment['SHEIN_AUTO_ROUND_SUBMIT'], file=sys.stderr, flush=True)

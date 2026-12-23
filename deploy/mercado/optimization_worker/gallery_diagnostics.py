@@ -99,7 +99,7 @@ def bridge_detail(operation, message, response):
                 return f'sort_q{index}_{code}'
         step = binding.get('gallery_step')
         stage = step.get('stage') if isinstance(step, dict) else None
-        if stage in ('manifest', 'image', 'reconcile_image', 'import', 'reconcile_import', 'paused', 'finish', 'complete'):
+        if stage in ('worker', 'manifest', 'image', 'reconcile_image', 'import', 'reconcile_import', 'paused', 'finish', 'complete'):
             return 'gallery_' + stage
     if not isinstance(data, dict):
         return
@@ -125,3 +125,44 @@ def bridge_detail(operation, message, response):
             'product_not_available', 'gallery_image_failed') and isinstance(failure, dict)
             and failure.get('decision') in ('retry', 'skipped')):
         return code + ':' + failure['decision']
+
+
+def usage_code(usage):
+    if not isinstance(usage, dict):
+        return
+    counts = [usage.get(name) for name in ('input_tokens','cached_input_tokens','output_tokens')]
+    if all(type(n) is int and 0 <= n < 10**12 for n in counts) and counts[1] <= counts[0]:
+        return ':'.join(map(str, counts))
+
+
+def usage_summary(db, request, confirmed):
+    """One request only. Historical journals without usage must not report zero cost."""
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='invocation_telemetry'").fetchone():
+        return None
+    rows = db.execute("""SELECT stage, code FROM invocation_telemetry WHERE request_id=?
+        AND stage IN ('gallery_mode','prompt_chars','source_attached','process','usage_tokens',
+                      'codex_event','bridge') ORDER BY id""", (request,))
+    launches = turns = samples = retries = skips = 0
+    totals = [0,0,0]
+    prompts = []
+    modes = set()
+    for stage, code in rows:
+        if stage == 'gallery_mode' and code in ('legacy','compact','worker'):
+            modes.add(code)
+        elif stage == 'prompt_chars' and re.fullmatch('[0-9]{1,12}',code):
+            prompts.append(int(code))
+        elif stage == 'process' and code == 'started':
+            launches += 1
+        elif stage == 'codex_event' and code == 'turn_completed':
+            turns += 1
+        elif stage == 'bridge' and code.startswith('candidate_failure:'):
+            retries += code.endswith(':retry:ok')
+            skips += code.endswith(':skipped:ok')
+        elif stage == 'usage_tokens' and re.fullmatch('[0-9]{1,12}(:[0-9]{1,12}){2}',code):
+            totals = [a+int(b) for a,b in zip(totals, code.split(':'))]
+            samples += 1
+    return dict(modes=sorted(modes), launches=launches, completed_turns=turns, usage_samples=samples,
+                max_prompt_chars=max(prompts,default=None), retry_receipts=retries, skip_receipts=skips,
+                input_tokens=totals[0] if samples else None, cached_input_tokens=totals[1] if samples else None,
+                output_tokens=totals[2] if samples else None,
+                tokens_per_item=round((totals[0]+totals[2])/confirmed,1) if confirmed and samples and samples==turns else None)

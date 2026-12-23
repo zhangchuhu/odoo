@@ -171,3 +171,18 @@ class VisualNativeLaunchTest(unittest.TestCase):
                     expected = '1' if scoped and raw == '1' else None
                     self.assertEqual(configured['EnvironmentVariables'].get(key), expected)
                     self.assertEqual(runtime.get(key), expected)
+
+
+class GalleryLauncher(unittest.TestCase):
+    def test_mode_is_scoped_and_validated(self):
+        import os, plistlib
+        from unittest.mock import patch
+        values = dict(ODOO_API_KEY='test', ODOO_OPTIMIZATION_URL='http://127.0.0.1:8069',
+                      OPTIMIZATION_JOURNAL='/unused', OPTIMIZATION_HOST_SESSION='/unused')
+        key = 'OPTIMIZATION_SHEIN_GALLERY_MODE'
+        for mode in ('worker','compact','legacy','bad'):
+            with patch.dict(os.environ,{key:mode}):
+                expected = 'legacy' if mode == 'bad' else mode
+                self.assertEqual(service_environment(values,'/r','/p','/h',scoped=True)[key],expected)
+                self.assertEqual(plistlib.loads(plist_bytes('/r','/p',scoped=True))['EnvironmentVariables'][key],expected)
+                self.assertNotIn(key,service_environment(values,'/r','/p','/h'))

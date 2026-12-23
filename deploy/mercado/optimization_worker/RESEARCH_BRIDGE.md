@@ -674,3 +674,13 @@ same variant. A skipped item hands control back to the ranked queue. The
 server and Worker deduplicate by identity and attempt. Pending failure
 acknowledgements are settled with that exact attempt before any new read.
 Authentication, browser and transport errors never consume an item attempt.
+
+### Rollout and measurement
+
+On the scoped research launch agent only, set OPTIMIZATION_SHEIN_GALLERY_MODE
+to legacy, compact or worker. Missing and invalid values select legacy. Change
+at an idle task boundary only. Drain unknown uploads, imports and any
+gallery_failure_intent before rolling back binaries. Do not reset host records.
+The scoped gallery diagnostic report includes invocation_usage for one
+request. Cached input is already included in input. Missing usage is unknown.
+Compare equal targets and similar failure rates, including all leases.

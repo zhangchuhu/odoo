@@ -1022,6 +1022,11 @@ class Dispatcher:
             err_read, err_write = os.pipe()
             started=time.monotonic(); stderr_seen=threading.Event()
             self._telemetry(request,checkpoint,'process','started',started)
+            from .direct_collection_mode import gallery_mode, is_shein_quick
+            if is_shein_quick(action):
+                self._telemetry(request,checkpoint,'gallery_mode',gallery_mode(action),started)
+                self._telemetry(request,checkpoint,'prompt_chars',str(len(prompt)),started)
+                self._telemetry(request,checkpoint,'source_attached',str(int(bool(initial_image))),started)
             self._telemetry(request,checkpoint,'gallery_stage',_diagnostic_gallery_stage(initial_record),started)
             def drain_stderr():
                 with os.fdopen(err_read,'rb') as reader:
@@ -1072,6 +1077,12 @@ class Dispatcher:
                             self._telemetry(request,checkpoint,'event_dropped','oversize',started)
                             continue
                         kind=event.get('type')
+                        if kind == 'turn.completed' and is_shein_quick(action):
+                            from .gallery_diagnostics import usage_code
+                            usage = usage_code(event.get('usage'))
+                            if usage:
+                                with suppress(sqlite3.Error):
+                                    self._telemetry(request,checkpoint,'usage_tokens',usage,started)
                         if kind in ('thread.started','turn.started','turn.completed','turn.failed','error','item.started','item.completed'):
                             try: self._telemetry(request,checkpoint,'codex_event',kind.replace('.','_'),started)
                             except sqlite3.Error: pass  # Keep draining even if diagnostics storage is unavailable.

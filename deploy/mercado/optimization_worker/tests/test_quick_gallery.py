@@ -243,3 +243,32 @@ class Attempts(GalleryCase):
                          ('manifest',dict(identity=self.identity, manifest={}, screenshot=b'abc'))]:
             with self.assertRaisesRegex(ValueError, 'Worker'):
                 self.call(op, **data)
+
+
+class Metrics(unittest.TestCase):
+    @patch.dict(os.environ, OPTIMIZATION_SHEIN_GALLERY_MODE='worker')
+    def test_usage_is_bounded_and_cached_not_counted_twice(self):
+        import sqlite3
+        from contextlib import closing
+        class Bridge:
+            request_id = 'r1'
+        store = Store()
+        store.action = quick(8)
+        def run(args, **kw):
+            self.assertNotIn('OPTIMIZATION_SHEIN_GALLERY_MODE',kw['env'])
+            self.assertLess(len(kw['input']),4000)
+            kw['stdout'].write(b'{"type":"turn.completed","usage":{"input_tokens":100,"cached_input_tokens":80,"output_tokens":10,"text":"SECRET"}}\n')
+            store.action['state']='resolved'
+            return subprocess.CompletedProcess(args,0)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/'journal'
+            d = Dispatcher(path, store, runner=run, host_probe=lambda:True,
+                           bridge_factory=lambda request: Bridge(), config=dict(home=tmp,cwd=tmp,computer_use_cwd=tmp))
+            self.assertEqual(d.tick(),'progress')
+            with closing(sqlite3.connect(path)) as db:
+                rows = db.execute('SELECT stage,code FROM invocation_telemetry').fetchall()
+                self.assertIn(('gallery_mode','worker'),rows)
+                self.assertIn(('usage_tokens','100:80:10'),rows)
+                self.assertNotIn('SECRET',str(rows))
+                from optimization_worker.gallery_diagnostics import usage_summary
+                self.assertEqual(usage_summary(db,'r1',2)['tokens_per_item'],55)
