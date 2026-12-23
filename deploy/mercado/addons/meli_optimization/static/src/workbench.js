@@ -72,7 +72,8 @@ export class OptimizationWorkbench extends Component {
         this.state = useState({ decisionPages:{}, tokenRows:[], garments:this.newGarments(), loading: false, priceBusy: false, priceProgress: '', metricBusy: false, metricProgress: '', effects: null, effectError: '', effectDraft: {date:'', type:'price', note:''}, effectScope:'listing', error: '', data: null, detail: null, tab: 'snapshot', query: '', page: 0,
             batch: '', status: '', shop: '', site: '', section: 'cases',
             screening: null, screeningShowCases: false, screeningQuery: '', screeningDisposition: '', screeningPage: 0, modal: '', form: {}, variantShops: [], variantForm: {}, variantPreview: null, variantSelection: [], variantResults: null, taskType: 'product.facts',
-            taskValues: {}, selections: {}, imagePlanSelections: {}, preview: null, imagePublishPreview: null, imagePublishVariant: '', imagePublishSkuConfirmed: false, imageDecision: null, collections: [], collectionStartStatus: null, collectionFilters: {query:'',platform:''}, collectionApplied: {}, libraryPicker: makeLibraryList(), librarySelection: null, libraryContext: null, libraryIndices: [], garmentArtifact: '', garmentUploadBusy: false, detailLinkUrl: '', detailLinkPreview: '', detailLinkJobs: [], detailLinkError: '', libraryMain: makeLibraryList() });
+            taskValues: {}, selections: {}, imagePlanSelections: {}, preview: null, imagePublishPreview: null, imagePublishVariant: '', imagePublishSkuConfirmed: false, imageDecision: null, collections: [], collectionStartStatus: null, collectionFilters: {query:'',platform:''}, collectionApplied: {}, libraryPicker: makeLibraryList(), librarySelection: null, libraryContext: null, libraryIndices: [], garmentArtifact: '', garmentUploadBusy: false, keywordForm:{query:'',platform:'mercado-libre-mx',garment:'',search_audience:'',result_limit:15,min_sold:500},
+            keywordJobs:[], keywordError:'', detailLinkUrl: '', detailLinkPreview: '', detailLinkJobs: [], detailLinkError: '', libraryMain: makeLibraryList() });
         Object.assign(this.state, initialList);
         try { const saved = JSON.parse(sessionStorage.getItem(this.imagePlanKey) || '{}'); if (saved && typeof saved === 'object' && !Array.isArray(saved)) this.state.imagePlanSelections = saved; } catch {}
         this.tabs = [['snapshot','商品快照'],['facts','商品事实'],['tasks','任务队列'],['titles','标题候选'],['research','爆款研究'],
@@ -85,11 +86,14 @@ export class OptimizationWorkbench extends Component {
             return () => { this.effectsRequest = (this.effectsRequest || 0) + 1; };
         }, () => [this.state.detail?.id, this.state.tab]);
         useEffect(() => {
-            if (this.state.section !== 'detailLinks' || this.state.detail) return;
+            if (!['keywords','detailLinks'].includes(this.state.section) || this.state.detail) return;
             let active = true, timer;
             const poll = async () => {
                 try {
-                    if (!this.state.loading) await this.refreshDetailLinkJobs();
+                    if (!this.state.loading) {
+                        if (this.state.section === 'keywords') await this.refreshKeywordJobs();
+                        else await this.refreshDetailLinkJobs();
+                    }
                 } finally {
                     if (active) timer = setTimeout(poll, 5000);
                 }
@@ -463,7 +467,7 @@ export class OptimizationWorkbench extends Component {
         try { this.state.imagePlanSelections = JSON.parse(sessionStorage.getItem(this.imagePlanKey)) || {}; } catch {}
     }
     get sharedSection() {
-        return ['library','collections','detailLinks','garments','tokens'].includes(this.state.section);
+        return ['library','collections','keywords','detailLinks','garments','tokens'].includes(this.state.section);
     }
     get scopeLabel() {
         if (this.sharedSection) return '公司共享';
@@ -671,6 +675,7 @@ export class OptimizationWorkbench extends Component {
                 this.state.section = 'cases';
             }
             if (!detailId) this.state.screening = screening || null;
+            if (section === 'keywords' && !detailId) return this.refreshKeywordJobs();
             if (section === 'detailLinks' && !detailId) return this.refreshDetailLinkJobs();
             if (collections) this.state.collections = collections;
             if (library) this.setLibraryPage(main, library);
@@ -966,6 +971,46 @@ export class OptimizationWorkbench extends Component {
             }
             if (current()) { this.state.detail=detail;this.state.modal='';this.state.tab='tasks';await this.load(); }
         }, start ? '采集记录已保存，执行状态请查看任务列表' : '采集记录已保存');
+    }
+    async refreshKeywordJobs() {
+        if (this.disposed || this.state.section !== 'keywords' || this.state.detail) return;
+        const request = this.keywordRequest = (this.keywordRequest || 0) + 1;
+        const scope = this.libraryScope(), navigation = this.navigationVersion;
+        if (this.keywordScope !== scope) {
+            this.keywordScope = scope;
+            this.state.keywordJobs = [];
+            this.state.keywordError = '';
+        }
+        const current = () => !this.disposed && this.keywordRequest === request && !this.state.detail &&
+            this.navigationVersion === navigation && this.libraryScope() === scope;
+        try {
+            const jobs = await this.rpc('workbench_keyword_jobs', []);
+            if (!current()) return;
+            this.state.keywordJobs = jobs;
+            this.state.keywordError = '';
+        } catch (error) {
+            if (!current()) return;
+            if (error.data?.name === 'odoo.exceptions.AccessError') this.state.keywordJobs = [];
+            this.state.keywordError = error.data?.message || '刷新中断，5 秒后自动重试';
+        }
+    }
+    async submitKeyword() {
+        const form = this.state.keywordForm;
+        const config = {...form, query:form.query.trim(), min_sold:Number(form.min_sold), result_limit:Number(form.result_limit)};
+        const signature = JSON.stringify([this.state.data?.company_id, config]);
+        return this.perform(async () => {
+            if (this.pendingKeyword?.signature !== signature) this.pendingKeyword = {signature, key:crypto.randomUUID()};
+            await this.rpc('workbench_keyword_submit', [config, this.pendingKeyword.key]);
+            this.pendingKeyword = null;
+            if (this.state.keywordForm.query.trim() === config.query) this.state.keywordForm.query = '';
+            await this.refreshKeywordJobs();
+        }, '搜索词已加入采集队列');
+    }
+    async keywordAction(job, action) {
+        return this.perform(async () => {
+            await this.rpc('workbench_keyword_action', [job.id, action]);
+            await this.refreshKeywordJobs();
+        });
     }
     async previewDetailLink() {
         const url = this.state.detailLinkUrl.trim();

@@ -518,4 +518,7 @@
       return false;
     });
   }
+  if (globalThis.KeywordHome && location.hostname === 'listado.mercadolibre.com.mx') {
+    KeywordHome.install(query => ({...extractSearch(query, [], 10000, true, true, true, true), ...extractBoundSearchIdentity()}), detectBlockingWall);
+  }
 })();

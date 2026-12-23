@@ -16,6 +16,113 @@ from ..domain.detail_link import parse_detail_link
 
 @tagged('post_install', '-at_install')
 class DetailLinkCase(TransactionCase):
+    def test_keyword_home_rounds_and_recovery(self):
+        ui = self.env['meli.optimization.case']
+        config = dict(platform='shein-us', query='  lace   dress ', result_limit=1, min_sold=500,
+                      garment='蕾丝', search_audience='women')
+        key = str(uuid.uuid4())
+        job_id = ui.workbench_keyword_submit(config, key)
+        self.assertEqual(ui.workbench_keyword_submit(config, key), job_id)
+        parent = self.env['meli.optimization.detail.link'].browse(job_id)
+        self.assertEqual(parent.url, 'https://us.shein.com/pdsearch/lace%20dress/')
+        with self.assertRaises(ValidationError):
+            ui.workbench_keyword_submit(dict(config, min_sold=100), key)
+        def card(i, sales, title="Women's Lace Dress"):
+            return dict(product_id=str(i), url=f'https://us.shein.com/Dress-p-{i}.html',
+                        title=title, sales_text=sales, is_ad=False)
+        popular = [card(11, '500+ sold'), card(12, '499 sold'), card(13, None),
+                   card(14, '1k+ sold', "Men's Lace Shirt"), card(15, '2k+ sold', "Women's Shirt")]
+        with self.assertRaises(ValidationError):
+            parent._keyword_page('rated', popular)
+        parent._keyword_page('popular', popular)
+        self.assertFalse(ui.workbench_keyword_jobs()[0]['items'])
+        parent.write({'state':'failed'})
+        ui.workbench_keyword_action(job_id, 'retry')
+        self.assertEqual(parent._keyword_next(), 'rated')
+        parent._keyword_page('rated', [card(11, '500+ sold'),card(16, '1.3k+ sold')])
+        row = ui.workbench_keyword_jobs()[0]
+        self.assertEqual([r['target']['item'] for r in row['items']], ['11','16'])
+        self.assertEqual(row['counts'], {'popular':5, 'rated':2})
+        self.assertEqual(row['duplicates'], 1)
+        self.assertEqual(row['state'], 'running')
+        self.assertEqual(ui.workbench_detail_link_jobs(), [])
+        ui.workbench_keyword_action(job_id, 'cancel')
+        self.assertTrue(all(x['state']=='cancelled' for x in ui.workbench_keyword_jobs()[0]['items']))
+
+    def test_keyword_mx_all_and_validation(self):
+        ui = self.env['meli.optimization.case']
+        config = dict(platform='mercado-libre-mx', query='vestido azul')
+        for change in [dict(query=' '),dict(query='a/b'),dict(platform='temu'),dict(min_sold=-1),
+                       dict(min_sold=True),dict(result_limit=0),dict(search_audience='invalid'), dict(search_audience=False)]:
+            with self.assertRaises(ValidationError):
+                ui.workbench_keyword_submit(dict(config, **change), str(uuid.uuid4()))
+        job_id = ui.workbench_keyword_submit(config, str(uuid.uuid4()))
+        parent = self.env['meli.optimization.detail.link'].browse(job_id)
+        self.assertEqual(parent.url,'https://listado.mercadolibre.com.mx/vestido-azul')
+        def card(i):
+            return dict(product_id=f'MLM{i}', url=f'https://articulo.mercadolibre.com.mx/MLM-{i}-azul-_JM',
+                        title='Vestido azul', sales_text='+1,000 vendidos', is_ad=False)
+        parent._keyword_page('default', [card(i) for i in range(101,122)]+[dict(card(124),sales_text=None)])
+        row = ui.workbench_keyword_jobs()[0]
+        self.assertEqual(len(row['items']),21)
+        child = parent.browse(row['items'][0]['id'])
+        self.assertEqual(child.snapshot_id.payload['keyword_card']['sales_text'], '+1,000 vendidos')
+        self.assertEqual(child.destination, 'keyword_item')
+        child.write({'state':'waiting'})
+        self.assertEqual(ui.workbench_keyword_jobs()[0]['state'], 'waiting')
+        other_job_id = ui.workbench_keyword_submit(dict(platform='shein-us', query='dress'), str(uuid.uuid4()))
+        self.assertEqual(parent._next_collectable().id, other_job_id)
+        ui.workbench_keyword_action(other_job_id, 'cancel')
+        self.assertFalse(parent._next_collectable())
+        ui.workbench_keyword_action(child.id,'retry')
+        self.assertEqual(parent._next_collectable(), child)
+        self.assertEqual(child.state,'queued')
+        other = self.env['res.company'].create({'name':'Other keyword company'})
+        self.assertFalse(ui.with_company(other).workbench_keyword_jobs())
+        with self.assertRaises(ValidationError):
+            ui.with_company(other).workbench_keyword_action(child.id,'cancel')
+
+    def test_keyword_gallery_and_cross_batch_reuse(self):
+        ui = self.env['meli.optimization.case']
+        jobs = self.env['meli.optimization.detail.link']
+        config = dict(platform='shein-us', query='midi dress', min_sold=0)
+        card = dict(product_id='2345', title='Midi dress', sales_text=None, url='https://us.shein.com/Midi-p-2345.html')
+        raw = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGgAAACEAIHJde6SAAAAAElFTkSuQmCC')
+        refs = []
+        for _ in range(2):
+            parent = jobs.browse(ui.workbench_keyword_submit(config,str(uuid.uuid4())))
+            parent._keyword_page('popular', [card])
+            parent._keyword_page('rated', [dict(card,sales_text='2k+ sold')])
+            child = jobs.browse(parent.observed_metadata['ids'][0])
+            artifact = ui.workbench_upload_garment(child.case_id.id,base64.b64encode(raw).decode(),'image/png')
+            child.images = [dict(image_id='2345:0',order=0,role='primary',artifact_id=str(artifact),
+                source='https://img.sheincdn.com/one.png',width=1,height=1,mime_type='image/png',
+                sha256=hashlib.sha256(raw).hexdigest(),evidence_ids=['detail'])]
+            child._finish({'scope':'product'},{'title':'Midi dress'},'2026-12-23T10:00:00+00:00')
+            row = ui.workbench_keyword_jobs()[0]
+            self.assertEqual(row['state'],'done')
+            self.assertEqual(row['items'][0]['sales_text'],'2k+ sold')
+            self.assertEqual(row['items'][0]['sort'],'rated')
+            refs.append(row['items'][0]['library_id'])
+            self.assertEqual(child.library_id.payload['research_candidate']['sold_display'],'2k+ sold')
+        self.assertEqual(refs[0],refs[1])
+
+    def test_keyword_empty_and_missing_sales(self):
+        ui = self.env['meli.optimization.case']
+        config = dict(platform='mercado-libre-mx', query='vestido', min_sold=0)
+        card = dict(product_id='MLM2345', title='Vestido', sales_text=None,
+                    url='https://articulo.mercadolibre.com.mx/MLM-2345-vestido-_JM')
+        for cards, size in [([],0),([card],1),([dict(card,product_id='MLM100')],0)]:
+            parent = self.env['meli.optimization.detail.link'].browse(
+                ui.workbench_keyword_submit(config,str(uuid.uuid4())))
+            parent._keyword_page('default', cards)
+            row = ui.workbench_keyword_jobs()[0]
+            self.assertEqual(len(row['items']),size)
+            if not size:
+                self.assertEqual(row['state'],'done')
+            with self.assertRaises(ValidationError):
+                parent._keyword_page('default',cards)
+
     def test_temu_link(self):
         url = 'https://www.temu.com/mx-en/dress-g-601099848512931.html?spec_id=2001&spec_gallery_id=26281&spec_ids=2001'
         ui = self.env['meli.optimization.case']

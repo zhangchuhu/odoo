@@ -57,6 +57,40 @@ def product_url(value, platform):
     return parts._replace(fragment=''), fragment
 
 
+def keyword_page(directory, message, grant, platform, epoch, owner):
+    from .domain import _domain
+    keywords = import_module(_domain.__name__ + '.keyword_collection')
+    href = message['href']
+    code = grant['keyword_sort']
+    if (platform != grant['platform'] or code not in keywords.ROUNDS[platform]
+            or not keywords.matches_page(grant, href)
+            or parse_qs(urlsplit(href).fragment).get('odoo-detail-link') != [owner]):
+        return {'ok':False}
+    binding = directory/'tab'
+    if message['operation'] == 'detail_link_target':
+        try:
+            with binding.open('x') as out:
+                out.write(href)
+        except FileExistsError:
+            if binding.read_text() != href:
+                return {'ok':False}
+        return {'ok':True, 'target':grant, 'epoch':epoch}
+    data = message['data']
+    if (message['operation'] != 'detail_link_receipt' or binding.read_text() != href
+            or not isinstance(data,dict) or data.get('href') != href or data.get('sort') != code
+            or data.get('query') != grant['query'] or type(data.get('page')) is not int
+            or data['page'] != 1 or data.get('complete') is not True):
+        return {'ok':False}
+    cards = data.get('cards')
+    if (not isinstance(cards,list) or (not cards and data.get('no_results') is not True)
+            or (cards and data.get('no_results')) or any(not isinstance(c,dict) for c in cards)):
+        return {'ok':False}
+    with (directory/'pending').open('x') as out:
+        json.dump(data,out)
+    os.link(directory/'pending',directory/'receipt')
+    return {'ok':True}
+
+
 def receive(private, message, platform):
     attempt = message.get('attempt')
     if not isinstance(attempt,str) or not re.fullmatch('[a-f0-9]{32}',attempt):
@@ -68,6 +102,8 @@ def receive(private, message, platform):
     directory = Path(private)/'detail-links'/epoch
     try:
         grant = json.loads((directory/'grant').read_text())
+        if 'keyword_sort' in grant:
+            return keyword_page(directory, message, grant, platform, epoch, attempt)
         # The mode comes only from the worker's per-attempt grant.
         garment = grant.pop('garment', False) is True
         current = grant.pop('capture_mode', None) == 'current_gallery' and not garment

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "SHEIN 运营中心绑定版采集器",
-  "version": "0.10.6",
+  "version": "0.10.7",
   "permissions": [
     "activeTab",
     "alarms",
@@ -33,6 +33,7 @@
         "term_collection.js",
         "sort_guard.js",
         "sort_controls.js",
+        "keyword_home.js",
         "content.js"
       ],
       "run_at": "document_idle"

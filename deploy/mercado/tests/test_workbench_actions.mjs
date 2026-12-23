@@ -1757,3 +1757,32 @@ test('late library errors are discarded on scope change', async () => {
     ui.rpc=async()=>{ui.state.data={company_id:999}; throw new Error('stale');};
     await ui.fetchLibraryPage();
 });
+
+test('keyword collection submits literal terms, zero threshold and retries the same key', async()=>{
+    const ui=fixture(), calls=[];
+    Object.assign(ui.state,{section:'keywords',detail:null,data:{company_id:1},
+        keywordForm:{query:'  white lace  ',platform:'shein-us',min_sold:'0',result_limit:'15',garment:'',search_audience:''}});
+    ui.rpc=async(method,args)=>{
+        calls.push([method,args]);
+        if(calls.length===1) throw Error('offline');
+        if(method==='workbench_keyword_jobs') return [{id:1}];
+        return 1;
+    };
+    await ui.submitKeyword();
+    await ui.submitKeyword();
+    assert.deepEqual(calls[0],calls[1]);
+    assert.equal(calls[0][0],'workbench_keyword_submit');
+    assert.equal(calls[0][1][0].query,'white lace');
+    assert.equal(calls[0][1][0].min_sold,0);
+    assert.equal(calls[2][0],'workbench_keyword_jobs');
+    assert.equal(ui.state.keywordJobs[0].id,1);
+    assert.equal(workbenchHelpers.workbenchLocation({section:'keywords'}).section,'keywords');
+});
+test('late keyword response never replaces detail jobs after navigation',async()=>{
+    const ui=fixture();
+    Object.assign(ui.state,{section:'keywords',detail:null,data:{company_id:1},detailLinkJobs:[{id:4}],keywordJobs:[]});
+    ui.rpc=async()=>{ui.state.section='detailLinks';return [{id:9}];};
+    await ui.refreshKeywordJobs();
+    assert.deepEqual(ui.state.detailLinkJobs,[{id:4}]);
+    assert.deepEqual(ui.state.keywordJobs,[]);
+});

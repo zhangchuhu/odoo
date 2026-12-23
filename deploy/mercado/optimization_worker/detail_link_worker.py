@@ -82,7 +82,7 @@ def observe(job, private):
     metadata = dict(data['metadata'])
     metadata.pop('garment', None)
     garment = job.destination == 'garment'
-    current = job.destination == 'bestseller'
+    current = job.destination in ('bestseller', 'keyword_item')
     matches = identity(final) == identity(target) if current else final == target
     if not matches or (target['platform'] != 'mercado-libre-mx' and data['listing']):
         raise ValueError('商品或链接参数已变化，请重新核对链接')
@@ -123,7 +123,25 @@ def observe(job, private):
     return sources, variant, metadata
 
 
+def collect_keyword(job, private):
+    def check_active():
+        checkpoint(job)
+        job.env.cr.commit()
+
+    checkpoint(job)
+    code = job._keyword_next()
+    label = {'default':'美客多搜索首页','popular':'Most Popular','rated':'Top Rated'}[code]
+    job.write({'state':'running', 'message':f'正在采集 {label} · 等待首页完整回传'})
+    job.env.cr.commit()
+    data = capture(job, private, check_active, keyword_sort=code)
+    checkpoint(job)
+    job._keyword_page(code, data['cards'])
+    job.env.cr.commit()
+
+
 def collect(job, private):
+    if job.destination == 'keyword':
+        return collect_keyword(job, private)
     checkpoint(job)
     job.write({'state':'running','message':'Codex 正在操作原生 Chrome 读取商品详情与主图库'})
     job.env.cr.commit()
@@ -169,7 +187,8 @@ def collect(job, private):
 def reconcile_tabs(jobs, private):
     for job in jobs.browse(tabs.tracked(private)).exists():
         binding = tabs.row(private,job.id)
-        release = job.state in ('done', 'cancelled', 'waiting_cos', 'waiting_color', 'superseded')
+        release = (job.state in ('done', 'cancelled', 'waiting_cos', 'waiting_color', 'superseded')
+                   or (job.state == 'failed' and job.destination == 'keyword_item'))
         if binding.get('command') and (not release or binding['command'] == 'close'):
             continue
         if release:
@@ -201,7 +220,7 @@ def run(env, directory):
         while True:
             env.invalidate_all()
             reconcile_tabs(jobs,directory/'optimization-codex-worker')
-            job = jobs.search([('state','in',['queued','running'])],order='id',limit=1)
+            job = jobs._next_collectable()
             env.cr.commit()
             if not job:
                 time.sleep(4)

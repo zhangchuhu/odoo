@@ -19,7 +19,8 @@ class DetailLink(models.Model):
     request_key = fields.Char(required=True)
     url = fields.Char(required=True)
     target = fields.Json(required=True)
-    destination = fields.Selection([('bestseller', '爆款图库'), ('garment', '公司图库')],
+    destination = fields.Selection([('bestseller', '爆款图库'), ('garment', '公司图库'),
+                                    ('keyword', '搜索词首页'), ('keyword_item', '搜索词商品')],
                                    required=True, default='bestseller')
     requested_garment_id = fields.Many2one(PREFIX + 'garment', ondelete='restrict')
     garment_id = fields.Many2one(PREFIX + 'garment', ondelete='restrict', index=True)
@@ -76,7 +77,11 @@ class DetailLink(models.Model):
         source = self.snapshot_id.payload
         item = self.target['item']
         evidence = [dict(id='detail', source=self.url, observed_at=observed_at)]
-        if self.destination == 'bestseller':
+        if self.destination == 'keyword_item':
+            card = source['keyword_card']
+            if card['sales_text'] and not metadata.get('sold_display'):
+                metadata['sold_display'] = card['sales_text']
+        if self.destination in ('bestseller', 'keyword_item'):
             listing = variant.get('listing', '')
             if self.target['listing'] and listing != self.target['listing']:
                 raise ValidationError('指定刊登未匹配')
@@ -159,9 +164,10 @@ class DetailLinkWorkbench(models.Model):
     def _garment_stage(self, raw, mime):
         return stage_pair(self, raw, mime)
 
-    def _detail_submit(self, destination, url, request_key, garment_id=None, expected_version=None):
+    def _detail_submit(self, destination, url, request_key, garment_id=None, expected_version=None,
+                       *, keyword=None, card=None):
         try:
-            target = parse_detail_link(url)
+            target = keyword if destination == 'keyword' else parse_detail_link(url)
             url = collection_url(url, target)
             request_key = str(uuid.UUID(request_key))
         except (ValueError, AttributeError, TypeError) as err:
@@ -171,7 +177,7 @@ class DetailLinkWorkbench(models.Model):
         jobs = ui.env[PREFIX + 'detail.link'].sudo()
         existing = jobs.search([('company_id', '=', company.id), ('request_key', '=', request_key)], limit=1)
         if existing:
-            if (existing.url != url or existing.destination != destination
+            if (existing.url != url or existing.destination != destination or existing.target != target
                     or existing.requested_garment_id.id != (garment_id or False)):
                 raise ValidationError('请求标识已被其他链接、图库或重采目标使用')
             return existing.id
@@ -185,13 +191,15 @@ class DetailLinkWorkbench(models.Model):
                 raise ValidationError('公司图库版本已变化，请刷新后重试')
         try:
             with self.env.cr.savepoint():
-                batch = ui.env[PREFIX + 'batch'].create({'name': '商品链接采集 · ' + target['item']})
-                case = ui.create({'name': target['item'], 'batch_id': batch.id, 'collection': True})
+                name = target['query'] if keyword else target['item']
+                prefix = '搜索词采集 · ' if keyword or card else '商品链接采集 · '
+                batch = ui.env[PREFIX + 'batch'].create({'name': prefix + name})
+                case = ui.create({'name': name, 'batch_id': batch.id, 'collection': True})
                 case._set({'collection_list_hidden': True})
                 sites = {'shein-us': 'US', 'temu': 'TEMU', 'mercado-libre-mx': 'MLM'}
                 snapshot = ui.env[PREFIX + 'snapshot'].create({'case_id': case.id, 'payload': dict(
-                    source='detail_link', source_sku=target['item'], url=url, site_id=sites[target['platform']],
-                    target=target, submitted_by=self.env.uid)})
+                    source='keyword_search' if keyword else 'detail_link', source_sku=name, url=url, site_id=sites[target['platform']],
+                    target=target, submitted_by=self.env.uid, **({'keyword_card':card} if card else {}))})
                 return jobs.create(dict(company_id=company.id, case_id=case.id, snapshot_id=snapshot.id,
                                         request_key=request_key, url=url, target=target, destination=destination,
                                         requested_garment_id=garment_id, garment_id=garment_id,

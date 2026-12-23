@@ -451,4 +451,7 @@
       return false;
     });
   }
+  if (globalThis.KeywordHome && location.hostname === 'us.shein.com' && /^\/pdsearch\//i.test(location.pathname)) {
+    KeywordHome.install(query => extractSearch(query, [], 10000, true, true), detectBlockingWall);
+  }
 })();

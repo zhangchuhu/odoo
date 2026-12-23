@@ -1,0 +1,33 @@
+# 从搜索词采集
+
+在链接优化工作台打开「从搜索词采集」，选择平台并填写一个搜索短语。可直接使用西语或英文，例如 `vestido de encaje` 和 `lace midi dress`。输入的搜索词会原样用于搜索，不自动翻译、改写或扩词。
+
+- Mercado Libre México 只读默认排序第一页。
+- SHEIN US 先读 Most Popular，再读 Top Rated，各限第一页。第一轮结果保存在任务中，第二轮失败重试时接续。两轮均完整回传后才创建商品任务。
+- 最低销量默认 500，按首页销量标签可确认的下限判断，包含等于门槛的商品。销量未知仅在门槛为 0 时放行。期望结果数默认 15，仅用于对照进度，所有符合条件的商品都排队。
+- 特征留空则不限制。填写多个特征时用空格分隔，每个词都要出现在标题或系统从标题识别出的中文特征中。指定人群时也需要英文或西语标题中有对应人群词。此入口不依赖参考图或相似度评分。
+- 同一批次按商品 ID 去重，多次命中时保留达标且已读销量更高的记录。商品详情采集当前主图库，复用商品链接采集的入库规则，允许颜色未知。原图存入公司共享爆款图库。
+
+## 查看和恢复
+
+展开「查看匹配商品」可核对标题、来源排序、首页销量及各自进度。单件可重试或取消，取消剩余商品不删除已入库的图片。平台要求验证时，同公司同平台的后续搜索词任务暂停。展开有待验证商品的批次，打开原验证页，完成验证后点「验证后继续」。其他平台和普通商品链接任务仍可执行。
+
+## 上线检查
+
+1. 等在途采集结束。同步同一版本的 Odoo 插件、Mac 采集代码和原生消息宿主。升级 `meli_optimization` 并刷新工作台资源。本功能复用 `meli.optimization.detail.link` 表。
+2. 在运行采集的 Mac Chrome 配置中重新加载现有的两个绑定版扩展。核对 `optimization_worker/chrome_extension` 为 0.2.9，`optimization_worker/shein_extension` 为 0.10.7。沿用原绑定和专用窗口。
+3. 重启现有 `local.odoo.optimization-detail-link` 进程。只运行一个消费者。确认普通链接任务仍可见，独立采集和链接采集的列表中没有混入搜索词批次。
+4. 在测试公司各提交一次搜索，核对两平台的范围、去重数量、销量门槛和入库原图。页面排序、搜索词、归属或完整性无法确认时，检查扩展版本和任务页面后再重试。
+
+## 离线验证
+
+从仓库根目录运行以下命令。浏览器测试需要 Playwright 和本地 Chromium，所有商品页均由本地模拟页面提供，原生消息桥由测试替身接收。
+
+```sh
+A=deploy/mercado/optimization_worker
+PYTHONPATH=deploy/mercado:$A/tests .venv/bin/python -m unittest test_keyword_collection test_detail_link_receipt test_shein_homepage
+node --test "$A/tests/keyword_home.test.cjs" deploy/mercado/tests/test_workbench_actions.mjs
+.venv/bin/python "$A/tests/fixtures/run_keyword_home.py"
+```
+
+在隔离 Odoo 测试库使用 `--test-tags /meli_optimization:DetailLinkCase` 检查批次、断点、公司隔离、图库复用和验证阻塞。全套模块测试包含提交事务的并发用例，复跑时使用全新的测试库。

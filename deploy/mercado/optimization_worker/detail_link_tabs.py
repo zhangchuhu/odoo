@@ -23,7 +23,7 @@ def request(private, job, command, attempt=None):
     with database(private) as db:
         db.execute("INSERT OR IGNORE INTO tabs(job,company,owner,url) VALUES (?,?,?,?)",
                    (job.id,job.company_id.id,secrets.token_hex(16),job.url))
-        if getattr(job, 'destination', None) == 'bestseller':
+        if getattr(job, 'destination', None) in ('bestseller', 'keyword_item'):
             db.execute("INSERT OR IGNORE INTO current_gallery_jobs VALUES (?)", (job.id,))
         db.execute("""UPDATE tabs SET command=?,ticket=?,result=NULL,attempt=?,
                    number=number+? WHERE job=? AND company=?""",

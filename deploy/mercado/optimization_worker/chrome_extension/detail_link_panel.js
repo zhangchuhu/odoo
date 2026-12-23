@@ -8,6 +8,7 @@
     if (window.top !== window) return;
     const attempt = new URLSearchParams(location.hash.slice(1)).get('odoo-detail-link');
     if (!/^[a-f0-9]{32}$/.test(attempt || '')) return;
+    if (location.hostname === 'listado.mercadolibre.com.mx') return;
     const host = document.createElement('aside');
     host.style.cssText = 'position:fixed;bottom:20px;left:20px;z-index:2147483647';
     panel = host;
