@@ -568,14 +568,14 @@ class Flow(unittest.TestCase):
         self.assertEqual(replay['next'],'shein-us:12347')
         self.assertFalse(hp.can_finish(m,0))
 
-    def quick_gallery_case(self):
+    def quick_gallery_case(self, title="Dress"):
         case=self.make('global-pool-v2',quick=True)
         original=case.page
         def many(step,sold):
             packet = original(step,sold)
             obs=packet['batches'][0]['observation']
             obs['observations']=[dict(obs['observations'][0], product_id=str(12345+j), rank=j+1,
-                title='Dress' if j else 'Sale', url=f'https://us.shein.com/Dress-p-{12345+j}.html')
+                title=title if j else 'Sale', url=f'https://us.shein.com/Dress-p-{12345+j}.html')
                 for j in range(3)]
             return packet
         case.page=many
@@ -585,6 +585,20 @@ class Flow(unittest.TestCase):
         step=self.send(case,first,1500)
         self.assertEqual(step.get('round_submission'),'gallery',step)
         return case
+
+    def test_quick_manifest_checks_set_count_after_normalization(self):
+        from test_homepage_profiles import SKIRT
+        from optimization_worker.domain import canonical_hash
+        case = self.quick_gallery_case(title='Sale')
+        m = case.store.inspect(case.id)['collector_pending']['result']['ranking_manifest']
+        m.update(profile='skirt_set.v1', profiles=['skirt_set.v1'])
+        for count, accepted in [('two', True), (None, True), ('one', False), ('three', False)]:
+            with self.subTest(count=count):
+                m['source'] = hp.profiles.normalize_observation(m['profile'], dict(SKIRT, piece_count=count))
+                m['pool_digest'] = hp.global_pool.digest(m, m['rounds'], m['stop_reason'])
+                m['score_digest'] = canonical_hash([m['pool_digest'], m['decisions']])
+                m['digest'] = canonical_hash({k:v for k,v in m.items() if k != 'digest'})
+                self.assertEqual(hp.valid_manifest(m, 7, case.claim['id'], case.claim['snapshot_id'], 1), accepted)
 
     def test_quick_gallery_retry(self):
         from optimization_worker.research_return_bridge import build_bridge

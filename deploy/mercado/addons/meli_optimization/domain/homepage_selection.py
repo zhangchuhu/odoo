@@ -63,6 +63,21 @@ def score_for(policy, source, candidate, level):
                  weights_version=global_pool.WEIGHTS if global_pool.active(policy) else 'legacy')
 
 
+def source_review_reasons(policy, source):
+    """Return None for an admissible source, otherwise the reasons for review."""
+    evidence = score_for(policy, source, source, 'competitor')
+    if evidence['eligibility'] == 'qualified':
+        return None
+    # Quick ranking only uses source text features. Preserve unknown counts
+    # without relaxing visual comparisons or accepting malformed counts.
+    if (policy['platform'] == 'shein-us' and global_pool.active(policy) and global_pool.text_sales(policy)
+            and policy['profile'] in ('pants_set.v1', 'skirt_set.v1')
+            and evidence['eligibility'] == 'review' and evidence['reasons'] == ['piece_count']
+            and source.get('piece_count') in (None, {'status': 'unknown', 'value': None})):
+        return None
+    return evidence['reasons']
+
+
 def score(profile, source, candidate, level, *, weights_version='legacy'):
     if weights_version not in ('legacy',global_pool.WEIGHTS):
         raise ValueError('Unknown scoring table')
@@ -214,7 +229,7 @@ def valid_manifest(manifest, company, task, snapshot, k):
             reasons.update(('ad','quota_excluded'))
         quick = global_pool.text_sales(m)
         if quick:
-            if not shared or score_for(m,m['source'],m['source'],'competitor')['eligibility'] != 'qualified':
+            if not shared or source_review_reasons(m, m['source']) is not None:
                 return False
             reasons.add('category_conflict')
         last_seen = 0

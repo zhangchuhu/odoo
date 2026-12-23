@@ -3,6 +3,21 @@ from optimization_worker.research_return_bridge import ReturnBridge
 
 ID='8b4f7606-7811-4070-925d-d21cc78f13f0'
 class Tests(unittest.TestCase):
+    def test_recovered_suggestions_without_plan_can_still_bind(self):
+        from unittest.mock import Mock, patch
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from optimization_worker.research_return_bridge import build_bridge
+        claim = dict(id=973, lease_epoch=2)
+        store = Mock()
+        store.inspect.return_value = dict(state='prepared', suggestion_selection={'search_term_version': 5})
+        client = Mock(research_ledger_enabled=True)
+        with TemporaryDirectory() as tmp, patch('optimization_worker.host_session.worker_records',
+                return_value=[dict(request_id=ID, claim=claim)]), patch(
+                'optimization_worker.prepared_search_recovery.restore_search_checkpoint', return_value=True):
+            bridge = build_bridge(ID, client, store, 'journal', ledger_path_override=Path(tmp)/'ledger')
+            self.assertIsNone(getattr(bridge, 'restored_plan', None))
+
     def test_resume_sixth_of_seven(self):
         from optimization_worker.research_return_bridge import next_gallery_step, gallery_wait_reason
         for platform, item in [('shein-us', '123'), ('mercado-libre-mx', 'MLM42')]:

@@ -29,6 +29,29 @@ class Policy(unittest.TestCase):
         with self.assertRaises(ValueError):
             freeze_homepage_policy(self.rec,self.claim,DRESS)
 
+    def test_set_piece_count_in_quick_and_visual_modes(self):
+        from test_homepage_profiles import SKIRT, SET
+        for source in (SKIRT, SET, dict(SET, category='womens_shorts_set', bottom_type='shorts', pants_length='short')):
+            category = source['category']
+            self.plan.update(category=category, design_profile={'primary': dict(category=category, sleeve_length='short')})
+            config = dict(shein='apparel', profiles='skirt_set.v1,pants_set.v1', shortlist='global-pool-v2')
+            settings = self.snap['homepage_selection'] = dict(hp.settings('shein-us', config.get), k=1)
+            unknown = dict(source, piece_count=None)
+            with self.subTest(category=category):
+                with self.assertRaisesRegex(ValueError, 'piece_count'):
+                    freeze_homepage_policy(self.rec, self.claim, unknown)
+                hp.global_pool.configure_text_sales(settings)
+                for count in ('one', 'three', 'four'):
+                    with self.assertRaisesRegex(ValueError, 'piece_count'):
+                        freeze_homepage_policy(self.rec, self.claim, dict(source, piece_count=count))
+                for bottom in (None, 'pants' if source == SKIRT else 'skirt'):
+                    with self.assertRaisesRegex(ValueError, 'bottom_type'):
+                        freeze_homepage_policy(self.rec, self.claim, dict(unknown, bottom_type=bottom))
+                known = freeze_homepage_policy(self.rec, self.claim, source)
+                self.assertEqual(known['source']['piece_count']['value'], 'two')
+                policy = freeze_homepage_policy(self.rec, self.claim, unknown)
+                self.assertEqual(policy['source']['piece_count'], dict(status='unknown', value=None))
+
     def test_pool_snapshot(self):
         self.snap['homepage_selection']=hp.settings('shein-us',dict(shein='dress',batch='5',shortlist='global-pool-v2').get)
         self.snap['homepage_selection']['k']=1

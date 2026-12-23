@@ -557,6 +557,7 @@ BLIND_LABELS=/本地路径/labels.json 读取，输出含初始三词加权同�
 快照的 homepage_selection.profiles 仅启用列出的模板。对照 design_profile.primary.category 选择模板，按下面的键完整提交 ranked_source 和每一件 features。原图和候选必须分别观察，未知填 null，明确没有用允许的 none，不补猜。禁用模板按原流程。
 - womens_pants_set、womens_shorts_set 对应 pants_set.v1。category、piece_count（one/two/three）、top_type（top/shirt/blouse/vest）、bottom_type（pants/shorts/skirt）、top_length（cropped/regular/long/tunic）、top_shape、collar、sleeve_length、pants_shape、pants_length（short/knee/cropped/ankle/long）、waist、texture、pattern、style。
 - womens_skirt_set 对应 skirt_set.v1。把裤型和裤长两项换为 skirt_shape 和 skirt_length（mini/knee/midi/long）。长短需独立判断。
+- SHEIN 快速采集的裙装、长裤和短裤套装若无法确认件数，ranked_source.piece_count 填 null，保留未知并继续采集。明确为 one 或 three 时拦截。其余特征和视觉匹配规则保持不变。
 - top、blouse、shirt、vest 对应 top.v1。category、silhouette、collar、sleeve_length、sleeve_shape、top_length、closure、texture、pattern、style。
 - pants、shorts、skirt 对应 bottom.v1。category、bottom_shape、bottom_length、waist、fit、closure、texture、pattern、style。下装使用对应的裤型裤长或裙型裙长取值。
 - 版型和其他共用键参考单件裙词表。裤型用 wide_leg/straight/skinny/tapered/flared/bootcut/cargo/palazzo/jogger/loose/fitted。裙型用 a_line/pencil/straight/pleated/flared/mermaid/wrap/bodycon。

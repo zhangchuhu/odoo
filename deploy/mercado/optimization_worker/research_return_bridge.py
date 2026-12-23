@@ -1638,7 +1638,12 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
             restored = restore_search_checkpoint(TabReceiptStore(str(ledger_path)), store,
                 worker_records(journal), client, request_id, active_claim, renew)
             if restored:
-                bridge.restored_plan = store.inspect(request_id)['collector_plan']
+                # A V5 checkpoint may contain only the selected search terms.
+                recovered = store.inspect(request_id)
+                if 'collector_plan' in recovered:
+                    bridge.restored_plan = recovered['collector_plan']
+                elif (recovered.get('suggestion_selection') or {}).get('search_term_version') != 5:
+                    raise ValueError('Missing restored plan or V5 search terms')
         if active_claim.get('shein_collection_policy')=='primary-v1':
             drain_primaries(active_claim)
     if callable(getattr(store,'inspect',None)) and store.inspect(request_id).get('collector_plan'):

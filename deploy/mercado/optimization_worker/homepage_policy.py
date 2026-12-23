@@ -59,9 +59,10 @@ def freeze_homepage_policy(record, claim, source):
         raise ValueError('source_review_required: 请补充单件裙原图特征')
     else:
         normalized = vr.normalize_features(source, role='source')
-    evidence = hp.score_for(dict(settings,profile=profile), normalized, normalized, 'competitor')
-    if evidence['eligibility'] != 'qualified':
-        raise ValueError('source_review_required: ' + ', '.join(evidence['reasons']))
+    reasons = hp.source_review_reasons(dict(settings, profile=profile),
+                                       normalized if profile == 'dress.v1' else source or {})
+    if reasons is not None:
+        raise ValueError('source_review_required: ' + ', '.join(reasons))
     for field in (('category', 'length', 'sleeve_length') if profile == 'dress.v1' else ('sleeve_length',)):
         value = vr.normalize_features({field:primary.get(field)}, role='source')[field]['value']
         if field in normalized and value and value != normalized[field]['value']:
