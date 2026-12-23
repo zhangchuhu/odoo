@@ -142,13 +142,18 @@ def main():
     shortcut = parser.add_mutually_exclusive_group()
     shortcut.add_argument('--operation', choices=('binding_status', 'search_next', 'gallery_advance'))
     shortcut.add_argument('--gallery-unavailable', metavar='SHEIN_IDENTITY')
+    parser.add_argument('--attempt-id')
     args = parser.parse_args()
     try:
+        if args.attempt_id is not None and (not args.gallery_unavailable or not re.fullmatch('[a-f0-9]{32}', args.attempt_id)):
+            raise ValueError('Invalid gallery attempt')
         if args.gallery_unavailable is not None:
             if not re.fullmatch(r'shein-us:[0-9]+', args.gallery_unavailable):
                 raise ValueError('Invalid SHEIN identity')
             message = {'operation':'candidate_failure', 'data':{
                 'identity':args.gallery_unavailable, 'stage':'gallery', 'code':'gallery_not_available'}}
+            if args.attempt_id:
+                message['data']['attempt_id'] = args.attempt_id
         elif args.operation:
             message = {'operation': args.operation, 'data': {}}
         else:

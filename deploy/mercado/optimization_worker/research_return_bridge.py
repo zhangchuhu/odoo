@@ -94,7 +94,7 @@ def public_gallery_step(step, mode):
         url = 'gallery_url' if step.get('gallery_url') else 'detail_url'
         return dict(stage=stage, identity=step['identity'], **{url: step[url]},
                     **{key: step[key] for key in ('selected_variant', 'gallery_retry', 'export_prefix',
-                                                  'primary_source') if key in step})
+                                                  'primary_source', 'attempt_id') if key in step})
     if stage in ('image', 'reconcile_image'):
         return dict(stage=stage, identity=step['identity'], order=step['order'])
     if stage in ('import', 'reconcile_import'):
@@ -283,6 +283,10 @@ class ReturnBridge:
         fields=_FIELDS[operation]
         visual_v2_fields={'submission_id','receipts','candidate_primary','secondary','styles','occasions','critical_conflict','features'}
         visual_v3_fields=visual_v2_fields-{'critical_conflict'}
+        if operation == 'candidate_failure' and 'attempt_id' in data:
+            if not isinstance(data['attempt_id'], str) or not re.fullmatch('[a-f0-9]{32}', data['attempt_id']):
+                raise ValueError('Invalid gallery attempt')
+            fields = fields | {'attempt_id'}
         if operation=='search_term_save' and data.get('reason')=='sort_unavailable':
             fields=fields|{'menu_labels'}
         if operation == 'search_term_save' and 'diagnostic' in data:
@@ -588,6 +592,10 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
             after_reconcile()
         return count
     def finish_round(c):
+        from .direct_collection_mode import gallery_mode
+        current = store.inspect(request_id)
+        if gallery_mode(current) == 'worker' and (current.get('collector_pending') or {}).get('candidate_import_v1'):
+            raise ValueError('Worker owns finalization')
         if (store.inspect(request_id).get('collector_plan') or {}).get('search_group_digest'):
             poll_progress()
         return finish(store,request_id,c,lambda:renew(c),require_manifest=True,client=client)
@@ -1080,6 +1088,8 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
             return status
         if is_direct_collection(current_record) and current_record.get('state') == 'candidate_images_pending':
             step=next_gallery_step(current_record)
+            if current_record['collector_pending'].get('gallery_failure_intent'):
+                return {'anchor_required':False, 'gallery_step':{'stage':'worker','identity':step['identity']}}
             if step and step.get('stage') in ('manifest','image','import') and budget(current_record,c):
                 page_blocked(c,dict(code='ranked_budget_exhausted'))
                 return {'anchor_required':False,'gallery_step':{'stage':'paused','reason':'ranked_budget_exhausted'}}
@@ -1091,6 +1101,10 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
                     step['gallery_retry']=bool(failures.get(step['identity']))
             from .direct_collection_mode import gallery_mode
             from .gallery_executor import owns_step
+            if gallery_mode(current_record) == 'worker' and step['stage'] == 'manifest':
+                from .research_result_candidates import gallery_attempt
+                step['attempt_id'] = gallery_attempt(current_record, step)
+                step['gallery_retry'] = bool(current_record['collector_pending'].get('gallery_failures', {}).get(step['identity']))
             if owns_step(current_record, step):
                 status = {'stage':'worker'}
                 if 'identity' in step:
@@ -1346,7 +1360,8 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
         record,_=direct_gallery_context(c)
         require_gallery_budget(c,record)
         step = next_gallery_step(record) or {}
-        if step.get('stage') != 'manifest' or step['identity'] != d['identity']:
+        if (record['collector_pending'].get('gallery_failure_intent')
+                or step.get('stage') != 'manifest' or step['identity'] != d['identity']):
             raise ValueError('Recheck the current gallery manifest')
         event=gallery_event(d['identity'],d['observation'])
         verify_reviewed_gallery(record,event)
@@ -1366,7 +1381,12 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
     def gallery_advance(c, data):
         import time
         from .gallery_executor import advance_gallery_step
-        direct_gallery_context(c)
+        record, _ = direct_gallery_context(c)
+        intent = record['collector_pending'].get('gallery_failure_intent')
+        if intent:
+            candidate_failure(c, intent)
+            step = next_gallery_step(store.inspect(request_id))
+            return {'stage': 'worker' if step['stage'] not in ('manifest','finish') else step['stage']}
         return advance_gallery_step(store, client, journal, request_id, deadline=time.monotonic()+60,
                                     claim=c, ledger=ledger_path, renew=lambda: renew(c),
                                     check_budget=lambda r: require_gallery_budget(c,r))
@@ -1386,8 +1406,8 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
         return bind_gallery(store,request_id,c,d['identity'],d['manifest'],d['screenshot'],renew)
 
     def candidate_failure(c,d):
-        from .research_result_candidates import record_candidate_failure
-        from .direct_collection_mode import is_direct_collection
+        from .research_result_candidates import record_candidate_failure, reserve_failure
+        from .direct_collection_mode import is_direct_collection, gallery_mode
         record=store.inspect(request_id)
         if is_direct_collection(record):
             direct_gallery_context(c)
@@ -1396,16 +1416,30 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
                 raise ValueError('Candidate failure outside the current gallery step')
         else:
             require_gallery_identity(d)
-        result = record['collector_pending']['result']
-        require_gallery_budget(c,record)
+        pending = record['collector_pending']
+        result = pending['result']
+        reserved = gallery_mode(record) == 'worker' or bool(pending.get('gallery_failure_intent'))
+        if not pending.get('gallery_failure_intent'):
+            require_gallery_budget(c,record)
+        if reserved:
+            if not d.get('attempt_id'):
+                raise ValueError('Re-read current attempt')
+            prior = reserve_failure(store, request_id, d)
+            if prior:
+                return {'decision':prior}
+        elif 'attempt_id' in d:
+            raise ValueError('Unexpected attempt')
+        token = d['attempt_id'] if reserved else attempt_id
         if (result.get('ranking_manifest') or {}).get('proof_version') == 2:
             receipt = client.request('POST','/internal/meli-optimization/tasks/%s/homepage-failure' % c['id'],
                 dict(lease_token=c['lease_token'],lease_epoch=c['lease_epoch'],request_id=request_id,
                      evidence=result['evidence'][0]['source'],failure=dict(identity=d['identity'],
-                     stage=d['stage'],code=d['code'],attempt_id=attempt_id)))
-            if receipt != dict(identity=d['identity'],attempt_id=attempt_id):
+                     stage=d['stage'],code=d['code'],attempt_id=token)))
+            if receipt != dict(identity=d['identity'],attempt_id=token):
                 raise ValueError('Unconfirmed gallery failure')
-        return {'decision':record_candidate_failure(store,request_id,d['identity'],d['stage'],d['code'],attempt_id)}
+        if reserved:
+            renew(c)
+        return {'decision':record_candidate_failure(store,request_id,d['identity'],d['stage'],d['code'],token,reserved=reserved)}
 
     def image(c,d):
         require_gallery_budget(c,store.inspect(request_id))
@@ -1496,6 +1530,17 @@ def build_bridge(request_id, client, store, journal, *, ledger_path_override=Non
         'reconcile_evidence':reconcile_original_evidence,
         'reconcile_image':reconcile_original_image,
     }
+    def legacy_gallery_write(handler):
+        def run(c, data):
+            from .direct_collection_mode import gallery_mode
+            if os.environ.get('OPTIMIZATION_SHEIN_GALLERY_MODE') == 'worker' and gallery_mode(store.inspect(request_id)) == 'worker':
+                raise ValueError('Worker owns gallery writes')
+            return handler(c, data)
+        return run
+
+    for op in ('image', 'image_saved', 'manifest', 'reconcile_image'):
+        handlers[op] = legacy_gallery_write(handlers[op])
+
     def guarded_search(handler):
         def run(c, data):
             from .shein_round_submit import auto_round_scope

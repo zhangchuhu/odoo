@@ -664,3 +664,13 @@ including receipt lookup, import and eligible finalization. On accepted=true
 read gallery.stage. Stop on complete, paused or prepared. Otherwise read
 binding_status before continuing. Never submit individual images in this mode.
 If a response is lost, query the durable step before any further action.
+
+In worker mode the earlier exit-after-failure instructions apply only to
+legacy/compact invocations. For a fresh verified single-product gallery
+failure use --gallery-unavailable IDENTITY --attempt-id ATTEMPT. Copy both
+values from the current binding.gallery_step. Re-read binding_status on retry
+or skipped in the same session. A retry requires a new extension read of the
+same variant. A skipped item hands control back to the ranked queue. The
+server and Worker deduplicate by identity and attempt. Pending failure
+acknowledgements are settled with that exact attempt before any new read.
+Authentication, browser and transport errors never consume an item attempt.

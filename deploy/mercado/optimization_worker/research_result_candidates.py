@@ -33,7 +33,37 @@ def gallery_candidates(pending):
     return [row for row in rows if row['platform']+':'+row['item_id'] not in excluded]
 
 
-def record_candidate_failure(store, request_id, identity, stage, code, attempt_id):
+def gallery_attempt(record, step):
+    """Stable across process restarts and reads, changes after a committed failure."""
+    from .domain import canonical_hash
+    pending = record['collector_pending']
+    failures = pending.get('gallery_failures', {}).get(step['identity'], [])
+    return canonical_hash([record['request_id'], record['collector_plan']['digest'], pending.get('digest'),
+                           step['identity'], step['stage'], [f['attempt_id'] for f in failures]])[:32]
+
+
+def reserve_failure(store, request, failure):
+    from .research_return_bridge import next_gallery_step
+    with store._db() as db:
+        record = store._get(db, request)
+        step = next_gallery_step(record)
+        if (record.get('retired') or not step or step['stage'] != 'manifest'
+                or failure['identity'] != step['identity'] or failure['stage'] != 'gallery'
+                or failure['code'] != 'gallery_not_available'):
+            raise ValueError('Current gallery failure required')
+        pending = record['collector_pending']
+        for index, prior in enumerate(pending.get('gallery_failures', {}).get(step['identity'], [])):
+            if prior['attempt_id'] == failure['attempt_id']:
+                return 'retry' if index == 0 else 'skipped'
+        if (failure['attempt_id'] != gallery_attempt(record, step)
+                or pending.get('gallery_failure_intent', failure) != failure
+                or any(v.get('state') != 'confirmed' for v in pending.get('candidate_uploads', {}).values())):
+            raise ValueError('Stale attempt or pending upload')
+        pending['gallery_failure_intent'] = dict(failure)
+        store._put(db, record)
+
+
+def record_candidate_failure(store, request_id, identity, stage, code, attempt_id, *, reserved=False):
     """Persist a bounded, idempotent failure for the next candidate only."""
     from datetime import datetime, timezone
     from .research_return_bridge import next_gallery_step
@@ -47,6 +77,11 @@ def record_candidate_failure(store, request_id, identity, stage, code, attempt_i
         pending=record['collector_pending']
         if any(not isinstance(v,dict) or v.get('state')!='confirmed' for v in pending.get('candidate_uploads',{}).values()):
             raise ValueError('Uncertain upload requires reconciliation')
+        intent = pending.get('gallery_failure_intent')
+        if reserved or intent:
+            if intent != dict(identity=identity, stage=stage, code=code, attempt_id=attempt_id):
+                raise ValueError('Failure intent changed')
+            del pending['gallery_failure_intent']
         failures=pending.setdefault('gallery_failures',{}).setdefault(identity,[])
         prior=next((row for row in failures if row['attempt_id']==attempt_id),None)
         if prior:

@@ -161,3 +161,85 @@ class PublicSteps(GalleryCase):
                 self.call('direct_gallery_manifest', identity=identity, observation={})
         self.assertEqual(self.store.inspect(self.request), self.record)
         self.client.request.assert_not_called()
+
+
+class Attempts(GalleryCase):
+    mode = 'worker'
+
+    def setUp(self):
+        super().setUp()
+        self.record['collector_pending']['result'].update(
+            ranking_manifest=dict(k=1, proof_version=2), evidence=[dict(source='archive')],
+            candidates=[self.candidate, dict(self.candidate, item_id='456',url='https://us.shein.com/test-p-456.html')])
+        self.save()
+        self.client.request.side_effect = self.ack
+
+    def ack(self, method, path, payload):
+        self.assertTrue(path.endswith('/homepage-failure'))
+        return {k:payload['failure'][k] for k in ('identity','attempt_id')}
+
+    def step(self):
+        return self.socket()['binding']['gallery_step']
+
+    def fail_item(self, attempt):
+        return self.socket('candidate_failure', identity=self.identity, stage='gallery',
+                           code='gallery_not_available', attempt_id=attempt)
+
+    def test_unique_read_retry_then_skip(self):
+        first = self.step()['attempt_id']
+        self.assertEqual(self.step()['attempt_id'], first)
+        self.assertFalse(self.fail_item('a'*32)['accepted'])
+        self.assertFalse(self.socket('candidate_failure', identity=self.identity,
+                                    stage='gallery',code='gallery_not_available')['accepted'])
+        self.assertEqual(self.fail_item(first)['failure']['decision'],'retry')
+        self.assertTrue(self.step()['gallery_retry'])
+        self.assertEqual(self.fail_item(first)['failure']['decision'],'retry')
+        self.assertEqual(self.client.request.call_count, 1)
+        second = self.step()['attempt_id']
+        self.assertNotEqual(first, second)
+        self.assertEqual(self.fail_item(second)['failure']['decision'],'skipped')
+        self.assertEqual(self.step()['identity'], 'shein-us:456')
+        self.assertFalse(self.fail_item(first)['accepted'])
+        self.assertEqual(self.client.request.call_count, 2)
+
+    def test_lost_ack_reuses_pending_id(self):
+        first = self.step()['attempt_id']
+        self.client.request.side_effect = TimeoutError()
+        self.assertFalse(self.fail_item(first)['accepted'])
+        self.bridge = self.reopen()
+        self.client.request.side_effect = self.ack
+        self.assertEqual(self.step()['stage'], 'worker')
+        self.assertEqual(self.call('gallery_advance')['gallery']['stage'], 'manifest')
+        self.assertEqual([c.args[2]['failure']['attempt_id'] for c in self.client.request.call_args_list],
+                         [first, first])
+        self.assertTrue(self.step()['gallery_retry'])
+        self.assertNotEqual(self.step()['attempt_id'], first)
+
+    def test_worker_prompt_stays_in_session(self):
+        for action in (quick(), dict(quick(), state='prepared', action='browse_research')):
+            prompt = research_prompt(action)
+            self.assertIn('--attempt-id',prompt)
+            self.assertNotIn('结束本次调用',prompt)
+
+    def test_sixteen_bounded_failures_one_bridge(self):
+        pending = self.record['collector_pending']
+        pending['result']['ranking_manifest']['k'] = 12
+        pending['result']['candidates'] = [dict(self.candidate,item_id=str(i),
+            url=f'https://us.shein.com/test-p-{i}.html') for i in range(100,124)]
+        self.save()
+        original = self.bridge
+        for n in range(100,108):
+            self.identity = 'shein-us:'+str(n)
+            for decision in ('retry','skipped'):
+                s = self.step()
+                self.assertEqual(s['identity'],self.identity)
+                self.assertEqual(self.fail_item(s['attempt_id'])['failure']['decision'],decision)
+        self.assertIs(self.bridge,original)
+        self.assertEqual(self.step()['identity'],'shein-us:108')
+        self.assertEqual(self.client.request.call_count,16)
+
+    def test_worker_does_not_accept_manual_image_or_manifest(self):
+        for op, data in [('image_saved',dict(identity=self.identity, order=0)),
+                         ('manifest',dict(identity=self.identity, manifest={}, screenshot=b'abc'))]:
+            with self.assertRaisesRegex(ValueError, 'Worker'):
+                self.call(op, **data)
