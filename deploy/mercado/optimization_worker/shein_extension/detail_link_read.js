@@ -1,3 +1,25 @@
+// Called only after the reader found one gallery but no usable current image.
+// A video elsewhere on the page or in a neighboring slide must not trigger a click.
+function sheinVideoStartPhoto(doc, visible) {
+    if ([...doc.querySelectorAll('.big-picture')].some(visible)) return;
+    const lists = [...doc.querySelectorAll('ul.one-picture__thumbs')].filter(visible);
+    if (lists.length !== 1) return;
+    const gallery = lists[0].closest(SHEIN_MAIN_GALLERY);
+    if (!gallery || !visible(gallery)) return;
+    const active = [...lists[0].querySelectorAll(':scope > li.thumbs-picture__column-active')].filter(visible);
+    if (active.length) {
+        if (active.length !== 1 || !active[0].querySelector('.thumbs-video')) return;
+    } else {
+        const centered = [...gallery.querySelectorAll('video, [class*="video-player"] img')].some(el => {
+            const box = el.getBoundingClientRect();
+            return visible(el) && box.width >= 150 && box.height >= 150 &&
+                el.closest('.simple-swiper__container') && sheinSlideCentered(el, box);
+        });
+        if (!centered) return;
+    }
+    return sheinPhotoOrder(doc, visible, 1)?.[0];
+}
+
 // Invoked inside a dedicated product tab with the existing extension gallery readers.
 async function readDetailLink(target, report = () => {}) {
     const productLevel = target.garment || target.capture_mode === 'current_gallery';
@@ -20,9 +42,13 @@ async function readDetailLink(target, report = () => {}) {
     let listing = '';
     if (target.platform === 'shein-us') {
         report('initial');
-        const canonical = document.querySelector('link[rel="canonical"]')?.href;
-        if (canonical && !new URL(canonical).pathname.endsWith('-p-' + target.item + '.html'))
-            throw Error('页面声明的商品与目标不一致');
+        const checkProduct = () => {
+            const canonical = document.querySelector('link[rel="canonical"]')?.href;
+            const matches = url => new URL(url).pathname.endsWith('-p-' + target.item + '.html');
+            if (!matches(href) || (canonical && !matches(canonical)))
+                throw Error('页面声明的商品与目标不一致');
+        };
+        checkProduct();
         const read = () => readVisibleGallery(target.platform, document, visible);
         const observe = () => {
             if (location.href !== href) throw Error('采集期间详情链接已变化');
@@ -38,17 +64,6 @@ async function readDetailLink(target, report = () => {}) {
             if (active.length === 1) page.activeThumbnail = active[0].querySelector('img')?.currentSrc;
             return SheinDirectGallery.collect(target.platform + ':' + target.item, href, page);
         };
-        // As in the independent gallery reader, confirm two consecutive
-        // observations before locking the order. Lazy mounting can expose
-        // only the first thumbnail while the product is still loading.
-        let previous;
-        const initial = await wait(() => {
-            const before = previous;
-            previous = undefined;
-            const frame = observe();
-            previous = JSON.stringify(frame);
-            return before === previous && frame;
-        });
         const select = thumbnail => {
             const items = [...document.querySelectorAll('ul.one-picture__thumbs > li,ul.big-picture__thumbs > li')]
                 .filter(el => visible(el) && !el.querySelector('.thumbs-video') &&
@@ -61,6 +76,33 @@ async function readDetailLink(target, report = () => {}) {
             thumb.querySelector('img').dispatchEvent(new MouseEvent('mouseenter'));
             thumb.click();
         };
+        // As in the independent gallery reader, confirm two consecutive
+        // observations before locking the order. Lazy mounting can expose
+        // only the first thumbnail while the product is still loading.
+        let previous, switchedVideo = false;
+        const initial = await wait(() => {
+            const before = previous;
+            previous = undefined;
+            let frame;
+            try {
+                frame = observe();
+            } catch (error) {
+                if (!/^gallery_(thumbnail_only|image_not_loaded)\b/.test(error.message)) throw error;
+                const first = sheinVideoStartPhoto(document, visible);
+                if (!first) throw error;
+                if (switchedVideo) {
+                    error.diagnostic = 'video_switch_stuck';
+                    throw error;
+                }
+                checkProduct();
+                select(first);
+                switchedVideo = true;
+                report('initial', 0, 0, 'video_to_photo');
+                return;
+            }
+            previous = JSON.stringify(frame);
+            return before === previous && frame;
+        });
         observation = await SheinDirectGallery.walk(initial, observe, select, sleep, {retrySelection:true, report});
         report('confirm', 0, initial.photos.length);
         const final = observe();

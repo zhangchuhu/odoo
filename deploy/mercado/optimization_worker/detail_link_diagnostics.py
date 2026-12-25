@@ -6,7 +6,7 @@ import sqlite3
 STAGES = {'title':'商品标题', 'initial':'图库初始化', 'photo':'原图读取',
           'confirm':'图库复核', 'metadata':'商品信息', 'submit':'清单提交'}
 CODES = frozenset("""
-    started reselect selection_stuck duplicate_source slide_unstable thumbnail_changed
+    started reselect video_to_photo video_switch_stuck selection_stuck duplicate_source slide_unstable thumbnail_changed
     gallery_image_not_loaded gallery_thumbnail_only gallery_source_untrusted gallery_not_visible
     gallery_ambiguous gallery_viewer_image_missing gallery_viewer_unsettled gallery_viewer_video
     gallery_order_unverified gallery_changed initial_timeout item_mismatch url_changed
@@ -41,7 +41,8 @@ def step(private, epoch, data):
 
 LABELS = {
     'started':'已开始', 'reselect':'再次选择缩略图', 'selection_stuck':'未切换到目标图',
-    'duplicate_source':'原图重复', 'slide_unstable':'大图未稳定', 'gallery_thumbnail_only':'仅加载缩略图',
+    'duplicate_source':'原图重复', 'slide_unstable':'大图未稳定', 'gallery_thumbnail_only':'未找到合格主图',
+    'video_to_photo':'已尝试从视频切换到首张照片', 'video_switch_stuck':'仍停留在视频',
     'gallery_image_not_loaded':'大图未加载', 'gallery_changed':'图库已变化',
     'bridge_error':'原生通信失败', 'receipt_rejected':'原图清单被拒收',
 }
