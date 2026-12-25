@@ -21,7 +21,7 @@ class WorkbenchShippingPlanCase(TransactionCase):
         super().setUp()
         self.store = self.env['meli.independent.store'].create({
             'name': 'Test store', 'seller_id': '2675564144'})
-        self.plan = self.env['meli.shipping.plan'].create({'store_id': self.store.id})
+        self.plan = self.env['meli.shipping.plan'].create({'store_id': self.store.id, 'plan_name': 'Test shipment'})
         self.facade = self.env['meli.optimization.case']
 
     def _inventory_reference(self):

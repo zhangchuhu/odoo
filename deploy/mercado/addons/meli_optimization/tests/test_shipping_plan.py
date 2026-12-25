@@ -14,12 +14,12 @@ class ShippingPlanModelCase(TransactionCase):
 
     def test_create_generates_timestamp_name(self):
         with patch('odoo.fields.Datetime.now', return_value=datetime(2026, 12, 16, 18, 30, 45)):
-            plan = self.env['meli.shipping.plan'].create({'store_id': self.store.id})
+            plan = self.env['meli.shipping.plan'].create({'store_id': self.store.id, 'plan_name': 'Test shipment'})
         self.assertEqual(plan.name, '20261216183045')
 
     def test_create_without_store_raises(self):
         with self.assertRaises(NotNullViolation):
-            self.env['meli.shipping.plan'].create({})
+            self.env['meli.shipping.plan'].create({'plan_name': 'Test shipment'})
 
     def test_line_requires_plan(self):
         with self.assertRaises(NotNullViolation):

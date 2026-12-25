@@ -34,7 +34,7 @@ class ShippingE2ECase(TransactionCase):
                            'price': 50, 'site_id': 'MLM'})
 
     def test_create_scan_save_push_roundtrip(self):
-        plan = self.env['meli.shipping.plan'].create({'store_id': self.store.id})
+        plan = self.env['meli.shipping.plan'].create({'store_id': self.store.id, 'plan_name': 'Test shipment'})
         with patch.object(bff_service, 'inventory_item_reference',
                           side_effect=lambda env, store, c: self._reference(c)), \
              patch.object(bff_service, 'marketplace_item_read',
@@ -54,7 +54,7 @@ class ShippingE2ECase(TransactionCase):
         self.assertEqual(sorted(lines.mapped('inventory_id')), ['QVTV1', 'QVTV2'])
 
     def test_push_failure_then_retry(self):
-        plan = self.env['meli.shipping.plan'].create({'store_id': self.store.id})
+        plan = self.env['meli.shipping.plan'].create({'store_id': self.store.id, 'plan_name': 'Test shipment'})
         self.env['meli.shipping.plan.line'].create({
             'plan_id': plan.id, 'seller_sku': 'SKU1', 'inventory_id': 'QVTV1', 'quantity': 1})
         with patch.object(shipment_plan_push, 'push_shipment_plan',
