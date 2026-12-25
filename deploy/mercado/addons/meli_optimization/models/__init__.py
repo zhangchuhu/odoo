@@ -36,3 +36,4 @@ from . import garment_video
 from . import screening_run, screening_dispatch
 from . import ranked_gallery
 from . import keyword_collection
+from . import shipping_plan

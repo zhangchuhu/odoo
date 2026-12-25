@@ -36,3 +36,7 @@ access_garment_line_worker,garment line worker,model_meli_optimization_garment_l
 access_garment_upload_worker,garment upload worker,model_meli_optimization_garment_upload,group_worker,1,0,0,0
 access_garment_request_editor,garment request editor,model_meli_optimization_garment_request,group_editor,1,0,0,0
 access_garment_video_worker,garment video worker,model_meli_optimization_garment_video,group_worker,1,0,0,0
+access_shipping_plan_editor,shipping plan editor,model_meli_shipping_plan,group_editor,1,1,1,1
+access_shipping_plan_worker,shipping plan worker,model_meli_shipping_plan,group_worker,1,1,1,0
+access_shipping_plan_line_editor,shipping plan line editor,model_meli_shipping_plan_line,group_editor,1,1,1,1
+access_shipping_plan_line_worker,shipping plan line worker,model_meli_shipping_plan_line,group_worker,1,1,1,1

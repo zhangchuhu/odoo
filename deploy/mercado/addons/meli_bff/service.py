@@ -321,6 +321,104 @@ def fulfillment_stock(env, store, operation_id, arguments, accept=None):
         raise
 
 
+def inventory_item_reference(env, store, inventory_id, accept=None):
+    """Resolve a Full inventory (ML code) to its marketplace item reference."""
+    seller = str(store.marketplace_seller_id or '')
+    if not re.fullmatch(r'[1-9][0-9]{0,19}', seller):
+        raise BffError(403, 'Fulfillment shop is not configured')
+    inventory_id = str(inventory_id or '').strip()
+    if not inventory_id:
+        raise BffError(400, 'Inventory code is required')
+    try:
+        timeout = float(env['ir.config_parameter'].sudo().get_param('meli_bff.timeout_seconds', '120'))
+        if not math.isfinite(timeout) or timeout <= 0:
+            raise ValueError()
+    except (ValueError, TypeError):
+        timeout = 120
+    query = [('seller_id', seller)]
+    response = client.send('GET', '/marketplace/inventories/' + inventory_id + '/stock/fulfillment',
+                           token=store._token(), query=query, timeout=timeout, accept=accept)
+    if not 200 <= response.status < 300:
+        return response
+    try:
+        data = response.peek_json()
+        if data.get('inventory_id') != inventory_id or not isinstance(data.get('external_references'), list):
+            raise BffError(502, 'Invalid Mercado Libre inventory response')
+    except Exception:
+        response.close()
+        raise
+    return response
+
+
+def replenishment_search(env, store, arguments, accept=None):
+    """Return one page of the shop's Full replenishment products (seller_sku -> user_product_id)."""
+    if not env.user.active or not env.user.has_group('meli_bff.group_reader'):
+        raise BffError(403, 'Insufficient BFF permission')
+    seller = str(store.marketplace_seller_id or '')
+    if not re.fullmatch(r'[1-9][0-9]{0,19}', seller):
+        raise BffError(403, 'Fulfillment shop is not configured')
+    try:
+        limit = int(arguments.get('limit', 20))
+        offset = int(arguments.get('offset', 0))
+        if not 1 <= limit <= 20 or offset < 0:
+            raise ValueError()
+    except (TypeError, ValueError):
+        raise BffError(400, 'Invalid replenishment pagination') from None
+    try:
+        timeout = float(env['ir.config_parameter'].sudo().get_param('meli_bff.timeout_seconds', '120'))
+        if not math.isfinite(timeout) or timeout <= 0:
+            raise ValueError()
+    except (ValueError, TypeError):
+        timeout = 120
+    token = store._token()
+    query = [('country', 'CN'), ('limit', str(limit)), ('offset', str(offset))]
+    response = client.send('GET', '/marketplace/fbm/sellers/' + seller + '/user-products/replenishment',
+                           token=token, query=query, timeout=timeout, accept=accept)
+    if not 200 <= response.status < 300:
+        return response
+    try:
+        data = response.peek_json()
+        results = data.get('results')
+        if not isinstance(results, list) or any(not isinstance(row, dict) or not isinstance(row.get('identifiers'), dict)
+                                               for row in results):
+            raise BffError(502, 'Invalid Mercado Libre replenishment response')
+    except Exception:
+        response.close()
+        raise
+    return response
+
+
+def inbound_create(env, store, arguments, accept=None):
+    """Create a Full inbound (shipping plan) for the authorized shop."""
+    if not env.user.active or not env.user.has_group('meli_bff.group_writer'):
+        raise BffError(403, 'Insufficient BFF permission')
+    seller = str(store.marketplace_seller_id or '')
+    if not re.fullmatch(r'[1-9][0-9]{0,19}', seller):
+        raise BffError(403, 'Fulfillment shop is not configured')
+    items = arguments.get('items')
+    if not isinstance(items, list) or not items:
+        raise BffError(400, 'Inbound items are required')
+    clean = []
+    for item in items:
+        if not isinstance(item, dict):
+            raise BffError(400, 'Invalid inbound item')
+        user_product_id = str(item.get('user_product_id') or '')
+        quantity = item.get('quantity')
+        if not user_product_id or type(quantity) is not int or quantity < 1:
+            raise BffError(400, 'Invalid inbound item')
+        clean.append({'user_product_id': user_product_id, 'quantity': quantity})
+    try:
+        timeout = float(env['ir.config_parameter'].sudo().get_param('meli_bff.timeout_seconds', '120'))
+        if not math.isfinite(timeout) or timeout <= 0:
+            raise ValueError()
+    except (ValueError, TypeError):
+        timeout = 120
+    token = store._token()
+    body = json.dumps({'items': clean}, ensure_ascii=False).encode('utf-8')
+    return client.send('POST', '/marketplace/fbm/inbounds', token=token, body=body,
+                       content_type='application/json', accept=accept, timeout=timeout)
+
+
 def seller_profile(env, store, operation_id):
     """Bind seller identity and never return other shops' marketplace mappings."""
     seller = str(store.seller_id or '')
