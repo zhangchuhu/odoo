@@ -529,10 +529,31 @@ export class OptimizationWorkbench extends Component {
             minimumFractionDigits:2, maximumFractionDigits:2,
         }).format(price.mxn) : '未同步';
     }
+    async syncScreeningOrders() {
+        const s = this.state;
+        if (!this.showingScreeningResults || !s.data?.can_edit || s.metricBusy || s.loading || s.priceBusy) return;
+        const screen = this.screeningResult;
+        const items = [...new Set(screen.rows.map(row => row.item_id))];
+        if (!items.length || screen.criteria.site_id !== 'MLM') return;
+        const scope = this.loadScope();
+        const current = () => !this.disposed && this.loadScope() === scope && this.screeningResult === screen;
+        s.metricBusy = true;
+        s.metricProgress = '查询近7天订单…';
+        try {
+            const updated = await this.rpc('workbench_sync_orders7d', [screen.batch_id, screen.shop_id, items]);
+            if (!current()) return;
+            this.notification.add('已同步 ' + updated + ' 个商品的近7天订单', {type:'success'});
+            await this.load();
+        } catch (error) {
+            if (current()) this.notification.add(error.data?.message || error.message || '订单同步失败', {type:'danger'});
+        } finally {
+            if (!this.disposed) s.metricBusy = false;
+        }
+    }
     async syncListMetrics() {
         if (this.state.metricBusy || this.state.loading || !this.state.data?.can_edit) return;
-        const screening = this.showingScreeningResults;
-        const ids = screening ? this.screeningCaseIds : this.state.data.rows.map(row => row.id);
+        if (this.showingScreeningResults) return this.syncScreeningOrders();
+        const ids = this.state.data.rows.map(row => row.id);
         if (!ids.length) return;
         const scope = this.loadScope();
         this.state.metricBusy = true;
@@ -540,12 +561,12 @@ export class OptimizationWorkbench extends Component {
         try {
             const prepared = await this.rpc('workbench_prepare_metric_sync', [ids]);
             const {failed} = prepared;
-            const jobs = screening ? prepared.jobs.filter(job => job.source === 'orders') : prepared.jobs;
+            const jobs = prepared.jobs;
             const failures = [];
             if (failed) failures.push(`${failed} 条商品无法确认店铺`);
             for (const [index, job] of jobs.entries()) {
                 if (this.disposed) return;
-                this.state.metricProgress = `${screening ? "同步销量" : "同步销量和库存"} ${index + 1}/${jobs.length}`;
+                this.state.metricProgress = `同步销量和库存 ${index + 1}/${jobs.length}`;
                 try {
                     await this.rpc('workbench_sync_list_metric', [job.ids, job.source, job.day || null]);
                 } catch (error) {
@@ -554,7 +575,7 @@ export class OptimizationWorkbench extends Component {
                 }
             }
             if (this.disposed) return;
-            this.notification.add(failures.length ? `同步有 ${failures.length} 项失败，${failures[0]}` : screening ? '本页销量已同步' : '本页销量和库存已同步',
+            this.notification.add(failures.length ? `同步有 ${failures.length} 项失败，${failures[0]}` : '本页销量和库存已同步',
                 {type: failures.length ? 'warning' : 'success'});
             if (this.loadScope() === scope) await this.load();
         } catch (error) {

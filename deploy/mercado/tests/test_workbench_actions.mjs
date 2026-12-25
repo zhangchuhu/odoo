@@ -783,27 +783,56 @@ test('returning to a batch after restoring a product detail reloads its screenin
     assert.deepEqual(calls.at(-1), ['workbench_screening_results',[79,'','',0]]);
 });
 
-test('screening sales refresh uses linked cases and leaves frozen stock alone', async () => {
-    const ui = fixture(), calls = [];
+function ordersFixture() {
+    const ui = fixture(), calls = [], notices = [];
     Object.assign(ui.state, {
         detail:null, section:'cases', batch:80,
         data:{can_edit:true, rows:[{id:9}]},
-        screening:{batch_id:80, rows:[{case_id:314}, {case_id:314}, {case_id:false}]},
+        screening:{batch_id:80, shop_id:1584, criteria:{site_id:'MLM'}, rows:[
+            {case_id:314, item_id:'MLM2450456013'}, {case_id:315, item_id:'MLM2450456013'},
+            {case_id:false, item_id:'MLM2466553305'}]},
     });
-    ui.rpc = async (method, args) => {
-        calls.push([method, args]);
-        if (method === 'workbench_prepare_metric_sync') return {failed:0, jobs:[
-            {ids:[314], source:'stock'}, {ids:[314], source:'orders', day:'2026-12-02'},
-        ]};
-    };
-    ui.load = async () => {};
+    ui.rpc = async (...args) => { calls.push(args); return 2; };
+    ui.load = async () => { calls.push('refresh'); };
+    ui.notification.add = (...args) => notices.push(args);
+    return {ui, calls, notices};
+}
+
+test('screening requests seven-day order counts for distinct listings, without daily or stock jobs', async () => {
+    const {ui, calls, notices} = ordersFixture();
     await ui.syncListMetrics();
-    assert.deepEqual(calls, [
-        ['workbench_prepare_metric_sync', [[314]]],
-        ['workbench_sync_list_metric', [[314], 'orders', '2026-12-02']],
-    ]);
+    assert.deepEqual(calls, [['workbench_sync_orders7d', [80, 1584, ['MLM2450456013','MLM2466553305']]], 'refresh']);
+    assert.equal(notices[0][1].type, 'success');
     assert.equal(ui.screeningPrice({mxn:0}), '0.00');
     assert.equal(ui.screeningPrice({}), '未同步');
+});
+
+test('order sync does not overwrite the page after an API failure or a batch change', async () => {
+    const {ui, calls, notices} = ordersFixture();
+    ui.rpc = async () => { throw Error('disconnected'); };
+    await ui.syncListMetrics();
+    assert.equal(notices.pop()[1].type, 'danger');
+    ui.rpc = async () => { ui.state.batch++; return 2; };
+    await ui.syncListMetrics();
+    assert.equal(calls.length, 0);
+    assert.equal(notices.length, 0);
+    assert.equal(ui.state.metricBusy, false);
+});
+
+test('ordinary optimization list still synchronizes daily sales and stock jobs', async () => {
+    const {ui, calls} = ordersFixture();
+    ui.state.screeningShowCases = true;
+    ui.rpc = async (...args) => {
+        calls.push(args);
+        return {failed:0,jobs:[{ids:[9],source:'stock'},{ids:[9],source:'orders',day:'2026-12-24'}]};
+    };
+    await ui.syncListMetrics();
+    assert.deepEqual(calls, [
+        ['workbench_prepare_metric_sync', [[9]]],
+        ['workbench_sync_list_metric', [[9], 'stock', null]],
+        ['workbench_sync_list_metric', [[9], 'orders', '2026-12-24']],
+        'refresh',
+    ]);
 });
 
 test('title publish requires a ready preview, explicit confirmation and matching context', async () => {

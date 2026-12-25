@@ -202,10 +202,10 @@ class OperationsWorkbench(models.Model):
                        for ref in references[c.id] if (c.company_id.id, c.id, ref) in available]
                 for c in cases}
 
-    def _page_display(self, cases, payloads, *, include_stock=True):
+    def _page_display(self, cases, payloads, *, include_metrics=True):
         bindings = self._page_bindings(cases, payloads)
         prices = self._page_prices(bindings)
-        metrics = self._page_metrics(bindings, payloads, include_stock=include_stock)
+        metrics = self._page_metrics(bindings, payloads) if include_metrics else {}
         images = self._page_source_images(cases, payloads)
         return {c.id: dict(source_images=images[c.id], prices=prices.get(c.id, dict(listing={}, buyer={})),
                            metrics=metrics.get(c.id, {})) for c in cases}

@@ -42,9 +42,36 @@ class ScreeningCase(TransactionCase):
         b = self.ui.workbench_screening_results(two['batch_id'], query='mlm1', disposition='existing')
         self.assertEqual(b['rows'][0]['first_image']['url'], 'https://http2.mlstatic.com/a.jpg')
         self.assertEqual(b['rows'][0]['listing_price']['mxn'], 399.5)
-        self.assertEqual(b['rows'][0]['weekly_sales']['units'], 0)
+        self.assertEqual(b['rows'][0]['orders_7d'], {})  # Daily sales are unrelated.
+        sync = self.ui.workbench_sync_orders7d
+        args = (two['batch_id'], self.shop.id)
+        with patch('odoo.addons.meli_optimization.models.effect_sources._get') as get:
+            get.return_value = {'paging': {'total': 0, 'limit': 50}, 'results': []}
+            self.assertEqual(sync(*args, ['MLM1']), 1)
+            synced = self.ui.workbench_screening_results(two['batch_id'])
+            self.assertEqual([r['orders_7d']['count'] for r in synced['rows']], [0, 0])
+            get.return_value = {'paging': {'total': 1, 'limit': 50, 'offset': 0}, 'results': [{
+                'config': {'items': [{'id': 'MLM1'}, {'id': 'MLM1'}]},
+                'orders': [{'id': i, 'seller': {'id': 9}, 'items': None} for i in (12, 13)]}]}
+            self.assertEqual(sync(*args, ['MLM1', 'MLM1']), 1)
+            self.assertEqual(get.call_count, 2)
+            self.assertEqual(get.call_args.args[1], '/marketplace/orders/search')
+            params = dict(get.call_args.args[2])
+            self.assertEqual((params['seller.id'], params['site'], params['order.status']), ('9', 'MLM', 'paid'))
+            get.return_value = {'paging': {'total': 1, 'limit': 50}, 'results': []}
+            with self.assertRaises(ValidationError):
+                sync(*args, ['MLM1'])
+            for invalid in ({'MLM1': 39}, [], ['MLM1', 'MLM99'], ['MLB1'], [False], ['MLM1'] * 21):
+                with self.assertRaises(ValidationError):
+                    sync(*args, invalid)
+            with self.assertRaises(AccessError):
+                sync(two['batch_id'], self.shop.id + 1, ['MLM1'])
+            self.assertEqual(get.call_count, 3)
+        refreshed = self.ui.workbench_screening_results(one['batch_id'])
+        self.assertEqual([r['orders_7d']['count'] for r in refreshed['rows']], [2, 2])
+        self.assertEqual([r['stock'] for r in refreshed['rows']], [36, 41])
         self.assertFalse(b['rows'][1]['first_image'])
-        self.assertEqual(b['rows'][1]['weekly_sales'], {})
+        self.assertEqual(b['rows'][1]['orders_7d'], {})
         self.assertEqual(a['counts']['matched'], 2)
         self.assertEqual(b['counts']['existing'], 2)
         self.assertEqual(b['counts']['unresolved'], 1)
@@ -59,6 +86,37 @@ class ScreeningCase(TransactionCase):
         original = self.ui.browse(one['case_ids'][0])
         self.assertEqual(original.batch_id.id, one['batch_id'])
         self.assertFalse(self.ui.bestseller_batch_details(two['batch_id'])['items'])
+
+    def test_seven_day_search_resolves_only_ambiguous_target_orders(self):
+        from ..models.effect_sources import listing_order_counts, SourceIssue
+        end = datetime(2026, 12, 25, 15, 0, tzinfo=timezone.utc)
+        def group(ids, items):
+            return dict(config={'items': [dict(id=item) for item in items]},
+                        orders=[dict(id=i, seller={'id': 9}, items=None) for i in ids])
+        def fetch(shop, path, query=()):
+            if path.endswith('/search'):
+                params = dict(query)
+                self.assertEqual(params['date_created.from'], '2026-12-18T15:00:00.000Z')
+                self.assertEqual(params['date_created.to'], '2026-12-25T14:59:59.999Z')
+                offset = int(params['offset'])
+                pages = {0: [group([11], ['MLM1', 'MLM1', 'MLM2']), group([12, 13], ['MLM3', 'MLM4'])],
+                         2: [group([14, 15], ['MLM1', 'MLM2'])]}
+                return dict(paging=dict(limit=50, offset=offset, total=3), results=pages[offset])
+            oid = path.split('/')[-1]
+            item = {'14': 'MLM1', '15': 'MLM2'}[oid]
+            return dict(id=oid, context=dict(site='MLM'), seller=dict(id=9), status='paid',
+                        date_created='2026-12-18T09:00:00-06:00',
+                        order_items=[dict(item=dict(id=item), quantity=5)] * 2)
+        with patch('odoo.addons.meli_optimization.models.effect_sources._get', side_effect=fetch) as get:
+            counts = listing_order_counts(self.shop, ['MLM1', 'MLM2', 'MLM5'], end)
+            self.assertEqual(counts, {'MLM1': 2, 'MLM2': 2, 'MLM5': 0})
+            self.assertEqual(get.call_count, 4)
+        for rows in ([group([11], ['MLB1'])], [group([11, 11], ['MLM1'])],
+                     [dict(config=dict(items=[dict(id='MLM1')]), orders=[dict(id=11, seller=dict(id=8))])]):
+            with patch('odoo.addons.meli_optimization.models.effect_sources._get',
+                       return_value=dict(paging=dict(limit=50, total=1), results=rows)):
+                with self.assertRaises(SourceIssue):
+                    listing_order_counts(self.shop, ['MLM1'], end)
 
     def test_screening_page_query_budget_and_mismatch(self):
         preview = self.preview()
@@ -90,7 +148,7 @@ class ScreeningCase(TransactionCase):
             changed = page['rows'][0]
             self.assertEqual(changed['listing_price']['amount'], 19)
             self.assertFalse(changed['first_image'])
-            self.assertEqual(changed['weekly_sales'], {})
+            self.assertEqual(changed['orders_7d'], {})
             self.assertEqual(changed['stock'], 20)
         self.assertEqual(page['rows'][1]['listing_price'], {})
         self.assertEqual(len(load(batch, page=1)['rows']), 1)
@@ -108,8 +166,8 @@ class ScreeningCase(TransactionCase):
                                              8, 'existing', result['case_ids'][0])], 'saved')
         first, other = self.ui.workbench_screening_results(result['batch_id'])['rows']
         self.assertEqual(first['case_id'], other['case_id'])
-        self.assertEqual(first['weekly_sales']['days_read'], 0)
-        self.assertEqual(other['weekly_sales'], {})
+        self.assertEqual(first['orders_7d'], {})
+        self.assertEqual(other['orders_7d'], {})
         self.assertEqual(other['stock'], 8)
 
     def test_screening_skips_malformed_legacy_item(self):
@@ -122,7 +180,7 @@ class ScreeningCase(TransactionCase):
             row = self.ui.workbench_screening_results(result['batch_id'])['rows'][0]
             self.assertEqual(row['item_id'], 'MLM1')
             self.assertFalse(row['first_image'])
-            self.assertEqual(row['weekly_sales'], {})
+            self.assertEqual(row['orders_7d'], {})
             self.assertEqual(row['listing_price'], {})
 
     def test_legacy_result_list_backfill_preserves_missing_evidence_and_is_idempotent(self):

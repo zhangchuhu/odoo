@@ -253,12 +253,12 @@
                 </select>
                 <button class="mw-button primary" t-att-disabled="state.loading">查询</button>
               </form>
-              <div t-if="state.data.can_edit &amp;&amp; screeningCaseIds.length" class="mw-actions">
-                <button class="mw-button" t-att-disabled="state.loading || state.priceBusy || state.metricBusy" t-on-click="syncPrices" t-esc="state.priceBusy ? state.priceProgress : '同步本页价格'"/>
-                <button class="mw-button" t-att-disabled="state.loading || state.priceBusy || state.metricBusy" t-on-click="syncListMetrics" t-esc="state.metricBusy ? state.metricProgress : '同步本页近7天销量'"/>
+              <div t-if="state.data.can_edit &amp;&amp; screen.rows.length" class="mw-actions">
+                <button t-if="screeningCaseIds.length" class="mw-button" t-att-disabled="state.loading || state.priceBusy || state.metricBusy" t-on-click="syncPrices" t-esc="state.priceBusy ? state.priceProgress : '同步本页价格'"/>
+                <button t-if="screen.criteria.site_id === 'MLM'" class="mw-button" t-att-disabled="state.loading || state.priceBusy || state.metricBusy" t-on-click="syncListMetrics" title="从美客多官方接口查询最近168小时创建的已付款订单" t-esc="state.metricBusy ? state.metricProgress : '同步本页近7天订单'"/>
               </div>
               <div t-if="screen.rows.length" class="mw-table-scroll"><table class="mw-table">
-                <thead><tr><th>商品 ID</th><th>首图</th><th>图片变体</th><th>美客多商品页</th><th>刊登价格（MXN）</th><th>近7天销量</th><th>筛选时可售库存</th><th>当次处理结果</th><th>优化记录</th></tr></thead>
+                <thead><tr><th>商品 ID</th><th>首图</th><th>图片变体</th><th>美客多商品页</th><th>刊登价格（MXN）</th><th title="按商品统计最近168小时创建的已付款订单，每个订单只计一次">近7天订单（笔）</th><th>筛选时可售库存</th><th>当次处理结果</th><th>优化记录</th></tr></thead>
                 <tbody><tr t-foreach="screen.rows" t-as="row" t-key="row.id">
                   <td t-esc="row.item_id"/>
                   <td><img t-if="productImage(row.first_image)" class="mw-list-image" t-att-src="productImage(row.first_image)" alt="变体首图" loading="lazy" referrerpolicy="no-referrer"/><span t-else="">—</span></td>
@@ -268,10 +268,9 @@
                     <t t-esc="screeningPrice(row.listing_price)"/>
                     <small t-if="row.listing_price.reason &amp;&amp; row.listing_price.mxn !== undefined">上次成功价</small>
                   </td>
-                  <td class="mw-list-metrics" t-att-title="row.weekly_sales.start ? row.weekly_sales.start + ' 至 ' + row.weekly_sales.end + ' · 站点时间，已付款件数' : ''">
-                    <b t-esc="row.weekly_sales.units ?? (row.weekly_sales.days_read ? '数据不全' : '未同步')"/>
-                    <small t-if="row.weekly_sales.units !== null &amp;&amp; row.weekly_sales.units !== undefined" t-esc="row.weekly_sales.sales_scope === 'variant' ? '变体' : '整条商品'"/>
-                    <small t-if="row.weekly_sales.unassigned">商品另有 <t t-esc="row.weekly_sales.unassigned"/> 件待归属</small>
+                  <td class="mw-list-metrics" title="按整条商品统计，同一商品不同图片变体共用订单数">
+                    <b t-esc="row.orders_7d.count ?? (screen.criteria.site_id === 'MLM' ? '未同步' : '暂不支持')"/>
+                    <small t-if="row.orders_7d.observed_at" t-esc="'截至 ' + tokenTime(row.orders_7d.observed_at) + '（北京时间）'"/>
                   </td>
                   <td t-esc="row.stock === null ? '当次未保存' : row.stock + ' 件'"/>
                   <td t-esc="({created:'本批新建', existing:'已有优化记录', unresolved:'已有记录，归属待核对'})[row.disposition]"/>

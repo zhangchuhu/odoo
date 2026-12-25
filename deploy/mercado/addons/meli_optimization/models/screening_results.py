@@ -1,9 +1,16 @@
 """Frozen screening results and a historical backfill based on saved evidence."""
 
+import re
+from datetime import datetime, timezone
+
 from odoo import api, fields, models
 from odoo.exceptions import AccessError, ValidationError
 
+from odoo.addons.meli_bff import service
+from odoo.addons.meli_platform_adapter import transport
+
 from ..domain.storefront_links import screening_storefront_url
+from .effect_sources import SourceIssue, listing_order_counts
 from .optimization import ExactJson, PREFIX
 from .screening import result_counts, result_line
 
@@ -48,11 +55,27 @@ class ScreeningResults(models.Model):
                 if entry.get('reason') != 'variant_already_exists']
 
 
+class ListingOrders7d(models.Model):
+    """Latest seven-day order count. Separate from sales units and frozen batch stock."""
+    _name = PREFIX + 'listing.orders7d'
+    _description = 'Seven-day paid order count by listing'
+
+    company_id = fields.Many2one('res.company', required=True)
+    shop_id = fields.Many2one('meli.independent.store', required=True, ondelete='cascade')
+    seller_id = fields.Char(required=True)
+    item_id = fields.Char(required=True)
+    order_count = fields.Integer(required=True)
+    observed_at = fields.Datetime(required=True)
+
+    _unique_listing = models.Constraint(
+        'UNIQUE(company_id,shop_id,seller_id,item_id)', 'Duplicate listing metrics.')
+
+
 class ScreeningResultWorkbench(models.Model):
     _inherit = PREFIX + 'case'
 
     def _screening_row_display(self, line, payload, display):
-        info = dict(first_image=False, listing_price={}, weekly_sales={},
+        info = dict(first_image=False, listing_price={},
                     storefront_url=screening_storefront_url(line.item_id))
         if not display or (payload.get('item_id') or payload.get('id')) != line.item_id:
             return info
@@ -68,18 +91,54 @@ class ScreeningResultWorkbench(models.Model):
         first_picture = pictures[0] if pictures and isinstance(pictures[0], dict) else {}
         url = first_picture.get('secure_url') or payload.get('thumbnail') or payload.get('image_url')
         info['first_image'] = images[0] if images else {'url': url} if url else False
-        metrics = display['metrics']
-        info['weekly_sales'] = {key: metrics[key] for key in
-                                ('units', 'days_read', 'unassigned', 'sales_scope', 'start', 'end') if key in metrics}
         return info
 
     @api.model
-    def workbench_screening_results(self, batch_id, query='', disposition='', page=0):
+    def workbench_sync_orders7d(self, batch_id, shop_id, items):
+        self._authorize('editor')
+        screen = self._screening_for_results(batch_id)
+        if not screen or type(shop_id) is not int or screen.shop_id.id != shop_id:
+            raise AccessError('筛选批次与当前店铺不一致')
+        if not isinstance(items, list) or not 1 <= len(items) <= 20 or any(
+                not isinstance(item, str) or not re.fullmatch(r'MLM[0-9]{1,18}', item) for item in items):
+            raise ValidationError('请提供本页的墨西哥站商品 ID')
+        try:
+            shop = self._screen_shop(shop_id)
+        except service.BffError as exc:
+            raise AccessError('无法访问该店铺的订单') from exc
+        if shop.site != 'MLM' or screen.seller_id != shop.marketplace_seller_id:
+            raise ValidationError('当前店铺与筛选时的卖家或站点不一致')
+        lines = self.env[PREFIX + 'screening.line'].sudo().search([
+            ('screening_id', '=', screen.id), ('company_id', '=', self.env.company.id),
+            ('item_id', 'in', items)])
+        if set(lines.mapped('item_id')) != set(items):
+            raise ValidationError('商品不属于当前筛选批次')
+        model = self.env[PREFIX + 'listing.orders7d']
+        end = datetime.now(timezone.utc).replace(microsecond=0)
+        try:
+            values = listing_order_counts(shop, items, end)
+        except SourceIssue as exc:
+            raise ValidationError('近7天订单未更新，请检查平台响应（%s）' % exc.code) from exc
+        except (transport.BffError, OSError, ValueError, KeyError, AttributeError, TypeError) as exc:
+            raise ValidationError('平台订单读取失败或返回不完整，已保留上次结果') from exc
+        observed = end.replace(tzinfo=None)
+        # Consistent lock order for two operators refreshing overlapping pages.
+        for item, order_count in sorted(values.items()):
+            self.env.cr.execute("""
+                INSERT INTO meli_optimization_listing_orders7d
+                    (company_id,shop_id,seller_id,item_id,order_count,observed_at)
+                VALUES (%s,%s,%s,%s,%s,%s)
+                ON CONFLICT (company_id,shop_id,seller_id,item_id)
+                DO UPDATE SET order_count=EXCLUDED.order_count, observed_at=EXCLUDED.observed_at
+                WHERE meli_optimization_listing_orders7d.observed_at <= EXCLUDED.observed_at
+            """, (self.env.company.id, shop.id, screen.seller_id, item, order_count, observed))
+        model.invalidate_model(['order_count', 'observed_at'])
+        return len(values)
+
+    def _screening_for_results(self, batch_id):
         self._authorize('worker')
-        if type(batch_id) is not int or batch_id < 1 or type(page) is not int or page < 0:
+        if type(batch_id) is not int or batch_id < 1:
             raise ValidationError('Invalid screening list request')
-        if not isinstance(query, str) or disposition not in ('', 'created', 'existing', 'exact', 'unresolved'):
-            raise ValidationError('Invalid screening list filter')
         batch = self.env[PREFIX + 'batch'].browse(batch_id).exists()
         if not batch or batch.company_id != self.env.company:
             raise AccessError('批次不存在或无权访问')
@@ -96,6 +155,18 @@ class ScreeningResultWorkbench(models.Model):
         if shop.company_id != batch.company_id:
             raise AccessError('筛选批次的店铺归属不一致')
 
+        return screen
+
+    @api.model
+    def workbench_screening_results(self, batch_id, query='', disposition='', page=0):
+        if type(page) is not int or page < 0:
+            raise ValidationError('Invalid screening list request')
+        if not isinstance(query, str) or disposition not in ('', 'created', 'existing', 'exact', 'unresolved'):
+            raise ValidationError('Invalid screening list filter')
+        screen = self._screening_for_results(batch_id)
+        if not screen:
+            return False
+        batch, shop = screen.batch_id, screen.shop_id
         line_model = self.env[PREFIX + 'screening.line'].sudo()
         base = [('screening_id', '=', screen.id), ('company_id', '=', batch.company_id.id)]
         domain = list(base)
@@ -124,7 +195,15 @@ class ScreeningResultWorkbench(models.Model):
             item = payload.get('item_id') or payload.get('id')
             if isinstance(item, str) and (cid, item) in requested:
                 payloads[cid] = payload
-        display = self._page_display(visible_cases.browse(list(payloads)), payloads, include_stock=False)
+        display = self._page_display(visible_cases.browse(list(payloads)), payloads, include_metrics=False)
+        readings = {}
+        if lines and shop.site == 'MLM' and screen.seller_id == shop.marketplace_seller_id:
+            metrics = self.env[PREFIX + 'listing.orders7d'].sudo().search_fetch([
+                ('company_id', '=', self.env.company.id), ('shop_id', '=', shop.id),
+                ('seller_id', '=', screen.seller_id), ('item_id', 'in', lines.mapped('item_id'))],
+                ['item_id', 'order_count', 'observed_at'])
+            readings = {m.item_id: dict(count=m.order_count, observed_at=fields.Datetime.to_string(m.observed_at))
+                        for m in metrics}
         diagnostics = screen._result_diagnostics()
         return {
             'batch_id': batch.id, 'batch_name': batch.name, 'shop_id': shop.id,
@@ -134,6 +213,7 @@ class ScreeningResultWorkbench(models.Model):
             'counts': result_counts(line_model.search(base).mapped('disposition'), len(diagnostics)),
             'rows': [{
                 'id': line.id, 'item_id': line.item_id, 'variant': line.variant_label or '',
+                'orders_7d': readings.get(line.item_id, {}),
                 'stock': line.stock if line.stock_known else None, 'disposition': line.disposition,
                 'case_id': line.case_id.id if line.case_id.id in visible_ids else False,
                 **self._screening_row_display(line, payloads.get(line.case_id.id), display.get(line.case_id.id)),

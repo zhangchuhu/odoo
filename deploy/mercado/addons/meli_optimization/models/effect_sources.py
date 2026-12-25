@@ -62,6 +62,79 @@ def _pages(fetch):
     return seen
 
 
+def listing_order_counts(shop, items, end):
+    """Paid orders over the preceding 168 hours, counted once per (listing, order)."""
+    start = end - timedelta(days=7)
+    seller = shop.marketplace_seller_id
+    wanted = set(items)
+    counts = dict.fromkeys(wanted, 0)
+    seen = set()
+
+    def utc(value):
+        return value.astimezone(timezone.utc).isoformat(timespec='milliseconds').replace('+00:00', 'Z')
+
+    query = [('seller.id', seller), ('site', shop.site), ('order.status', 'paid'),
+             ('date_created.from', utc(start)), ('date_created.to', utc(end - timedelta(milliseconds=1))),
+             ('sort', 'date_asc'), ('limit', '50')]
+
+    def fetch(offset):
+        page = _get(shop, '/marketplace/orders/search', query + [('offset', str(offset))])
+        # Some CBT responses report only total and limit. Overlapping order IDs
+        # are rejected below even if the API does not echo the requested offset.
+        paging = page.get('paging')
+        if not isinstance(paging, dict) or paging.get('limit') != 50:
+            raise SourceIssue('pagination_incomplete')
+        return dict(page, paging={'offset': offset, **paging})
+
+    def listing_ids(rows):
+        if not isinstance(rows, list) or not rows:
+            raise SourceIssue('order_items_missing')
+        result = set()
+        for row in rows:
+            item = row.get('id') if isinstance(row, dict) else None
+            if not isinstance(item, str) or not re.fullmatch(re.escape(shop.site) + r'[0-9]+', item):
+                raise SourceIssue('order_item_scope_mismatch')
+            result.add(item)
+        return result
+
+    def detail_items(oid):
+        order = _get(shop, '/marketplace/orders/' + oid)
+        if (str(order.get('id')) != oid or str((order.get('seller') or {}).get('id')) != seller
+                or (order.get('context') or {}).get('site') != shop.site
+                or order.get('status') != 'paid' or not start <= timestamp(order.get('date_created')) < end):
+            raise SourceIssue('order_scope_mismatch')
+        return listing_ids([line.get('item') for line in order['order_items']])
+
+    for group in _pages(fetch):
+        orders = group.get('orders')
+        if not isinstance(orders, list) or not orders:
+            raise SourceIssue('order_group_incomplete')
+        configured = (group.get('config') or {}).get('items')
+        group_items = listing_ids(configured) if configured else set()
+        for order in orders:
+            oid = str(order.get('id'))
+            if not re.fullmatch(r'[1-9][0-9]{0,19}', oid) or oid in seen:
+                raise SourceIssue('invalid_order_identities')
+            seen.add(oid)
+            if (str((order.get('seller') or {}).get('id')) != seller
+                    or order.get('status', 'paid') != 'paid'
+                    or ('date_created' in order and not start <= timestamp(order['date_created']) < end)):
+                raise SourceIssue('order_scope_mismatch')
+            if group_items and group_items.isdisjoint(wanted):
+                continue
+            # config.items describes the entire group. Do not pair arrays by
+            # position or attribute every order to every product in a pack.
+            if group_items and (len(orders) == 1 or len(group_items) == 1):
+                assigned = group_items
+            else:
+                assigned = detail_items(oid)
+                if group_items and not assigned <= group_items:
+                    raise SourceIssue('order_group_mismatch')
+            for item in assigned & wanted:
+                counts[item] += 1
+    return counts
+
+
 def _dated_orders(shop, start, end):
     def utc(d):
         return d.astimezone(timezone.utc).isoformat(timespec='milliseconds').replace('+00:00', 'Z')
