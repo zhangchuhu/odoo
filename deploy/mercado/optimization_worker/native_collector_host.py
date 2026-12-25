@@ -322,7 +322,7 @@ def main():
             authorized = sys.argv[1] == 'chrome-extension://' + str(config.get('anchor_extension_id')) + '/'
             write_message(sys.stdout.buffer,exchange(private,value) if authorized else {'ok':False})
             continue
-        if op in ('detail_link_target','detail_link_receipt'):
+        if op in ('detail_link_target','detail_link_receipt','detail_link_diagnostic'):
             from .detail_link_receipt import receive
             extension = sys.argv[1].split('/')[2]
             platform = {config.get('anchor_extension_id'):'mercado-libre-mx',

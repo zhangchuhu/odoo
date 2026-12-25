@@ -152,7 +152,7 @@ test('SHEIN walk reports the last failed read and clears stale errors',async()=>
   }
 });
 
-async function readLinkFixture(orderAt=()=>[b,a], acceptClick=()=>true) {
+async function readLinkFixture(orderAt=()=>[b,a], acceptClick=()=>true, report) {
   const vm=require('node:vm'), fs=require('node:fs');
   let position=0, reads=0;
   const items=[b,a].map((currentSrc,i)=>({
@@ -173,7 +173,7 @@ async function readLinkFixture(orderAt=()=>[b,a], acceptClick=()=>true) {
       activeThumbnail:[b,a][position],rows:[{url:originals[position]}]})
   });
   vm.runInContext(fs.readFileSync(require.resolve('../shein_extension/detail_link_read.js'),'utf8'),ctx);
-  return ctx.readDetailLink({platform:'shein-us',item:'123',capture_mode:'current_gallery'});
+  return ctx.readDetailLink({platform:'shein-us',item:'123',capture_mode:'current_gallery'}, report);
 }
 
 test('keyword and direct link reader retain all stable originals across thumbnail clicks', async () => {
@@ -198,4 +198,15 @@ test('link capture reselects a missed slide once without importing a repeated so
   clicks=0;
   await assert.rejects(readLinkFixture(undefined,i=>!i || ++clicks>2),/gallery_order_unverified/);
   assert.equal(clicks,2);
+});
+
+test('link diagnostics identify a stuck second slide separately from a repeated original',async()=>{
+  const steps=[];
+  await assert.rejects(readLinkFixture(undefined,i=>i===0,(...step)=>steps.push(step)),
+    err=>err.diagnostic==='selection_stuck');
+  assert.deepEqual(steps.filter(s=>s[0]==='photo'),[
+    ['photo',1,2,'started'],['photo',2,2,'started'],['photo',2,2,'reselect']
+  ]);
+  await assert.rejects(walk(view(originals[0]),()=>view(originals[0]),()=>{},async()=>{}),
+    err=>err.diagnostic==='duplicate_source');
 });

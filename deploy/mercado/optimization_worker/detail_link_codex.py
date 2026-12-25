@@ -12,6 +12,7 @@ import time
 from urllib.parse import urlsplit, urlunsplit
 
 from . import detail_link_tabs as tabs
+from . import detail_link_diagnostics as diagnostics
 from .collection_model import COLLECTION_MODEL, collection_model_args
 from .interactive_dispatcher import codex_settings
 from .research_capability_probe import chrome_event_verified
@@ -137,6 +138,8 @@ def _capture_once(job, private, check_active, keyword_sort, original=None, *, re
             for line in pipe:
                 try:
                     event=json.loads(line)
+                    if isinstance(event, dict) and event.get('type') == 'turn.failed':
+                        status['turn_failed'] = True
                     if unsupported_model(event):
                         status['unsupported_model']=True
                     if not isinstance(event, dict):
@@ -160,6 +163,9 @@ def _capture_once(job, private, check_active, keyword_sort, original=None, *, re
                     continue
     process=None
     job_id=job.id
+    trace = not keyword_sort and target['platform'] == 'shein-us'
+    started = time.monotonic()
+    binding = {}
     try:
         grant = dict(target)
         if keyword_sort:
@@ -202,6 +208,7 @@ def _capture_once(job, private, check_active, keyword_sort, original=None, *, re
         while process.poll() is None:
             check_active()
             if time.monotonic()>deadline:
+                status['timeout'] = True
                 raise RuntimeError('Codex 操作原生 Chrome 超时，请重试')
             if status['native'] and (directory/'receipt').is_file():
                 break
@@ -236,10 +243,25 @@ def _capture_once(job, private, check_active, keyword_sort, original=None, *, re
             if not (directory/'tab').exists():
                 raise RuntimeError(f'{sort} 未收到首页授权回执，请核对任务标签页和扩展连接')
             raise RuntimeError(f'{sort} 已核对任务页，未收到完整列表，请检查排序及页面加载状态')
-        if status['reason']:
-            raise RuntimeError(reasons[status['reason']])
-        raise RuntimeError('Codex 已结束，未收到当前商品的扩展原图清单')
+        failure = reasons.get(status['reason'], 'Codex 已结束，未收到当前商品的扩展原图清单')
+        if trace:
+            last = diagnostics.last_step(private, job_id, binding['number'])
+            failure = f"未收到原图清单 · {last}" if status['reason'] == 'RECEIPT_FAILED' else f"{failure} · {last}"
+        raise RuntimeError(failure)
     finally:
+        if trace and binding.get('number'):
+            code = ('timeout' if status.get('timeout') else
+                    'received' if (directory/'receipt').is_file() else
+                    'verification' if status['wait'] or binding.get('result') == 'verification' else
+                    'no_receipt' if status['native'] else 'no_window')
+            info = dict(native=status['native'], bound=(directory/'tab').exists(),
+                        pending=(directory/'pending').exists(), exit=process.returncode if process else None,
+                        turn_failed=bool(status.get('turn_failed')),
+                        reason=status['reason'] or ('extension_missing' if status['extension'] else None),
+                        elapsed_ms=round((time.monotonic()-started)*1000))
+            summary = json.dumps(info, separators=(',', ':'))
+            diagnostics.record(private, attempt, 'detail_end', code, summary)
+            LOG.info('detail_link job=%s attempt=%s outcome=%s %s', job_id, binding['number'], code, summary)
         if process and process.poll() is None:
             os.killpg(process.pid,signal.SIGTERM)
             try:
