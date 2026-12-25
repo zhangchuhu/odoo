@@ -84,3 +84,48 @@ class ImageHostBackoffTests(unittest.TestCase):
         self.assertTrue(gate.ready())
         gate.record('progress')
         self.assertTrue(gate.ready())
+
+class ImageRecoveryTests(unittest.TestCase):
+    def test_failure_then_exception_retries_without_restart_and_stops_when_ready(self):
+        from optimization_worker.image_service import ImageReadiness
+        now = [0]
+        probe = Mock(side_effect=[False, OSError('private'), True, True])
+        gate = ImageReadiness(probe, clock=lambda: now[0])
+        self.assertFalse(gate.is_set())
+        gate.tick()
+        self.assertEqual(gate.state, 'unavailable')
+        now[0] = 59
+        gate.tick()
+        self.assertEqual(probe.call_count, 1)
+        now[0] = 60
+        gate.tick()
+        self.assertFalse(gate.is_set())
+        now[0] = 179
+        gate.tick()
+        self.assertEqual(probe.call_count, 2)
+        now[0] = 180
+        gate.tick()
+        self.assertTrue(gate.is_set())
+        now[0] = 4000
+        gate.tick()
+        self.assertEqual(probe.call_count, 3)
+        gate.observe('capability_missing')
+        self.assertFalse(gate.is_set())
+        now[0] += 60
+        gate.tick()
+        self.assertTrue(gate.is_set())
+
+    def test_heartbeat_survives_slow_probe_and_reports_transition(self):
+        from optimization_worker.image_service import ImageReadiness
+        now = [0]
+        sent = []
+        def probe():
+            gate.report(sent.append)
+            now[0] += 31
+            gate.report(sent.append)
+            return True
+        gate = ImageReadiness(probe, clock=lambda: now[0])
+        gate.tick()
+        gate.report(sent.append)
+        gate.report(sent.append)
+        self.assertEqual(sent, ['checking', 'checking', 'ready'])

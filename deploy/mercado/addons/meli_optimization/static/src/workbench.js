@@ -102,6 +102,19 @@ export class OptimizationWorkbench extends Component {
             timer = setTimeout(poll, 5000);
             return () => { active = false; clearTimeout(timer); };
         }, () => [this.state.section, this.state.detail?.id, this.state.data?.company_id]);
+        useEffect(() => {
+            if (!this.state.detail || !['images', 'tasks'].includes(this.state.tab)) return;
+            let active = true, timer;
+            const poll = async () => {
+                try {
+                    if (!document.hidden) await this.refreshImageStatus();
+                } finally {
+                    if (active) timer = setTimeout(poll, 15000);
+                }
+            };
+            timer = setTimeout(poll, 15000);
+            return () => { active = false; clearTimeout(timer); };
+        }, () => [this.state.detail?.id, this.state.tab, this.state.selection]);
         this.activitySerial = 0;
         useEffect(() => {
             this.activitySerial++;
@@ -2146,6 +2159,38 @@ export class OptimizationWorkbench extends Component {
         const shown = new Set(this.imagePlans.flatMap(plan => (plan.rows || []).map(row => row.task?.id).filter(id => id != null)));
         return this.visibleTasks.filter(task => !shown.has(task.id));
     }
+    async refreshImageStatus() {
+        const {detail, tab, selection} = this.state;
+        const current = () => !this.disposed && this.state.detail === detail && this.state.tab === tab
+            && this.state.selection === selection && !this.state.loading && !this.state.modal;
+        if (!detail || !current()) return;
+        const active = (detail.tasks || []).some(task => task.task_type === 'image.generate'
+            && (task.state === 'queued' || (task.state === 'running' && !task.lease_expired)));
+        try {
+            if (active) {
+                const result = await this.rpc('workbench_detail', [detail.id]);
+                if (current() && result.snapshot?.id === detail.snapshot?.id) this.state.detail = result;
+                else if (current()) detail.image_host_status = result.image_host_status;
+            } else if (tab === 'images') {
+                const status = await this.rpc('workbench_image_host_status', [detail.id]);
+                if (current()) detail.image_host_status = status;
+            }
+        } catch {
+            if (current()) detail.image_host_status = null;
+        }
+    }
+    get imageHost() {
+        const state = this.state.detail?.image_host_status?.state;
+        return ({
+            offline: {label:'图片服务离线', tone:'failed', hint:'未收到近期心跳。请检查 Mac 图片服务及连接，任务仍保留在队列中。'},
+            checking: {label:'图片能力检测中', tone:'waiting', hint:'检测通过后自动领取任务。'},
+            unavailable: {label:'图片能力异常', tone:'failed', hint:'已暂停领取新任务，服务会自动重检，恢复后继续。'},
+            ready: {label:'图片服务就绪', tone:'succeeded', hint:'等待中的图片将按队列顺序处理。'},
+        })[state] || {label:'图片服务状态未知', tone:'waiting', hint:'暂时无法获取心跳，稍后自动刷新。'};
+    }
+    imageQueued(task) {
+        return task.task_type === 'image.generate' && task.state === 'queued';
+    }
     get hostOfflineHint() {
         const detail = this.state.detail;
         return detail?.host_status?.online === false && (detail.tasks || []).some(task => task.state === 'running' && ['research.keywords','title.generate'].includes(task.task_type));
@@ -2187,8 +2232,11 @@ export class OptimizationWorkbench extends Component {
         return fields && typeof fields==='object' ? Object.entries(fields).map(([key,value])=>`${labels[key] || key}：${states[value] || '未知'}`).join('；') : '';
     }
     collectionImportFailed(task) { return !!this.state.detail?.collection && task.task_type === 'research.bestseller' && task.state === 'succeeded' && task.status_detail?.code === 'derived_action_failed'; }
-    taskStatusClass(task) { return this.collectionImportFailed(task) ? 'failed' : (imageReviewWaiting(task) || task.status_detail?.code === 'size_chart_review_required' || (task.state === 'running' && task.lease_expired) ? 'waiting' : task.state); }
+    taskStatusClass(task) {
+        if (this.imageQueued(task)) return this.imageHost.tone === 'succeeded' ? 'queued' : this.imageHost.tone;
+        return this.collectionImportFailed(task) ? 'failed' : (imageReviewWaiting(task) || task.status_detail?.code === 'size_chart_review_required' || (task.state === 'running' && task.lease_expired) ? 'waiting' : task.state); }
     taskStatusLabel(task) {
+        if (this.imageQueued(task)) return this.imageHost.tone === 'succeeded' ? '正常排队' : this.imageHost.label;
         if (this.collectionImportFailed(task)) return '入库失败／待重试';
         if (task.status_detail?.code === 'size_chart_review_required') return '尺码表待核对';
         if (task.state === 'running' && task.lease_expired) return '租约已过期';

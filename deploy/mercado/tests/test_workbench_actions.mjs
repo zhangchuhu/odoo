@@ -1835,3 +1835,36 @@ test('one click retries a keyword batch once and reports the server count after 
     await ui.keywordAction(batch,'retry_failed');
     assert.match(messages[1],/没有可重试/);
 });
+
+test('image queue labels follow image heartbeat independently of text and completed jobs', () => {
+    const ui = fixture();
+    const task = {task_type:'image.generate', state:'queued'};
+    ui.state.detail.host_status = {online:true};
+    for (const [state, expected] of Object.entries({offline:'图片服务离线',unavailable:'图片能力异常',checking:'图片能力检测中',ready:'正常排队'})) {
+        ui.state.detail.image_host_status = {state};
+        assert.equal(ui.taskStatusLabel(task), expected);
+        assert.equal(ui.taskStatusLabel({...task, state:'succeeded'}),'已完成');
+        assert.equal(ui.taskStatusLabel({...task, task_type:'title.generate'}),'排队中');
+    }
+});
+
+test('image status polling never replaces another product or an open dialog', async () => {
+    const ui = fixture();
+    ui.state.tab = 'images';
+    const original = ui.state.detail;
+    original.tasks = [{task_type:'image.generate',state:'queued'}];
+    const updated = {...original,image_host_status:{state:'ready'}};
+    ui.rpc = async () => updated;
+    const pending = ui.refreshImageStatus();
+    ui.state.detail = {id:2};
+    await pending;
+    assert.equal(ui.state.detail.id,2);
+    ui.state.detail = original;
+    const pendingDialog = ui.refreshImageStatus();
+    ui.state.modal = 'image';
+    await pendingDialog;
+    assert.equal(ui.state.detail,original);
+    ui.state.modal = '';
+    await ui.refreshImageStatus();
+    assert.equal(ui.state.detail,updated);
+});

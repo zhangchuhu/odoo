@@ -74,8 +74,62 @@ def build_worker(client, journal, host):
                   maintain_active_leases=True, diagnostic=image_diagnostic)
 
 
-def claim_loop(worker, stop, retry_poll=None, *, ready):
+class ImageReadiness:
+    """The host probes serially. The claim thread reports even during a slow probe."""
+    def __init__(self, probe, *, clock=time.monotonic):
+        self.probe = probe
+        self.clock = clock
+        self.state = 'checking'
+        self.delay = 60
+        self.next_probe = 0
+        self.last_sent = None
+        self.next_report = 0
+
+    def is_set(self):
+        return self.state == 'ready'
+
+    def _defer(self):
+        self.state = 'unavailable'
+        self.next_probe = self.clock() + self.delay
+        print(json.dumps({'stage': 'image_capability_probe', 'code': 'waiting_for_image_host',
+                          'retry_seconds': self.delay, 'at': datetime.now(timezone.utc).isoformat()}), flush=True)
+        self.delay = min(900, 2 * self.delay)
+
+    def tick(self):
+        if self.is_set() or self.clock() < self.next_probe:
+            return
+        self.state = 'checking'
+        try:
+            passed = self.probe()
+        except Exception as exc:
+            print(json.dumps(image_error_event('image_capability_probe', exc)), flush=True)
+            passed = False
+        if passed:
+            self.delay = 60
+            self.state = 'ready'
+            print('image_host_ready', flush=True)
+        else:
+            self._defer()
+
+    def observe(self, outcome):
+        if outcome in ('capability_missing', 'unavailable') and self.is_set():
+            self._defer()
+
+    def report(self, send):
+        state = self.state
+        if self.last_sent != state or self.clock() >= self.next_report:
+            send(state)
+            self.last_sent = state
+            self.next_report = self.clock() + 30
+
+
+def claim_loop(worker, stop, retry_poll=None, *, ready, health=None):
     while not stop.is_set():
+        if health is not None:
+            try:
+                health.report(worker.client.image_host_heartbeat)
+            except Exception as exc:
+                print(json.dumps(image_error_event('image_heartbeat', exc)), flush=True)
         try:
             if retry_poll is not None:
                 retry_poll.tick()
@@ -85,13 +139,19 @@ def claim_loop(worker, stop, retry_poll=None, *, ready):
         stop.wait(5)
 
 def start_claimant(worker, stop, retry_poll, probe):
-    ready = threading.Event()
+    ready = ImageReadiness(probe)
     thread = threading.Thread(target=claim_loop, args=(worker, stop, retry_poll),
-                              kwargs={'ready': ready.is_set}, daemon=True)
+                              kwargs={'ready': ready.is_set, 'health': ready}, daemon=True)
     thread.start()
-    if probe():
-        ready.set()
+    ready.tick()
     return ready, thread
+
+def probe_image_host():
+    if not codex_ready():
+        image_diagnostic('image_capability_probe', 'image_capability_unavailable', None, None)
+        return False
+    return verify_image_tool(Path(os.environ['OPTIMIZATION_CODEX_HOME']))
+
 
 def verify_image_tool(home, *, runner=subprocess.run):
     """Exercise native image generation and verify a fresh decodable PNG."""
@@ -190,15 +250,16 @@ def main():
         worker = build_worker(client, journal, host)
         # Resume existing leases immediately; the image capability probe can take
         # several minutes and must only gate *new* claims, not renewals.
-        ready, thread = start_claimant(worker, stop, retry_poll,
-            lambda: codex_ready() and verify_image_tool(Path(os.environ['OPTIMIZATION_CODEX_HOME'])))
-        print('image_host_ready' if ready.is_set() else 'waiting_for_image_host', flush=True)
+        ready, thread = start_claimant(worker, stop, retry_poll, probe_image_host)
         backoff = HostBackoff()
         while not stop.wait(5):
             if not thread.is_alive():
                 raise RuntimeError('Image queue claimant stopped')
-            if ready.is_set() and backoff.ready():
-                backoff.record(safe_run_one(store, client, journal))
+            ready.tick()
+            if not stop.is_set() and ready.is_set() and backoff.ready():
+                outcome = safe_run_one(store, client, journal)
+                ready.observe(outcome)
+                backoff.record(outcome)
         thread.join(timeout=35)
 
 
