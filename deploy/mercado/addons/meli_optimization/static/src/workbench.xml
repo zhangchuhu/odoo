@@ -1272,6 +1272,9 @@
 </t>
 <t t-name="meli_optimization.KeywordActions">
   <div class="mw-actions">
+    <button t-if="state.data.can_edit and job.failed_count" type="button" class="mw-button primary"
+            t-att-disabled="state.loading" t-on-click="() => this.keywordAction(job,'retry_failed')"
+            title="只重试本批次中采集失败的商品">一键重试失败项（<t t-esc="job.failed_count"/>）</button>
     <span t-att-class="'mw-badge ' + (job.state === 'done' ? 'succeeded' : job.state)"
           t-esc="({running:'采集中',queued:'排队中',waiting:'等待验证',failed:'失败',done:'已完成',cancelled:'已取消'})[job.state]"/>
     <button t-if="job.library_id" class="mw-button" t-on-click="() => this.viewImportedCandidate({identity:job.target.platform+':'+job.target.item,library_id:job.library_id})">查看图库记录</button>

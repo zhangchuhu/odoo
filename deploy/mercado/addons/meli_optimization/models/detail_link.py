@@ -43,6 +43,9 @@ class DetailLink(models.Model):
     _pending_idx = models.Index('(destination, state, next_check_at, id)')
     _unique_request = models.Constraint('UNIQUE(company_id, request_key)', '重复提交')
 
+    def _queue_detail_retry(self):
+        self.write({'state': 'queued', 'message': '等待重试'})
+
     def _previous_detail_gallery(self, listing, digests):
         # Before product-level capture, external_key included colour and size.
         # Match only complete direct imports, never another collection source.
@@ -264,7 +267,7 @@ class DetailLinkWorkbench(models.Model):
         if action == 'retry' and destination == 'garment' and job.state in ('failed', 'waiting_color') and job.cos_started_at:
             self._garment_retry_cos(job, 'collect')
         elif action == 'retry' and job.state in ('failed','waiting'):
-            job.write({'state':'queued','message':'等待重试'})
+            job._queue_detail_retry()
         elif action=='focus' and job.state=='waiting':
             job.write({'message':'请求打开验证页'})
         elif action=='retry' and job.state in ('queued','running'):

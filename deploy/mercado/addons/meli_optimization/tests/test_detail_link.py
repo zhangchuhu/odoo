@@ -82,6 +82,52 @@ class DetailLinkCase(TransactionCase):
         with self.assertRaises(ValidationError):
             ui.with_company(other).workbench_keyword_action(child.id,'cancel')
 
+    def test_keyword_retry_failed_only_in_this_batch(self):
+        ui = self.env['meli.optimization.case']
+        jobs = self.env['meli.optimization.detail.link']
+        config = dict(platform='shein-us', query='lace dress', min_sold=0)
+        cards = [dict(product_id=str(i), title='Lace dress', sales_text=None,
+                      url=f'https://us.shein.com/Dress-p-{i}.html') for i in range(100, 107)]
+        parent = jobs.browse(ui.workbench_keyword_submit(config, str(uuid.uuid4())))
+        with self.assertRaises(ValidationError):
+            ui.workbench_keyword_action(parent.id, 'retry_failed')
+        parent._keyword_page('popular', cards)
+        parent._keyword_page('rated', cards)
+        children = jobs.browse(parent.observed_metadata['ids'])
+        states = ['failed', 'running', 'done', 'failed', 'queued', 'cancelled', 'waiting']
+        self.assertEqual(len(children), len(states))
+        for child, state in zip(children, states):
+            child.write(dict(state=state, message=state))
+        other = jobs.browse(ui.workbench_keyword_submit(config, str(uuid.uuid4())))
+        other._keyword_page('popular', cards[:1])
+        other._keyword_page('rated', cards[:1])
+        unrelated = jobs.browse(other.observed_metadata['ids'])
+        unrelated.write({'state': 'failed'})
+        def summary():
+            return next(row for row in ui.workbench_keyword_jobs() if row['id'] == parent.id)
+        self.assertEqual(summary()['state'], 'waiting')
+        self.assertEqual(summary()['failed_count'], 2)
+        with self.assertRaises(ValidationError):
+            ui.workbench_keyword_action(children[0].id, 'retry_failed')
+        company = self.env['res.company'].create({'name': 'Other keyword retry company'})
+        with self.assertRaises(ValidationError):
+            ui.with_company(company).workbench_keyword_action(parent.id, 'retry_failed')
+        with self.assertRaises(AccessError):
+            ui.with_user(self.env.ref('base.public_user')).workbench_keyword_action(parent.id, 'retry_failed')
+        self.assertEqual(ui.workbench_keyword_action(parent.id, 'retry_failed'), 2)
+        self.assertEqual(ui.workbench_keyword_action(parent.id, 'retry_failed'), 0)
+        self.assertEqual(summary()['failed_count'], 0)
+        self.assertEqual(parent.state, 'done')
+        self.assertEqual(unrelated.state, 'failed')
+        for child, state in zip(children, states):
+            expected = ('queued', '等待重试') if state == 'failed' else (state, state)
+            self.assertEqual((child.state, child.message), expected)
+        self.assertFalse(parent._next_collectable())
+        children[-1].write({'state': 'failed'})
+        self.assertEqual(summary()['state'], 'running')
+        self.assertEqual(ui.workbench_keyword_action(parent.id, 'retry_failed'), 1)
+        self.assertEqual(parent._next_collectable(), children[0])
+
     def test_keyword_gallery_and_cross_batch_reuse(self):
         ui = self.env['meli.optimization.case']
         jobs = self.env['meli.optimization.detail.link']
