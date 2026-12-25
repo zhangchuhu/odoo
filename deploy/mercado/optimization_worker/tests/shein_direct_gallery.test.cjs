@@ -152,11 +152,11 @@ test('SHEIN walk reports the last failed read and clears stale errors',async()=>
   }
 });
 
-test('keyword and direct link reader retain all stable originals across thumbnail clicks', async () => {
+async function readLinkFixture(orderAt=()=>[b,a], acceptClick=()=>true) {
   const vm=require('node:vm'), fs=require('node:fs');
-  let position=0;
+  let position=0, reads=0;
   const items=[b,a].map((currentSrc,i)=>({
-    getClientRects:()=>[{}],closest:()=>null,scrollIntoView(){},dispatchEvent(){},click(){position=i;},
+    getClientRects:()=>[{}],closest:()=>null,scrollIntoView(){},dispatchEvent(){},click(){if (acceptClick(i)) position=i;},
     querySelector:s=>s==='img'?{currentSrc,dispatchEvent(){}}:null
   }));
   const doc={
@@ -169,11 +169,33 @@ test('keyword and direct link reader retain all stable originals across thumbnai
     SheinDirectGallery:require('../shein_extension/direct_gallery.js'),
     sheinProductGroup:()=>null,singleGalleryColor:()=>null,
     SheinHomeSales:{productPrice(){},productReviews(){},productRating(){}},
-    readVisibleGallery:()=>({photoOrder:[b,a],variation:[],variantUnverified:true,
+    readVisibleGallery:()=>({photoOrder:orderAt(++reads),variation:[],variantUnverified:true,
       activeThumbnail:[b,a][position],rows:[{url:originals[position]}]})
   });
   vm.runInContext(fs.readFileSync(require.resolve('../shein_extension/detail_link_read.js'),'utf8'),ctx);
-  const result=await ctx.readDetailLink({platform:'shein-us',item:'123',capture_mode:'current_gallery'});
+  return ctx.readDetailLink({platform:'shein-us',item:'123',capture_mode:'current_gallery'});
+}
+
+test('keyword and direct link reader retain all stable originals across thumbnail clicks', async () => {
+  const result=await readLinkFixture();
   assert.deepEqual(Array.from(result.observation.photos, row=>row.source), originals);
   assert.deepEqual(Object.keys(result.observation).sort(), ['detail_url','identity','photos','variant']);
+});
+
+test('link capture waits for the initial SHEIN thumbnail list to settle before walking',async()=>{
+  const result=await readLinkFixture(n=>n===1?[b]:[b,a]);
+  assert.deepEqual(Array.from(result.observation.photos,p=>p.source),originals);
+});
+test('link capture still rejects a gallery change during the walk',async()=>{
+  await assert.rejects(readLinkFixture(n=>n<4?[b,a]:[a,b]),/图库已变化/);
+});
+
+test('link capture reselects a missed slide once without importing a repeated source',async()=>{
+  let clicks=0;
+  const result=await readLinkFixture(undefined,i=>!i || ++clicks===2);
+  assert.deepEqual(Array.from(result.observation.photos,p=>p.source),originals);
+  assert.equal(clicks,2);
+  clicks=0;
+  await assert.rejects(readLinkFixture(undefined,i=>!i || ++clicks>2),/gallery_order_unverified/);
+  assert.equal(clicks,2);
 });

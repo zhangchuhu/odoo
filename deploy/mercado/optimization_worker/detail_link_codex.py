@@ -54,9 +54,9 @@ class _SortSelected(Exception):
     pass
 
 
-def capture(job, private, check_active, *, keyword_sort=None):
+def capture(job, private, check_active, *, keyword_sort=None, resume_verification=False):
     try:
-        return _capture_once(job, private, check_active, keyword_sort)
+        return _capture_once(job, private, check_active, keyword_sort, resume_verification=resume_verification)
     except _SortSelected as changed:
         # The SHEIN SPA drops its fragment on sort. Ask the coordinator to
         # re-mark the same page before any click, with a fresh receipt epoch.
@@ -64,7 +64,7 @@ def capture(job, private, check_active, *, keyword_sort=None):
         return _capture_once(job, private, check_active, keyword_sort, original=changed.args[0])
 
 
-def _capture_once(job, private, check_active, keyword_sort, original=None):
+def _capture_once(job, private, check_active, keyword_sort, original=None, *, resume_verification=False):
     attempt = secrets.token_hex(16)
     directory = private/'detail-links'/attempt
     directory.mkdir(mode=0o700,parents=True)
@@ -169,7 +169,7 @@ def _capture_once(job, private, check_active, keyword_sort, original=None):
         elif job.destination == 'garment':
             grant['garment'] = True
         (directory/'grant').write_text(json.dumps(grant))
-        tabs.request(private,job,'open',attempt)
+        tabs.request(private, job, 'resume' if resume_verification else 'open', attempt)
         deadline = time.monotonic()+85
         while time.monotonic()<deadline:
             check_active()

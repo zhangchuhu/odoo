@@ -61,13 +61,13 @@ def gallery_metadata(metadata, target, attrs):
             metadata['color_status'] = 'mismatch'
 
 
-def observe(job, private):
+def observe(job, private, *, resume_verification=False):
     target = job.target
     def check_active():
         checkpoint(job)
         job.env.cr.commit()
     try:
-        data = capture(job, private, check_active)
+        data = capture(job, private, check_active, resume_verification=resume_verification)
     except WindowUnavailable:
         check_active()
         LOG.info('detail_link job=%s refocus bound tab once', job.id)
@@ -143,9 +143,13 @@ def collect(job, private):
     if job.destination == 'keyword':
         return collect_keyword(job, private)
     checkpoint(job)
+    # Only a workbench retry may leave a retained SHEIN challenge. A worker
+    # restart or an automatic window refocus must not navigate it.
+    resume = (job.destination == 'keyword_item' and job.target['platform'] == 'shein-us'
+              and job.state == 'queued' and job.message == '等待重试')
     job.write({'state':'running','message':'Codex 正在操作原生 Chrome 读取商品详情与主图库'})
     job.env.cr.commit()
-    sources, variant, metadata = observe(job, private)
+    sources, variant, metadata = observe(job, private, resume_verification=resume)
     signature = canonical_hash([variant, sources])
     checkpoint(job)
     images = list(job.images or []) if job.manifest == signature else []

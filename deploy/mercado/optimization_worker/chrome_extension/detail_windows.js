@@ -33,6 +33,39 @@
         return JSON.stringify(identity(a)) === JSON.stringify(identity(b));
     }
 
+    async function resumeChallenge(cmd, known, win, matches) {
+        if (known.pendingUrl || !known.url) return;
+        const challenge = new URL(known.url);
+        const redirects = challenge.searchParams.getAll('redirection');
+        const owners = new URLSearchParams(challenge.hash.slice(1)).getAll(key);
+        if (challenge.origin !== 'https://us.shein.com' ||
+            challenge.pathname !== '/risk/challenge' || redirects.length !== 1 ||
+            !/-p-\d+\.html$/.test(new URL(cmd.url).pathname) ||
+            (owners.length && (owners.length !== 1 || owners[0] !== cmd.owner))) return;
+        // Check the platform's return target, but navigate only to the stored task URL.
+        try {
+            const target = new URL(redirects[0], challenge);
+            if (target.username || target.password || !sameProduct(target.href,cmd.url,cmd.capture_mode)) return;
+        } catch { return; }
+        const slot='detailResumeTicket';
+        if ((await api.storage.session.get(slot))[slot] === cmd.ticket) return;
+        await api.storage.session.set({[slot]:cmd.ticket});
+        const fresh=await api.tabs.get(known.id);
+        if (fresh.windowId!==win || fresh.pendingUrl || fresh.url!==challenge.href) return;
+        await api.tabs.update(known.id,{url:mark(cmd.url,cmd.owner,cmd.ticket)});
+        // Never authorize collection on a pending URL or a second challenge.
+        const end=Date.now()+20000;
+        while (Date.now()<end) {
+            const current=await api.tabs.get(known.id);
+            if (current.windowId!==win) return;
+            if (!current.pendingUrl && current.status!=='loading') {
+                if (matches(current)) return current;
+                if (current.url!==challenge.href) return;
+            }
+            await new Promise(resolve=>setTimeout(resolve,250));
+        }
+    }
+
     async function run(cmd) {
         const anchor=cmd.profile;
         const anchorUrl = page+'#'+anchor;
@@ -71,6 +104,15 @@
         // A challenge may strip the fragment; only the original live binding can establish ownership.
         const challenge = known && new URL(raw(known)).origin===new URL(cmd.url).origin &&
             /^\/(risk\/challenge|bgn_verification\.html|verify|captcha|login)(\/|$)/i.test(new URL(raw(known)).pathname);
+        if (!tab && challenge && cmd.command==='open' && cmd.resume_verification &&
+            cmd.ticket && cmd.capture_mode==='current_gallery') {
+            const landed=await resumeChallenge(cmd,known,win,matches);
+            if (landed) {
+                await api.windows.update(win,{focused:true});
+                await api.tabs.update(landed.id,{active:true});
+                return finish('reused',landed.id,'已返回原商品页');
+            }
+        }
         if (!tab && challenge) tab=known;
         if (cmd.command==='close') {
             if (!tab) return finish('released',null,'原页已关闭、移动或改变商品');
