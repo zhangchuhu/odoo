@@ -142,3 +142,52 @@ class KeywordTest(TestCase):
             self.assertEqual(capture.call_args.kwargs['keyword_sort'],'rated')
             job._keyword_page.assert_called_once_with('rated',[])
             job._finish.assert_not_called()
+
+    def test_explicit_item_resume_authorizes_one_revisit_and_keeps_tab_binding(self):
+        with TemporaryDirectory() as tmp:
+            private = Path(tmp)
+            job = SimpleNamespace(id=35, destination='keyword_item', company_id=SimpleNamespace(id=1),
+                                  url='https://us.shein.com/Dress-p-523929394.html')
+            def poll():
+                return tabs.exchange(private, dict(operation='detail_tab_poll', profile='0'*32))['command']
+            tabs.request(private, job, 'open', 'a'*32)
+            original = poll()
+            self.assertFalse(original.get('resume_verification'))
+            tabs.exchange(private, dict(operation='detail_tab_ack', profile='0'*32, ticket=original['ticket'],
+                                        result='verification', session='chrome', win=2, tab=4))
+            tabs.request(private, job, 'resume', 'b'*32)
+            resumed = poll()
+            self.assertEqual(resumed['command'], 'open')
+            self.assertTrue(resumed['resume_verification'])
+            self.assertEqual((resumed['owner'], resumed['win'], resumed['tab'], resumed['number']),
+                             (original['owner'], 2, 4, 2))
+            self.assertFalse(tabs.active_grant(private, original['owner'], 4, 2))
+            tabs.request(private, job, 'open', 'c'*32)
+            self.assertFalse(poll().get('resume_verification'))
+
+    def test_only_operator_retry_of_shein_keyword_item_sends_resume(self):
+        from optimization_worker import detail_link_codex as link
+        for destination, platform, state, message, expected in [
+            ('keyword_item', 'shein-us', 'queued', '等待重试', 'resume'),
+            ('keyword_item', 'shein-us', 'queued', '排队中', 'open'),
+            ('keyword_item', 'shein-us', 'running', '等待重试', 'open'),
+            ('keyword_item', 'mercado-libre-mx', 'queued', '等待重试', 'open'),
+            ('bestseller', 'shein-us', 'queued', '等待重试', 'open'),
+        ]:
+            job = mock.Mock(id=35, destination=destination, state=state, message=message,
+                            company_id=SimpleNamespace(id=1), target=dict(platform=platform, item='123'),
+                            url='https://us.shein.com/Test-p-123.html')
+            with (self.subTest(destination=destination, platform=platform, state=state, message=message),
+                  TemporaryDirectory() as tmp, mock.patch.object(worker, 'checkpoint') as check,
+                  mock.patch.object(link, 'codex_settings', return_value=dict(env={}, cwd=tmp, mcp_override='x'))):
+                private = Path(tmp)
+                def tick(_):
+                    cmd = tabs.row(private, job.id)
+                    if not cmd.get('command'):
+                        return
+                    self.assertEqual(cmd['command'], expected)
+                    tabs.exchange(private, dict(operation='detail_tab_ack', profile='0'*32,
+                                              ticket=cmd['ticket'], result='verification', tab=2, win=1))
+                check.side_effect = tick
+                with self.assertRaises(worker.Verification):
+                    worker.collect(job, private)

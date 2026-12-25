@@ -36,7 +36,17 @@ async function readDetailLink(target) {
             if (active.length === 1) page.activeThumbnail = active[0].querySelector('img')?.currentSrc;
             return SheinDirectGallery.collect(target.platform + ':' + target.item, href, page);
         };
-        const initial = await wait(observe);
+        // As in the independent gallery reader, confirm two consecutive
+        // observations before locking the order. Lazy mounting can expose
+        // only the first thumbnail while the product is still loading.
+        let previous;
+        const initial = await wait(() => {
+            const before = previous;
+            previous = undefined;
+            const frame = observe();
+            previous = JSON.stringify(frame);
+            return before === previous && frame;
+        });
         const select = thumbnail => {
             const items = [...document.querySelectorAll('ul.one-picture__thumbs > li,ul.big-picture__thumbs > li')]
                 .filter(el => visible(el) && !el.querySelector('.thumbs-video') &&
@@ -49,7 +59,7 @@ async function readDetailLink(target) {
             thumb.querySelector('img').dispatchEvent(new MouseEvent('mouseenter'));
             thumb.click();
         };
-        observation = await SheinDirectGallery.walk(initial, observe, select, sleep);
+        observation = await SheinDirectGallery.walk(initial, observe, select, sleep, {retrySelection:true});
         const final = observe();
         if (initial.variant !== final.variant || final.current !== observation.photos.at(-1).source ||
             JSON.stringify(initial.photos.map(p=>p.thumbnail)) !== JSON.stringify(final.photos.map(p=>p.thumbnail)))

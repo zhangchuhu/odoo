@@ -27,7 +27,7 @@ def request(private, job, command, attempt=None):
             db.execute("INSERT OR IGNORE INTO current_gallery_jobs VALUES (?)", (job.id,))
         db.execute("""UPDATE tabs SET command=?,ticket=?,result=NULL,attempt=?,
                    number=number+? WHERE job=? AND company=?""",
-                   (command,secrets.token_hex(16),attempt,int(command=='open'),job.id,job.company_id.id))
+                   (command,secrets.token_hex(16),attempt,int(command in ('open', 'resume')),job.id,job.company_id.id))
 
 
 def row(private, job):
@@ -53,6 +53,8 @@ def exchange(private, message):
             cmd=db.execute("SELECT * FROM tabs WHERE command IS NOT NULL ORDER BY CASE command WHEN 'close' THEN 1 ELSE 0 END, COALESCE((SELECT MAX(rowid) FROM events WHERE events.job=tabs.job),0), job LIMIT 1").fetchone()
             if cmd and db.execute("SELECT 1 FROM current_gallery_jobs WHERE job=?", (cmd['job'],)).fetchone():
                 cmd = dict(cmd, capture_mode='current_gallery')
+            if cmd and cmd['command'] == 'resume':
+                cmd = dict(cmd, command='open', resume_verification=True)
             return {'ok':True,'command':dict(cmd) if cmd else None}
         result=message.get('result')
         if result not in ('created','reused','verification','closed','released','error','focused'):

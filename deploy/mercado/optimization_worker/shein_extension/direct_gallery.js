@@ -55,13 +55,13 @@ const SheinDirectGallery = (() => {
   function signature(o) {
     return JSON.stringify([o.identity,o.variant,o.photos.map(p=>p.thumbnail)]);
   }
-  async function walk(initial,read,select,sleep) {
+  async function walk(initial,read,select,sleep,{retrySelection=false}={}) {
     const expected=signature(initial);
     const {identity,detail_url,variant}=initial;
     const photos=[], seen=new Set();
     for (const {thumbnail,order} of initial.photos) {
       select(thumbnail,order);
-      let previous=null, lastReason='';
+      let previous=null, lastReason='', reselected=false;
       for (let attempt=0;attempt<32;attempt++) {
         await sleep(250);
         try {
@@ -71,6 +71,14 @@ const SheinDirectGallery = (() => {
           const source=frame.current;
           const asset=key(source);
           const switching=frame.selected>=0 && frame.selected!==order;
+          // If the carousel ignored a click, retry that exact position once
+          // within the original timeout, only after checking the gallery signature.
+          if (retrySelection && !reselected && switching && attempt>=15) {
+            reselected=true;
+            select(thumbnail,order);
+            previous=null;
+            continue;
+          }
           const staleFirst=order===0 && initial.selected>0 && asset===key(initial.current);
           if (!switching && !staleFirst && source===previous && !seen.has(asset)) {
             photos.push({order,thumbnail,source});
