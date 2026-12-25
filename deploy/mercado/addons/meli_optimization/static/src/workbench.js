@@ -1011,8 +1011,12 @@ export class OptimizationWorkbench extends Component {
     }
     async keywordAction(job, action) {
         return this.perform(async () => {
-            await this.rpc('workbench_keyword_action', [job.id, action]);
+            const result = await this.rpc('workbench_keyword_action', [job.id, action]);
             await this.refreshKeywordJobs();
+            if (action === 'retry_failed') {
+                this.notification.add(result ? `批次 #${job.id} 已将 ${result} 件失败商品重新排队` : `批次 #${job.id} 没有可重试的失败商品`,
+                    { type: result ? 'success' : 'info' });
+            }
         });
     }
     async previewDetailLink() {

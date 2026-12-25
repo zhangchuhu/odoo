@@ -412,6 +412,6 @@
   }
   small { display: block; color: #687892; margin-top: 5px; }
   .mw-keyword-job { padding: 18px 24px; border-top: 1px solid #e6ebf1; overflow-wrap: anywhere; }
-  .mw-actions { margin: 0; align-items: center; }
+  .mw-actions { margin: 0; align-items: center; flex-wrap: wrap; }
   summary { margin: 12px 0; color: #295ec1; cursor: pointer; }
 }

@@ -1786,3 +1786,23 @@ test('late keyword response never replaces detail jobs after navigation',async()
     assert.deepEqual(ui.state.detailLinkJobs,[{id:4}]);
     assert.deepEqual(ui.state.keywordJobs,[]);
 });
+
+test('one click retries a keyword batch once and reports the server count after refresh',async()=>{
+    const ui=fixture(), calls=[], messages=[];
+    const batch={id:34,state:'running',failed_count:34};
+    Object.assign(ui.state,{section:'keywords',detail:null,data:{company_id:1,can_edit:true},keywordJobs:[batch]});
+    ui.notification.add=message=>messages.push(message);
+    let count=33;
+    ui.rpc=async(method,args)=>{
+        calls.push([method,args]);
+        if(method==='workbench_keyword_jobs') return [{...batch,failed_count:0}];
+        return count;
+    };
+    await Promise.all([ui.keywordAction(batch,'retry_failed'),ui.keywordAction(batch,'retry_failed')]);
+    assert.deepEqual(calls,[['workbench_keyword_action',[34,'retry_failed']],['workbench_keyword_jobs',[]]]);
+    assert.equal(ui.state.keywordJobs[0].failed_count,0);
+    assert.match(messages[0],/33 件/);
+    count=0;
+    await ui.keywordAction(batch,'retry_failed');
+    assert.match(messages[1],/没有可重试/);
+});

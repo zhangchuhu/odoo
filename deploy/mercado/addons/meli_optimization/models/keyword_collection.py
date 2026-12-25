@@ -99,7 +99,7 @@ class KeywordWorkbench(models.Model):
                            f" · 失败 {states['failed']} 件 · 取消 {states['cancelled']} 件")
             rows.append(dict(id=parent.id, target=parent.target, state=state, message=message,
                              counts=meta.get('counts', {}), duplicates=meta.get('duplicates', 0),
-                             invalid=meta.get('invalid', 0), items=children))
+                             invalid=meta.get('invalid', 0), failed_count=states['failed'], items=children))
         return rows
 
     @api.model
@@ -112,6 +112,17 @@ class KeywordWorkbench(models.Model):
             ('destination', 'in', ['keyword', 'keyword_item'])], limit=1)
         if not job:
             raise ValidationError('搜索词任务不存在')
+        if action == 'retry_failed':
+            # The parent completes when it creates the item jobs. The displayed
+            # batch can still be running or waiting for platform verification.
+            if job.destination != 'keyword' or job.state != 'done':
+                raise ValidationError('请选择已完成首页采集的搜索词批次')
+            failed = job.search([
+                ('company_id', '=', self.env.company.id), ('destination', '=', 'keyword_item'),
+                ('id', 'in', (job.observed_metadata or {}).get('ids', [])), ('state', '=', 'failed'),
+            ], order='id')
+            failed._queue_detail_retry()
+            return len(failed)
         if job.destination == 'keyword' and job.state == 'done' and action == 'cancel':
             children = job.search([('company_id', '=', self.env.company.id), ('destination', '=', 'keyword_item'),
                                    ('id', 'in', job.observed_metadata['ids']),
