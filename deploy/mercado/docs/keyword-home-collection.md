@@ -14,10 +14,29 @@
 
 SHEIN 商品验证完成后，如果原标签页仍停在验证地址，点击「验证后继续」会核对原窗口、标签页和返回商品，再在原页重新加载该商品一次。若平台再次要求验证，任务继续等待。仅点击「打开验证页」不会发起重试。原图采集会先确认连续两次读取到的图库一致，再按顺序读取大图。
 
+## SHEIN 详情采集诊断
+
+SHEIN 扩展 0.10.10 及配套 Mac 进程会在详情采集失败时附上最后观察到的阶段。例：`未收到原图清单 · 原图读取 3/6 未切换到目标图 selection_stuck (8100ms)` 表示点击采集后第 8100 毫秒，第三张图仍未切换到指定位置。耗时从按钮点击开始累计。`started` 只说明步骤开始，无法据此断定该步骤已失败。旧记录不会补写。
+
+在采集 Mac 的部署仓库根目录，按**子任务 ID**查询各次执行。以下示例使用子任务 35，时间为北京时间。
+
+```sh
+sqlite3 -readonly .local/optimization-codex-worker/detail-tabs.sqlite3 \
+  "SELECT number, datetime(observed_at,'+8 hours'), command, result, reason
+   FROM events WHERE job=35 AND command IN ('detail_target','detail_step','detail_receipt','detail_end')
+   ORDER BY number,rowid"
+```
+
+- `detail_target` 记录本次页面授权。缺失时只能说明没有观察到有效授权请求，不能据此确认点击是否成功。
+- `detail_step` 记录标题、初始化、逐张切换、复核、商品信息和提交。重点核查 `selection_stuck`（未切换）、`duplicate_source`（重复原图）、`gallery_thumbnail_only`（只有缩略图）、`gallery_changed`（图库发生变化）和 `bridge_error`（原生通信失败）。
+- `detail_receipt` 记录原生端接收或拒收原因。若同时有 `receipt_rejected`，以原生端的具体原因定位。清单接收成功后仍需下载原图并完成入库。
+- `detail_end` 记录 Worker 检查回执时的状态、进程退出码、Codex 返回分类和本次耗时。进程尚未退出时 `exit` 为空。`no_receipt` 配合最后的 `started` 可用于排查进程是否提前结束，不能证明后续一定会收到清单。
+- 诊断通道与回执通道独立，通信中断时可能缺少事件。诊断不会补交清单、延长等待或触发重试。
+
 ## 上线检查
 
 1. 等在途采集结束。同步同一版本的 Odoo 插件、Mac 采集代码和原生消息宿主。升级 `meli_optimization` 并刷新工作台资源。本功能复用 `meli.optimization.detail.link` 表。
-2. 在运行采集的 Mac Chrome 配置中重新加载现有的两个绑定版扩展。核对 `optimization_worker/chrome_extension` 为 0.2.10，`optimization_worker/shein_extension` 为 0.10.9。沿用原绑定和专用窗口。
+2. 在运行采集的 Mac Chrome 配置中重新加载现有的两个绑定版扩展。核对 `optimization_worker/chrome_extension` 为 0.2.10，`optimization_worker/shein_extension` 为 0.10.10。沿用原绑定和专用窗口。
 3. 重启现有 `local.odoo.optimization-detail-link` 进程。只运行一个消费者。确认普通链接任务仍可见，独立采集和链接采集的列表中没有混入搜索词批次。
 4. 在测试公司各提交一次搜索，核对两平台的范围、去重数量、销量门槛和入库原图。页面排序、搜索词、归属或完整性无法确认时，检查扩展版本和任务页面后再重试。
 

@@ -55,13 +55,14 @@ const SheinDirectGallery = (() => {
   function signature(o) {
     return JSON.stringify([o.identity,o.variant,o.photos.map(p=>p.thumbnail)]);
   }
-  async function walk(initial,read,select,sleep,{retrySelection=false}={}) {
+  async function walk(initial,read,select,sleep,{retrySelection=false,report=()=>{}}={}) {
     const expected=signature(initial);
     const {identity,detail_url,variant}=initial;
     const photos=[], seen=new Set();
     for (const {thumbnail,order} of initial.photos) {
+      report('photo',order+1,initial.photos.length,'started');
       select(thumbnail,order);
-      let previous=null, lastReason='', reselected=false;
+      let previous=null, lastReason='', reselected=false, diagnostic='slide_unstable';
       for (let attempt=0;attempt<32;attempt++) {
         await sleep(250);
         try {
@@ -75,6 +76,7 @@ const SheinDirectGallery = (() => {
           // within the original timeout, only after checking the gallery signature.
           if (retrySelection && !reselected && switching && attempt>=15) {
             reselected=true;
+            report('photo',order+1,initial.photos.length,'reselect');
             select(thumbnail,order);
             previous=null;
             continue;
@@ -85,16 +87,18 @@ const SheinDirectGallery = (() => {
             seen.add(asset);
             break;
           }
+          diagnostic = switching ? 'selection_stuck' : seen.has(asset) ? 'duplicate_source' : 'slide_unstable';
           previous=switching || staleFirst ? null : source;
           lastReason='';
         } catch (e) {
           if (!/^(gallery_image_not_loaded|gallery_thumbnail_only)/.test(e.message)) throw e;
           previous=null;
           lastReason=e.message;
+          diagnostic=e.message.startsWith('gallery_thumbnail_only') ? 'gallery_thumbnail_only' : 'gallery_image_not_loaded';
         }
       }
-      if (photos.length!==order+1) throw Error('gallery_order_unverified：'+(lastReason ? lastReason+'。' : '') +
-        '已检查 32 次，无法核实第 '+(order+1)+' 张大图');
+      if (photos.length!==order+1) throw Object.assign(Error('gallery_order_unverified：'+(lastReason ? lastReason+'。' : '') +
+        '已检查 32 次，无法核实第 '+(order+1)+' 张大图'), {diagnostic});
     }
     return {identity,detail_url,variant,photos};
   }

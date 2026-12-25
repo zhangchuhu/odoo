@@ -1,5 +1,5 @@
 // Invoked inside a dedicated product tab with the existing extension gallery readers.
-async function readDetailLink(target) {
+async function readDetailLink(target, report = () => {}) {
     const productLevel = target.garment || target.capture_mode === 'current_gallery';
     const visible = el => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden';
     const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -13,11 +13,13 @@ async function readDetailLink(target) {
         throw last || Error('详情页或图库尚未就绪');
     };
     const firstText = selector => [...document.querySelectorAll(selector)].find(visible)?.innerText?.trim();
+    report('title');
     const title = await wait(() => firstText('h1') || firstText('[role="heading"][aria-level="1"]') || (target.platform === 'shein-us' && document.title.includes(' | SHEIN') && document.title.split(' | SHEIN')[0].trim()));
     const href = location.href;
     let observation, evidence;
     let listing = '';
     if (target.platform === 'shein-us') {
+        report('initial');
         const canonical = document.querySelector('link[rel="canonical"]')?.href;
         if (canonical && !new URL(canonical).pathname.endsWith('-p-' + target.item + '.html'))
             throw Error('页面声明的商品与目标不一致');
@@ -59,7 +61,8 @@ async function readDetailLink(target) {
             thumb.querySelector('img').dispatchEvent(new MouseEvent('mouseenter'));
             thumb.click();
         };
-        observation = await SheinDirectGallery.walk(initial, observe, select, sleep, {retrySelection:true});
+        observation = await SheinDirectGallery.walk(initial, observe, select, sleep, {retrySelection:true, report});
+        report('confirm', 0, initial.photos.length);
         const final = observe();
         if (initial.variant !== final.variant || final.current !== observation.photos.at(-1).source ||
             JSON.stringify(initial.photos.map(p=>p.thumbnail)) !== JSON.stringify(final.photos.map(p=>p.thumbnail)))
@@ -97,6 +100,7 @@ async function readDetailLink(target) {
         if (!evidence && !selected.some(text => text.toLowerCase().split(/[:：]/).at(-1).trim() === value.toLowerCase()))
             throw Error('无法从页面核对链接指定的规格');
     }
+    report('metadata', 0, observation.photos.length);
     const metadata = {title};
     const sizes = [...document.querySelectorAll('.product-intro__size [role="radio"], [data-testid="size-selector"] [role="radio"], .ui-pdp-variations [aria-label^="Talla"]')]
         .filter(visible).map(el => (el.innerText || el.getAttribute('aria-label') || '').trim()).filter(Boolean);
