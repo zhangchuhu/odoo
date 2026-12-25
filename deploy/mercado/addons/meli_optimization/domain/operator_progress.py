@@ -58,6 +58,8 @@ def public_progress(progress, import_receipts=None, *, finished=False):
         visible['search_groups_v5'] = dict(version=5, digest=groups['digest'], rows=rows)
     if not import_receipts:
         return visible
+    if finished and visible.get('current') in import_receipts:
+        visible.update(stage='finish', current='', retry=False, connection='active')
     imports = dict((progress or {}).get('items', {}).get('imported', {}))
     latest = visible.get('latest')
     for identity, timestamp in import_receipts.items():
@@ -68,6 +70,25 @@ def public_progress(progress, import_receipts=None, *, finished=False):
     visible['latest'] = latest
     visible['counts'] = dict(visible.get('counts', {}), imported=len(imports))
     return visible
+
+
+def public_gallery_progress(gallery, library_ids, *, finished):
+    """A late worker snapshot must not undo a committed candidate import."""
+    if not gallery or not library_ids or not isinstance(gallery.get('items'), list):
+        return gallery
+    items = [
+        dict(row, state='imported', library_id=library_ids[row['identity']], reason='')
+        if row['identity'] in library_ids else row
+        for row in gallery['items']
+    ]
+    view = dict(gallery, items=items,
+                completed=sum(row['state'] == 'imported' for row in items),
+                skipped=sum(row['state'] == 'skipped' for row in items))
+    if view.get('current') in library_ids:
+        view.update(current='', retry=0)
+    if finished and view['completed'] + view['skipped'] == view['total']:
+        view.update(current='', retry=0, stage='finish')
+    return view
 
 
 def validate_groups(data, terms, previous, *, platform='shein-us'):

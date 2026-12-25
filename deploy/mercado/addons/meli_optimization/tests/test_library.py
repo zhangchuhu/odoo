@@ -206,6 +206,14 @@ class LibraryCase(TransactionCase):
             task.complete(new_token, epoch+1, 'completed', result)
             self.assertEqual(task.state, 'succeeded')
             self.assertFalse(task.status_detail)
+            # A stale reconciliation snapshot can arrive after the last import.
+            task._set({'research_gallery_progress': dict(
+                total=1, completed=0, skipped=0, current=identity, stage='reconcile_import', retry=1,
+                items=[dict(identity=identity, state='reconciling', library_id=None, reason='')])})
+            viewed = next(row for row in self.ui.workbench_detail(d['id'])['tasks'] if row['id']==task.id)
+            gallery = viewed['research_gallery_progress']
+            self.assertEqual((gallery['completed'], gallery['stage'], gallery['current']), (1, 'finish', ''))
+            self.assertEqual(gallery['items'][0]['library_id'], upgraded['library_id'])
 
             self.assertEqual(self.env['meli.optimization.library'].search_count([('task_id','=',task.id)]),1)
             return
