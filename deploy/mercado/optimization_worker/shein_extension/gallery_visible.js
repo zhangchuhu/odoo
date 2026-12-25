@@ -99,10 +99,21 @@ function sheinSelectedVariant(doc,isVisible) {
   return {variation:[...color.map(v=>'Color: '+v),...size.map(v=>'Size: '+v)],unresolved};
 }
 
+const SHEIN_MAIN_GALLERY = '.product-intro__gallery, .product-intro__gallery-wrap, .product-intro__galleryWrap, [data-testid="product-gallery"], section.main-picture';
+
+function sheinSlideCentered(el, box) {
+  const swiper = el.closest('.simple-swiper__container');
+  if (!swiper) return true;
+  const viewport = swiper.getBoundingClientRect();
+  const x = viewport.left + viewport.width / 2, y = viewport.top + viewport.height / 2;
+  return viewport.width > 0 && viewport.height > 0 &&
+    box.left <= x && x < box.left + box.width && box.top <= y && y < box.top + box.height;
+}
+
 // Only use loaded image URLs from the visible main gallery, including its opened viewer.
 function readVisibleGallery(platform, doc, isVisible, visualOnly=false, isRendered=isVisible) {
   const mercado = platform === 'mercado-libre-mx';
-  const containers = mercado ? '.ui-pdp-gallery' : '.product-intro__gallery, .product-intro__gallery-wrap, .product-intro__galleryWrap, [data-testid="product-gallery"], section.main-picture';
+  const containers = mercado ? '.ui-pdp-gallery' : SHEIN_MAIN_GALLERY;
   const galleryVisible = visualOnly && !mercado ? isRendered : isVisible;
   const roots = [...doc.querySelectorAll(containers)].filter(galleryVisible);
   const galleries = roots.filter(node => !roots.some(other => other !== node && other.contains(node)));
@@ -145,14 +156,7 @@ function readVisibleGallery(platform, doc, isVisible, visualOnly=false, isRender
       // SHEIN overlays large transparent promotional labels on the current slide.
       if (img.closest('.locate-labels, .locate-labels__img, .detailpromotionbelt-shaped, .detailpromotionbelt-bg')) continue;
       if (img.closest('[class*="video-player"], video')) { excluded.video++; continue; }
-      const swiper = img.closest('.simple-swiper__container');
-      if (swiper) {
-        const viewport = swiper.getBoundingClientRect();
-        const x = viewport.left + viewport.width / 2, y = viewport.top + viewport.height / 2;
-        if (!(viewport.width > 0 && viewport.height > 0 && box.left <= x && x < box.left + box.width && box.top <= y && y < box.top + box.height)) {
-          excluded.offCenter++; continue;
-        }
-      }
+      if (!sheinSlideCentered(img, box)) { excluded.offCenter++; continue; }
     }
     if (box.width < 150 || box.height < 150) { excluded.displaySmall++; continue; }
     if (!viewer && (img.naturalWidth < 500 || img.naturalHeight < 500)) { excluded.naturalSmall++; continue; }

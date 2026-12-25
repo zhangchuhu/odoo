@@ -62,6 +62,15 @@ class DetailDiagnostics(TestCase):
         for secret in ['Private', self.msg['attempt'], self.epoch, 'https:']:
             self.assertNotIn(secret, str(events))
 
+    def test_video_switch_attempt_and_timeout_have_distinct_diagnostics(self):
+        from optimization_worker import detail_link_diagnostics as diagnostics
+        tabs.request(self.private, self.job, 'open', self.epoch)
+        self.bind()
+        for code in ('video_to_photo', 'video_switch_stuck'):
+            data = dict(stage='initial', code=code, position=0, total=0, elapsed_ms=1250)
+            self.assertTrue(diagnostics.step(self.private, self.epoch, data))
+            self.assertIn(code, diagnostics.last_step(self.private, self.job.id, 1))
+
     def test_native_port_keeps_diagnostic_frames_separate_from_real_receipts(self):
         from optimization_worker import native_collector_host as host
         root = self.private
