@@ -98,6 +98,11 @@ class OptimizationHTTPCase(HttpCase):
         self.assertEqual(self.url_open(url, json=payload, headers=worker_headers).status_code, 200)
         self.assertEqual(self.url_open(url, json=dict(payload, authentication='valid'), headers=worker_headers).status_code, 409)
 
+        image_url = '/internal/meli-optimization/host/image-heartbeat'
+        self.assertEqual(self.url_open(image_url, json={'state': 'ready'}, headers={'Authorization': 'Bearer ' + key}).status_code, 403)
+        self.assertEqual(self.url_open(image_url, json={'state': 'ready'}, headers=worker_headers).status_code, 200)
+        self.assertEqual(self.url_open(image_url, json={'state': 'invalid'}, headers=worker_headers).status_code, 409)
+
     def test_worker_reads_snapshot_payload(self):
         batch = self.env['meli.optimization.batch'].create({'name': 'HTTP snapshot'})
         case = self.env['meli.optimization.case'].create({'name': 'HTTP snapshot', 'batch_id': batch.id})

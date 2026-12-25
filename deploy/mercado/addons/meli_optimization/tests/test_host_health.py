@@ -26,3 +26,19 @@ class HostHealthCase(TransactionCase):
         self.assertEqual(multi.with_company(other).workbench_host_status()['configuration'], 'missing_executable')
         self.env['meli.optimization.host.health'].search([]).write({'last_seen_at': fields.Datetime.now() - timedelta(seconds=121)})
         self.assertFalse(case.workbench_host_status()['online'])
+
+    def test_image_heartbeat_is_independent_scoped_and_expires(self):
+        case = self.env['meli.optimization.case']
+        case.host_heartbeat('configured', 'unknown', 'idle')
+        self.assertEqual(case.workbench_image_host_status()['state'], 'offline')
+        for state in ('checking', 'unavailable', 'ready'):
+            case.image_host_heartbeat(state)
+            self.assertEqual(case.workbench_image_host_status()['state'], state)
+            self.assertEqual(case.workbench_host_status()['last_result'], 'idle')
+        with self.assertRaises(ValidationError):
+            case.image_host_heartbeat('unsanitized error')
+        other = self.env['res.company'].create({'name': 'Image host isolation'})
+        self.assertEqual(case.with_company(other).workbench_image_host_status()['state'], 'offline')
+        self.env['meli.optimization.image.health'].sudo().search([]).write({
+            'last_seen_at': fields.Datetime.now() - timedelta(seconds=121)})
+        self.assertEqual(case.workbench_image_host_status()['state'], 'offline')

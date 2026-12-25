@@ -187,6 +187,9 @@ class Client:
                             {'request_id': request_id, 'lease_token': claim['lease_token'],
                              'lease_epoch': claim['lease_epoch'], 'recovery_intent_id': recovery_intent_id})
 
+    def image_host_heartbeat(self, state):
+        return self.request('POST', '/internal/meli-optimization/host/image-heartbeat', {'state': state})
+
     def host_heartbeat(self, configuration, authentication, last_result):
         return self.request('POST', '/internal/meli-optimization/host/heartbeat', {'configuration': configuration, 'authentication': authentication, 'last_result': last_result})
 
