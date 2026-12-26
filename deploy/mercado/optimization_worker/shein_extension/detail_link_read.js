@@ -17,7 +17,7 @@ function sheinVideoStartPhoto(doc, visible) {
         });
         if (!centered) return;
     }
-    return sheinPhotoOrder(doc, visible, 1)?.[0];
+    return !!sheinPhotoStrip(doc, visible, 1);
 }
 
 // Invoked inside a dedicated product tab with the existing extension gallery readers.
@@ -52,29 +52,14 @@ async function readDetailLink(target, report = () => {}) {
         const read = () => readVisibleGallery(target.platform, document, visible);
         const observe = () => {
             if (location.href !== href) throw Error('采集期间详情链接已变化');
+            checkProduct();
             const page = read();
             if (productLevel) {
                 if (page.variantUnverified) page.variation = [];
                 page.variantUnverified = false;
                 page.productLevel = true;
             }
-            const active = [...document.querySelectorAll(
-                'ul.one-picture__thumbs > li.thumbs-picture__column-active,ul.big-picture__thumbs > li.thumbs-picture__column-active'
-            )].filter(visible);
-            if (active.length === 1) page.activeThumbnail = active[0].querySelector('img')?.currentSrc;
             return SheinDirectGallery.collect(target.platform + ':' + target.item, href, page);
-        };
-        const select = thumbnail => {
-            const items = [...document.querySelectorAll('ul.one-picture__thumbs > li,ul.big-picture__thumbs > li')]
-                .filter(el => visible(el) && !el.querySelector('.thumbs-video') &&
-                    el.querySelector('img')?.currentSrc === thumbnail);
-            if (items.length !== 1 || items[0].closest('a[href]')) throw Error('所选款式的缩略图顺序已变化');
-            const thumb = items[0];
-            thumb.scrollIntoView({block:'nearest'});
-            thumb.dispatchEvent(new MouseEvent('mouseover',{bubbles:true}));
-            thumb.dispatchEvent(new MouseEvent('mouseenter'));
-            thumb.querySelector('img').dispatchEvent(new MouseEvent('mouseenter'));
-            thumb.click();
         };
         // As in the independent gallery reader, confirm two consecutive
         // observations before locking the order. Lazy mounting can expose
@@ -88,26 +73,25 @@ async function readDetailLink(target, report = () => {}) {
                 frame = observe();
             } catch (error) {
                 if (!/^gallery_(thumbnail_only|image_not_loaded)\b/.test(error.message)) throw error;
-                const first = sheinVideoStartPhoto(document, visible);
-                if (!first) throw error;
+                if (!sheinVideoStartPhoto(document, visible)) throw error;
                 if (switchedVideo) {
                     error.diagnostic = 'video_switch_stuck';
                     throw error;
                 }
                 checkProduct();
-                select(first);
+                SheinDirectGallery.selectPhoto(document, visible, 0);
                 switchedVideo = true;
                 report('initial', 0, 0, 'video_to_photo');
                 return;
             }
-            previous = JSON.stringify(frame);
-            return before === previous && frame;
+            previous = frame;
+            return before && SheinDirectGallery.sameFrame(before, frame) && frame;
         });
+        const select = order => SheinDirectGallery.selectPhoto(document, visible, order, initial);
         observation = await SheinDirectGallery.walk(initial, observe, select, sleep, {retrySelection:true, report});
         report('confirm', 0, initial.photos.length);
         const final = observe();
-        if (initial.variant !== final.variant || final.current !== observation.photos.at(-1).source ||
-            JSON.stringify(initial.photos.map(p=>p.thumbnail)) !== JSON.stringify(final.photos.map(p=>p.thumbnail)))
+        if (!SheinDirectGallery.matchesLastPhoto(observation, final))
             throw Error('采集期间款式或图库已变化');
         if (!productLevel) evidence = sheinColorEvidence(target, observation, visible);
     } else {

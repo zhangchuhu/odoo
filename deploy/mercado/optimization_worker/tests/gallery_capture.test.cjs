@@ -100,6 +100,25 @@ for (const [directory, platform, item, product, cdn] of [
     assert.deepEqual(appendImage(null,observed,1,1).images,[original]);
   });
 
+  if (platform === 'shein-us') test('SHEIN accepts refreshed thumbnail renditions in drafts and pre-submit checks',async()=>{
+    const {submitGalleryV2,readCandidatePhoto}=require('../shein_extension/gallery_capture.js');
+    const api=setup();
+    let reads=0,activePhotoIndex=0;
+    api.tabs.sendMessage=async()=>{
+      reads++;
+      return {...page,activePhotoIndex,sourceArea:'viewer',photoOrder:[cdn+'/a_thumbnail_220x293.webp?rev='+reads]};
+    };
+    const draft=appendImage(null,{...page,photoOrder:[source]},1,1),hash='a'.repeat(64);
+    const result=await submitGalleryV2(api,binding,draft,async()=>({
+      ok:true,identity,image_count:1,evidence_version:'gallery_evidence_v2',evidence_sha256:hash
+    }),async()=>binding);
+    assert.equal(result.confirmed,hash);
+    const photo=await readCandidatePhoto(api,binding,identity,1);
+    await photo.recheck();
+    activePhotoIndex=1;
+    await assert.rejects(photo.recheck(),/position_unverified/);
+  });
+
   if (platform === 'shein-us') test('SHEIN submits ordered evidence without taking a screenshot',async()=>{
     const {submitGalleryV2}=require('../shein_extension/gallery_capture.js');
     const api=setup();
