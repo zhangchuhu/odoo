@@ -92,8 +92,15 @@ export function imagePlanGroups(tasks, artifacts, snapshotId) {
                     id:row.artifact_id,anchor:row.artifact_id === payload.anchor_artifact_id,
                     source:row.origins.map(origin => origin.snapshot_id ? '商品原图' : '公司图 ' + origin.color_name).join(' / '),
                 })) : [];
+            // Each composition assesses the same frozen sources. Keep one original per
+            // reference, in garment selection order, even if its witness is deselected.
+            const charts = [];
+            for (const ref of references) {
+                const witness = selected.find(t => t?.state === 'succeeded' && t.usage?.excluded?.[ref.id] === 'size_chart');
+                if (witness) charts.push({key:'chart:' + ref.id, id:ref.id, taskId:witness.id});
+            }
             return {...group, planId, rows, total, completed, skipped, failed, done, summary,
-                references, targetColor:payload?.target_color};
+                references, charts, targetColor:payload?.target_color};
         });
 }
 
