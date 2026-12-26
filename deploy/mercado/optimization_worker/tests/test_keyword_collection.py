@@ -191,3 +191,100 @@ class KeywordTest(TestCase):
                 check.side_effect = tick
                 with self.assertRaises(worker.Verification):
                     worker.collect(job, private)
+
+
+class KeywordTabTest(TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.private = Path(tmp.name)
+        self.jobs = mock.Mock()
+        self.records = {}
+        self.jobs.browse.return_value.exists.side_effect = lambda: [
+            self.records[i] for i in tabs.tracked(self.private)]
+
+    def item(self, number, state='queued', platform='shein-us', company=1, destination='keyword_item'):
+        job = mock.Mock(id=number, destination=destination, state=state, target=dict(platform=platform),
+                        company_id=SimpleNamespace(id=company), url=f'https://us.shein.com/Test-p-{number}.html',
+                        message='完成')
+        self.records[number] = job
+        return job
+
+    def poll(self):
+        return tabs.exchange(self.private, dict(operation='detail_tab_poll', profile='0'*32))['command']
+
+    def ack(self, cmd, result):
+        return tabs.exchange(self.private, dict(operation='detail_tab_ack', profile='0'*32,
+                             ticket=cmd['ticket'], result=result, session='chrome', win=2, tab=4))
+
+    def first(self, state='done'):
+        job = self.item(131, state)
+        tabs.request(self.private, job, 'open', 'first')
+        cmd = self.poll()
+        self.ack(cmd, 'created')
+        tabs.end_attempt(self.private, job.id, 'first')
+        return cmd
+
+    def test_serial_handoff_revokes_old_grant_and_closes_only_last(self):
+        previous = self.first()
+        for i in range(132, 226):
+            job = self.item(i)
+            worker.reconcile_tabs(self.jobs, self.private, job)
+            self.assertIsNone(self.poll())
+            tabs.request(self.private, job, 'open', 'epoch')
+            cmd = self.poll()
+            self.assertEqual(cmd['previous']['owner'], previous['owner'])
+            self.assertEqual(cmd['previous']['tab'], 4)
+            self.assertEqual(self.poll(), cmd)
+            self.assertFalse(self.ack(previous, 'closed')['ok'])
+            self.assertTrue(self.ack(cmd, 'reused')['ok'])
+            self.assertIsNone(tabs.row(self.private, i-1)['tab'])
+            self.assertFalse(tabs.active_grant(self.private, previous['owner'], 4, 2))
+            self.assertEqual(tabs.active_grant(self.private, cmd['owner'], 4, 2), 'epoch')
+            tabs.end_attempt(self.private, job.id, 'epoch')
+            job.state = 'failed' if i % 7 == 0 else 'done'
+            previous = cmd
+        worker.reconcile_tabs(self.jobs, self.private)
+        close = self.poll()
+        self.assertEqual((close['command'], close['job']), ('close', 225))
+        self.ack(close, 'closed')
+        worker.reconcile_tabs(self.jobs, self.private)
+        self.assertEqual(tabs.tracked(self.private), [])
+
+    def test_verification_binding_is_never_offered_or_closed(self):
+        self.first('waiting')
+        following = self.item(132)
+        worker.reconcile_tabs(self.jobs, self.private, following)
+        self.assertIsNone(self.poll())
+        tabs.request(self.private, following, 'open', 'second')
+        self.assertNotIn('previous', self.poll())
+
+    def test_no_transfer_to_different_scope_or_ordinary_link(self):
+        for i, overrides in enumerate([dict(platform='mercado-libre-mx'), dict(company=2),
+                                       dict(destination='bestseller')]):
+            self.first()
+            following = self.item(132+i, **overrides)
+            worker.reconcile_tabs(self.jobs, self.private, following)
+            close = self.poll()
+            self.assertEqual((close['command'], close['job']), ('close', 131))
+            tabs.request(self.private, following, 'open', 'next')
+            self.assertNotIn('previous', self.poll())
+            tabs.end_attempt(self.private, following.id, 'next')
+            self.ack(close, 'closed')
+            worker.reconcile_tabs(self.jobs, self.private)
+
+    def test_fallback_retires_old_binding_and_offers_only_the_replacement(self):
+        self.first()
+        following = self.item(132)
+        worker.reconcile_tabs(self.jobs, self.private, following)
+        tabs.request(self.private, following, 'open', 'second')
+        cmd = self.poll()
+        tabs.exchange(self.private, dict(operation='detail_tab_ack', profile='0'*32,
+                      ticket=cmd['ticket'], result='created', session='chrome', win=2, tab=7))
+        tabs.end_attempt(self.private, following.id, 'second')
+        following.state = 'done'
+        third = self.item(133)
+        worker.reconcile_tabs(self.jobs, self.private, third)
+        self.assertEqual(self.poll()['job'], 131)
+        tabs.request(self.private, third, 'resume', 'third')
+        self.assertEqual(self.poll()['previous']['tab'], 7)

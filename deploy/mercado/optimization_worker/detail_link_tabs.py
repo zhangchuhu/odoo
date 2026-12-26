@@ -16,7 +16,27 @@ def database(private):
         db.execute("CREATE TABLE IF NOT EXISTS coordinator (singleton INTEGER PRIMARY KEY CHECK(singleton=1), profile TEXT NOT NULL)")
         db.execute("""CREATE TABLE IF NOT EXISTS events (job INTEGER, number INTEGER, command TEXT,
                    result TEXT, win INTEGER, tab INTEGER, reason TEXT, observed_at TEXT DEFAULT CURRENT_TIMESTAMP)""")
+        db.execute("""CREATE TABLE IF NOT EXISTS keyword_slot (
+            singleton INTEGER PRIMARY KEY CHECK(singleton=1), recipient INTEGER NOT NULL,
+            previous INTEGER NOT NULL, ticket TEXT NOT NULL)""")
         yield db
+
+
+def offer_keyword_tab(private, previous, recipient):
+    # Only the single consumer offers a completed binding. Never make it a
+    # close command while the next item is being prepared.
+    with database(private) as db:
+        db.execute("INSERT OR REPLACE INTO keyword_slot VALUES(1,?,?,?)",
+                   (recipient.id, previous['job'], previous['ticket']))
+
+
+def _previous(db, recipient):
+    return db.execute("""SELECT old.job, old.owner, old.url, old.session, old.win, old.tab
+        FROM keyword_slot slot JOIN tabs old ON old.job=slot.previous AND old.ticket=slot.ticket
+        JOIN tabs new ON new.job=slot.recipient AND new.company=old.company
+        WHERE new.job=? AND new.command IN ('open','resume') AND new.attempt IS NOT NULL
+        AND old.command IS NULL AND old.attempt IS NULL AND old.result IN ('created','reused')""",
+        (recipient,)).fetchone()
 
 
 def request(private, job, command, attempt=None):
@@ -53,12 +73,31 @@ def exchange(private, message):
             cmd=db.execute("SELECT * FROM tabs WHERE command IS NOT NULL ORDER BY CASE command WHEN 'close' THEN 1 ELSE 0 END, COALESCE((SELECT MAX(rowid) FROM events WHERE events.job=tabs.job),0), job LIMIT 1").fetchone()
             if cmd and db.execute("SELECT 1 FROM current_gallery_jobs WHERE job=?", (cmd['job'],)).fetchone():
                 cmd = dict(cmd, capture_mode='current_gallery')
+                previous = _previous(db, cmd['job'])
+                if previous:
+                    cmd['previous'] = dict(previous)
             if cmd and cmd['command'] == 'resume':
                 cmd = dict(cmd, command='open', resume_verification=True)
             return {'ok':True,'command':dict(cmd) if cmd else None}
         result=message.get('result')
         if result not in ('created','reused','verification','closed','released','error','focused'):
             return {'ok':False}
+        current = db.execute("SELECT job FROM tabs WHERE ticket=? AND command IS NOT NULL",
+                             (message.get('ticket'),)).fetchone()
+        if not current:
+            return {'ok':False}
+        previous = _previous(db, current['job'])
+        if previous and result == 'reused' and all(
+                message.get(k) == previous[k] for k in ('session', 'win', 'tab')):
+            # Commit both owners together. The old job must never enqueue a
+            # delayed close against the new product, even after a restart.
+            db.execute("""UPDATE tabs SET result='released', reason='任务页已复用',
+                       session=NULL, win=NULL, tab=NULL WHERE job=?""", (previous['job'],))
+        elif previous:
+            # A different tab was selected (e.g. an existing verification
+            # binding). Let normal ownership-checked cleanup retire the old one.
+            db.execute("UPDATE tabs SET result='retired' WHERE job=?", (previous['job'],))
+        db.execute("DELETE FROM keyword_slot WHERE recipient=?", (current['job'],))
         db.execute("""INSERT INTO events(job,number,command,result,win,tab,reason)
                    SELECT job,number,command,?,?,?,? FROM tabs WHERE ticket=? AND command IS NOT NULL""",
                    (result,message.get('win'),message.get('tab'),str(message.get('reason',''))[:160],message.get('ticket')))

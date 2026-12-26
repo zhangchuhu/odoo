@@ -8,6 +8,12 @@
 - 特征留空则不限制。填写多个特征时用空格分隔，每个词都要出现在标题或系统从标题识别出的中文特征中。指定人群时也需要英文或西语标题中有对应人群词。此入口不依赖参考图或相似度评分。
 - 同一批次按商品 ID 去重，多次命中时保留达标且已读销量更高的记录。商品详情采集当前主图库，复用商品链接采集的入库规则，允许颜色未知。原图存入公司共享爆款图库。
 
+## 采集窗口
+
+搜索首页和商品详情共用一个专用窗口。窗口中的固定标识页和说明页请保留。同公司、同平台连续采集搜索词商品时，Worker 结束上一件后，扩展在原详情标签页切换到下一件，更新任务标记。上一件的授权随操作结束失效。队列结束时关闭最后一个任务页。
+
+等待验证的页面保留给原任务。用户移动、固定或改动页面，或 Chrome 重启后无法确认原标签身份时，扩展保留无法确认归属的页面，按需创建新页。普通链接采集和搜索首页不参与详情页复用。
+
 ## 查看和恢复
 
 批次有失败商品时，编辑人员可点击「一键重试失败项（数量）」。系统会把本批次中仍处于失败状态的商品重新排队，并提示实际重试件数。采集中也可操作。已入库、排队中、采集中、等待验证和已取消的商品保持原状，首页不会重新采集。
@@ -40,8 +46,10 @@ sqlite3 -readonly .local/optimization-codex-worker/detail-tabs.sqlite3 \
 
 ## 上线检查
 
+仅更新详情页复用功能时，同步 Worker 和原生消息宿主、重载 Mercado 绑定版扩展 0.2.11 并重启详情采集进程即可。复用状态保存在本机 `detail-tabs.sqlite3`，无需升级 Odoo 或变更 SHEIN 扩展。完整安装按下列步骤执行。
+
 1. 等在途采集结束。同步同一版本的 Odoo 插件、Mac 采集代码和原生消息宿主。升级 `meli_optimization` 并刷新工作台资源。本功能复用 `meli.optimization.detail.link` 表。
-2. 在运行采集的 Mac Chrome 配置中重新加载现有的两个绑定版扩展。核对 `optimization_worker/chrome_extension` 为 0.2.10，`optimization_worker/shein_extension` 为 0.10.11。沿用原绑定和专用窗口。
+2. 在运行采集的 Mac Chrome 配置中重新加载现有的两个绑定版扩展。核对 `optimization_worker/chrome_extension` 为 0.2.11，`optimization_worker/shein_extension` 为 0.10.11。沿用原绑定和专用窗口。
 3. 重启现有 `local.odoo.optimization-detail-link` 进程。只运行一个消费者。确认普通链接任务仍可见，独立采集和链接采集的列表中没有混入搜索词批次。
 4. 在测试公司各提交一次搜索，核对两平台的范围、去重数量、销量门槛和入库原图。页面排序、搜索词、归属或完整性无法确认时，检查扩展版本和任务页面后再重试。
 
@@ -52,7 +60,8 @@ sqlite3 -readonly .local/optimization-codex-worker/detail-tabs.sqlite3 \
 ```sh
 A=deploy/mercado/optimization_worker
 PYTHONPATH=deploy/mercado:$A/tests .venv/bin/python -m unittest test_keyword_collection test_detail_link_receipt test_shein_homepage
-node --test "$A/tests/keyword_home.test.cjs" deploy/mercado/tests/test_workbench_actions.mjs
+node --test "$A/tests/test_detail_windows.cjs" "$A/tests/keyword_home.test.cjs" deploy/mercado/tests/test_workbench_actions.mjs
+PYTHONPATH=deploy/mercado .venv/bin/python "$A/tests/fixtures/run_keyword_tabs.py"
 .venv/bin/python "$A/tests/fixtures/run_keyword_home.py"
 .venv/bin/python "$A/tests/fixtures/run_shein_video_gallery.py"
 ```

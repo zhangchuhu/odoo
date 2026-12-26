@@ -66,6 +66,23 @@
         }
     }
 
+    async function reuseKeywordTab(cmd, inside, win, session) {
+        const old = cmd.previous;
+        if (!old || cmd.command !== 'open' || cmd.capture_mode !== 'current_gallery' ||
+            !cmd.ticket || !old.owner || old.owner === cmd.owner || old.session !== session ||
+            old.win !== win || !Number.isInteger(old.tab)) return;
+        const owned = t => t && t.id === old.tab && t.windowId === win && !t.incognito &&
+            !t.pinned && !t.pendingUrl && t.url && marker(t.url) === old.owner &&
+            sameProduct(t.url, old.url, 'current_gallery');
+        const prior = inside.find(owned);
+        if (!prior) return;
+        // Re-read the exact tab immediately before replacing its URL. Never
+        // adopt a copied marker, a verification page or a tab moved by hand.
+        const fresh = await api.tabs.get(prior.id).catch(() => null);
+        if (!owned(fresh) || fresh.url !== prior.url) return;
+        return api.tabs.update(fresh.id,{url:mark(cmd.url,cmd.owner,cmd.ticket),active:true});
+    }
+
     async function run(cmd) {
         const anchor=cmd.profile;
         const anchorUrl = page+'#'+anchor;
@@ -117,7 +134,7 @@
         if (cmd.command==='close') {
             if (!tab) return finish('released',null,'原页已关闭、移动或改变商品');
             const fresh=await api.tabs.get(tab.id);
-            if (fresh.windowId!==win || raw(fresh)!==raw(tab)) return finish('released',null,'页面已改变');
+            if (fresh.windowId!==win || fresh.pinned || fresh.pendingUrl || raw(fresh)!==raw(tab)) return finish('released',null,'页面已改变');
             await api.tabs.remove(tab.id);
             return finish('closed',tab.id,'已关闭任务页');
         }
@@ -125,6 +142,7 @@
             tab=await api.tabs.update(known.id,{url:mark(raw(known),cmd.owner)});
         }
         if (!tab && cmd.command==='focus') return finish('released',null,'原验证页已失效');
+        if (!tab) tab=await reuseKeywordTab(cmd,inside,win,session);
         const reused=Boolean(tab);
         if (!tab) tab=await api.tabs.create({windowId:win,url:mark(cmd.url,cmd.owner,cmd.ticket),active:true});
         await api.windows.update(win,{focused:true});
