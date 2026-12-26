@@ -45,7 +45,8 @@ def validate_gallery_evidence(evidence, platform, identity, images):
             raise ValueError('Gallery order mismatch')
         key=gallery_image_identity(source,platform)
         thumbnail = gallery_image_identity(photo['thumbnail'],platform)
-        if key in seen or thumbnail in thumbnails:
+        # SHEIN can reuse a preview across positions. Only originals must be unique.
+        if key in seen or (platform == 'mercado-libre-mx' and thumbnail in thumbnails):
             raise ValueError('Duplicate gallery image')
         if platform == 'mercado-libre-mx' and key != thumbnail:
             raise ValueError('Thumbnail identity mismatch')

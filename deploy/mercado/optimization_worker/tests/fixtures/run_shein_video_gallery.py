@@ -107,6 +107,10 @@ if __name__ == '__main__':
             check(browser, 'centered video without active class', 'list.firstElementChild.className=""',
                   success=True, switch=True)
             check(browser, 'already on photo', 'show(1)', success=True)
+            check(browser, 'identical thumbnails select distinct slides after a video', """
+                const [first, second] = list.querySelectorAll("img");
+                Object.defineProperty(second, "currentSrc", {get:() => first.currentSrc});
+            """, success=True, switch=True)
             check(browser, 'refreshed thumbnails at each read', """
                 show(1);
                 let generation = 0;

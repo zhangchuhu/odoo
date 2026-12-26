@@ -84,7 +84,7 @@ test('only complete ordered SHEIN originals can leave the current product as a b
   });
   assert.throws(()=>galleryPacket('124',obs));
   assert.throws(()=>galleryPacket('123',view(a,[a])),/第 1 张/);
-  for (const changed of [{source:originals[1]},{order:3},{thumbnail:a},{thumbnail:'https://evil.example/1.jpg'}]) {
+  for (const changed of [{source:originals[1]},{order:3},{thumbnail:'https://evil.example/1.jpg'}]) {
     assert.throws(()=>galleryPacket('123',{...obs,photos:[{...obs.photos[0],...changed},obs.photos[1]]}));
   }
 });
@@ -218,7 +218,33 @@ test('same photo positions survive changing thumbnail URLs from initialization t
   assert.deepEqual(Array.from(result.observation.photos,p=>p.source),originals);
 });
 
-test('missing or repeated thumbnails must never shorten the manifest',async()=>{
+test('missing positions and untrusted thumbnail sources still block the manifest',async()=>{
   await assert.rejects(readLinkFixture(n=>n<4?[b,a]:[b]),/图库已变化/);
-  assert.throws(()=>view(a,[b,b+'?size=2']),/重复/);
+  assert.throws(()=>view(a,[b,'https://evil.example/a.jpg']),/来源/);
+});
+
+test('SHEIN walks A B C D D by position and exports both originals for D',async()=>{
+  const thumbs=[a,b,'https://img.sheincdn.com/c.jpg','https://img.sheincdn.com/d.jpg','https://img.sheincdn.com/d.jpg'];
+  const sources=thumbs.map((_,i)=>'https://img.sheincdn.com/large/'+i+'.jpg');
+  let slot=0;
+  const visits=[];
+  const read=()=>({...view(sources[slot],thumbs),selected:slot});
+  const result=await walk(read(),read,i=>{slot=i; visits.push(i);},async()=>{});
+  assert.deepEqual(visits,[0,1,2,3,4]);
+  const packet=JSON.parse(await galleryPacket('123',result).blob.text());
+  assert.deepEqual(packet.data.observation.photos,thumbs.map((thumbnail,order)=>({order,thumbnail,source:sources[order]})));
+});
+
+test('a shared preview can resolve to distinct thumbnails without changing slots',async()=>{
+  const result=await readLinkFixture(n=>n<=2?[b,b+'?rev=2']:[b,a]);
+  assert.deepEqual(Array.from(result.observation.photos,p=>p.source),originals);
+});
+
+test('repeated thumbnail renditions never bypass original or order checks',async()=>{
+  const repeated=[a,a+'?rev=2',b];
+  const initial=view(originals[0],repeated);
+  await assert.rejects(walk(initial,()=>view(originals[0],[b,a,a]),()=>{},async()=>{}),/图库已变化/);
+  await assert.rejects(walk(initial,()=>initial,()=>{},async()=>{}),e=>e.diagnostic==='duplicate_source');
+  const photos=[a,a].map((thumbnail,order)=>({order,thumbnail,source:originals[0]+'?v='+order}));
+  assert.throws(()=>galleryPacket('123',{identity:id,photos}),/重复/);
 });

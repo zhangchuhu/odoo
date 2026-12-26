@@ -10,6 +10,16 @@ class DirectGalleryTests(unittest.TestCase):
         self.row={'order':0,'source':'https://img.ltwebstatic.com/abc.jpg','thumbnail':'https://img.ltwebstatic.com/abc_thumbnail_100x.webp'}
         self.obs=dict(identity=self.pid,detail_url=url,variant=json.dumps([url,[],['Color: Black']]),photos=[self.row])
 
+    def test_shein_shared_thumbnail_preserves_distinct_originals_only(self):
+        second = dict(self.row, order=1, source='https://img.sheincdn.com/other.jpg')
+        self.obs['photos'].append(second)
+        event = gallery_event(self.pid, self.obs)
+        self.assertEqual(event['manifest']['images'], [self.row['source'], second['source']])
+        self.assertEqual(event['gallery_evidence']['photos'], self.obs['photos'])
+        second['source'] = self.row['source'] + '?rev=2'
+        with self.assertRaisesRegex(ValueError, 'Duplicate'):
+            gallery_event(self.pid, self.obs)
+
     def test_partial_manifest_allows_only_resolved_visual_prefix(self):
         self.obs['photos'].append(dict(self.row,order=1,source=None))
         self.assertEqual(gallery_event(self.pid,self.obs,1)['manifest']['images'],[self.row['source']])
