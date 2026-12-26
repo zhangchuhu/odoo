@@ -188,7 +188,8 @@ def collect(job, private):
     job.env.cr.commit()
 
 
-def reconcile_tabs(jobs, private):
+def reconcile_tabs(jobs, private, next_job=None):
+    recipient = next_job if next_job and next_job.destination == 'keyword_item' else None
     for job in jobs.browse(tabs.tracked(private)).exists():
         binding = tabs.row(private,job.id)
         release = (job.state in ('done', 'cancelled', 'waiting_cos', 'waiting_color', 'superseded')
@@ -196,6 +197,14 @@ def reconcile_tabs(jobs, private):
         if binding.get('command') and (not release or binding['command'] == 'close'):
             continue
         if release:
+            if (recipient and job.destination == 'keyword_item' and job.id != recipient.id
+                    and job.company_id.id == recipient.company_id.id
+                    and job.target['platform'] == recipient.target['platform']
+                    and binding['result'] in ('created', 'reused') and not binding['attempt']
+                    and binding['session'] and binding['win'] and binding['tab']):
+                tabs.offer_keyword_tab(private, binding, recipient)
+                recipient = None
+                continue
             if binding['result'] in ('closed','released'):
                 if not job.message.endswith(binding['reason']):
                     job.write({'message':job.message.removesuffix(' · 采集页待清理')+' · '+binding['reason']})
@@ -223,8 +232,8 @@ def run(env, directory):
         jobs = env['meli.optimization.detail.link']
         while True:
             env.invalidate_all()
-            reconcile_tabs(jobs,directory/'optimization-codex-worker')
             job = jobs._next_collectable()
+            reconcile_tabs(jobs, directory/'optimization-codex-worker', job)
             env.cr.commit()
             if not job:
                 time.sleep(4)
