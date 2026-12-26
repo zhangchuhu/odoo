@@ -15,8 +15,8 @@ const SheinDirectGallery = (() => {
     if (!url.pathname.endsWith('-p-'+identity.split(':')[1]+'.html') || (!sku.length && !page.variation.length && !page.productLevel)) throw Error('未核实商品或变体');
     const variant=JSON.stringify([url.href,sku,page.variation,...(!sku.length && !page.variation.length ? ['product']:[])]);
     const thumbnails=page.photoOrder;
-    if (new Set(thumbnails.map(key)).size!==thumbnails.length)
-      throw Error('gallery_order_unverified：缩略图重复');
+    // Each non-video slot is clickable even when several share the same preview.
+    thumbnails.forEach(key);
     const current=page.rows.length===1 ? page.rows[0].url : null;
     if (current) key(current);
     if (!visualOnly && !current) throw Error('gallery_image_not_loaded：未能确定唯一的当前大图');
@@ -48,20 +48,31 @@ const SheinDirectGallery = (() => {
       throw Error('无法核对当前商品图库');
     const missing=photos.flatMap((row,i)=>row.source ? [] : [i+1]);
     if (missing.length) throw Error('请依次查看第 '+missing.join('、')+' 张大图，每次加载后重新读取');
+    photos.forEach(row=>key(row.thumbnail));
     if (photos.some((row,i)=>row.order!==i) ||
-        new Set(photos.map(row=>key(row.thumbnail))).size!==photos.length ||
         new Set(photos.map(row=>key(row.source))).size!==photos.length)
       throw Error('gallery_order_unverified：无法核对图库顺序或图片重复');
     return packet(pid,{operation:'direct_gallery_manifest',data:{identity,observation}});
   }
-  // A refreshed CDN URL need not match its old value. A known photo moving
-  // to a different slot, however, is evidence the gallery was reordered.
+  // Only a preview unique in both snapshots can identify a moved photo.
+  // A repeated or refreshed preview never determines the click target.
+  function uniquePositions(urls) {
+    const positions=new Map();
+    urls.forEach((url,i)=>{
+      const asset=key(url);
+      positions.set(asset,positions.has(asset) ? null : i);
+    });
+    return positions;
+  }
   function sameOrder(photos,urls) {
     if (photos.length!==urls.length) return false;
-    const positions=new Map(photos.map(p=>[key(p.thumbnail),p.order]));
-    const keys=urls.map(key);
-    return new Set(keys).size===keys.length &&
-      keys.every((asset,i)=>!positions.has(asset) || positions.get(asset)===i);
+    const before=uniquePositions(photos.map(p=>p.thumbnail));
+    const after=uniquePositions(urls);
+    for (const [asset,i] of before) {
+      const j=after.get(asset);
+      if (i!=null && j!=null && i!==j) return false;
+    }
+    return true;
   }
   function sameGallery(a,b) {
     return a.identity===b.identity && a.variant===b.variant &&

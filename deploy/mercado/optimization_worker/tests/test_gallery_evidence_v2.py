@@ -16,8 +16,8 @@ class GalleryEvidenceV2Tests(unittest.TestCase):
             validate_gallery_evidence(duplicate,'shein-us','shein-us:123',[images[0],images[0]])
         bad={**evidence,'photos':list(reversed(evidence['photos']))}
         with self.assertRaises(ValueError):validate_gallery_evidence(bad,'shein-us','shein-us:123',images)
-        bad={**evidence,'photos':[dict(evidence['photos'][0],thumbnail=evidence['photos'][1]['thumbnail']),evidence['photos'][1]]}
-        with self.assertRaises(ValueError):validate_gallery_evidence(bad,'shein-us','shein-us:123',images)
+        repeated={**evidence,'photos':[dict(evidence['photos'][0],thumbnail=evidence['photos'][1]['thumbnail']),evidence['photos'][1]]}
+        self.assertEqual(validate_gallery_evidence(repeated,'shein-us','shein-us:123',images),repeated)
 
     def test_shein_avif_card_rendition_binds_only_to_the_same_original(self):
         from optimization_worker.domain import gallery_image_identity
@@ -38,6 +38,15 @@ class GalleryEvidenceV2Tests(unittest.TestCase):
         row['thumbnail'] = thumb.replace('94132912084', '94132912085')
         with self.assertRaises(ValueError):
             validate_gallery_evidence(evidence, evidence['platform'], evidence['identity'], [source])
+
+    def test_mercado_still_rejects_reused_thumbnail_for_another_original(self):
+        platform, identity = 'mercado-libre-mx', 'mercado-libre-mx:MLM123'
+        images = ['https://http2.mlstatic.com/a.jpg', 'https://http2.mlstatic.com/b.jpg']
+        photos = [dict(order=i, thumbnail=images[0], source=url) for i, url in enumerate(images)]
+        evidence = dict(version='gallery_evidence_v2', platform=platform, identity=identity,
+                        variant='black', photos=photos)
+        with self.assertRaisesRegex(ValueError, 'Duplicate'):
+            validate_gallery_evidence(evidence, platform, identity, images)
 
     def test_rejects_wrong_platform_identity_and_untrusted_hosts(self):
         evidence={'version':'gallery_evidence_v2','platform':'shein-us','identity':'shein-us:123','variant':'grey',
