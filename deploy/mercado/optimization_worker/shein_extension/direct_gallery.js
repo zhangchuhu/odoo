@@ -14,13 +14,15 @@ const SheinDirectGallery = (() => {
     url.search=''; url.hash='';
     if (!url.pathname.endsWith('-p-'+identity.split(':')[1]+'.html') || (!sku.length && !page.variation.length && !page.productLevel)) throw Error('未核实商品或变体');
     const variant=JSON.stringify([url.href,sku,page.variation,...(!sku.length && !page.variation.length ? ['product']:[])]);
-    const thumbnails=[...new Map(page.photoOrder.map(t=>[key(t),t])).values()];
+    const thumbnails=page.photoOrder;
+    if (new Set(thumbnails.map(key)).size!==thumbnails.length)
+      throw Error('gallery_order_unverified：缩略图重复');
     const current=page.rows.length===1 ? page.rows[0].url : null;
     if (current) key(current);
     if (!visualOnly && !current) throw Error('gallery_image_not_loaded：未能确定唯一的当前大图');
     const photos=thumbnails.map((thumbnail,order)=>({order,thumbnail,source:null}));
     const observation={identity,detail_url:url.href,variant,photos};
-    const selected=photos.length===1 ? 0 : thumbnails.indexOf(page.activeThumbnail);
+    const selected=photos.length===1 ? 0 : (page.activePhotoIndex ?? -1);
     if (visualOnly) {
       if (selected>=0) photos[selected].source=current;
       return observation;
@@ -52,22 +54,53 @@ const SheinDirectGallery = (() => {
       throw Error('gallery_order_unverified：无法核对图库顺序或图片重复');
     return packet(pid,{operation:'direct_gallery_manifest',data:{identity,observation}});
   }
-  function signature(o) {
-    return JSON.stringify([o.identity,o.variant,o.photos.map(p=>p.thumbnail)]);
+  // A refreshed CDN URL need not match its old value. A known photo moving
+  // to a different slot, however, is evidence the gallery was reordered.
+  function sameOrder(photos,urls) {
+    if (photos.length!==urls.length) return false;
+    const positions=new Map(photos.map(p=>[key(p.thumbnail),p.order]));
+    const keys=urls.map(key);
+    return new Set(keys).size===keys.length &&
+      keys.every((asset,i)=>!positions.has(asset) || positions.get(asset)===i);
+  }
+  function sameGallery(a,b) {
+    return a.identity===b.identity && a.variant===b.variant &&
+      sameOrder(a.photos,b.photos.map(p=>p.thumbnail));
+  }
+  function sameFrame(a,b) {
+    return a.current===b.current && a.selected===b.selected && sameGallery(a,b) &&
+      a.photos.every((p,i)=>p.source===b.photos[i].source);
+  }
+  function matchesLastPhoto(result,frame) {
+    const last=result.photos.at(-1);
+    return sameGallery(result,frame) && frame.current===last.source &&
+      (frame.selected<0 || frame.selected===last.order);
+  }
+  function selectPhoto(doc,rendered,order,initial) {
+    // Only video startup may select a partial strip, before the gallery is locked.
+    const strip=sheinPhotoStrip(doc,rendered,initial ? Infinity : 1);
+    const thumb=strip?.items[order];
+    if (!thumb || thumb.closest('a[href]') || thumb.querySelector('a[href]') ||
+        (initial && !sameOrder(initial.photos,strip.urls)))
+      throw Error('gallery_order_unverified：缩略图位置不明确');
+    thumb.scrollIntoView({block:'nearest'});
+    thumb.dispatchEvent(new MouseEvent('mouseover',{bubbles:true}));
+    thumb.dispatchEvent(new MouseEvent('mouseenter'));
+    thumb.querySelector('img').dispatchEvent(new MouseEvent('mouseenter'));
+    thumb.click();
   }
   async function walk(initial,read,select,sleep,{retrySelection=false,report=()=>{}}={}) {
-    const expected=signature(initial);
     const {identity,detail_url,variant}=initial;
     const photos=[], seen=new Set();
     for (const {thumbnail,order} of initial.photos) {
       report('photo',order+1,initial.photos.length,'started');
-      select(thumbnail,order);
+      select(order);
       let previous=null, lastReason='', reselected=false, diagnostic='slide_unstable';
       for (let attempt=0;attempt<32;attempt++) {
         await sleep(250);
         try {
           const frame=read();
-          if (signature(frame)!==expected) throw Error('采集期间款式或图库已变化');
+          if (!sameGallery(initial,frame)) throw Error('采集期间款式或图库已变化');
           // During a slide transition Chrome can still show the previous original.
           const source=frame.current;
           const asset=key(source);
@@ -77,7 +110,7 @@ const SheinDirectGallery = (() => {
           if (retrySelection && !reselected && switching && attempt>=15) {
             reselected=true;
             report('photo',order+1,initial.photos.length,'reselect');
-            select(thumbnail,order);
+            select(order);
             previous=null;
             continue;
           }
@@ -131,10 +164,6 @@ const SheinDirectGallery = (() => {
             if (/^gallery_/.test(error.message)) error.message+=' ['+phase+']';
             throw error;
           }
-          const active=[...document.querySelectorAll(
-            'ul.one-picture__thumbs > li.thumbs-picture__column-active,ul.big-picture__thumbs > li.thumbs-picture__column-active'
-          )].filter(rendered);
-          if (active.length===1) page.activeThumbnail=active[0].querySelector('img')?.currentSrc;
           return collect('shein-us:'+pid,location.href,page,visualOnly);
       }
       function offer({filename,blob},label,verify) {
@@ -164,7 +193,7 @@ const SheinDirectGallery = (() => {
           const snapshot=observe('初读');
           await new Promise(resolve=>setTimeout(resolve,250));
           const confirmed=observe('复核');
-          if(JSON.stringify(snapshot)!==JSON.stringify(confirmed)) throw Error('图库正在切换，请重新读取');
+          if(!sameFrame(snapshot,confirmed)) throw Error('图库正在切换，请重新读取');
           if (!button.isConnected) return;
           const initial=confirmed;
           if (visualOnly) {out.textContent=JSON.stringify(initial);return;}
@@ -172,24 +201,15 @@ const SheinDirectGallery = (() => {
             if (!button.isConnected || location.hash!=='#codex-gallery='+pid) throw Error('图库已关闭');
             return observe('遍历');
           };
-          const select=(thumbnail,order)=>{
-            const selector='ul.one-picture__thumbs > li,ul.big-picture__thumbs > li';
-            const items=[...document.querySelectorAll(selector)].filter(el=>rendered(el) &&
-              !el.querySelector('.thumbs-video') && el.querySelector('img')?.currentSrc===thumbnail);
-            if (items.length!==1 || items[0].closest('a[href]')) throw Error('gallery_order_unverified：缩略图位置不明确');
-            const thumb=items[0];
+          const select=order=>{
             out.textContent='正在读取第 '+(order+1)+'/'+initial.photos.length+' 张大图';
-            thumb.scrollIntoView({block:'nearest'});
-            thumb.dispatchEvent(new MouseEvent('mouseover',{bubbles:true}));
-            thumb.dispatchEvent(new MouseEvent('mouseenter'));
-            thumb.querySelector('img').dispatchEvent(new MouseEvent('mouseenter'));
-            thumb.click();
+            selectPhoto(document,rendered,order,initial);
           };
           const result=await walk(initial,read,select,ms=>new Promise(resolve=>setTimeout(resolve,ms)));
           out.textContent='已核对 '+result.photos.length+' 张原图 ';
           offer(galleryPacket(pid,result),'导出图库清单',()=>{
             const frame=observe('导出');
-            if (signature(frame)!==signature(result) || frame.current!==result.photos.at(-1).source)
+            if (!matchesLastPhoto(result,frame))
               throw Error('图库或规格已改变，请重新读取');
           });
         } catch(e) {
@@ -202,6 +222,6 @@ const SheinDirectGallery = (() => {
     }
     update();window.addEventListener('hashchange',update);
   }
-  return {collect,galleryPacket,failurePacket,walk,install};
+  return {collect,galleryPacket,failurePacket,walk,install,sameFrame,matchesLastPhoto,selectPhoto};
 })();
 if(typeof module!=='undefined') module.exports=SheinDirectGallery;

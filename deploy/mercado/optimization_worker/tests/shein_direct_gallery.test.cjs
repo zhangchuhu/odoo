@@ -12,8 +12,8 @@ test('SHEIN binds stable visible originals to clicked positions across unrelated
   const visits=[];
   const sequence=[originals[0],originals[0],originals[0],originals[0],originals[1],originals[1]];
   const result=await walk(view(originals[0]),()=>view(sequence.shift()||originals[1]),
-    (thumb,index)=>visits.push([thumb,index]),async()=>{});
-  assert.deepEqual(visits,[[b,0],[a,1]]);
+    index=>visits.push(index),async()=>{});
+  assert.deepEqual(visits,[0,1]);
   assert.deepEqual(result.photos.map(p=>p.source),originals);
   assert.deepEqual(result.photos.map(p=>p.thumbnail),[b,a]);
   assert.equal(Object.hasOwn(result,'current'),false);
@@ -76,7 +76,7 @@ test('full gallery reads the rendered selected color heading below the viewport'
 test('only complete ordered SHEIN originals can leave the current product as a bridge packet',async()=>{
   const {galleryPacket}=require('../shein_extension/direct_gallery.js');
   let slot=0;
-  const obs=await walk(view(originals[0]),()=>view(originals[slot]),(_,i)=>slot=i,async()=>{});
+  const obs=await walk(view(originals[0]),()=>view(originals[slot]),i=>slot=i,async()=>{});
   const packet=galleryPacket('123',obs);
   assert.match(packet.filename,/^shein-gallery-123-[a-f0-9]{32}\.json$/);
   assert.deepEqual(JSON.parse(await packet.blob.text()),{
@@ -157,22 +157,24 @@ async function readLinkFixture(orderAt=()=>[b,a], acceptClick=()=>true, report) 
   let position=0, reads=0;
   const items=[b,a].map((currentSrc,i)=>({
     getClientRects:()=>[{}],closest:()=>null,scrollIntoView(){},dispatchEvent(){},click(){if (acceptClick(i)) position=i;},
-    querySelector:s=>s==='img'?{currentSrc,dispatchEvent(){}}:null
+    querySelector:s=>s==='img'?{currentSrc,complete:true,dispatchEvent(){}}:null
   }));
   const doc={
     title:'Dress | SHEIN USA',querySelector:()=>null,
-    querySelectorAll:s=>s.includes('column-active')?[items[position]]:s.startsWith('ul.one-picture')?items:[]
+    querySelectorAll:s=>s==='ul.one-picture__thumbs'?[{
+      getClientRects:()=>[{}],querySelectorAll:()=>items
+    }]:[]
   };
   const ctx=vm.createContext({
     document:doc,location:{href:url},getComputedStyle:()=>({visibility:'visible'}),
     setTimeout:fn=>fn(), MouseEvent:class {}, URL,
-    SheinDirectGallery:require('../shein_extension/direct_gallery.js'),
-    sheinProductGroup:()=>null,singleGalleryColor:()=>null,
     SheinHomeSales:{productPrice(){},productReviews(){},productRating(){}},
-    readVisibleGallery:()=>({photoOrder:orderAt(++reads),variation:[],variantUnverified:true,
-      activeThumbnail:[b,a][position],rows:[{url:originals[position]}]})
+    mockPage:()=>({photoOrder:orderAt(++reads),variation:[],variantUnverified:true,
+      activePhotoIndex:position,rows:[{url:originals[position]}]})
   });
-  vm.runInContext(fs.readFileSync(require.resolve('../shein_extension/detail_link_read.js'),'utf8'),ctx);
+  for (const script of ['gallery_visible','direct_gallery','detail_link_read'])
+    vm.runInContext(fs.readFileSync(require.resolve('../shein_extension/'+script+'.js'),'utf8'),ctx);
+  ctx.readVisibleGallery=ctx.mockPage;
   return ctx.readDetailLink({platform:'shein-us',item:'123',capture_mode:'current_gallery'}, report);
 }
 
@@ -209,4 +211,14 @@ test('link diagnostics identify a stuck second slide separately from a repeated 
   ]);
   await assert.rejects(walk(view(originals[0]),()=>view(originals[0]),()=>{},async()=>{}),
     err=>err.diagnostic==='duplicate_source');
+});
+
+test('same photo positions survive changing thumbnail URLs from initialization to final confirmation',async()=>{
+  const result=await readLinkFixture(n=>[b,a].map(t=>t+'?size='+n));
+  assert.deepEqual(Array.from(result.observation.photos,p=>p.source),originals);
+});
+
+test('missing or repeated thumbnails must never shorten the manifest',async()=>{
+  await assert.rejects(readLinkFixture(n=>n<4?[b,a]:[b]),/图库已变化/);
+  assert.throws(()=>view(a,[b,b+'?size=2']),/重复/);
 });

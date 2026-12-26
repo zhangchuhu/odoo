@@ -26,13 +26,17 @@
     const url=new URL(source);
     return url.hostname.toLowerCase()+url.pathname.replace(/_thumbnail_\d+(?:x\d*)?(?=\.[a-z0-9]+$)/i,'').replace(/\.(?:avif|webp|jpe?g|png)$/i,'');
   }
+  // Manual drafts may span page visits. Compare the assets, not their rendition URLs.
+  function sameAssets(before,after) {
+    return before.length===after.length && before.every((url,i)=>imageKey(url)===imageKey(after[i]));
+  }
   function checkPhotoOrder(page, draft) {
     if(!Array.isArray(page.photoOrder)) {
       if(page.sourceArea==='gallery' || page.sourceArea==='viewer')throw Error('无法核验完整图片顺序，请显示全部缩略图后重试');
       return;
     }
     if(page.photoOrder.length!==draft.total ||
-       (draft.photoOrder && JSON.stringify(draft.photoOrder)!==JSON.stringify(page.photoOrder)) ||
+       (draft.photoOrder && !sameAssets(draft.photoOrder,page.photoOrder)) ||
        (draft.total>1 && draft.images.length && !draft.photoOrder))
       throw Error('已记录的图片顺序与当前规格图库不一致，请重新核验');
   }
@@ -89,8 +93,10 @@
     function verifyPosition(current) {
       if (!position) return;
       const known=current.photoOrder?.[position-1] || (position===1 && current.firstThumbnail);
-      const expected=page.photoOrder?.[position-1] || (position===1 && page.firstThumbnail);
-      if (!known || known!==expected || current.rows.length!==1) throw Error('visual_photo_position_unverified');
+      if (page.photoOrder && current.photoOrder?.length!==page.photoOrder.length)
+        throw Error('visual_photo_position_unverified');
+      if (!known || (current.activePhotoIndex != null && current.activePhotoIndex!==position-1) ||
+          current.rows.length!==1) throw Error('visual_photo_position_unverified');
     }
     if(!source)throw Error('visual_photo_missing');
     verifyPosition(page);
@@ -187,7 +193,9 @@
     }
     try {
       const first=await verify(),page=await verify();
-      if(JSON.stringify([first.page_url,first.variation,first.rows,first.photoOrder])!==JSON.stringify([page.page_url,page.variation,page.rows,page.photoOrder]))throw Error('回传前图库发生变化');
+      if(!sameAssets(first.photoOrder,page.photoOrder) ||
+         JSON.stringify([first.page_url,first.variation,first.rows])!==JSON.stringify([page.page_url,page.variation,page.rows]))
+        throw Error('回传前图库发生变化');
       const proof={version:'gallery_evidence_v2',platform:'shein-us',identity:draft.identity,variant:draft.variant,
         photos:draft.images.map((source,order)=>({order,thumbnail:page.photoOrder[order],source}))};
       const receipt=await submit('gallery_capture',{identity:draft.identity,detail_url:draft.detail_url,

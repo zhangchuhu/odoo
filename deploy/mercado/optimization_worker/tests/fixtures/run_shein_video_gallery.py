@@ -68,7 +68,7 @@ def check_panel(browser):
     print('manifest and panel receipt OK', flush=True)
 
 
-def check(browser, name, setup='', *, success=False, switch=False):
+def check(browser, name, setup='', *, success=False, switch=False, error_after_click=None):
     page = product_page(browser)
     for script in ('gallery_visible.js', 'direct_gallery.js', 'home_sales.js', 'detail_link_read.js'):
         page.add_script_tag(path=EXT / script)
@@ -89,7 +89,10 @@ def check(browser, name, setup='', *, success=False, switch=False):
         assert result.get('photos') == [CDN+'first.jpg', CDN+'next.jpg'], (name, result)
     else:
         assert 'error' in result and 'photos' not in result, (name, result)
-    assert result['clicks'] == ([1] if switch else []) + ([1, 2] if success else []), (name, result)
+    if error_after_click:
+        assert error_after_click in result['error'] and result['clicks'] == [1], (name, result)
+    else:
+        assert result['clicks'] == ([1] if switch else []) + ([1, 2] if success else []), (name, result)
     assert result['steps'].count(['initial', 0, 0, 'video_to_photo']) == int(switch), (name, result)
     if switch and not success:
         assert result.get('code') == 'video_switch_stuck', result
@@ -104,6 +107,37 @@ if __name__ == '__main__':
             check(browser, 'centered video without active class', 'list.firstElementChild.className=""',
                   success=True, switch=True)
             check(browser, 'already on photo', 'show(1)', success=True)
+            check(browser, 'refreshed thumbnails at each read', """
+                show(1);
+                let generation = 0;
+                for (const [i,img] of list.querySelectorAll("img").entries()) {
+                    Object.defineProperty(img,"currentSrc",{get:() =>
+                        "https://img.sheincdn.com/thumb/" + i + "-" + generation++ + ".webp"});
+                }
+            """, success=True)
+            check(browser, 'viewer shares URLs with background gallery', """
+                show(1);
+                const background = list.cloneNode(true);
+                document.querySelector("section").prepend(background);
+                const viewer = document.createElement("div");
+                viewer.className = "big-picture";
+                document.body.append(viewer);
+                list.className = "big-picture__thumbs";
+                viewer.append(list, slides);
+            """, success=True)
+            check(browser, 'product changes during walk', """
+                show(1);
+                list.children[1].addEventListener("click", () => {
+                    const canonical=document.createElement("link");
+                    canonical.rel="canonical";
+                    canonical.href="/Dress-p-999.html";
+                    document.head.append(canonical);
+                });
+            """, error_after_click='商品与目标不一致')
+            check(browser, 'missing photo during walk', """
+                show(1);
+                list.children[1].addEventListener("click", () => list.children[2].remove());
+            """, error_after_click='图库已变化')
             check(browser, 'ignored click', 'window.stuck=true', switch=True)
             check(browser, 'video only', 'list.children[2].remove();list.children[1].remove()')
             check(browser, 'two galleries', 'document.body.append(document.querySelector("section").cloneNode(true))')

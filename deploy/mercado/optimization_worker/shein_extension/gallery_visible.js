@@ -15,26 +15,32 @@ function galleryError(code, message) {
   throw Error(code + '：' + message);
 }
 
-function sheinPhotoOrder(doc, isVisible, limit=Infinity) {
+function sheinPhotoStrip(doc, isVisible, limit=Infinity) {
   const viewers=[...doc.querySelectorAll('ul.big-picture__thumbs')].filter(isVisible);
   const galleries=[...doc.querySelectorAll('ul.one-picture__thumbs')].filter(isVisible);
   const viewerOpen=[...doc.querySelectorAll('.big-picture')].some(isVisible);
   const roots=viewerOpen ? viewers : galleries;
   if(roots.length!==1)return null;
-  const items=[...roots[0].querySelectorAll(':scope > li')], urls=[];
-  for(const item of items) {
+  const items=[], urls=[];
+  let active=-1;
+  for(const item of roots[0].querySelectorAll(':scope > li')) {
     if(!isVisible(item))return null;
     if(item.querySelector('.thumbs-video'))continue;
     const image=item.querySelector('img');
-    if(!image || !image.complete || !image.currentSrc)return null;
+    if(!image?.complete || image.naturalWidth===0 || image.naturalHeight===0)return null;
+    if(item.classList?.contains('thumbs-picture__column-active')) {
+      if(active!==-1)return null;
+      active=items.length;
+    }
     try {
       const url=new URL(image.currentSrc);
       if(url.protocol!=='https:' || !/(^|\.)(ltwebstatic|sheincdn)\.com$/.test(url.hostname) || url.port || url.username || url.password)return null;
+      items.push(item);
       urls.push(url.href);
       if (urls.length===limit) break;
     } catch (_) {return null;}
   }
-  return urls.length ? urls : null;
+  return urls.length ? {items,urls,active} : null;
 }
 
 function sheinProductGroup(doc) {
@@ -184,11 +190,20 @@ function readVisibleGallery(platform, doc, isVisible, visualOnly=false, isRender
   const result={rows, variation, sourceArea:viewer ? 'viewer' : 'gallery', slidePosition, slideTotal,
     photoTotal:mercado ? galleryPhotoCount(gallery,isVisible) : null};
   if(selected?.unresolved)result.variantUnverified=true;
-  if(!mercado) {const photoOrder=sheinPhotoOrder(doc,isRendered);if(photoOrder)result.photoOrder=photoOrder;
-    else {
-      const first=sheinPhotoOrder(doc,isRendered,1);
-      if(first){result.firstThumbnail=first[0];if(visualOnly)result.photoOrder=sheinPhotoOrder(doc,isRendered,2) || first;}
-    }}
+  if (!mercado) {
+    let strip=sheinPhotoStrip(doc,isRendered);
+    if (!strip) {
+      const first=sheinPhotoStrip(doc,isRendered,1);
+      if (first) {
+        result.firstThumbnail=first.urls[0];
+        if (visualOnly) strip=sheinPhotoStrip(doc,isRendered,2) || first;
+      }
+    }
+    if (strip) {
+      result.photoOrder=strip.urls;
+      if (strip.active>=0) result.activePhotoIndex=strip.active;
+    }
+  }
   if (!mercado && !selected.unresolved && !variation.length) {
     const group=sheinProductGroup(doc);
     const color=singleGalleryColor(group,result.photoOrder);
