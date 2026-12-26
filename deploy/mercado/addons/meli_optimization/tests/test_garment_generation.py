@@ -1,7 +1,9 @@
+import base64
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Barrier
+from types import SimpleNamespace
 from unittest.mock import patch
 import uuid
 
@@ -11,7 +13,7 @@ from odoo.tests import tagged
 from odoo.tools import mute_logger
 
 from .test_garment_selection import GarmentSelectionCase
-from ..models import optimization
+from ..models import image_publish, optimization
 from ..models.optimization import PREFIX, bounded
 
 
@@ -237,6 +239,50 @@ class TestGarmentGeneration(GarmentSelectionCase):
                                    mime_type='image/png', width=24, height=24, source='fixture', evidence_ids=['e']),
                         visual_qc=dict(status='passed', candidate_sha256=digest, report=report))
         return task, token, epoch, plan, response
+
+    def test_original_chart_in_plan_is_ordered_optional_and_bound_to_evidence(self):
+        task, token, epoch, plan, response = self._garment_review_fixture()
+        task.complete(token, epoch, 'ok', response)
+        first, second = task.payload['source_artifact_ids']
+        original = self.artifacts.browse(int(second))
+        before = self.counts()
+        propose = self.editor_ui.workbench_image_plan_propose
+        args = (self.case.id, plan.id, task.ids)
+        proposal = propose(*args)
+        payload = proposal['payload']
+        self.assertEqual(payload['task_ids'], task.ids)
+        self.assertEqual(payload['quality_resolutions'], ['passed', 'source_chart'])
+        generated, chart = payload['desired_value']
+        self.assertEqual(generated, response['image'])
+        self.assertEqual(chart['artifact_id'], second)
+        self.assertEqual(chart['sha256'], original.digest)
+        self.assertEqual(chart['mime_type'], original.mime_type)
+        self.assertEqual(chart['role'], 'size_chart')
+        self.assertEqual(before, self.counts())
+        slot = dict(index=0, task_id=task.id, artifact_id=second)
+        moved = propose(*args, [slot])
+        self.assertEqual(moved['payload']['desired_value'], [chart, generated])
+        self.assertEqual(propose(*args, [])['payload']['desired_value'], [generated])
+        for slots in ([dict(slot, artifact_id=first)], [dict(slot, artifact_id=task.payload['target_artifact_id'])],
+                      [dict(slot, task_id=task.id + 10000)], [dict(slot, index=-1)], [slot, dict(slot, index=1)]):
+            with self.subTest(slots=slots), self.assertRaises(ValidationError):
+                propose(*args, slots)
+        for bad in (dict(chart, sha256='0' * 64), dict(chart, artifact_id=first), generated):
+            with self.assertRaises(ValidationError):
+                self.case._validate_image_plan_proposal(dict(payload, desired_value=[generated, bad]))
+        self.editor_ui.workbench_confirm(self.case.id, moved['id'], moved['digest'])
+        # Exercise real upload preparation and preview ordering without a platform call.
+        body, _ = self.editor_ui._image_publish_prepare_image(self.case, chart)
+        self.assertIn(base64.b64decode(original.data), body)
+        shop = SimpleNamespace(id=1, name='Test', company_id=self.company, site='MLM', seller_id='11',
+                               marketplace_seller_id='22', logistic_type='remote')
+        target = dict(model='traditional', parent_id=None, picture_ids=['pic'], picture_limit=12)
+        with (patch.object(type(self.editor_ui), '_gallery_shop', return_value=shop),
+              patch.object(type(self.editor_ui), '_variant_read_product', return_value={}),
+              patch.object(image_publish, 'publishable_variants', return_value=['31']),
+              patch.object(image_publish, 'collect_preflight', return_value=target)):
+            preview = self.editor_ui.workbench_image_publish_preview(self.case.id, moved['id'], moved['digest'])
+        self.assertEqual(preview['desired_value'], [chart, generated])
 
     def test_wrong_color_cannot_be_cleared_by_resuming_review(self):
         task, token, epoch, plan, response = self._garment_review_fixture()

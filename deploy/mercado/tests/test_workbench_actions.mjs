@@ -1868,3 +1868,36 @@ test('image status polling never replaces another product or an open dialog', as
     await ui.refreshImageStatus();
     assert.equal(ui.state.detail,updated);
 });
+
+test('garment charts use frozen order, survive reloads and preview as originals, never as tasks', async () => {
+    const ui = fixture(), calls = [];
+    const payload = {operation:'garment_swap', snapshot_id:1, selection_version:2,
+        source_manifest:['10','12','11','13'].map(artifact_id => ({artifact_id, origins:[{snapshot_id:1}]})),
+        target_artifact_ids:['101','102','103'], selected_indices:[2,0,1]};
+    const tasks = [1,2,3].map(id => ({id, task_type:'image.generate', snapshot_id:1, generation_plan_id:'8',
+        target_artifact_id:String(100+id), state:id === 3 ? 'running' : 'succeeded',
+        usage:{excluded:{10:'less_relevant',11:'size_chart',12:'size_chart',13:id === 3 ? 'size_chart' : 'limit',99:'size_chart'}}}));
+    const plan = workbenchHelpers.imagePlanGroups(tasks,[{id:8,payload}],1)[0];
+    assert.deepEqual(plan.charts.map(c => c.id), ['12','11']);
+    assert.equal(plan.total, 3);
+    assert.equal(plan.completed, 2);
+    ui.state.imagePlanSelections = {};
+    assert.deepEqual(ui.imagePlanSelection(plan), [1,2,'chart:12','chart:11']);
+    ui.state.imagePlanSelections[8] = ['102']; // selection saved before detection
+    assert.deepEqual(ui.imagePlanSelection(plan), [2,'chart:12','chart:11']);
+    ui.toggleImagePlan(plan,'chart:11');
+    ui.moveImagePlan(plan,1,-1);
+    ui.state.imagePlanSelections = JSON.parse(JSON.stringify(ui.state.imagePlanSelections));
+    assert.deepEqual(ui.imagePlanSelection(plan), ['chart:12',2]);
+    assert.match(ui.imagePlanLabel(plan,'chart:12'), /尺码表.*12/);
+    ui.perform = fn => fn();
+    ui.contextMatches = () => true;
+    ui.rpc = async (name,args) => { calls.push([name,args]); return {}; };
+    await ui.proposeImagePlan(plan);
+    assert.deepEqual(calls,[['workbench_image_plan_propose',[1,8,[2],[{index:0,artifact_id:'12',task_id:1}]]]]);
+    ui.resetImagePlan(plan);
+    plan.rows[1].task.result = {visual_qc:{report:{renderer:'size-chart-v1',reference_id:12}}};
+    assert.deepEqual(ui.imagePlanSelection(plan), [1,'chart:12','chart:11']);
+    ui.state.imagePlanSelections[8] = ['101','102'];
+    assert.deepEqual(ui.imagePlanSelection(plan), [1,2,'chart:11']);
+});

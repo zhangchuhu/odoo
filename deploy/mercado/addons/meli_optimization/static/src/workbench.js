@@ -2106,10 +2106,34 @@ export class OptimizationWorkbench extends Component {
     imagePlanSelection(plan) {
         const available = (plan.rows || []).filter(row => row.task?.state === 'succeeded');
         const saved = this.state.imagePlanSelections[plan.planId];
-        return Array.isArray(saved) ? saved.map(target => available.find(row => row.targetId === target)?.task.id).filter(id => id !== undefined) : available.map(row => row.task.id);
+        const charts = plan.charts || [];
+        const order = Array.isArray(saved) ? saved : saved?.order;
+        const renderedRef = row => {
+            const report = row.task.result?.visual_qc?.report;
+            return report?.renderer === 'size-chart-v1' ? String(report.reference_id) : null;
+        };
+        if (Array.isArray(order)) {
+            // Preserve earlier selections when a chart is identified after a refresh.
+            const keys = new Map(available.map(row => [row.targetId, row.task.id]));
+            for (const chart of charts) keys.set(chart.key, chart.key);
+            const selected = order.filter(key => keys.has(key)).map(key => keys.get(key));
+            const rendered = new Set(available.filter(row => order.includes(row.targetId)).map(renderedRef));
+            const added = charts.filter(c => !order.includes(c.key) && !saved.excludedCharts?.includes(c.key) && !rendered.has(c.id));
+            return selected.concat(added.map(c => c.key));
+        }
+        // Don't select both a replacement chart and the original it was based on.
+        const outputs = available.filter(row => !charts.some(c => c.id === renderedRef(row)));
+        return outputs.map(row => row.task.id).concat(charts.map(c => c.key));
+    }
+    imagePlanLabel(plan, id) {
+        if (typeof id === 'string') return '服装尺码表 · 原图 #' + id.slice(6);
+        const row = plan.rows.find(row => row.task?.id === id);
+        return '目标图第 ' + (row.libraryIndex + 1) + ' 张 · 任务 #' + id;
     }
     saveImagePlanSelection(plan, ids) {
-        this.state.imagePlanSelections[plan.planId] = ids.map(id => plan.rows.find(row => row.task?.id === id)?.targetId).filter(Boolean);
+        const order = ids.map(id => typeof id === 'string' ? id : plan.rows.find(row => row.task?.id === id)?.targetId).filter(Boolean);
+        const excludedCharts = (plan.charts || []).filter(c => !ids.includes(c.key)).map(c => c.key);
+        this.state.imagePlanSelections[plan.planId] = {order, excludedCharts};
         try { sessionStorage.setItem(this.imagePlanKey, JSON.stringify(this.state.imagePlanSelections)); } catch {}
     }
     toggleImagePlan(plan, id) {
@@ -2124,9 +2148,15 @@ export class OptimizationWorkbench extends Component {
     resetImagePlan(plan) { delete this.state.imagePlanSelections[plan.planId]; try { sessionStorage.setItem(this.imagePlanKey, JSON.stringify(this.state.imagePlanSelections)); } catch {} }
     async proposeImagePlan(plan) {
         const context={version:this.navigationVersion,case_id:this.state.detail.id,revision:this.state.detail.revision};
-        const selected=this.imagePlanSelection(plan);
+        const selected = this.imagePlanSelection(plan);
+        const taskIds = selected.filter(Number.isInteger);
+        const charts = [];
+        selected.forEach((key, index) => {
+            const chart = plan.charts?.find(c => c.key === key);
+            if (chart) charts.push({index, artifact_id:chart.id, task_id:chart.taskId});
+        });
         await this.perform(async () => {
-            const proposal=await this.rpc('workbench_image_plan_propose',[context.case_id,Number(plan.planId),selected]);
+            const proposal=await this.rpc('workbench_image_plan_propose',[context.case_id,Number(plan.planId),taskIds,charts]);
             if (this.contextMatches(context)) { this.state.preview={...proposal,case_id:context.case_id,revision:context.revision}; this.state.modal='preview'; }
         });
     }

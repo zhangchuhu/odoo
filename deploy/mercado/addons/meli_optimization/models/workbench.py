@@ -609,8 +609,32 @@ class OperationsWorkbench(models.Model):
         proposal = self.env[PREFIX + 'proposal'].create({'case_id': case.id, 'payload': payload})
         return {'id': proposal.id, 'digest': proposal.digest, 'payload': payload}
 
+    def _source_chart_image(self, plan_id, snapshot, task_id, ref):
+        # A chart is an original, never a generated candidate or a QC exemption.
+        self.ensure_one()
+        if type(task_id) is not int or task_id <= 0 or not isinstance(ref, str) or not re.fullmatch('[1-9][0-9]{0,9}', ref):
+            raise ValidationError('尺码表来源无效')
+        task = self.env[PREFIX + 'task'].browse(task_id).exists()
+        if (not task or task.case_id != self or task.company_id != self.company_id or task.snapshot_id != snapshot
+                or task.task_type != 'image.generate' or task.state != 'succeeded'
+                or task.payload.get('generation_plan_id') != str(plan_id)):
+            raise ValidationError('尺码表识别任务与生成计划不匹配')
+        selection = task._garment_selection()
+        report = ((task.result or {}).get('visual_qc') or {}).get('report') or {}
+        if (not selection or ref in selection['target_artifact_ids']
+                or (report.get('usage') or {}).get('excluded', {}).get(ref) != 'size_chart'):
+            raise ValidationError('只能使用本计划服装参考图中已识别的尺码表')
+        manifest = next((row for row in selection['source_manifest'] if row['artifact_id'] == ref), None)
+        artifact = self.env[PREFIX + 'artifact'].browse(int(ref)).exists()
+        if (not manifest or not artifact or artifact.case_id != self or artifact.company_id != self.company_id
+                or artifact.digest != manifest['digest'] or artifact.mime_type not in ('image/jpeg', 'image/png', 'image/webp')
+                or not artifact.data):
+            raise ValidationError('服装尺码表原图归属或摘要不匹配')
+        return dict(image_id='source-chart-' + ref, role='size_chart', source='garment_reference',
+                    source_task_id=task.id, artifact_id=ref, sha256=artifact.digest, mime_type=artifact.mime_type)
+
     @api.model
-    def workbench_image_plan_propose(self, case_id, plan_id, task_ids):
+    def workbench_image_plan_propose(self, case_id, plan_id, task_ids, source_charts=None):
         case = self._wb_case(case_id, True)
         case._lock()
         if type(plan_id) is not int or plan_id <= 0 or not isinstance(task_ids, list) or not task_ids or any(type(i) is not int or i <= 0 for i in task_ids) or len(set(task_ids)) != len(task_ids):
@@ -618,12 +642,39 @@ class OperationsWorkbench(models.Model):
         tasks = self.env[PREFIX + 'task'].browse(task_ids).exists()
         if len(tasks) != len(task_ids):
             raise ValidationError('图片任务不存在')
-        payload = {'action': 'images', 'generation_plan_id': plan_id, 'snapshot_id': self._wb_snapshot(case).id,
+        snapshot = case._wb_snapshot(case)
+        payload = {'action': 'images', 'generation_plan_id': plan_id, 'snapshot_id': snapshot.id,
                    'task_ids': task_ids, 'result_hashes': [canonical_hash(t.result) for t in tasks],
                    'desired_value': [t.result.get('image') if isinstance(t.result, dict) else None for t in tasks],
                    'quality_resolutions': [(t.result.get('visual_qc') or {}).get('status', 'passed') for t in tasks],
-                   'before_value': self._wb_snapshot(case).payload.get('image_url'),
-                   'scope': self._wb_snapshot(case).payload.get('item_id'), 'execution_available': False}
+                   'before_value': snapshot.payload.get('image_url'),
+                   'scope': snapshot.payload.get('item_id'), 'execution_available': False}
+        if source_charts is None:
+            # Callers without an explicit selection get each detected original once, in source order.
+            witnesses = {}
+            rendered = set()
+            for task in tasks:
+                report = ((task.result or {}).get('visual_qc') or {}).get('report') or {}
+                if report.get('renderer') == 'size-chart-v1':
+                    rendered.add(str(report.get('reference_id')))
+                for ref, reason in (report.get('usage') or {}).get('excluded', {}).items():
+                    if reason == 'size_chart':
+                        witnesses.setdefault(ref, task.id)
+            source_charts = []
+            for ref in tasks[0].payload.get('source_artifact_ids', []):
+                if ref in witnesses and ref not in rendered:
+                    source_charts.append(dict(index=len(tasks) + len(source_charts), artifact_id=ref, task_id=witnesses[ref]))
+        if not isinstance(source_charts, list):
+            raise ValidationError('尺码表选择无效')
+        last = -1
+        for slot in source_charts:
+            if (not isinstance(slot, dict) or type(slot.get('index')) is not int
+                    or not last < slot['index'] <= len(payload['desired_value'])):
+                raise ValidationError('尺码表位置无效')
+            last = slot['index']
+            chart = case._source_chart_image(plan_id, snapshot, slot.get('task_id'), slot.get('artifact_id'))
+            payload['desired_value'].insert(last, chart)
+            payload['quality_resolutions'].insert(last, 'source_chart')
         case._validate_image_plan_proposal(payload)
         bounded(payload)
         proposal = self.env[PREFIX + 'proposal'].create({'case_id': case.id, 'payload': payload})
@@ -683,7 +734,8 @@ class OperationsWorkbench(models.Model):
         if (type(plan_id) is not int or plan_id <= 0 or not isinstance(ids, list) or not ids
                 or any(type(i) is not int or i <= 0 for i in ids) or len(set(ids)) != len(ids)
                 or not isinstance(hashes, list) or not isinstance(images, list) or not isinstance(resolutions, list)
-                or len(ids) != len(hashes) or len(ids) != len(images) or len(ids) != len(resolutions)):
+                or len(ids) != len(hashes) or len(images) != len(resolutions)
+                or len(images) != len(ids) + resolutions.count('source_chart')):
             raise ValidationError('图片方案来源无效')
         plan = self.env[PREFIX + 'artifact'].browse(plan_id).exists()
         data = plan.payload if plan else None
@@ -701,7 +753,23 @@ class OperationsWorkbench(models.Model):
                 or not isinstance(data.get('target_artifact_ids'), list)):
             raise ValidationError('生成计划或商品快照已失效')
         targets = set()
-        for task_id, result_hash, image, resolution in zip(ids, hashes, images, resolutions):
+        generated = iter(zip(ids, hashes))
+        chart_digests = set()
+        for image, resolution in zip(images, resolutions):
+            if resolution == 'source_chart':
+                if not isinstance(image, dict):
+                    raise ValidationError('尺码表来源无效')
+                witness = image.get('source_task_id')
+                original = self._source_chart_image(plan_id, generation_snapshot, witness, image.get('artifact_id'))
+                if image != original or original['sha256'] in chart_digests:
+                    raise ValidationError('尺码表原图已变化或重复')
+                chart_digests.add(original['sha256'])
+                # An operator can deselect the composition which identified the chart.
+                if witness not in ids:
+                    task = self.env[PREFIX + 'task'].browse(witness)
+                    self._require_passed_image_qc(task, [task.result['image']], snapshot=generation_snapshot)
+                continue
+            task_id, result_hash = next(generated)
             task = self.env[PREFIX + 'task'].browse(task_id).exists()
             if (not task or task.task_type != 'image.generate' or task.case_id != self or task.company_id != self.company_id
                     or task.snapshot_id != generation_snapshot or str(task.payload.get('generation_plan_id')) != str(plan_id)
