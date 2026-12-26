@@ -111,6 +111,28 @@ class TestGarmentRead(GarmentCase):
         self.assertEqual((row['count'], row['manual_count'], row['cover_id']), (0, 0, None))
         self.assertEqual(reader.workbench_garment_detail(garment.id)['lines'], [])
 
+    def test_archived_upload_case_only_retires_its_garment_and_keeps_history(self):
+        version = self.collect([1, 2])
+        garment = version.garment_id
+        case = garment.upload_case_id
+        self.identity = dict(self.identity, color_key='id:8', color_name='Blue')
+        sibling = self.collect([3]).garment_id
+        editor = self.ui.with_user(self.editor)
+        reader = self.ui.with_user(self.reader)
+        editor.workbench_collection_archive(case.id, True, case.revision)
+        for filters in ({}, {'query': garment.item_key}):
+            page = reader.workbench_garments(filters)
+            self.assertEqual((page['total'], page['rows'][0]['id']), (1, sibling.id))
+        with self.assertRaises(ValidationError):
+            reader.workbench_garment_detail(garment.id)
+        with self.assertRaises(ValidationError):
+            editor._garment_for_edit(garment.id)
+        self.assertEqual(garment.current_version_id, version)
+        self.assertEqual(len(version.line_ids), 2)
+        editor.workbench_collection_archive(case.id, False, case.revision)
+        self.assertEqual(reader.workbench_garments({})['total'], 2)
+        self.assertEqual(reader.workbench_garment_detail(garment.id)['version_id'], version.id)
+
     def test_current_company_and_capabilities(self):
         version = self.collect()
         self.reader.write(dict(company_ids=[Command.link(self.other.id)]))

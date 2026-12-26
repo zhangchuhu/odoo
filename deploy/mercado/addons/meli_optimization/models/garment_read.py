@@ -17,7 +17,9 @@ def _domain(company_id, filters):
     if (not isinstance(filters, dict) or filters.keys() - {'query', 'platform', 'dateFrom', 'dateTo'}
             or any(not isinstance(v, str) or '\x00' in v for v in filters.values())):
         raise ValidationError('公司图库筛选条件无效')
-    domain = [('company_id', '=', company_id)]
+    # Each garment owns a dedicated upload case. Archiving that case retires
+    # the whole style from the gallery and picker without erasing its versions.
+    domain = [('company_id', '=', company_id), ('upload_case_id.collection_archived', '=', False)]
     if query := filters.get('query', '').strip():
         domain.append(('search_text', 'ilike', escape_psql(query)))
     if platform := filters.get('platform'):

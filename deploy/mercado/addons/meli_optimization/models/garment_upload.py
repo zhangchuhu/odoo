@@ -61,7 +61,8 @@ class GarmentUploadWorkbench(models.Model):
         if not _positive(garment_id):
             raise ValidationError('公司图库记录编号无效')
         garment = self.env[PREFIX + 'garment'].search([
-            ('company_id', '=', self.env.company.id), ('id', '=', garment_id)], limit=1)
+            ('company_id', '=', self.env.company.id), ('id', '=', garment_id),
+            ('upload_case_id.collection_archived', '=', False)], limit=1)
         if not garment:
             raise ValidationError('公司图库记录不存在')
         return garment

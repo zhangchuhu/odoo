@@ -185,10 +185,7 @@ class DetailLinkWorkbench(models.Model):
                 raise ValidationError('请求标识已被其他链接、图库或重采目标使用')
             return existing.id
         if garment_id:
-            garment = ui.env[PREFIX + 'garment'].search([
-                ('company_id', '=', company.id), ('id', '=', garment_id)], limit=1)
-            if not garment:
-                raise ValidationError('公司图库记录不存在')
+            garment = ui._garment_for_edit(garment_id)
             garment = ui.sudo()._garment_lock(garment._identity_values())
             if garment.current_version_id.id != expected_version:
                 raise ValidationError('公司图库版本已变化，请刷新后重试')
