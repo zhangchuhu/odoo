@@ -1,6 +1,10 @@
 """Identify an image update target from platform-returned, shop-bound records."""
+import io
 import json
 import re
+
+from PIL import Image
+
 from .snapshot_image_fetch import validate_url
 
 
@@ -54,11 +58,31 @@ def group_scope_matches(original, current):
     except (KeyError,TypeError,ValueError): return False
 
 
+_MAX_UPLOAD_BYTES = 10 * 1024 * 1024
+
+
+def _webp_upload_png(raw):
+    # Keep the verified source and its digest intact. Only the upload copy changes.
+    try:
+        with Image.open(io.BytesIO(raw), formats=('WEBP',)) as image:
+            if image.n_frames != 1:
+                raise ValueError('不支持上传动态 WebP 图片')
+            output = io.BytesIO()
+            image.save(output, format='PNG')
+    except (OSError, SyntaxError, Image.DecompressionBombError) as exc:
+        raise ValueError('WebP 图片无法转换为 PNG') from exc
+    if output.tell() > _MAX_UPLOAD_BYTES:
+        raise ValueError('WebP 图片转为 PNG 后超过 10 MiB')
+    return output.getvalue()
+
+
 def image_upload_form(raw, mime, boundary):
-    if (not isinstance(raw, bytes) or not raw or len(raw) > 10 * 1024 * 1024
-            or mime not in ('image/jpeg','image/png') or not isinstance(boundary, str)
+    if (not isinstance(raw, bytes) or not raw or len(raw) > _MAX_UPLOAD_BYTES
+            or mime not in ('image/jpeg', 'image/png', 'image/webp') or not isinstance(boundary, str)
             or not re.fullmatch(r'[0-9a-f]{32}', boundary)):
         raise ValueError('上传图片格式、大小或边界无效')
+    if mime == 'image/webp':
+        raw, mime = _webp_upload_png(raw), 'image/png'
     marker = boundary.encode('ascii')
     if marker in raw:
         raise ValueError('上传边界与图片内容冲突')

@@ -3,10 +3,13 @@ import copy
 from datetime import datetime, timedelta, timezone
 import hashlib
 import importlib
+import io
 import sys
 import types
 import unittest
 from pathlib import Path
+
+from PIL import Image
 
 addon = Path(__file__).resolve().parents[1] / 'addons' / 'meli_optimization'
 pkg = types.ModuleType('optimization_unit')
@@ -352,6 +355,34 @@ class ImagePublishScope(unittest.TestCase):
         self.assertIn(b'Content-Type: image/png\r\n\r\npng-bytes\r\n', body)
         for raw,mime,boundary in [(b'', 'image/png', 'a'*32), (b'x','image/webp','a'*32), (b'x','image/png','../bad')]:
             with self.assertRaises(ValueError): module.image_upload_form(raw,mime,boundary)
+
+    def test_upload_envelope_converts_webp_chart_to_png_without_changing_pixels(self):
+        module = importlib.import_module('optimization_unit.domain.image_publish')
+        chart = Image.new('RGBA', (48, 32), 'white')
+        chart.putpixel((2, 3), (5, 12, 27, 128))
+        source = io.BytesIO()
+        chart.save(source, 'WEBP', lossless=True)
+        try:
+            body, _ = module.image_upload_form(source.getvalue(), 'image/webp', 'b' * 32)
+        except ValueError as exc:
+            self.fail(f'Static WebP size chart rejected: {exc}')
+        headers, data = body.split(b'\r\n\r\n', 1)
+        self.assertIn(b'filename="image.png"', headers)
+        self.assertIn(b'Content-Type: image/png', headers)
+        with Image.open(io.BytesIO(data)) as uploaded:
+            self.assertEqual(uploaded.format, 'PNG')
+            self.assertEqual(uploaded.size, chart.size)
+            self.assertEqual(uploaded.tobytes(), chart.tobytes())
+
+    def test_upload_envelope_rejects_animated_and_mislabeled_webp(self):
+        module = importlib.import_module('optimization_unit.domain.image_publish')
+        first = Image.new('RGB', (32, 32), 'white')
+        second = Image.new('RGB', (32, 32), 'black')
+        for fmt in ('PNG', 'WEBP'):
+            source = io.BytesIO()
+            first.save(source, fmt, save_all=True, append_images=[second], duration=100)
+            with self.subTest(fmt=fmt), self.assertRaises(ValueError):
+                module.image_upload_form(source.getvalue(), 'image/webp', 'c' * 32)
 
     def test_readback_requires_correct_product_and_seller(self):
         module = importlib.import_module('optimization_unit.domain.image_publish')
