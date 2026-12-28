@@ -1,5 +1,7 @@
 # 墨西哥本土店 OAuth 回调与接入实施计划
 
+当前交付仅含代码、配置模板和隔离测试。最新出口地址及未验收事项见[运行说明](../../../deploy/mercado/docs/mx-egress.md)。
+
 > 执行时可使用 `executing-plans` 按复选框推进。授权端、业务端分别验收，发布操作单独授权。
 
 **目标**　先完成一个本土店的首次授权、续期和业务同步，再开放商品、库存和订单只读筛选。
@@ -44,9 +46,9 @@ git status -sb
 
 ## T1　建立墨西哥专用出口
 
-- [ ] 在 `docs/mx-egress.md` 记录主机系统、固定公网 IPv4 所属网卡、NAT、WireGuard 端口、防火墙和服务管理方式。先核对网段冲突。建议出口 `10.88.0.1`、授权端 `10.88.0.2`、业务端 `10.88.0.3`，三个节点分别持有私钥。客户端只路由出口内网地址 `10.88.0.1/32`，出口为两个客户端分别绑定单个 /32。不要接管默认路由。
+- [ ] 在 `docs/mx-egress.md` 记录主机系统、固定公网 IPv4 所属网卡、NAT、WireGuard 端口、防火墙和服务管理方式。先核对网段冲突。授权端与出口同机，使用 `10.88.0.1`。业务端 `10.88.0.3` 仅路由 `10.88.0.1/32`，出口仅绑定对端 `10.88.0.3/32`。两端分别持有私钥。不要接管默认路由。
 - [ ] 先验证代理未对公网开放。在出口配置 Squid，仅绑定 `10.88.0.1:3128`，只允许两端隧道 IP 使用 CONNECT 到 `api.mercadolibre.com:443`，其余拒绝。禁用 TLS 解密、缓存、请求头与正文记录。限制外部防火墙，禁止公网 3128。照 [RFC 9110 CONNECT](https://www.rfc-editor.org/rfc/rfc9110.html#name-connect) 限制目标。
-- [ ] 确认固定 SNAT 或独立固定公网 IPv4，禁用备用出口与非预期 IPv6。检查出口实际地址时，仅临时允许自有 HTTPS 回显域名，分别在两台客户端经代理验证来源均为 `162.128.163.114`，随后移除临时白名单。配置出口自检，地址偏离或健康证据过期即阻断代理。保留时间和来源 IP，禁止携带令牌。健康检查不能替代固定出口约束。
+- [ ] 确认固定 SNAT 或独立固定公网 IPv4，禁用备用出口与非预期 IPv6。检查出口实际地址时，仅临时允许自有 HTTPS 回显域名，分别在两台客户端经代理验证来源均为 `43.130.111.198`，随后移除临时白名单。配置出口自检，地址偏离或健康证据过期即阻断代理。保留时间和来源 IP，禁止携带令牌。健康检查不能替代固定出口约束。
 - [ ] 两端分别运行下方无凭据探针。要求 CONNECT 200、目标 TLS 校验成功、收到平台 HTTP 响应，未认证返回 401/403 仅说明链路可达。对非白名单域名的 CONNECT 必须拒绝。停用试点隧道后本土客户端必须失败。
 
 ```bash
@@ -70,7 +72,7 @@ curl --noproxy '' --proxy http://10.88.0.1:3128 --connect-timeout 8 --max-time 2
 - [ ] 新增 `A/meli_accounts/tests/test_local_oauth.py`。最少覆盖 `test_two_stores_reverse_callbacks`、`test_wrong_browser_or_company`、`test_expired_or_duplicate_state`、`test_concurrent_callback_exchanges_once`、`test_wrong_seller_keeps_old_binding`、`test_lost_response_no_replay`、`test_global_and_legacy_callback`。前两家店倒序返回仍各自命中。过期、错会话、换公司、重复参数、缺 state 和拒绝授权均不换码。并发相同回调最多一次 POST。先运行 T0 集成测试。
 - [ ] 在授权服务器建 `account_type=local, site=MLM` 的待授权店铺，记下 **REMOTE_ID**。已有店铺复用原记录。已知卖家 ID 时预绑定期望值，未知则首次取回身份后要求管理员核对 ID 和昵称再启用导出。业务端的 **LOCAL_ID** 独立生成，两者不可互换。
 - [ ] 修改 `A/meli_accounts/controllers.py` 的 `StoreAuthorization.start`。首授权从授权端店铺表单触发，已绑定店铺由工作台使用 `token_remote_id` 打开 `https://erp.yingshi.dev/meli/stores/{REMOTE_ID}/authorize`。校验当前登录用户、公司、经理权限、授权端角色和 App ID。沿用授权端 Odoo 会话。固定 Host 和 HTTPS，代理应正确传递原始 Host 和协议。
-- [ ] 新增 `A/meli_accounts/oauth_attempt.py` 并在 `__init__.py` 注册。使用不可通过普通 RPC 读写的尝试记录。用 `secrets.token_urlsafe(32)` 随机值加 `store2_mx_` 前缀作为 state，库内仅存其摘要、会话随机绑定值摘要、uid、company、store、app_id、预期 seller、当前令牌版本、过期时间、阶段。有效期 900 秒。PKCE verifier 由授权端受保护会话按 state 摘要分项保存，完成或到期即清理。不同店允许并行，同店最新尝试使先前未兑换的授权失效。
+- [ ] 新增 `A/meli_accounts/oauth_attempt.py` 并在 `__init__.py` 注册。使用不可通过普通 RPC 读写的尝试记录。用 `secrets.token_urlsafe(32)` 随机值加 `store2_mx_` 前缀作为 state，库内仅存其摘要、会话随机绑定值摘要、uid、company、store、app_id、预期 seller、当前令牌版本、过期时间、阶段。有效期 900 秒。授权端使用 Odoo 内置 HMAC、会话摘要与 state 摘要派生 PKCE verifier，无需在共享会话文件中保存。不同店允许并行，同店最新尝试使先前未兑换的授权失效。
 - [ ] 授权跳转使用 T0 核实的入口，参数使用标准 URL 编码一次。`code_challenge=BASE64URL(SHA256(verifier))` 去填充。浏览器只拿到 challenge。App Secret 和 verifier 不发送到浏览器。
 
 ```text

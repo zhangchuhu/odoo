@@ -1,0 +1,18 @@
+http_port 10.88.0.1:3128
+acl clients src 10.88.0.1/32 10.88.0.3/32
+acl tunnel method CONNECT
+acl tls port 443
+acl meli dstdomain -n api.mercadolibre.com
+acl target url_regex ^api[.]mercadolibre[.]com:443$
+http_access allow clients tunnel tls meli target
+http_access deny all
+tcp_outgoing_address <outbound_local_ipv4>
+cache deny all
+access_log none
+cache_store_log none
+cache_log /dev/null
+log_mime_hdrs off
+forwarded_for delete
+pid_filename none
+shutdown_lifetime 0 seconds
+visible_hostname mx-egress

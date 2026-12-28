@@ -1,0 +1,27 @@
+[Unit]
+Description=MLM API CONNECT proxy with fixed IPv4 check
+After=network-online.target wg-quick@wg-mx.service
+BindsTo=wg-quick@wg-mx.service
+Wants=network-online.target
+
+[Service]
+Type=notify
+EnvironmentFile=/etc/mx-egress/probe.env
+User=proxy
+Group=proxy
+ExecStart=/usr/bin/python3 -I /usr/local/lib/mx-egress/guard.py
+WatchdogSec=25
+TimeoutStartSec=15
+TimeoutStopSec=3
+KillMode=control-group
+Restart=on-failure
+RestartSec=15
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+IPAddressDeny=::/0
+LimitNOFILE=8192
+
+[Install]
+WantedBy=multi-user.target

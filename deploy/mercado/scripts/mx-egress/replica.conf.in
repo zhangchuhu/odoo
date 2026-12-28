@@ -1,0 +1,9 @@
+[Interface]
+Address = 10.88.0.3/32
+PrivateKey = <replica_private_key>
+
+[Peer]
+PublicKey = <source_public_key>
+Endpoint = 43.130.111.198:51820
+AllowedIPs = 10.88.0.1/32
+PersistentKeepalive = 25
