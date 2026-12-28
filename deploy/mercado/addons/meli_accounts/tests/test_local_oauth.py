@@ -241,6 +241,7 @@ class TestLocalOAuth(TransactionCase):
         global_store = self.env['meli.independent.store'].create({'name': 'Cross border'})
         global_store.company_id.write(dict(mercadolibre_client_id='777', mercadolibre_secret_key='global'))
         params = dict(parse_qsl(urlsplit(self.call(global_store).location).query))
+        self.assertTrue(params['state'].startswith('store2_global_'))
         self.profile.return_value = response(dict(id=711, site_id='CBT'))
         self.assertEqual(self.callback(params).status_code, 303)
         self.assertNotIn('route', self.exchange.call_args.kwargs)

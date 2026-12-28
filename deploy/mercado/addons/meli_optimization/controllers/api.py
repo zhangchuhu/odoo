@@ -84,12 +84,19 @@ class OptimizationAPI(http.Controller):
     def screening_preview(self):
         def run():
             data = body()
+            if not isinstance(data, dict) or set(data) != {'shop_id', 'request_key', 'criteria'}:
+                raise ValueError('Invalid screening request')
             return reply(request.env[PREFIX + 'case'].screening_preview(data['shop_id'], data['request_key'], data['criteria']))
         return operation(run)
 
     @http.route('/api/meli/optimization/screening/<int:preview_id>/execute', type='http', auth='meli_optimization', methods=['POST'], csrf=False)
     def screening_execute(self, preview_id):
-        return operation(lambda: reply(request.env[PREFIX + 'case'].screening_execute(preview_id, body()['digest'])))
+        def run():
+            data = body()
+            if not isinstance(data, dict) or set(data) != {'digest'}:
+                raise ValueError('Invalid screening confirmation')
+            return reply(request.env[PREFIX + 'case'].screening_execute(preview_id, data['digest']))
+        return operation(run)
 
     @http.route('/api/meli/optimization/screening/history', type='http', auth='meli_optimization', methods=['POST'], csrf=False)
     def screening_history(self):

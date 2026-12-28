@@ -28,11 +28,11 @@ def _configured_proxy():
     return {'https': value}
 
 
-def request(method, path, *, token=None, params=None, data=None, json=None, files=None, timeout=30):
+def request(method, path, *, token=None, params=None, data=None, json=None, files=None, timeout=30, route=None):
     if not re.fullmatch(r'/[A-Za-z0-9_/-]+', path) or path.startswith('//'):
         raise PlatformError(400, 'Invalid platform path')
     headers = {'Authorization': 'Bearer ' + token} if token else {}
-    proxy = _configured_proxy()
+    proxy = route.proxies if route is not None and route.code != 'global' else _configured_proxy()
     try:
         with requests.Session() as session:
             session.trust_env = False

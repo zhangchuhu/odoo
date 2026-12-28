@@ -1,0 +1,18 @@
+<odoo>
+    <record id="mx_store_activation" model="ir.ui.view">
+        <field name="name">meli.independent.store.local.activation</field>
+        <field name="model">meli.independent.store</field>
+        <field name="inherit_id" ref="meli_accounts.store_form"/>
+        <field name="arch" type="xml">
+            <xpath expr="//sheet" position="inside">
+                <group string="墨西哥本土授权" groups="meli_oerp.group_mercadolibre_manager"
+                       invisible="account_type != 'local' or not mx_source_node">
+                    <div colspan="2">仅在授权服务器核对卖家 ID 后启用同步。业务端由管理员关联线上编号，完成同步前不能读取商品。</div>
+                    <field name="mx_confirm_seller" invisible="state != 'connected'"/>
+                    <button type="object" name="action_enable_local_sync" string="核对卖家并启用同步"
+                            invisible="state != 'connected'"/>
+                </group>
+            </xpath>
+        </field>
+    </record>
+</odoo>

@@ -28,4 +28,6 @@ class StoreCredentialStorage:
 
 
 def credential_token(store):
+    if store.account_type != 'global':
+        raise UserError('本土店禁止使用跨境授权')
     return oauth.credential_token(store, StoreCredentialStorage)

@@ -3,7 +3,7 @@ import math
 import io
 import json
 import re
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 
 from odoo import fields
@@ -28,7 +28,24 @@ def authorize(env, operation):
             raise BffError(403, 'Shop is not accessible')
     except AccessError:
         raise BffError(403, 'Shop is not accessible') from None
+    if store.account_type == 'local' and (operation.permission != 'read' or operation.name != 'shop'):
+        raise BffError(403, 'Use a supported local seller read operation')
     return store
+
+
+def mx_read(store, operation_id, arguments):
+    if operation_id == 'mx.items.list':
+        return store._mx_client('list_items').list_items(arguments.get('cursor'))
+    if operation_id == 'mx.items.read':
+        item = store._mx_client('get_item').get_item(arguments['item_id'])
+        return {k: item[k] for k in ('id','title','site_id','seller_id','status','available_quantity',
+                                     'price','currency_id','user_product_id') if k in item}
+    if operation_id == 'mx.orders.paid7d':
+        end = datetime.now(timezone.utc).replace(microsecond=0)
+        start = end - timedelta(hours=168)
+        orders = store._mx_client('paid_orders').paid_orders(start, end)
+        return {'start': start.isoformat(), 'end': end.isoformat(), 'results': orders}
+    raise BffError(403, 'Unsupported local read')
 
 
 def shop_status(store):
@@ -37,7 +54,8 @@ def shop_status(store):
         'site_id': store.site, 'logistic_type': store.logistic_type,
         'seller_id': store.seller_id, 'marketplace_seller_id': store.marketplace_seller_id,
         'state': store.state, 'expires_at': fields.Datetime.to_string(store.expires_at) or None,
-        'authorization_url': '/meli/stores/%s/authorize' % store.id,
+        'authorization_url': None if store.account_type == 'local' else '/meli/stores/%s/authorize' % store.id,
+        'account_type': store.account_type,
     }
 
 

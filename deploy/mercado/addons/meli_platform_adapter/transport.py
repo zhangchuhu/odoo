@@ -65,7 +65,7 @@ class PlatformResponse:
             raise BffError(502, 'Invalid Mercado Libre metadata response') from None
 
 
-def send(method, path, *, token, body=b'', query=(), content_type=None, accept=None, timeout=120, extra_headers=None):
+def send(method, path, *, token, body=b'', query=(), content_type=None, accept=None, timeout=120, extra_headers=None, route=None):
     if not re.fullmatch(r'/[A-Za-z0-9_/-]+', path) or path.startswith('//'):
         raise BffError(400, 'Invalid platform path')
     headers = {'Authorization': 'Bearer ' + token, 'Accept-Encoding': 'identity'}
@@ -86,7 +86,12 @@ def send(method, path, *, token, body=b'', query=(), content_type=None, accept=N
     target = path + ('?' + encoded_query if encoded_query else '')
     origin = urlsplit(API)
     connection_class = http.client.HTTPSConnection if origin.scheme == 'https' else http.client.HTTPConnection
-    connection = connection_class(origin.hostname, origin.port, timeout=min(15, timeout))
+    if route is not None and route.code != 'global':
+        proxy = urlsplit(route.proxies['https'])
+        connection = http.client.HTTPSConnection(proxy.hostname, proxy.port, timeout=min(15, timeout))
+        connection.set_tunnel(origin.hostname, 443)
+    else:
+        connection = connection_class(origin.hostname, origin.port, timeout=min(15, timeout))
     spool = tempfile.SpooledTemporaryFile(max_size=1024 * 1024)
     try:
         # http.client sends the validated request target without requests/urllib3

@@ -12,6 +12,51 @@ from .test_garment_finalize import FinalizeCase
 class WorkbenchBrowserCase(HttpCase):
     browser_size = '1440x1000'
 
+    def test_local_screening_result(self):
+        import os
+        from ..models.screening import result_line
+        self.enterContext(patch.dict(os.environ, MELI_MX_CLIENT_ID='123'))
+        self.env.ref('base.user_admin').write({'group_ids': [(4, self.env.ref(group).id) for group in (
+            'meli_optimization.group_editor', 'meli_bff.group_reader', 'meli_oerp.group_mercadolibre_manager')]})
+        shop = self.env['meli.independent.store'].sudo().create(dict(
+            name='MX pilot', account_type='local', seller_id='17', state='connected'))
+        batch = self.env['meli.optimization.batch'].create({'name': 'MX frozen result'})
+        screen = self.env['meli.optimization.screening']._append({
+            'shop_id': shop.id, 'seller_id': '17', 'company_id': shop.company_id.id, 'batch_id': batch.id,
+            'request_key': 'mx-browser', 'digest': 'mx-browser',
+            'criteria': {'stock_min': 16, 'site_id': 'MLM', 'orders_max': 4, 'timezone': 'UTC'},
+            'outcome': {'batch_id': batch.id, 'observed_at': '2026-12-03T05:00:22+00:00', 'unknown': []},
+        })
+        screen._save_result_list([dict(result_line('MLM12', None, 19, 'listed'),
+            listing_title='Local shirt', order_count=0, sales_units=0),
+            dict(result_line('MLM13', None, 20, 'listed'), listing_title='Other shirt',
+                 order_count=4, sales_units=11)], 'saved')
+        _prepare_gallery_browser(self)
+        action = self.env.ref('meli_optimization.workbench_action').id
+        self.browser_js(f'/odoo/action-{action}', """
+            (async () => {
+                const wait = async (fn) => {
+                    for (let i=0; i<120; i++) {
+                        const elem=fn();
+                        if (elem) return elem;
+                        await new Promise(resolve=>setTimeout(resolve,100));
+                    }
+                    throw Error('missing MX results ' + document.body.innerText.slice(0,650));
+                };
+                const click = async text => (await wait(() => [...document.querySelectorAll('.meli-workbench button')]
+                    .find(el => el.innerText.includes(text) && !el.disabled))).click();
+                await click('优化批次');
+                await click('MX frozen result');
+                const panel = await wait(()=>document.querySelector('.mw-screening-results'));
+                const cells = [...panel.querySelectorAll('tbody tr')].map(row=>[...row.cells].slice(0,4).map(c=>c.innerText).join('|'));
+                if (!cells.includes('MLM12|Local shirt|0|0') || !cells.includes('MLM13|Other shirt|4|11')
+                    || !panel.innerText.includes('待优化（只读）') || document.body.innerText.includes('本批新建记录')) {
+                    throw Error('incorrect MX results ' + panel.innerText);
+                }
+                console.log('test successful');
+            })().catch(error => console.error(error));
+        """, login='admin', timeout=60)
+
     def test_local_screening_preview(self):
         from datetime import timedelta
         import os

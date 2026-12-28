@@ -37,6 +37,11 @@ class RegistryTests(unittest.TestCase):
   result['input_schema']['properties']['item_id']['pattern']='.*'
   self.assertEqual(r.version,before)
   with self.assertRaises(RegistryError):r.validate('items.read',{'item_id':'../other'})
+ def test_mx_contracts_reject_scope_overrides(self):
+  from odoo.addons.meli_platform_adapter.registry.builtin import REGISTRY
+  REGISTRY.validate('mx.items.read', {'item_id':'MLM123'})
+  for args in ({'proxy':'http://x'}, {'seller_id':'8'}, {'access_token':'test'}):
+   with self.assertRaises(RegistryError):REGISTRY.validate('mx.orders.paid7d', args)
  def test_version_is_read_only(self):
   r=build(BASE)
   with self.assertRaises(AttributeError): r.version='forged'

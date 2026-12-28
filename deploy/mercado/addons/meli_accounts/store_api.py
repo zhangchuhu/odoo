@@ -1,5 +1,8 @@
 from odoo.addons.meli_platform_adapter import api as platform_api, oauth
+import os
 import requests
+from odoo.addons.meli_platform_adapter import routing
+from odoo.addons.meli_platform_adapter.errors import PlatformError
 from odoo import models
 from odoo.exceptions import UserError
 from .credentials import credential_token
@@ -8,7 +11,29 @@ from .credentials import credential_token
 class StoreAPI(models.Model):
     _inherit = 'meli.independent.store'
 
+    def _mx_read_guard(self, operation):
+        self.ensure_one()
+        self.check_access('read')
+        if (operation not in ('screening', 'list_items', 'get_item', 'paid_orders')
+                or self.account_type != 'local' or self.company_id != self.env.company
+                or self.state != 'connected' or os.getenv('MELI_MX_READ_ENABLED') != '1'
+                or getattr(self.sudo(), 'token_role', None) != 'replica'
+                or not self.sudo().token_enabled):
+            raise UserError('本土店读取未启用或店铺未完成绑定')
+        try:
+            routing.require_node('replica')
+            return routing.route_for(self)
+        except PlatformError as exc:
+            raise UserError(str(exc)) from exc
+
+    def _mx_client(self, operation):
+        from odoo.addons.meli_platform_adapter.local_mx import LocalMXClient
+        route = self._mx_read_guard(operation)
+        return LocalMXClient(self, self._mx_access_token(), route)
+
     def _token(self):
+        if self.account_type == 'local':
+            raise UserError('本土店不支持旧版接口')
         return credential_token(self)
 
     def _get(self, path, params=None):
@@ -22,6 +47,8 @@ class StoreAPI(models.Model):
 
     def _publishing_target(self):
         self.ensure_one()
+        if self.account_type != 'global':
+            raise UserError('本土店未开放发布。')
         if self.site != 'MLM' or self.logistic_type != 'fulfillment':
             raise UserError('当前发布流程支持墨西哥 Full 仓，请检查目标店铺。')
         d = self._get('/marketplace/users/'+self.seller_id)

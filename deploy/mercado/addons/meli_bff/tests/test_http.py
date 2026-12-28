@@ -1,4 +1,5 @@
 import io
+import os
 import http.client
 from contextlib import closing
 import json
@@ -6,12 +7,41 @@ from datetime import timedelta
 from unittest.mock import patch
 
 from odoo import fields
+from odoo.exceptions import UserError
 from odoo.tests import HttpCase, tagged
 from odoo.addons.meli_platform_adapter import transport as client
 
 
 @tagged('post_install', '-at_install')
 class TestHttp(HttpCase):
+    def test_local_catalog_and_operations_fail_closed(self):
+        with patch.dict(os.environ, MELI_MX_CLIENT_ID='123'):
+            shop = self.env['meli.independent.store'].create(dict(
+                name='Local', account_type='local', site='MLM', seller_id='123', state='connected'))
+        catalog = self.call('/operations?shop_id=%s' % shop.id, key=self.reader_key).json()
+        self.assertEqual({e['operation_id'] for e in catalog['operations']},
+                         {'mx.items.list', 'mx.items.read', 'mx.orders.paid7d'})
+        payload = dict(contract_version=catalog['contract_version'], shop_id=shop.id, arguments={})
+        def call(name, arguments):
+            return self.call('/operations/%s/execute' % name, 'POST',
+                             json.dumps(dict(payload, arguments=arguments)).encode(), self.reader_key)
+        with patch.object(type(shop), '_mx_client') as client_factory:
+            client_factory.return_value.get_item.return_value = {'id': 'MLM12'}
+            self.assertEqual(call('mx.items.read', {'item_id':'MLM12'}).json()['id'], 'MLM12')
+            self.assertEqual(call('mx.items.read', {'item_id':'MLM12', 'seller_id':'77'}).status_code, 400)
+            self.assertEqual(call('items.read', {'item_id':'MLM12'}).status_code, 403)
+            self.assertEqual(call('mx.items.read', {'item_id':'CBT12'}).status_code, 400)
+            client_factory.assert_called_once_with('get_item')
+        with self.assertRaises(UserError) as err:
+            shop._token()
+        self.assertIn('本土', str(err.exception))
+        from odoo.addons.meli_accounts.credentials import credential_token
+        with patch.dict(os.environ, MELI_NODE_ROLE='replica'):
+            for action in (shop.action_authorize, shop.action_import_products, shop._publishing_target,
+                           lambda: credential_token(shop)):
+                with self.assertRaisesRegex(UserError, '本土'):
+                    action()
+
     def test_seller_promotions_use_selected_shop_identity(self):
         catalog = self.call('/operations', key=self.reader_key).json()
         self.assertIn('promotions.seller_list', {e['operation_id'] for e in catalog['operations']})
@@ -1266,7 +1296,7 @@ class TestHttp(HttpCase):
         from .test_client import Handler
         from http.server import ThreadingHTTPServer
         import threading
-        server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        server = ThreadingHTTPServer(('127.0.0.1', int(os.getenv('MELI_BFF_TEST_PORT','0'))), Handler)
         server.received = []
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()

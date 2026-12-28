@@ -2,8 +2,8 @@
 from . import api
 
 
-def exchange(data):
-    return api.request('POST', '/oauth/token', data=data, timeout=30)
+def exchange(data, *, route=None):
+    return api.request('POST', '/oauth/token', data=data, timeout=30, **({'route': route} if route else {}))
 
 
 def credential_token(store, storage):

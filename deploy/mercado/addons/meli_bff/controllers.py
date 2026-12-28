@@ -27,6 +27,7 @@ class MeliBff(http.Controller):
             request._meli_company = store.company_id.id
         allowed_write = request.env.user.has_group('meli_bff.group_writer')
         entries = [e for e in REGISTRY.catalog() if (allowed_write or e['permission'] == 'read')
+                   and (shop is None or e['operation_id'].startswith('mx.') == (store.account_type == 'local'))
                    and (not params.get('domain') or e['domain'] == params['domain'])]
         response = request.make_json_response({'contract_version': REGISTRY.version, 'operations': entries})
         response.headers['Cache-Control'] = 'private, no-store'
@@ -71,6 +72,13 @@ class MeliBff(http.Controller):
         except RegistryError:
             raise BffError(400, 'Invalid operation arguments') from None
         handler = entry['handler_id']
+        if handler == 'mx_read' or store.account_type == 'local':
+            if handler != 'mx_read' or store.account_type != 'local':
+                raise BffError(403, 'Operation unavailable for this shop type')
+            result = service.mx_read(store, operation_id, payload['arguments'])
+            response = request.make_json_response(result)
+            response.headers['Cache-Control'] = 'private, no-store'
+            return response
         if handler == 'fulfillment_stock_batch':
             result = service.fulfillment_stock_batch(request.env, store, payload['arguments'],
                                                      accept=request.httprequest.headers.get('Accept'))

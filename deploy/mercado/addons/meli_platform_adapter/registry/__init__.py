@@ -39,7 +39,7 @@ def _check_definition(entry, handlers, policies):
         invalid_port = source.port is not None
     except ValueError:
         raise RegistryError('Invalid documentation URL') from None
-    if source.scheme != 'https' or source.hostname != 'global-selling.mercadolibre.com' or source.username or source.password or invalid_port or source.fragment:
+    if source.scheme != 'https' or source.hostname != ('developers.mercadolibre.com.mx' if entry['operation_id'].startswith('mx.') else 'global-selling.mercadolibre.com') or source.username or source.password or invalid_port or source.fragment:
         raise RegistryError('Operation source must be official documentation')
     try:
         date.fromisoformat(entry['verified_at'])

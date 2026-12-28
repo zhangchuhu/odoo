@@ -55,7 +55,7 @@
     <field name="name">store.import.entry</field><field name="model">meli.independent.store</field>
     <field name="inherit_id" ref="store_form"/><field name="arch" type="xml">
       <xpath expr="//header" position="inside">
-        <button name="action_import_products" type="object" string="导入商品" class="oe_highlight" invisible="state != 'connected'"/>
+        <button name="action_import_products" type="object" string="导入商品" class="oe_highlight" invisible="state != 'connected' or account_type != 'global'"/>
         <button name="action_view_imports" type="object" string="查看导入记录"/>
       </xpath>
     </field>

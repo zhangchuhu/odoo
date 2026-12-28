@@ -233,22 +233,25 @@
           <button class="mw-button" t-on-click="() => this.navigate('batches')">返回优化批次</button>
           <button t-if="state.returnRun" class="mw-button" t-on-click="() => this.showRuns(state.returnRun)">返回总任务</button>
           <button class="mw-button" t-att-disabled="state.loading" t-att-aria-pressed="!state.screeningShowCases" t-on-click="() => state.screeningShowCases = false">筛选结果</button>
-          <button class="mw-button" t-att-disabled="state.loading" t-att-aria-pressed="state.screeningShowCases" t-on-click="() => state.screeningShowCases = true">本批新建记录</button>
+          <button t-if="screeningResult?.criteria?.orders_max === undefined" class="mw-button" t-att-disabled="state.loading" t-att-aria-pressed="state.screeningShowCases" t-on-click="() => state.screeningShowCases = true">本批新建记录</button>
         </div>
         <t t-if="state.section === 'batches'"><div t-if="!state.data.batches.length" class="mw-empty">暂无批次。新建优化时可创建首个批次。</div><button class="mw-batch" t-foreach="state.data.batches" t-as="batch" t-key="batch.id" t-on-click="() => this.openBatch(batch.id)"><i class="fa fa-folder-open-o"/><strong t-esc="batch.name"/><span>查看商品 →</span></button></t>
         <t t-elif="screeningResult &amp;&amp; !state.screeningShowCases">
           <t t-set="screen" t-value="screeningResult"/>
           <div class="mw-screening-results">
             <h3>批次 #<t t-esc="screen.batch_id"/> · 店铺 <t t-esc="screen.shop_id"/> · <t t-esc="screen.criteria.site_id"/></h3>
-            <p class="mw-note">库存至少 <t t-esc="screen.criteria.stock_min"/> 件 · 销量 <t t-esc="screen.criteria.sales_max === undefined ? '不限' : '最多 ' + screen.criteria.sales_max + ' 件'"/> · 观测于 <t t-esc="screeningTime(screen.observed_at)"/>（北京时间）</p>
+            <t t-set="localMx" t-value="screen.criteria.orders_max !== undefined"/>
+            <p t-if="localMx" class="mw-note">墨西哥本土店 · 只读清单 · 可售库存至少 <t t-esc="screen.criteria.stock_min"/> 件 · 近 7 天已付款订单最多 <t t-esc="screen.criteria.orders_max"/> 笔 · 观测于 <t t-esc="screeningTime(screen.observed_at)"/>（北京时间）</p>
+            <p t-else="" class="mw-note">库存至少 <t t-esc="screen.criteria.stock_min"/> 件 · 销量 <t t-esc="screen.criteria.sales_max === undefined ? '不限' : '最多 ' + screen.criteria.sales_max + ' 件'"/> · 观测于 <t t-esc="screeningTime(screen.observed_at)"/>（北京时间）</p>
             <p t-if="screen.criteria.start" class="mw-note">订单统计 <t t-esc="screen.criteria.start"/> 至 <t t-esc="screen.criteria.end"/>（结束时间不含）</p>
             <p t-if="screen.criteria.require_all_skus_in_stock" class="mw-note">要求每个已列出的尺码 SKU 有库存</p>
             <p t-if="!screen.available" class="mw-note">此历史批次尚无筛选清单。可查看本批新建记录。</p>
             <t t-else="">
-              <p class="mw-note">命中 <t t-esc="screen.counts.matched"/> 个 · 本批新建 <t t-esc="screen.counts.created"/> 条 · 已有优化记录 <t t-esc="screen.counts.existing - screen.counts.unresolved"/> 个<t t-if="screen.counts.unresolved"> · <t t-esc="screen.counts.unresolved"/> 个归属待核对</t></p>
+              <p t-if="localMx" class="mw-note">待优化 <t t-esc="screen.counts.matched"/> 个 · 仅保存筛选结果，不创建优化记录。</p>
+              <p t-else="" class="mw-note">命中 <t t-esc="screen.counts.matched"/> 个 · 本批新建 <t t-esc="screen.counts.created"/> 条 · 已有优化记录 <t t-esc="screen.counts.existing - screen.counts.unresolved"/> 个<t t-if="screen.counts.unresolved"> · <t t-esc="screen.counts.unresolved"/> 个归属待核对</t></p>
               <form class="mw-filters" t-on-submit.prevent="filterScreening">
                 <input aria-label="搜索筛选结果商品 ID" placeholder="搜索商品 ID" t-model="state.screeningQuery"/>
-                <select aria-label="筛选结果处理状态" t-model="state.screeningDisposition">
+                <select t-if="!localMx" aria-label="筛选结果处理状态" t-model="state.screeningDisposition">
                   <option value="">全部命中</option><option value="created">本批新建</option><option value="exact">已有优化记录</option><option value="unresolved">归属待核对</option>
                 </select>
                 <button class="mw-button primary" t-att-disabled="state.loading">查询</button>
@@ -258,9 +261,11 @@
                 <button t-if="screen.criteria.site_id === 'MLM'" class="mw-button" t-att-disabled="state.loading || state.priceBusy || state.metricBusy" t-on-click="syncListMetrics" title="从美客多官方接口查询最近168小时创建的已付款订单" t-esc="state.metricBusy ? state.metricProgress : '同步本页近7天订单'"/>
               </div>
               <div t-if="screen.rows.length" class="mw-table-scroll"><table class="mw-table">
-                <thead><tr><th>商品 ID</th><th>首图</th><th>图片变体</th><th>美客多商品页</th><th>刊登价格（MXN）</th><th title="按商品统计最近168小时创建的已付款订单，每个订单只计一次">近7天订单（笔）</th><th>筛选时可售库存</th><th>当次处理结果</th><th>优化记录</th></tr></thead>
+                <thead><tr><th>商品 ID</th><t t-if="localMx"><th>商品标题</th><th>筛选时订单（笔）</th><th>筛选时销量（件）</th></t><t t-else=""><th>首图</th><th>图片变体</th><th>美客多商品页</th><th>刊登价格（MXN）</th></t><th title="按商品统计最近168小时创建的已付款订单，每个订单只计一次">近7天订单（笔）</th><th>筛选时可售库存</th><th>当次处理结果</th><th t-if="!localMx">优化记录</th></tr></thead>
                 <tbody><tr t-foreach="screen.rows" t-as="row" t-key="row.id">
                   <td t-esc="row.item_id"/>
+                  <t t-if="localMx"><td t-esc="row.title"/><td t-esc="row.order_count"/><td t-esc="row.sales_units"/></t>
+                  <t t-else="">
                   <td><img t-if="productImage(row.first_image)" class="mw-list-image" t-att-src="productImage(row.first_image)" alt="变体首图" loading="lazy" referrerpolicy="no-referrer"/><span t-else="">—</span></td>
                   <td t-esc="row.variant || '整条商品'"/>
                   <td><a t-if="row.storefront_url" class="mw-button" t-att-href="row.storefront_url" target="_blank" rel="noopener noreferrer">打开商品页</a><span t-else="">—</span></td>
@@ -268,13 +273,14 @@
                     <t t-esc="screeningPrice(row.listing_price)"/>
                     <small t-if="row.listing_price.reason &amp;&amp; row.listing_price.mxn !== undefined">上次成功价</small>
                   </td>
+                  </t>
                   <td class="mw-list-metrics" title="按整条商品统计，同一商品不同图片变体共用订单数">
                     <b t-esc="row.orders_7d.count ?? (screen.criteria.site_id === 'MLM' ? '未同步' : '暂不支持')"/>
                     <small t-if="row.orders_7d.observed_at" t-esc="'截至 ' + tokenTime(row.orders_7d.observed_at) + '（北京时间）'"/>
                   </td>
                   <td t-esc="row.stock === null ? '当次未保存' : row.stock + ' 件'"/>
-                  <td t-esc="({created:'本批新建', existing:'已有优化记录', unresolved:'已有记录，归属待核对'})[row.disposition]"/>
-                  <td><button t-if="row.case_id" class="mw-button" t-on-click="() => this.open(row.case_id)">打开优化记录 #<t t-esc="row.case_id"/></button><span t-else="">—</span></td>
+                  <td t-esc="({listed:'待优化（只读）', created:'本批新建', existing:'已有优化记录', unresolved:'已有记录，归属待核对'})[row.disposition]"/>
+                  <td t-if="!localMx"><button t-if="row.case_id" class="mw-button" t-on-click="() => this.open(row.case_id)">打开优化记录 #<t t-esc="row.case_id"/></button><span t-else="">—</span></td>
                 </tr></tbody>
               </table></div>
               <div t-else="" class="mw-empty">没有符合当前筛选条件的记录。</div>
@@ -859,8 +865,9 @@
         <thead><tr><th>本机店铺 / 线上编号</th><th>卖家身份</th><th>本机状态 / 版本</th><th>最近检查与同步</th><th>访问令牌到期时间</th><th>操作</th></tr></thead>
         <tbody>
           <tr t-foreach="state.tokenRows" t-as="shop" t-key="shop.id">
-            <td><strong>#<t t-esc="shop.id"/> · <t t-esc="shop.name"/></strong><small>对应线上 #<t t-esc="shop.remote"/></small></td>
-            <td>主账号 <t t-esc="shop.seller"/><small><t t-esc="shop.site"/> · <t t-esc="shop.child"/></small></td>
+            <td><strong>#<t t-esc="shop.id"/> · <t t-esc="shop.name"/></strong><small t-if="shop.remote">对应线上 #<t t-esc="shop.remote"/></small><small t-else="">请先在授权端建店并关联线上编号</small></td>
+            <td t-if="shop.account_type === 'local'">墨西哥本土店 · <t t-esc="shop.seller || '待授权'"/><small><t t-esc="shop.site"/> · <t t-esc="shop.egress_code"/></small></td>
+            <td t-else="">主账号 <t t-esc="shop.seller"/><small><t t-esc="shop.site"/> · <t t-esc="shop.child"/></small></td>
             <td>
               <span t-att-class="'mw-badge ' + tokenBadge(shop.status)" t-esc="tokenLabel(shop.status)"/> v<t t-esc="shop.version"/>
               <small t-if="shop.comparison"><span t-att-class="'mw-badge ' + tokenBadge(shop.comparison)" t-esc="tokenLabel(shop.comparison)"/> 线上 v<t t-esc="shop.remote_version || '—'"/></small>
@@ -871,7 +878,7 @@
             </td>
             <td>检查 <t t-esc="tokenTime(shop.checked)"/><small>同步 <t t-esc="tokenTime(shop.synced)"/></small><small>核验 <t t-esc="tokenTime(shop.verified)"/></small></td>
             <td t-esc="tokenTime(shop.expires)"/>
-            <td><div class="mw-actions">
+            <td><div class="mw-actions" t-if="shop.remote">
               <button class="mw-button" t-att-disabled="state.loading || !shop.enabled" t-on-click="() => this.tokenAction('sync', shop.id)">立即同步</button>
               <button class="mw-button" t-att-disabled="state.loading" t-on-click="() => this.tokenAction(shop.enabled ? 'disable' : 'enable', shop.id)" t-esc="shop.enabled ? '暂停同步' : '启用同步'"/>
               <a t-if="shop.remote" t-att-href="'https://erp.yingshi.dev/meli/stores/' + shop.remote + '/authorize'" target="_blank" rel="noopener noreferrer">线上重新授权 ↗</a>

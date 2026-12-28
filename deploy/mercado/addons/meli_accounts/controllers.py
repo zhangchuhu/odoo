@@ -188,7 +188,7 @@ class StoreAuthorization(MercadoLibreLogin):
         company = store.company_id.sudo()
         if not company.mercadolibre_client_id or not company.mercadolibre_secret_key:
             return reply('The Mercado Libre application credentials are missing.')
-        state = 'store2_' + secrets.token_urlsafe(32)
+        state = 'store2_global_' + secrets.token_urlsafe(32)
         verifier = secrets.token_urlsafe(64)
         redirect_uri = company.mercadolibre_redirect_uri
         request.session[KEY] = {'store': store.id, 'uid': request.env.uid, 'state': state,

@@ -23,6 +23,16 @@ class TestSync(TransactionCase):
         self.row = dict(self.store._identity(), version=2, access_token='test-access', id=3,
                         status='healthy', expires_at=str(fields.Datetime.now() + timedelta(hours=6)))
 
+    def test_bound_global_identity_protected(self):
+        admin = self.env.ref('base.user_admin')
+        admin.group_ids |= self.env.ref('meli_oerp.group_mercadolibre_manager')
+        shop = self.store.with_user(admin)
+        for field, value in [('seller_id', '911'), ('account_type', 'local'), ('egress_code', 'mx_01'),
+                             ('marketplace_seller_id', '333'), ('logistic_type', 'remote')]:
+            with self.subTest(field=field), self.assertRaises(UserError):
+                shop.write({field: value})
+        self.assertTrue(self.store._bound())
+
     def test_service_dashboard_only_returns_safe_fields(self):
         self.store.write({'token_role': 'replica', 'token_remote_id': 3})
         self.env.flush_all()

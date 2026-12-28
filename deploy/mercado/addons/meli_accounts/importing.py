@@ -29,6 +29,8 @@ class StoreImportEntry(models.Model):
     def action_import_products(self):
         self.ensure_one()
         self.check_access('write')
+        if self.account_type != 'global':
+            raise UserError('本土店不支持跨境商品导入。')
         if not self.env.user.has_group(MANAGER):
             raise AccessError('需要美客多管理权限。')
         if self.state != 'connected' or not self.seller_id:

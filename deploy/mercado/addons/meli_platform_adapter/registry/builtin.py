@@ -546,4 +546,19 @@ _DEFINITIONS += tuple({
     ('users.self', 'Read authorized seller profile', '/users/me'),
     ('users.marketplace_mapping', 'Read shop marketplace mapping', '/marketplace/users/{seller_id}'),
 ))
-REGISTRY = OperationRegistry(_DEFINITIONS, handlers={'product_ads_read', 'seller_promotions', 'legacy_item_get', 'legacy_description_get', 'legacy_item_update', 'legacy_items_search', 'legacy_item_create', 'legacy_description_update', 'marketplace_item_read', 'item_mappings', 'item_batch_read', 'item_resource_read', 'fulfillment_stock', 'fulfillment_stock_batch', 'reference_read', 'shipment_read', 'shipment_orders', 'shipment_tracking', 'order_read', 'order_search', 'order_shipments', 'pack_read', 'question_access', 'question_search', 'pack_messages', 'claim_read', 'claim_return_cost', 'claim_search', 'claim_message_write', 'claim_resolution_write', 'claim_partial_refund', 'picture_upload', 'seller_profile'}, policies={'item', 'shop', 'shipment_sender', 'order_seller', 'pack_orders', 'question_item', 'claim_order'})
+_DEFINITIONS += tuple({
+    'operation_id': name, 'domain': domain, 'title': title,
+    'description': 'Read-only, restricted to the selected Mexican domestic seller.',
+    'docs_url': 'https://developers.mercadolibre.com.mx/en_us/' + doc, 'verified_at': '2026-12-28',
+    'input_schema': {'type':'object', 'properties':properties, 'required':required, 'additionalProperties':False},
+    'permission':'read', 'scope':'shop', 'capability_requirements':[], 'ownership_policy':'shop',
+    'handler_id':'mx_read', 'upstream':{'method':'GET', 'path':path}, 'request_kind':'json',
+    'response_kind':'json', 'exposure':'mcp', 'retry_policy':'never',
+} for name, domain, title, doc, path, properties, required in (
+    ('mx.items.list','items','List local listings','items-and-searches','/users/{seller_id}/items/search',
+     {'cursor':{'type':'integer','minimum':0,'maximum':999}}, []),
+    ('mx.items.read','items','Read local listing','items-and-searches','/items/{item_id}',
+     {'item_id':{'type':'string','pattern':'^MLM[0-9]{1,18}$'}}, ['item_id']),
+    ('mx.orders.paid7d','orders','Paid orders over the last 168 hours','manage-sales','/orders/search', {}, []),
+))
+REGISTRY = OperationRegistry(_DEFINITIONS, handlers={'mx_read', 'product_ads_read', 'seller_promotions', 'legacy_item_get', 'legacy_description_get', 'legacy_item_update', 'legacy_items_search', 'legacy_item_create', 'legacy_description_update', 'marketplace_item_read', 'item_mappings', 'item_batch_read', 'item_resource_read', 'fulfillment_stock', 'fulfillment_stock_batch', 'reference_read', 'shipment_read', 'shipment_orders', 'shipment_tracking', 'order_read', 'order_search', 'order_shipments', 'pack_read', 'question_access', 'question_search', 'pack_messages', 'claim_read', 'claim_return_cost', 'claim_search', 'claim_message_write', 'claim_resolution_write', 'claim_partial_refund', 'picture_upload', 'seller_profile'}, policies={'item', 'shop', 'shipment_sender', 'order_seller', 'pack_orders', 'question_item', 'claim_order'})

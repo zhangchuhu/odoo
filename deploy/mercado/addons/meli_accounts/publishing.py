@@ -158,6 +158,8 @@ class Publication(models.Model):
             if job.state in LOCKED:
                 continue
             try:
+                if job.store_id.account_type != 'global':
+                    raise UserError('本土店未开放发布。')
                 if job.product_id.meli_id_variation and job.product_id.meli_id_variation != job.source_variation:
                     raise UserError('发布记录与商品规格不一致，请从正确规格重新准备发布。')
                 key = (job.product_id.id, job.source_item)
@@ -378,7 +380,7 @@ class PublicationAttribute(models.Model):
 class PreparePublication(models.TransientModel):
     _name='meli.store.prepare'
     _description='选择店铺和商品'
-    store_id=fields.Many2one('meli.independent.store',string='目标店铺',required=True,domain=[('state','=','connected')])
+    store_id=fields.Many2one('meli.independent.store',string='目标店铺',required=True,domain=[('state','=','connected'),('account_type','=','global')])
     product_ids=fields.Many2many('product.product',string='商品',required=True,domain=[('meli_id','!=',False)])
 
     def action_prepare(self):
