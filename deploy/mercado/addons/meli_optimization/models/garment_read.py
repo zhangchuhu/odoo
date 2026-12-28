@@ -6,6 +6,7 @@ from odoo import api, fields, models
 from odoo.exceptions import AccessError, ValidationError
 from odoo.tools import escape_psql
 
+from ..domain.media_store import public_urls
 from .optimization import PREFIX
 
 
@@ -129,7 +130,10 @@ class GarmentRead(models.Model):
         total = garments.search_count(domain)
         page = min(page, max(0, (total - 1) // _LIMIT))
         records = garments.search(domain, offset=page * _LIMIT, limit=_LIMIT)
-        return dict(rows=_page_rows(records), total=total, page=page, limit=_LIMIT)
+        rows = _page_rows(records)
+        ids = [row[key] for row in rows for key in ('cover_id', 'collect_cover_id')]
+        return dict(rows=rows, total=total, page=page, limit=_LIMIT,
+                    media=public_urls(self.env.cr, self.env.company.id, ids, ('300',)))
 
     @api.model
     def workbench_garment_detail(self, garment_id):
@@ -139,7 +143,9 @@ class GarmentRead(models.Model):
         uploads = self.env[PREFIX + 'garment.upload'].search([
             ('company_id', '=', self.env.company.id), ('garment_id', '=', garment.id),
             ('state', 'in', ['waiting_cos', 'failed'])])
+        ids = [aid for line in version.line_ids for aid in (line.thumb_id.id, line.artifact_id.id)]
         return dict(id=garment.id, version_id=version.id, color_name=garment.color_name,
+                    media=public_urls(self.env.cr, self.env.company.id, ids, ('300', '800')),
                     videos=self._garment_videos(garment),
                     lines=[dict(id=line.id, origin=line.origin, position=line.position, digest=line.digest,
                                 artifact_id=line.artifact_id.id, thumb_id=_thumb(line))

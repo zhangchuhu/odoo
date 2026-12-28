@@ -40,6 +40,16 @@ export class OptimizationWorkbench extends Component {
         const fallback = (event) => {
             const image = event.target;
             if (!(image instanceof HTMLImageElement)) return;
+            const src = image.getAttribute('src') || '';
+            if (src.startsWith('https://')) {
+                for (const media of this.imageMaps()) {
+                    const entry = Object.entries(media).find(([, variants]) => Object.values(variants).includes(src));
+                    if (entry && this.validImageArtifactId(Number(entry[0]))) {
+                        image.src = `/web/image/meli.optimization.artifact/${entry[0]}/data`;
+                        return;
+                    }
+                }
+            }
             if (image.hasAttribute('data-garment')) {
                 image.hidden = true;
                 image.nextElementSibling.hidden = false;
@@ -1289,8 +1299,19 @@ export class OptimizationWorkbench extends Component {
             || this.label(status) || '未知';
     }
     garmentPrice(row) { return garmentPrice(row); }
-    garmentThumb(id) { return this.validImageArtifactId(id) ? `/optimization/media/${id}/300` : ''; }
-    garmentZoom(line) { return this.validImageArtifactId(line?.artifact_id) ? `/optimization/media/${line.artifact_id}/800` : ''; }
+    imageMaps() {
+        const {garments, detail, libraryPicker, libraryMain} = this.state;
+        return [garments?.page?.media, garments?.page?.detail?.media, garments?.picker?.media,
+            garments?.picker?.detail?.media, detail?.media, libraryPicker?.media, libraryMain?.media].filter(Boolean);
+    }
+    mediaUrl(id, size) {
+        for (const media of this.imageMaps()) {
+            if (media[id]?.[size]) return media[id][size];
+        }
+        return `/optimization/media/${id}/${size}`;
+    }
+    garmentThumb(id) { return this.validImageArtifactId(id) ? this.mediaUrl(id, 300) : ''; }
+    garmentZoom(line) { return this.validImageArtifactId(line?.artifact_id) ? this.mediaUrl(line.artifact_id, 800) : ''; }
     canCancelGarmentJob(state) {
         return ['queued','running','waiting','waiting_cos','waiting_color','failed'].includes(state);
     }
@@ -1675,7 +1696,7 @@ export class OptimizationWorkbench extends Component {
     }
     setLibraryPage(list, result) {
         Object.assign(list, {
-            rows:result.rows, total:result.total, pageSize:result.limit,
+            rows:result.rows, total:result.total, pageSize:result.limit, media:result.media || {},
             page:Math.floor(result.offset / result.limit), facets:result.facets || {styles:[], platforms:[]},
         });
     }
@@ -1728,7 +1749,7 @@ export class OptimizationWorkbench extends Component {
     libraryMetadataOrigin(origin) { return libraryMetadataOrigin(origin); }
     libraryImage(image) {
         const size = this.state.modal === 'library-detail' || this.state.librarySelection || this.state.detail ? 800 : 300;
-        return `/optimization/media/${image.artifact_id}/${size}`;
+        return this.mediaUrl(image.artifact_id, size);
     }
     libraryScope() {
         return JSON.stringify([this.state.section,this.user?.activeCompany?.id,this.state.data?.company_id,
@@ -2294,7 +2315,7 @@ export class OptimizationWorkbench extends Component {
     safeUrl(value) { return typeof value === 'string' && /^https?:\/\//i.test(value) ? value : ''; }
     imageUrl(row) {
         const artifact = (this.state.detail?.artifacts || []).find(a => String(a.id) === String(row.artifact_id));
-        return artifact?.mime_type?.startsWith('image/') ? `/optimization/media/${artifact.id}/original` : this.safeUrl(row.image_url);
+        return artifact?.mime_type?.startsWith('image/') ? this.mediaUrl(artifact.id, 'original') : this.safeUrl(row.image_url);
     }
     selectable(task) { return task.state==='succeeded' && task.snapshot_id === this.state.detail.snapshot.id && ['title.generate','research.bestseller','gallery.collect','image.generate'].includes(task.task_type); }
     selected(task, index) { return (this.state.selections[task.id] || []).includes(index); }

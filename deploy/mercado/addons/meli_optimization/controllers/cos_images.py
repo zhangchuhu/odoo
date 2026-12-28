@@ -1,12 +1,10 @@
 """Resolve verified public assets only. Private evidence stays on the normal Odoo path."""
-import re
 
 from odoo import http
 from odoo.http import request
 from odoo.addons.web.controllers.binary import Binary
 
-BUCKET = "yingshi-odoo-1253172695"
-BASE = f"https://{BUCKET}.cos.ap-guangzhou.myqcloud.com/"
+from ..domain.media_store import public_urls
 
 
 class CosImages(http.Controller):
@@ -21,16 +19,9 @@ class CosImages(http.Controller):
         art.check_access("read")
         if not art._media_company_allowed() or not (art.mime_type or "").startswith("image/"):
             raise request.not_found()
-        cr = request.env.cr
-        cr.execute("SELECT to_regclass('mercado_cos_link')")
-        if cr.fetchone()[0]:
-            cr.execute("""SELECT obj.variants -> %s::text ->> 'key'
-                FROM mercado_cos_link l JOIN mercado_cos_object obj USING(company_id,digest,public)
-                WHERE l.artifact_id=%s AND l.company_id=%s AND l.digest=%s AND l.public
-                AND obj.bucket=%s""", (size, art.id, art.company_id.id, art.digest, BUCKET))
-            row = cr.fetchone()
-            if row and re.fullmatch(r"production/companies/1/[a-z0-9/]+/[a-f0-9]{64}[.](?:jpg|png|webp)", row[0] or ""):
-                response = request.redirect(BASE + row[0], code=302, local=False)
-                response.headers["Cache-Control"] = "private, no-store"
-                return response
+        url = public_urls(request.env.cr, art.company_id.id, [art.id], (size,)).get(art.id, {}).get(size)
+        if url:
+            response = request.redirect(url, code=302, local=False)
+            response.headers["Cache-Control"] = "private, no-store"
+            return response
         return Binary().content_image(model=art._name, id=art.id, field="data")

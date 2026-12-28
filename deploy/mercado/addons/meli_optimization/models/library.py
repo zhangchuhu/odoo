@@ -19,6 +19,7 @@ from .optimization import PREFIX, ExactJson, bounded, MAX_BINARY
 from ..domain import canonical_hash, validate_gallery, validate_result, card_v3_tier_valid
 from ..domain.operator_progress import merge_progress
 from ..domain.historical_rating import historical_rating
+from ..domain.media_store import public_urls
 from ..domain import library_categories as categories
 
 
@@ -2305,6 +2306,10 @@ class CollectionWorkbench(models.Model):
         if not paginated:
             return {'rows': rows}
         result = {'rows': rows, 'total': total, 'limit': page_size, 'offset': offset}
+        image_ids = [i.get('artifact_id') for row in rows for i in row['payload'].get('images') or []
+                     if isinstance(i, dict)]
+        image_ids.extend(ref for row in rows for ref in row['source_image_artifact_ids'])
+        result['media'] = public_urls(self.env.cr, self.env.company.id, image_ids, ('300', '800'))
         if faceted:
             result['facets'] = facets
         return result

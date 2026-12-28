@@ -13,6 +13,22 @@ function fixture() {
     ui.notification = {add(){}};
     return ui;
 }
+test('direct image URLs come from the current responses and unmatched IDs keep authenticated fallback', () => {
+    const ui = fixture();
+    const url = 'https://yingshi-odoo-1253172695.cos.ap-guangzhou.myqcloud.com/production/companies/1/thumbnails/v1/300/ab/' + 'ab'.repeat(32) + '.webp';
+    const large = url.replace('thumbnails/v1/300', 'previews/v1/800');
+    ui.state.garments = {page:{media:{3:{300:url}},detail:{media:{5:{800:large}}}}};
+    assert.equal(ui.garmentThumb(3), url);
+    assert.equal(ui.garmentZoom({artifact_id:5}), large);
+    assert.equal(ui.garmentThumb(5), '/optimization/media/5/300');
+    assert.equal(ui.garmentThumb(null), '');
+    ui.state.detail.media = {9:{800:large}};
+    assert.equal(ui.productImage({artifact_id:'9'}), large);
+    ui.state.detail = null;
+    ui.setLibraryPage(ui.state.libraryMain, {media:{7:{300:url}}, rows:[], limit:50, offset:0});
+    assert.equal(ui.libraryImage({artifact_id:7}), url);
+    assert.equal(ui.libraryImage({artifact_id:9}), '/optimization/media/9/300');
+});
 test('image detail keeps unmapped tasks and hides tasks shown in plan cards', () => {
     const ui=fixture();
     Object.defineProperty(ui,'visibleTasks',{value:[{id:1,task_type:'image.generate'},{id:2,task_type:'image.generate'},{id:3,task_type:'image.qc'}]});

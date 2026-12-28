@@ -14,6 +14,44 @@ TYPES = ('image/jpeg', 'image/png', 'image/webp')
 MAX = 8 * 1024 * 1024
 
 
+PUBLIC_BASE = f'https://{BUCKET}.cos.ap-guangzhou.myqcloud.com/'
+EXTENSIONS = {'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp'}
+
+
+def public_urls(cur, company, ids, sizes=('300', '800', 'original')):
+    """Only pass IDs from an already authorized result. No binary reads or COS calls."""
+    if company != 1:
+        return {}
+    ids = {int(i) for i in ids if re.fullmatch(r'[1-9][0-9]{0,9}', str(i))}
+    if not ids:
+        return {}
+    cur.execute("SELECT to_regclass('mercado_cos_link')")
+    if not cur.fetchone()[0]:
+        return {}
+    cur.execute("""SELECT a.id,a.digest,a.mime_type,o.object_key,o.variants
+        FROM mercado_cos_link l JOIN mercado_cos_object o USING(company_id,digest,public)
+        JOIN meli_optimization_artifact a ON a.id=l.artifact_id
+          AND a.company_id=l.company_id AND a.digest=l.digest
+        WHERE l.company_id=%s AND l.artifact_id IN %s AND l.public
+          AND o.bucket=%s AND o.verified_at IS NOT NULL""", (company, tuple(ids), BUCKET))
+    result = {}
+    for aid, digest, mime, key, variants in cur.fetchall():
+        if mime not in EXTENSIONS or not re.fullmatch('[0-9a-f]{64}', digest or '') or not isinstance(variants, dict):
+            continue
+        root = f'production/companies/{company}/'
+        suffix = f'{digest[:2]}/{digest}'
+        expected = {'original': f'{root}originals/{suffix}.{EXTENSIONS[mime]}',
+                    '300': f'{root}thumbnails/v1/300/{suffix}.webp',
+                    '800': f'{root}previews/v1/800/{suffix}.webp'}
+        if key != expected['original']:
+            continue
+        for size, path in expected.items():
+            variant = variants.get(size)
+            if size in sizes and isinstance(variant, dict) and variant.get('key') == path:
+                result.setdefault(aid, {})[size] = PUBLIC_BASE + path
+    return result
+
+
 def checked(raw, digest):
     if not raw or len(raw) > MAX or hashlib.sha256(raw).hexdigest() != digest:
         raise ValueError('Invalid image digest or size')

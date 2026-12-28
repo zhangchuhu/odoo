@@ -1,4 +1,6 @@
+import json
 import logging
+from pathlib import Path
 from unittest.mock import patch
 import uuid
 
@@ -15,6 +17,73 @@ from ..models.optimization import PREFIX
 
 @tagged('post_install', '-at_install')
 class TestGarmentRead(GarmentCase):
+    def test_public_product_inventory(self):
+        inventory = Path(__file__).resolve().parents[3] / 'scripts/cos/inventory.sql'
+        version = self.collect([1])
+        garment = version.garment_id
+        manual = self.manual(garment, 2, 1)
+        self.ui._garment_apply(self.identity, 'upload', [manual], self.editor.id)
+        gallery = {a.id for line in garment.current_version_id.line_ids
+                   for a in (line.artifact_id, line.thumb_id)}
+        self.assertEqual(len(gallery), 4)
+        unused = self.pair(garment.upload_case_id, 2)
+        self.env.flush_all()
+
+        def visible():
+            self.cr.execute(inventory.read_text())
+            return {r[0] for r in self.cr.fetchall() if r[4]}
+
+        self.assertTrue(gallery <= visible())
+        self.assertNotIn(unused['artifact_id'], visible())
+        garment.upload_case_id._set({'collection_archived': True})
+        self.env.flush_all()
+        self.assertFalse(gallery & visible())
+
+    def test_snapshot_and_generation_allow_only_exact_product_refs(self):
+        inventory = Path(__file__).resolve().parents[3] / 'scripts/cos/inventory.sql'
+        # Shadow only this transaction's tables, retaining the real column types.
+        for name in ('case', 'artifact', 'snapshot', 'task', 'library', 'event', 'image_publication',
+                     'garment', 'garment_line', 'detail_link'):
+            table = 'meli_optimization_' + name
+            self.cr.execute(f'CREATE TEMP TABLE {table} ON COMMIT DROP AS SELECT * FROM {table} WITH NO DATA')
+        self.cr.execute("""INSERT INTO meli_optimization_case(id, company_id, collection, collection_archived)
+            VALUES (1,1,false,false), (2,1,false,false), (3,1,true,false);
+            INSERT INTO meli_optimization_artifact(id,company_id,case_id,mime_type,digest)
+            SELECT n,1,CASE WHEN n=4 THEN 2 ELSE 1 END,'image/png',
+                   repeat(CASE WHEN n=2 THEN '1' ELSE n::text END,64) FROM generate_series(1,9) n""")
+        for case, ids in [(1,[1,4,5]), (3,[9])]:
+            self.cr.execute("""INSERT INTO meli_optimization_snapshot(company_id,case_id,payload)
+                VALUES (1,%s,%s)""", [case, json.dumps({'source_image_artifact_ids':ids})])
+        for aid, state in [(3,'succeeded'), (6,'failed'), (7,'succeeded')]:
+            image = dict(artifact_id=aid, sha256=('a' if aid==7 else str(aid))*64, mime_type='image/png')
+            self.cr.execute("""INSERT INTO meli_optimization_task(company_id,case_id,task_type,state,result)
+                VALUES (1,1,'image.generate',%s,%s)""", [state, json.dumps({'image':image})])
+        self.cr.execute("""INSERT INTO meli_optimization_event(receipt) VALUES ('{"screenshot_artifact_id":5}')""")
+        self.cr.execute("""INSERT INTO meli_optimization_library(company_id,case_id,payload)
+            VALUES (1,1,%s)""", [json.dumps({'images':[dict(artifact_id=8,sha256='8'*64,
+                                                         source='https://http2.mlstatic.com/test.png')]})])
+        self.cr.execute(inventory.read_text())
+        self.assertEqual({r[0] for r in self.cr.fetchall() if r[4]}, {1,3,8})
+
+    def test_direct_urls_require_verified_public_product_keys(self):
+        self.enable_cos()
+        version = self.collect([1])
+        thumb = version.line_ids.thumb_id
+        digest = thumb.digest
+        prefix = 'production/companies/1/'
+        key = f'{prefix}originals/{digest[:2]}/{digest}.png'
+        small = f'{prefix}thumbnails/v1/300/{digest[:2]}/{digest}.webp'
+        variants = {'300':{'key':small}, 'original':{'key':key}, '800':{'key':key.replace('originals','private')}}
+        self.cr.execute("""INSERT INTO mercado_cos_object(company_id,digest,public,bucket,object_key,size_bytes,variants)
+            VALUES (1,%s,true,%s,%s,123,%s)""", [digest,media_store.BUCKET,key,json.dumps(variants)])
+        self.cr.execute("INSERT INTO mercado_cos_link VALUES (%s,1,%s,true)", [thumb.id,digest])
+        reader = self.ui.with_user(self.reader)
+        expected = {thumb.id: {'300': f'https://{media_store.BUCKET}.cos.ap-guangzhou.myqcloud.com/{small}'}}
+        self.assertEqual(reader.workbench_garments({})['media'], expected)
+        self.assertEqual(reader.workbench_garment_detail(version.garment_id.id)['media'], expected)
+        self.assertNotIn('800', media_store.public_urls(self.cr, 1, [thumb.id])[thumb.id])
+        self.assertFalse(media_store.public_urls(self.cr, 2, [thumb.id]))
+
     def test_page_bounds_and_query_count(self):
         reader = self.ui.with_user(self.reader)
         counts = {}

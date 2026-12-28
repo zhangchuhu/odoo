@@ -29,8 +29,28 @@ Stop if any check fails. Review the classification and database backup first.
 
 Limits count pending records. A restart skips verified links. The agent retries up to
 50 pending rows every five minutes while logged in. Inspect ~/Library/Logs/local.odoo.cos-sync.
-Public evidence is limited to gallery references with trusted platform origins,
-marketplace snapshots and published products, excluding identified screenshot digests.
+The public image policy is in inventory.sql. It checks company, case and artifact
+identity for each reference. It accepts active bestseller images from approved hosts
+and their verified library copies, current company garment originals and thumbnails
+(including accepted manual uploads), product snapshot source images, successful
+image.generate outputs and published listing images. Screenshot digests are excluded.
+Collection intake snapshots, failed and pending uploads, arbitrary same-digest copies
+and other unmatched artifacts stay private unless independently approved. The policy
+does not change snapshot JSON, videos, business documents or ir.attachment access.
+
+For an existing primary deployment, preview counts using sync.py inventory. Run
+batch.py --limit 10 --jobs 2 after approval to check a small batch, then batch.py
+--jobs 4 for the remaining links. Both primary agents read inventory.sql at runtime.
+Deploying this SQL in their live checkout enables automatic reconciliation even
+without an Odoo restart. Run audit.py and compare the inventory with the links.
+Check anonymous access to an original, preview, thumbnail and private control.
+Keep private originals under private/. Public copies have independent object keys.
+Changing a link or archiving a record cannot revoke an existing public URL or
+cached copy. Review other approved references before revoking an object in COS.
+
+The workbench receives validated COS URLs in a separate media map scoped to the
+authorized page or detail. Incomplete links use the authenticated media endpoint.
+Direct load failures fall back to Odoo's authenticated image handler.
 Private objects are uploaded with explicit private ACL and checked anonymously.
 Do not change bucket or object policies to allow anonymous reads of private prefixes.
 

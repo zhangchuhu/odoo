@@ -5,6 +5,7 @@ from ..domain.storefront_links import screening_storefront_url
 from datetime import datetime, timezone
 from odoo.addons.meli_platform_adapter import transport
 from ..domain.title_suggestions import STRATEGY
+from ..domain.media_store import public_urls
 from odoo import api, fields, models
 from odoo.exceptions import AccessError, UserError, ValidationError
 from .optimization import PREFIX, bounded
@@ -397,6 +398,7 @@ class OperationsWorkbench(models.Model):
                                   'code': failure.payload.get('code'), 'message': failure.payload.get('message')}
         proposals = self.env[PREFIX + 'proposal'].search([('case_id', '=', case.id)], order='id desc')
         confirmations = self.env[PREFIX + 'confirmation'].search([('proposal_id', 'in', proposals.ids)])
+        artifacts = self.env[PREFIX + 'artifact'].search_read([('case_id', '=', case.id)], ['digest', 'mime_type', 'payload', 'result_task_id', 'result_snapshot_id', 'result_hash', 'library_origin_id', 'library_artifact_id'])
         return {'id': case.id, 'name': case.name, 'revision': case.revision, 'batch': case.batch_id.name,
             'prices': self._local_product_prices(case, snap.payload if snap else {}),
             'shop_id':case.shop_id.id or False, 'variant_scoped':bool(case.variant_identity),
@@ -419,7 +421,8 @@ class OperationsWorkbench(models.Model):
                 'research_heartbeat_at':fields.Datetime.to_string(t.research_heartbeat_at),
                 'research_gallery_progress':public_gallery_progress(
                     t.research_gallery_progress, library_ids.get(t.id), finished=t.state=='succeeded'), 'attempts': attempt_rows.get(t.id, [])} for t in tasks],
-            'artifacts': self.env[PREFIX + 'artifact'].search_read([('case_id', '=', case.id)], ['digest', 'mime_type', 'payload', 'result_task_id', 'result_snapshot_id', 'result_hash', 'library_origin_id', 'library_artifact_id']),
+            'artifacts': artifacts,
+            'media': public_urls(self.env.cr, self.env.company.id, [a['id'] for a in artifacts]),
             'proposals': [{'id': p.id, 'digest': p.digest, 'payload': p.payload,
                 'current': p.input_revision == case.revision,
                 'confirmed': p in confirmations.mapped('proposal_id')} for p in proposals],
