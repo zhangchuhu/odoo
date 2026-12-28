@@ -269,7 +269,18 @@ class ScreeningWorkbench(models.Model):
         self._authorize()
         if self.env[PREFIX + 'screening.run.line'].sudo().search_count([('screening_id', '=', int(preview_id))]):
             raise AccessError('批量筛选必须先确认，由后台统一执行')
-        return self._screening_execute_step(preview_id, digest)
+        outcome = self._screening_execute_step(preview_id, digest)
+        if not outcome.get('read_only'):
+            return outcome
+        # The authorized caller may inspect the frozen list. Company-wide
+        # optimization history only stores a summary, never the per-item counts.
+        lines = self.env[PREFIX + 'screening.line'].sudo().search([
+            ('screening_id', '=', int(preview_id)), ('company_id', '=', self.env.company.id),
+            ('disposition', '=', 'listed'),
+        ], order='id')
+        return dict(outcome, items=[dict(item_id=line.item_id, stock=line.stock,
+                                         order_count=line.order_count, sales_units=line.sales_units)
+                                    for line in lines])
 
     def _screening_execute_step(self, preview_id, digest, *, run_line=None):
         self._authorize()
@@ -464,9 +475,7 @@ class ScreeningWorkbench(models.Model):
             row._save_result_list(lines, 'saved')
             outcome = dict(preview_id=row.id, batch_id=batch.id, case_ids=cases, matched=len(cases), result_list_counts=result_counts([line['disposition'] for line in lines], len(result['unknown'])), unknown=result['unknown'], evaluated=result['evaluated'], source=source, observed_at=observed_at, committed_at=committed_at)
             if local:
-                outcome.update(matched=len(lines), read_only=True, items=[
-                    {k: line[k] for k in ('item_id', 'stock', 'order_count', 'sales_units')} for line in lines
-                ])
+                outcome.update(matched=len(lines), read_only=True)
             bounded(outcome)
             row._set({'batch_id': batch.id, 'outcome': outcome})
             row.sudo()._set({'private_checkpoint': None})
