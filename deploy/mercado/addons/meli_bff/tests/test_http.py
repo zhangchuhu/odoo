@@ -42,6 +42,85 @@ class TestHttp(HttpCase):
                 with self.assertRaisesRegex(UserError, '本土'):
                     action()
 
+    def test_conditional_promotion_enrollment(self):
+        catalog = self.call('/operations', key=self.reader_key).json()
+        ids = {e['operation_id'] for e in catalog['operations']}
+        self.assertIn('promotions.discount_details', ids)
+        self.assertNotIn('promotions.enroll', ids)
+        item = dict(id='MLM12', seller_id=900002, site_id='MLM', price=30.8, currency_id='USD',
+                    status='active', available_quantity=50)
+        event = dict(id='P-MLM1', type='DEAL', status='candidate', allow_combination=False)
+        detail = dict(id='MLM12', status='candidate', price=0, original_price=30.8, currency_id='USD',
+                      min_discounted_price=10.64, max_discounted_price=29.25)
+        posts = []
+
+        def send(method, path, **kw):
+            if method == 'POST':
+                self.assertEqual(path, '/marketplace/seller-promotions/items/MLM12')
+                self.assertEqual(kw['query'], [('user_id', '900002')])
+                posts.append(json.loads(kw['body']))
+                if event['id'] == 'P-MLM2':
+                    from odoo.addons.meli_platform_adapter.errors import PlatformError
+                    raise PlatformError(502, 'timeout')
+                detail.update(status='pending', price=29.25)
+                data = dict(price=29.25, currency_id='USD', original_price=30.8)
+            elif path == '/marketplace/items/MLM12':
+                data = item
+            elif path.endswith('/pricing-model'):
+                data = dict(pricing_model='listing_price')
+            elif path.endswith('/items/MLM12'):
+                data = [event]
+            elif path.endswith('/items'):
+                self.assertIn(('item_id', 'MLM12'), kw['query'])
+                data = dict(paging=dict(total=1, offset=0), results=[detail])
+            else:
+                data = dict(event, status='started', deadline_date='2099-01-01T00:00:00Z')
+            return client.PlatformResponse(200, [], io.BytesIO(json.dumps(data).encode()))
+
+        def call(args, write=False, key=None):
+            payload = dict(contract_version=catalog['contract_version'], shop_id=self.store.id, arguments=args)
+            op = 'enroll' if write else 'discount_details'
+            return self.call('/operations/promotions.%s/execute' % op, 'POST', json.dumps(payload).encode(), key)
+
+        def preview():
+            response = call(dict(item_id='MLM12', max_discount_pct=10))
+            self.assertEqual(response.status_code, 200, response.text)
+            return response.json()['promotions'][0]
+
+        with patch.object(type(self.store), '_token', return_value='test-token'), patch.object(client, 'send', side_effect=send):
+            item['seller_id'] = 12
+            self.assertEqual(call(dict(item_id='MLM12')).status_code, 403)
+            item['seller_id'] = 900002
+            readonly = call(dict(item_id='MLM12', max_discount_pct=10), key=self.reader_key).json()
+            self.assertEqual(readonly['matched'], 1)
+            self.assertFalse(readonly['can_enroll'])
+            self.assertNotIn('enrollment', readonly['promotions'][0])
+            ticket = dict(preview()['enrollment'], confirm=True)
+            self.assertEqual(call(ticket, True, self.reader_key).status_code, 403)
+            self.assertEqual(call(dict(ticket, confirm=False), True).status_code, 400)
+            self.assertEqual(call(dict(ticket, max_discount_pct=20), True).status_code, 409)
+            self.assertEqual(call(dict(ticket, expires_at=1), True).status_code, 409)
+            detail['max_discounted_price'] = 29
+            self.assertEqual(call(ticket, True).status_code, 409)
+            self.assertFalse(posts)
+            detail['max_discounted_price'] = 29.25
+            response = call(ticket, True)
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.json()['state'], 'confirmed')
+            self.assertEqual(posts, [dict(promotion_id='P-MLM1', promotion_type='DEAL', deal_price=29.25)])
+            detail.update(status='candidate', price=0)
+            self.assertEqual(call(ticket, True).json()['state'], 'already_submitted')
+            event.update(id='P-MLM2', type='SMART')
+            detail.update(price=27.72, seller_percentage=8.3, meli_percentage=1.7, offer_id='CANDIDATE-MLM12-123')
+            ticket = dict(preview()['enrollment'], confirm=True)
+            self.assertEqual(call(ticket, True).json()['state'], 'unverified')
+            self.assertEqual(posts[-1], dict(promotion_id='P-MLM2', promotion_type='SMART', offer_id='CANDIDATE-MLM12-123'))
+            self.assertEqual(call(ticket, True).json()['state'], 'already_submitted')
+            self.assertNotIn('enrollment', preview())
+            detail.update(status='started')
+            self.assertEqual(preview()['readback'], 'confirmed')
+            self.assertEqual(len(posts), 2)
+
     def test_seller_promotions_use_selected_shop_identity(self):
         catalog = self.call('/operations', key=self.reader_key).json()
         self.assertIn('promotions.seller_list', {e['operation_id'] for e in catalog['operations']})

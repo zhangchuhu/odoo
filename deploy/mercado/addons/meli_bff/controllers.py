@@ -4,7 +4,7 @@ from urllib3.filepost import encode_multipart_formdata
 from odoo import http
 from odoo.http import request, Response
 
-from . import service
+from . import service, promotion_rules
 from .protocol import BffError, MAX_BODY, MAX_PICTURE, Operation
 from odoo.addons.meli_platform_adapter.registry import RegistryError
 from odoo.addons.meli_platform_adapter.registry.builtin import REGISTRY
@@ -76,6 +76,12 @@ class MeliBff(http.Controller):
             if handler != 'mx_read' or store.account_type != 'local':
                 raise BffError(403, 'Operation unavailable for this shop type')
             result = service.mx_read(store, operation_id, payload['arguments'])
+            response = request.make_json_response(result)
+            response.headers['Cache-Control'] = 'private, no-store'
+            return response
+        if handler == 'promotion_rules':
+            request._meli_operation = Operation(operation_id, shop_operation.method, shop_id)
+            result = promotion_rules.run(request.env, store, operation_id, payload['arguments'])
             response = request.make_json_response(result)
             response.headers['Cache-Control'] = 'private, no-store'
             return response

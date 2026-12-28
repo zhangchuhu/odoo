@@ -9,8 +9,16 @@ const tA='a'.repeat(40),tB='b'.repeat(40);
 const unpack=result=>JSON.parse(result.content[0].text);
 async function fixture(t){
  const calls=[]; let version='v1', conflict=false;
+ const promotions=['discount_details','enroll'].map(action=>({
+  operation_id:'promotions.'+action,domain:'promotions',exposure:'mcp',request_kind:'json',response_kind:'json',
+  permission:action==='enroll'?'write':'read',input_schema:{type:'object',required:['item_id']}
+ }));
  const bff=http.createServer(async(req,res)=>{let body='';for await(const c of req)body+=c;calls.push({path:req.url,auth:req.headers.authorization,body});res.setHeader('Content-Type','application/json');
-  if(req.url==='/api/meli/operations'){return res.end(JSON.stringify({contract_version:version,operations:[{operation_id:'items.read',domain:'items',title:'Read item',description:'Read',permission:'read',scope:'shop',request_kind:'json',response_kind:'json',exposure:'mcp',input_schema:{type:'object',properties:{item_id:{type:'string',pattern:'^CBT[0-9]+$'}},required:['item_id'],additionalProperties:false}},{operation_id:'pictures.upload',domain:'pictures',title:'Upload',description:'Upload',permission:'write',scope:'shop',request_kind:'multipart',response_kind:'json',exposure:'mcp',input_schema:{type:'object',properties:{},additionalProperties:false}},{operation_id:'shipments.label',domain:'shipments',title:'Label',description:'Label',permission:'read',scope:'shop',request_kind:'json',response_kind:'binary',exposure:'mcp',input_schema:{type:'object',properties:{},additionalProperties:false}}]}));}
+  if(req.url==='/api/meli/operations'){return res.end(JSON.stringify({contract_version:version,operations:[{operation_id:'items.read',domain:'items',title:'Read item',description:'Read',permission:'read',scope:'shop',request_kind:'json',response_kind:'json',exposure:'mcp',input_schema:{type:'object',properties:{item_id:{type:'string',pattern:'^CBT[0-9]+$'}},required:['item_id'],additionalProperties:false}},{operation_id:'pictures.upload',domain:'pictures',title:'Upload',description:'Upload',permission:'write',scope:'shop',request_kind:'multipart',response_kind:'json',exposure:'mcp',input_schema:{type:'object',properties:{},additionalProperties:false}},{operation_id:'shipments.label',domain:'shipments',title:'Label',description:'Label',permission:'read',scope:'shop',request_kind:'json',response_kind:'binary',exposure:'mcp',input_schema:{type:'object',properties:{},additionalProperties:false}},...promotions]}));}
+  if(req.url.startsWith('/api/meli/operations/promotions.')){
+   if(conflict){res.writeHead(409);return res.end(JSON.stringify({error:conflict}));}
+   return res.end(JSON.stringify({state:'unverified'}));
+  }
   if(req.url==='/api/meli/operations/items.read/execute'){if(conflict){res.writeHead(409);return res.end(JSON.stringify({success:false,error:conflict===true?'Operation contract version changed':conflict}));}return res.end(JSON.stringify({owner:req.headers.authorization,version:JSON.parse(body).contract_version}));}
   if(req.url==='/api/meli/optimization/screening/1/execute')return res.end(JSON.stringify({success:true,data:{preview_id:1,job_state:'running',completed_reads:3,resume_action:'execute_same_preview'}}));
   if(req.url==='/api/meli/optimization/bestseller-import/step')return res.end(JSON.stringify({success:true,data:{job_state:'running',items:[],resume_action:'execute_same_import'}}));
@@ -28,7 +36,7 @@ async function fixture(t){
 }
 test('real Streamable HTTP tools use the authorized catalog and per-user identity',async t=>{
  const f=await fixture(t),a=await f.connect(tA),b=await f.connect(tB);
- assert.equal((await a.listTools()).tools.length,10);
+ assert.equal((await a.listTools()).tools.length,12);
  const shopA=unpack(await a.callTool({name:'listing_shops',arguments:{}}));
  assert.equal(shopA.shops[0].name,'Bearer key-a');
  const list=unpack(await a.callTool({name:'listing_list_operations',arguments:{}}));assert.equal(list.operations[0].operation_id,'items.read');
@@ -36,6 +44,28 @@ test('real Streamable HTTP tools use the authorized catalog and per-user identit
  const [ra,rb]=await Promise.all([invoke(a),invoke(b)]);assert.equal(unpack(ra).owner,'Bearer key-a');assert.equal(unpack(rb).owner,'Bearer key-b');
  assert.equal(f.calls.filter(x=>x.path.endsWith('/execute')).length,2);
  f.setVersion('v2');assert.equal(unpack(await invoke(a)).version,'v2');
+});
+
+test('promotion tools bind the shop, require an exact ticket and never replay',async t=>{
+ const f=await fixture(t),client=await f.connect(tA);
+ const args={item_id:'MLM4523245572',max_discount_pct:10,inclusive:true};
+ const invoke=(name,params)=>client.callTool({name,arguments:{shop_id:1584,...params}});
+ await invoke('promotion_discount_preview',args);
+ assert.equal(f.calls.at(-1).path,'/api/meli/operations/promotions.discount_details/execute');
+ assert.deepEqual(JSON.parse(f.calls.at(-1).body),{contract_version:'v1',shop_id:1584,arguments:args});
+ const enrollment={...args,promotion_id:'P-MLM123',expires_at:1800000000,signature:'c'.repeat(64)};
+ for(const invalid of [{enrollment},{enrollment,confirm:false},{enrollment:{...enrollment,price:10},confirm:true}]){
+  assert.equal((await invoke('promotion_enroll',invalid)).isError,true);
+ }
+ assert.equal(f.calls.filter(r=>r.path.endsWith('/execute')).length,1);
+ const result=await invoke('promotion_enroll',{enrollment,confirm:true});
+ assert.equal(unpack(result).state,'unverified');
+ assert.equal(f.calls.at(-1).path,'/api/meli/operations/promotions.enroll/execute');
+ assert.equal(f.calls.at(-1).auth,'Bearer key-a');
+ assert.deepEqual(JSON.parse(f.calls.at(-1).body).arguments,{...enrollment,confirm:true});
+ f.setConflict('Promotion preview expired or changed');
+ assert.equal(unpack(await invoke('promotion_enroll',{enrollment,confirm:true})).code,'PROMOTION_CHANGED');
+ assert.equal(f.calls.filter(r=>r.path.endsWith('/execute')).length,3);
 });
 
 test('batch import tool forwards one idempotent step with authorized identity',async t=>{

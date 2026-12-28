@@ -561,4 +561,33 @@ _DEFINITIONS += tuple({
      {'item_id':{'type':'string','pattern':'^MLM[0-9]{1,18}$'}}, ['item_id']),
     ('mx.orders.paid7d','orders','Paid orders over the last 168 hours','manage-sales','/orders/search', {}, []),
 ))
-REGISTRY = OperationRegistry(_DEFINITIONS, handlers={'mx_read', 'product_ads_read', 'seller_promotions', 'legacy_item_get', 'legacy_description_get', 'legacy_item_update', 'legacy_items_search', 'legacy_item_create', 'legacy_description_update', 'marketplace_item_read', 'item_mappings', 'item_batch_read', 'item_resource_read', 'fulfillment_stock', 'fulfillment_stock_batch', 'reference_read', 'shipment_read', 'shipment_orders', 'shipment_tracking', 'order_read', 'order_search', 'order_shipments', 'pack_read', 'question_access', 'question_search', 'pack_messages', 'claim_read', 'claim_return_cost', 'claim_search', 'claim_message_write', 'claim_resolution_write', 'claim_partial_refund', 'picture_upload', 'seller_profile'}, policies={'item', 'shop', 'shipment_sender', 'order_seller', 'pack_orders', 'question_item', 'claim_order'})
+_DISCOUNT = {
+    'item_id': {'type': 'string', 'pattern': '^MLM[0-9]{1,20}$'},
+    'max_discount_pct': {'type': 'number', 'exclusiveMinimum': 0, 'exclusiveMaximum': 100},
+    'inclusive': {'type': 'boolean'},
+}
+_TICKET = {
+    **_DISCOUNT,
+    'promotion_id': {'type': 'string', 'pattern': '^P-MLM[0-9]{1,30}$'},
+    'expires_at': {'type': 'integer', 'minimum': 1, 'maximum': 9999999999},
+    'signature': {'type': 'string', 'pattern': '^[a-f0-9]{64}$'},
+    'confirm': {'const': True},
+}
+_DEFINITIONS += tuple({
+    'operation_id': 'promotions.' + name, 'domain': 'promotions', 'title': title,
+    'description': description,
+    'docs_url': 'https://global-selling.mercadolibre.com/devsite/deals-gs', 'verified_at': '2026-12-28',
+    'input_schema': {'type': 'object', 'properties': properties,
+                     'required': required, 'additionalProperties': False},
+    'permission': permission, 'scope': 'shop', 'capability_requirements': [], 'ownership_policy': 'item',
+    'handler_id': 'promotion_rules', 'upstream': {'method': method, 'path': '/marketplace/seller-promotions/items/{item_id}'},
+    'request_kind': 'json', 'response_kind': 'json', 'exposure': 'mcp', 'retry_policy': 'never',
+} for name, title, description, properties, required, permission, method in (
+    ('discount_details', 'Preview listing price discounts',
+     'Read candidate prices and seller + platform contributions. Optional max_discount_pct in percent (10 means 10%), inclusive by default. No writes.',
+     _DISCOUNT, ['item_id'], 'read', 'GET'),
+    ('enroll', 'Enroll one previewed promotion',
+     'Only after explicit enrollment instruction. Pass one exact enrollment ticket from discount_details plus confirm=true. Never retry unknown outcomes.',
+     _TICKET, list(_TICKET), 'write', 'POST'),
+))
+REGISTRY = OperationRegistry(_DEFINITIONS, handlers={'promotion_rules', 'mx_read', 'product_ads_read', 'seller_promotions', 'legacy_item_get', 'legacy_description_get', 'legacy_item_update', 'legacy_items_search', 'legacy_item_create', 'legacy_description_update', 'marketplace_item_read', 'item_mappings', 'item_batch_read', 'item_resource_read', 'fulfillment_stock', 'fulfillment_stock_batch', 'reference_read', 'shipment_read', 'shipment_orders', 'shipment_tracking', 'order_read', 'order_search', 'order_shipments', 'pack_read', 'question_access', 'question_search', 'pack_messages', 'claim_read', 'claim_return_cost', 'claim_search', 'claim_message_write', 'claim_resolution_write', 'claim_partial_refund', 'picture_upload', 'seller_profile'}, policies={'item', 'shop', 'shipment_sender', 'order_seller', 'pack_orders', 'question_item', 'claim_order'})
