@@ -9,7 +9,7 @@ from odoo.addons.meli_bff import service
 from odoo.addons.meli_platform_adapter import transport
 
 from ..domain.effects import aggregate_orders, exact_visit_total
-from ..domain.screening import SITE_ZONES, timestamp
+from ..domain.screening import SITE_ZONES, timestamp, mx_order_metrics
 
 
 class SourceIssue(Exception):
@@ -65,6 +65,12 @@ def _pages(fetch):
 def listing_order_counts(shop, items, end):
     """Paid orders over the preceding 168 hours, counted once per (listing, order)."""
     start = end - timedelta(days=7)
+    if shop.account_type == 'local':
+        client = shop._mx_client('paid_orders')
+        client.verify_identity()
+        orders = client.paid_orders(start, end)
+        ids, _units = mx_order_metrics(orders, shop.seller_id, start, end)
+        return {item: len(ids.get(item, ())) for item in items}
     seller = shop.marketplace_seller_id
     wanted = set(items)
     counts = dict.fromkeys(wanted, 0)

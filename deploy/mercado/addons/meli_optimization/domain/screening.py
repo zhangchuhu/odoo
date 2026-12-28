@@ -288,3 +288,93 @@ def collect_shop(get, seller_id, criteria):
         source.update(order_count=len(orders), orders_digest=hashlib.sha256(
             json.dumps(orders, sort_keys=True).encode()).hexdigest())
     return products, orders, source
+
+
+def mx_criteria(data, now):
+    """Freeze a distinct order-count policy, separate from historic unit thresholds."""
+    from datetime import timedelta, timezone
+    required = {'site_id', 'stock_min', 'orders_max'}
+    if (not isinstance(data, dict) or not required <= data.keys()
+            or data.keys() - required - {'start', 'end', 'sales_policy', 'timezone'}
+            or data['site_id'] != 'MLM' or data.get('timezone', 'UTC') != 'UTC'
+            or data.get('sales_policy', 'paid_distinct_orders') != 'paid_distinct_orders'
+            or any(type(data[k]) is not int or data[k] < 0 for k in ('stock_min', 'orders_max'))):
+        raise ValueError('本土店筛选需要 MLM、最低库存和最高已付款订单数')
+    end = timestamp(data['end']) if 'end' in data else now.replace(microsecond=0)
+    end = end.astimezone(timezone.utc)
+    start = end - timedelta(days=7)
+    if ('start' in data and ('end' not in data or timestamp(data['start']) != start)) or (now and end > now):
+        raise ValueError('本土订单仅支持截至指定时间的连续 168 小时')
+    return dict(data, timezone='UTC', sales_policy='paid_distinct_orders',
+                start=start.isoformat(), end=end.isoformat())
+
+
+def collect_mx(client, criteria):
+    """Two complete observations, including membership and stock. No CBT resources."""
+    client.verify_identity()
+
+    def fetch(cursor):
+        page = client.list_items(cursor)
+        total = page['paging']['total']
+        return dict(rows=[{'id': i} for i in page['results']], total=total, snapshot=str(total),
+                    next=page['next_cursor'])
+
+    def observe():
+        products = []
+        for ref in collect_pages(fetch):
+            raw = client.get_item(ref['id'])
+            products.append({k: raw.get(k) for k in ('id', 'seller_id', 'site_id', 'title',
+                                                     'available_quantity', 'variations')})
+        return products, client.paid_orders(criteria['start'], criteria['end'])
+
+    products, orders = observe()
+    if (products, orders) != observe():
+        raise ScreeningCheckError('verify_products', 'mx_evidence_changed', '本土商品或订单在采集期间发生变化')
+    source = dict(orders_complete=True, provider='mercadolibre-local-mlm', order_count=len(orders),
+                  pagination='offset-total-two-pass', sales_policy=criteria['sales_policy'])
+    return products, orders, source
+
+
+def mx_order_metrics(orders, seller_id, start, end):
+    import re
+    ids, units, seen = {}, {}, set()
+    for order in orders:
+        oid = str(order.get('id'))
+        if (not re.fullmatch(r'[1-9][0-9]{0,19}', oid) or oid in seen
+                or str((order.get('seller') or {}).get('id')) != str(seller_id)
+                or order.get('status') != 'paid' or not start <= timestamp(order.get('date_created')) < end
+                or not isinstance(order.get('order_items'), list) or not order['order_items']):
+            raise ValueError('Invalid local order evidence')
+        seen.add(oid)
+        for line in order['order_items']:
+            item, qty = line['item']['id'], line['quantity']
+            if not re.fullmatch(r'MLM[0-9]+', item) or type(qty) is not int or qty <= 0:
+                raise ValueError('Invalid local order line')
+            ids.setdefault(item, set()).add(oid)
+            units[item] = units.get(item, 0) + qty
+    return ids, units
+
+
+def screen_mx(products, orders, criteria, seller_id, orders_complete):
+    if orders_complete is not True:
+        raise ValueError('Complete MLM orders required')
+    ids, units = mx_order_metrics(orders, seller_id, timestamp(criteria['start']), timestamp(criteria['end']))
+    # Require the authenticated listing quantity, corroborated by the SKU sum
+    # where variations exist. This does not infer a warehouse-specific balance.
+    matches, unknown = [], []
+    for product in products:
+        item = product['id']
+        if product.get('site_id') != 'MLM' or str(product.get('seller_id')) != str(seller_id):
+            raise ValueError('MLM product scope mismatch')
+        stock, variants = product.get('available_quantity'), product.get('variations')
+        if (type(stock) is not int or stock < 0 or not isinstance(variants, list)
+                or any(not isinstance(v, dict) or not v.get('id') or type(v.get('available_quantity')) is not int
+                       or v['available_quantity'] < 0 for v in variants)
+                or len({str(v['id']) for v in variants}) != len(variants)
+                or (variants and stock != sum(v['available_quantity'] for v in variants))):
+            unknown.append(dict(item_id=item, reason='listing_stock_unknown'))
+            continue
+        count = len(ids.get(item, ()))
+        if stock >= criteria['stock_min'] and count <= criteria['orders_max']:
+            matches.append(dict(product, order_count=count, sales_units=units.get(item, 0)))
+    return dict(matches=matches, unknown=unknown, evaluated=len(products))

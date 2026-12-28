@@ -160,6 +160,8 @@ class OperationsWorkbench(models.Model):
             raise AccessError('商品流程不存在或无权访问')
         case.ensure_one()
         case._authorize('editor' if edit else 'worker')
+        if edit and case.shop_id and case.shop_id.sudo().account_type == 'local':
+            raise AccessError('本土店只支持筛选清单，尚未开放优化和发布')
         if self.env.context.get('optimization_scope_v2'):
             if case.company_id != self.env.company:
                 raise AccessError('请切回商品所属公司')

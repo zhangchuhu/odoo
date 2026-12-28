@@ -6,6 +6,108 @@ from odoo.exceptions import AccessError, ValidationError
 
 @tagged('post_install', '-at_install')
 class ScreeningCase(TransactionCase):
+    def test_local_screening_read_only_results_and_dispatch(self):
+        from datetime import timedelta
+        import io
+        import json
+        import os
+        from odoo import fields
+        from odoo.addons.meli_platform_adapter import transport
+
+        stores = self.env['meli.independent.store'].sudo()
+        if 'token_version' not in stores._fields:
+            self.skipTest('Local store screening requires meli_token_sync')
+        self.registry_enter_test_mode()
+        self.enterContext(patch.dict(os.environ, MELI_MX_CLIENT_ID='123', MELI_MX_ENABLED='1',
+                                    MELI_NODE_ROLE='replica', MELI_MX_READ_ENABLED='1',
+                                    MELI_MX_PROXY_URL='http://10.88.0.1:3128'))
+        for key in ('store_scope_v2', 'bulk_screening'):
+            self.env['ir.config_parameter'].sudo().set_param('meli_optimization.' + key, '1')
+        shop = stores.create(dict(name='Local', account_type='local', seller_id='17', state='connected',
+                                  access_token='synthetic', expires_at=fields.Datetime.now()+timedelta(hours=3),
+                                  token_verified_at=fields.Datetime.now(), token_role='replica', token_enabled=True,
+                                  token_remote_id=501, token_status='healthy', token_version=1))
+        shop.write({'token_binding': shop._identity()})
+        self.env.flush_all()
+        os.environ['MELI_MX_PILOT_STORE_IDS'] = str(shop.id)
+        with self.assertRaises(AccessError):
+            self.ui._screen_run_token(shop)
+        with self.assertRaises(AccessError):
+            self.ui._screen_shop(shop.id)
+        with self.assertRaises(ValidationError):
+            self.ui.screening_preview(shop.id, 'reject-units', self.criteria)
+        criteria = dict(site_id='MLM', stock_min=16, orders_max=4)
+        preview = self.ui.screening_preview(shop.id, 'local-screen', criteria)
+        self.assertEqual(preview, self.ui.screening_preview(shop.id, 'local-screen', criteria))
+        self.assertEqual(preview['seller_id'], '17')
+        created = (datetime.now(timezone.utc)-timedelta(hours=1)).isoformat()
+        products = {'MLM1': 16, 'MLM2': 15, 'MLM3': None, 'MLM4': 16}
+
+        def read(method, path, *, token, query, route, **kwargs):
+            self.assertEqual((method, token, route.code), ('GET', 'synthetic', 'mx_01'))
+            if path == '/users/me':
+                raw = dict(id=17, site_id='MLM')
+            elif path == '/users/17/items/search':
+                raw = dict(seller_id='17', paging=dict(total=4, offset=0, limit=50), results=list(products))
+            elif path.startswith('/items/'):
+                item = path.split('/')[-1]
+                raw = dict(id=item, seller_id=17, title='Shirt', site_id='MLM',
+                           variations=[], available_quantity=products[item])
+            elif path == '/orders/search':
+                orders = [dict(id=i, status='paid', date_created=created, seller={'id': 17},
+                               buyer={'email': 'private'},
+                               order_items=[dict(item={'id': 'MLM1' if i <= 4 else 'MLM4'}, quantity=2)] * 2)
+                          for i in range(1, 10)]
+                raw = dict(paging=dict(total=9, offset=0, limit=50), results=orders)
+            else:
+                self.fail('Unexpected platform request')
+            return transport.PlatformResponse(200, [], io.BytesIO(json.dumps(raw).encode()))
+
+        with patch.object(transport, 'send', side_effect=read):
+            for _ in range(20):
+                outcome = self.ui.screening_execute(preview['id'], preview['digest'])
+                if outcome.get('job_state') != 'running':
+                    break
+                checkpoint = self.env['meli.optimization.screening'].browse(preview['id']).sudo().private_checkpoint
+                self.assertNotIn('private', str(checkpoint))
+            self.assertFalse(outcome.get('job_state'), outcome)
+            self.assertEqual(outcome['case_ids'], [])
+            self.assertEqual(outcome['matched'], 1)
+            self.assertEqual(outcome['items'], [dict(item_id='MLM1', stock=16, order_count=4, sales_units=16)])
+            self.assertEqual(outcome['unknown'], [dict(item_id='MLM3', reason='listing_stock_unknown')])
+            screen = self.ui.workbench_screening_results(outcome['batch_id'])
+            self.assertEqual(screen['counts']['existing'], 0)
+            row, = screen['rows']
+            self.assertEqual((row['item_id'], row['stock'], row['order_count'], row['sales_units']),
+                             ('MLM1', 16, 4, 16))
+            self.assertFalse(row['case_id'])
+            self.assertEqual(self.ui.workbench_sync_orders7d(outcome['batch_id'], shop.id, ['MLM1']), 1)
+            self.assertEqual(self.ui.workbench_screening_results(outcome['batch_id'])['rows'][0]['orders_7d']['count'], 4)
+            with self.assertRaises(AccessError):
+                self.ui.create(dict(shop_id=shop.id, batch_id=outcome['batch_id'], name='Unsupported'))
+            # Simulate a pre-existing case. Even privileged callers must not
+            # reach title or image publication on an unadapted local shop.
+            stale = self.ui.sudo().create(dict(batch_id=outcome['batch_id'], name='Stale'))
+            stale._set({'shop_id': shop.id})
+            with patch.object(transport, 'send') as forbidden:
+                for publish in (stale.workbench_title_publish_start, stale.workbench_image_publish_start):
+                    with self.assertRaises(AccessError):
+                        publish(stale.id, 1, 'digest', 'preview')
+                forbidden.assert_not_called()
+            filters = dict(stock_op='gt', stock_value=15, orders_op='lt', orders_value=5, window='rolling_168h')
+            run = self.ui.workbench_screen_run_preview([shop.id], 'local-bulk', filters)
+            self.assertEqual(run['criteria']['orders_max'], 4)
+            self.ui.workbench_screen_run_confirm(run['run_id'], run['digest'])
+            worker = self.ui.sudo()
+            for _ in range(20):
+                progress = worker._advance_screen_line(*worker._claim_screen_line(fields.Datetime.now()))
+                if progress['state'] != 'running':
+                    break
+            self.assertEqual(progress['state'], 'succeeded')
+            status = self.ui.workbench_screen_run_status(run['run_id'])
+            self.assertEqual(status['totals']['matched'], 1)
+            self.assertEqual(status['totals']['created'], 0)
+
     def test_result_list_reuses_exact_variant_and_freezes_each_observation(self):
         criteria = dict(site_id='MLM', timezone='America/Mexico_City', stock_min=36)
         products, _, source = self.collected()

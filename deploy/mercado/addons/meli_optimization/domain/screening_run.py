@@ -39,3 +39,14 @@ def summary(states, cancelling):
     if 'cancelled' in states:
         return 'cancelled'
     return 'partial' if 'succeeded' in states else 'failed'
+
+
+def freeze_mx(filters, now):
+    from .screening import mx_criteria
+    keys = {'stock_op', 'stock_value', 'orders_op', 'orders_value', 'window'}
+    if (not isinstance(filters, dict) or filters.keys() != keys or filters['window'] != 'rolling_168h'
+            or filters['stock_op'] not in ('gt', 'gte') or filters['orders_op'] not in ('lt', 'lte')
+            or any(type(filters[k]) is not int or filters[k] < 0 for k in ('stock_value', 'orders_value'))):
+        raise ValueError('本土店需要可售库存、最近 168 小时已付款订单数')
+    return mx_criteria(dict(site_id='MLM', stock_min=filters['stock_value'] + int(filters['stock_op'] == 'gt'),
+                            orders_max=filters['orders_value'] - int(filters['orders_op'] == 'lt')), now)

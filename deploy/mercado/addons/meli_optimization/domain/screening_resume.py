@@ -35,7 +35,25 @@ class CollectionPending(Exception):
 
 def minimized(path, data):
     if path == '/users/me':
-        return {'id': data.get('id')}
+        return {'id': data.get('id'), **({'site_id': data['site_id']} if 'site_id' in data else {})}
+    if path.startswith('/items/'):
+        result = {k: data.get(k) for k in ('id', 'seller_id', 'site_id', 'title', 'available_quantity')}
+        variations = data.get('variations')
+        result['variations'] = [{k: v.get(k) for k in ('id', 'available_quantity')} for v in variations] if isinstance(variations, list) else None
+        return result
+    if path == '/orders/search':
+        return {**{k: data[k] for k in ('seller_id', 'site_id') if k in data},
+                'paging': {k: data['paging'].get(k) for k in ('total', 'limit', 'offset')},
+                'results': [minimized('/orders/' + str(row.get('id')), row) for row in data['results']]}
+    if path.startswith('/orders/'):
+        result = {k: data[k] for k in ('id', 'site_id', 'date_created', 'status') if k in data}
+        for key, field in [('seller', 'id'), ('context', 'site')]:
+            if data.get(key) is not None:
+                result[key] = {field: data[key][field]} if field in data[key] else {}
+        lines = data.get('order_items')
+        result['order_items'] = [dict(quantity=line.get('quantity'), item={'id': line['item'].get('id')})
+                                 for line in lines] if isinstance(lines, list) else None
+        return result
     if path.startswith('/marketplace/users/') and not path.endswith('/items/search'):
         markets = data.get('marketplaces')
         return {'user_id': data.get('user_id'), 'marketplaces': [{k: m.get(k) for k in ('user_id', 'site_id', 'logistic_type')} for m in markets] if isinstance(markets, list) else None}
@@ -92,3 +110,11 @@ class ReplayReads:
             raise ValueError('Screening checkpoint exceeds 8 MiB; no partial batch created')
         # Always yield after exactly one new read, even if it was the final read.
         raise CollectionPending()
+
+
+def bind_mx(checkpoint, company_id, shop_id, seller_id, criteria):
+    scope = dict(company_id=company_id, shop_id=shop_id, account_type='local', seller_id=seller_id,
+                 policy=criteria['sales_policy'], start=criteria['start'], end=criteria['end'])
+    if checkpoint.get('responses') and checkpoint.get('mx_scope') != scope:
+        raise CheckpointExpired('MLM checkpoint scope changed')
+    checkpoint['mx_scope'] = scope

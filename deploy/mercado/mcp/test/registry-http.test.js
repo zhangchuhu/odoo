@@ -99,3 +99,17 @@ test('screening tools expose structured preview then execute without confirmatio
  assert.equal(unpack(progress).data.resume_action,'execute_same_preview');
  assert.equal(f.calls.at(-1).path,'/api/meli/optimization/screening/1/execute');
 });
+
+test('local preview uses order counts and cannot override seller, route or token',async t=>{
+ const f=await fixture(t),c=await f.connect(tA);
+ const preview=criteria=>c.callTool({name:'optimization_screen_preview',arguments:{shop_id:42,request_key:'mx',criteria}});
+ const local={site_id:'MLM',stock_min:16,orders_max:4};
+ await preview(local);
+ assert.deepEqual(JSON.parse(f.calls.at(-1).body).criteria,local);
+ const before=f.calls.length;
+ for(const invalid of [{sales_max:4},{seller_id:'123'},{route:'global'},{token:'fake'},{path:'/users/me'},
+                       {site_id:'MLB'},{orders_max:-1},{orders_max:2.5}]) {
+   assert.equal((await preview({...local,...invalid})).isError,true);
+ }
+ assert.equal(f.calls.length,before);
+});

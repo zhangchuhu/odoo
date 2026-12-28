@@ -3,16 +3,16 @@ import logging
 import re
 from datetime import datetime, timezone
 from odoo import api, fields, models
-from odoo.exceptions import AccessError, ValidationError
+from odoo.exceptions import AccessError, ValidationError, UserError
 from odoo.addons.meli_bff.service import authorize
 from odoo.addons.meli_bff.protocol import Operation
 from odoo.addons.meli_platform_adapter import transport
 from .optimization import PREFIX, ExactJson, bounded
 from ..domain import product_facts_from_snapshot, validate_result
-from ..domain.screening_resume import ReplayReads, CollectionPending, CheckpointExpired, observation_window
+from ..domain.screening_resume import ReplayReads, CollectionPending, CheckpointExpired, observation_window, bind_mx
 from ..domain.screening import (
     ScreeningCheckError, collect_shop, normalize_item_tags, parse_criteria,
-    screen_products, screening_check, sku_size, timestamp,
+    screen_products, screening_check, sku_size, timestamp, collect_mx, mx_criteria, screen_mx,
 )
 from ..domain.image_publish import resolve_target
 from ..domain.variant_groups import traditional_groups, bind_site_variations
@@ -38,7 +38,9 @@ def result_line(item_id, variant, stock, disposition, case_id=False, *, historic
 def result_counts(dispositions, diagnostics):
     created = dispositions.count('created')
     unresolved = dispositions.count('unresolved')
-    return dict(matched=len(dispositions), created=created, existing=len(dispositions) - created,
+    listed = dispositions.count('listed')
+    return dict(matched=len(dispositions), created=created, existing=len(dispositions) - created - listed,
+                **({'listed': listed} if listed else {}),
                 unresolved=unresolved, diagnostics=diagnostics)
 
 
@@ -79,11 +81,30 @@ class ScreeningWorkbench(models.Model):
                 if not shop or shop.company_id != self.env.company:
                     raise AccessError('商品的店铺归属必须与优化公司一致')
                 shop.check_access('read')
+                if shop.account_type == 'local':
+                    raise AccessError('本土店只支持筛选清单，尚未开放优化和发布')
         return super().create(vals_list)
 
     def _screen_shop(self, shop_id):
+        # CBT-only consumers (gallery, variants, imports) must opt in explicitly.
+        shop = self._read_screen_shop(shop_id)
+        if shop.account_type == 'local':
+            raise AccessError('本土店只支持商品和订单只读筛选')
+        return shop
+
+    def _read_screen_shop(self, shop_id):
         self._authorize()
         shop = authorize(self.env, Operation('shop', 'GET', int(shop_id)))
+        if shop.account_type == 'local':
+            if shop.company_id != self.env.company or shop.site != 'MLM':
+                raise AccessError('本土店铺归属或站点不符')
+            try:
+                shop._mx_read_guard('screening')
+            except UserError as exc:
+                raise AccessError('本土店尚未启用只读筛选') from exc
+            if not shop.sudo()._usable():
+                raise ValidationError('本土店尚未同步有效凭据')
+            return shop
         if not all(re.fullmatch(r'[1-9][0-9]{0,19}', value or '') for value in (shop.seller_id, shop.marketplace_seller_id)):
             raise ValidationError('店铺缺少已验证的站点 Seller ID')
         return shop
@@ -95,24 +116,33 @@ class ScreeningWorkbench(models.Model):
         return self._screening_preview(shop_id, request_key, criteria)
 
     def _screening_preview(self, shop_id, request_key, criteria):
-        shop = self._screen_shop(shop_id)
-        try:
-            criteria = parse_criteria(criteria)
-            if criteria['site_id'] != shop.site or ('end' in criteria and timestamp(criteria['end']) > datetime.now(timezone.utc)):
-                raise ValueError('Shop site mismatch or future sales window')
-        except (ValueError, TypeError, KeyError) as exc:
-            raise ValidationError(str(exc)) from exc
+        shop = self._read_screen_shop(shop_id)
+        local = shop.account_type == 'local'
+        seller = shop._effective_seller_id()
         if not isinstance(request_key, str) or not re.fullmatch(r'[A-Za-z0-9_.:-]{1,128}', request_key):
             raise ValidationError('稳定 request_key 必须为 1–128 位字母、数字或 _.:-')
-        digest = bounded(dict(criteria=criteria, shop_id=shop.id, seller_id=shop.marketplace_seller_id, company_id=shop.company_id.id))
-        # Serialize only the short local preview operation, never remote calls.
         self.env.cr.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))', [f'screen:{shop.company_id.id}:{shop.id}:{request_key}'])
         model = self.env[PREFIX + 'screening'].with_company(shop.company_id)
         existing = model.search([('shop_id', '=', shop.id), ('request_key', '=', request_key)], limit=1)
+        try:
+            if local:
+                if existing and isinstance(criteria, dict) and 'end' not in criteria:
+                    criteria = dict(criteria, end=existing.criteria['end'])
+                criteria = mx_criteria(criteria, datetime.now(timezone.utc))
+            else:
+                criteria = parse_criteria(criteria)
+            if criteria['site_id'] != shop.site or ('end' in criteria and timestamp(criteria['end']) > datetime.now(timezone.utc)):
+                raise ValueError('Shop site mismatch or future sales window')
+        except (ValueError, TypeError, KeyError, OverflowError) as exc:
+            raise ValidationError(str(exc)) from exc
+        digest = bounded(dict(criteria=criteria, shop_id=shop.id, seller_id=seller, company_id=shop.company_id.id))
         if existing and existing.digest != digest:
             raise ValidationError('同一请求身份不可改变筛选条件，请使用新的 request_key')
-        row = existing or model._append(dict(company_id=shop.company_id.id, shop_id=shop.id, seller_id=shop.marketplace_seller_id, request_key=request_key, criteria=criteria, digest=digest))
-        if 'sales_max' in criteria:
+        row = existing or model._append(dict(company_id=shop.company_id.id, shop_id=shop.id, seller_id=seller, request_key=request_key, criteria=criteria, digest=digest))
+        if local:
+            semantics = ('listing available_quantity >= stock_min AND distinct paid order IDs per listing '
+                         'in [start,end) UTC <= orders_max; read-only list, no publication')
+        elif 'sales_max' in criteria:
             semantics = ('product sales_units <= sales_max AND sum(each picture-variant group SKU available_quantity) >= stock_min; '
                          'paid orders created in [start,end); cancellations excluded, returns/refunds not deducted')
         else:
@@ -126,6 +156,26 @@ class ScreeningWorkbench(models.Model):
             execute_tool='optimization_screen_execute', batch_id=row.batch_id.id or None)
 
     def _screen_collect(self, shop, criteria, checkpoint=None):
+        if shop.account_type == 'local':
+            try:
+                client = shop._mx_client('screening')
+            except UserError as exc:
+                raise AccessError('本土店尚未同步有效凭据') from exc
+            if checkpoint is not None:
+                bind_mx(checkpoint, shop.company_id.id, shop.id, shop.seller_id, criteria)
+                read = client._read
+
+                def fetch(path, query):
+                    if path == '/users/me':
+                        checkpoint['stage'] = 'authorization'
+                    elif path.startswith('/orders/'):
+                        checkpoint['stage'] = 'order_search' if path == '/orders/search' else 'order_details'
+                    else:
+                        checkpoint['stage'] = 'listing_search' if path.endswith('/items/search') else 'product_details'
+                    return read(path, query)
+
+                client._read = ReplayReads(checkpoint, fetch).get
+            return collect_mx(client, criteria)
         with screening_check('authorization', 'shop_token_unavailable', 'The shop token could not be read'):
             token = self._screen_run_token(shop) if self.env.context.get('_screening_run') else shop._token()
         def get(path, query=()):
@@ -227,8 +277,10 @@ class ScreeningWorkbench(models.Model):
         if not row:
             raise AccessError('筛选预览不存在或无权访问')
         row._authorize()
-        shop = self._screen_shop(row.shop_id.id)
-        if row.company_id != shop.company_id or row.seller_id != shop.marketplace_seller_id or row.criteria['site_id'] != shop.site:
+        shop = self._read_screen_shop(row.shop_id.id)
+        local = shop.account_type == 'local'
+        if (row.company_id != shop.company_id or row.seller_id != shop._effective_seller_id()
+                or row.criteria['site_id'] != shop.site or local != ('orders_max' in row.criteria)):
             raise AccessError('店铺归属或授权已改变，请重新预览')
         if digest != row.digest:
             raise ValidationError('请先展示解析后的预览，并传入原始 digest')
@@ -258,7 +310,8 @@ class ScreeningWorkbench(models.Model):
             source = dict(source, collection_started_at=started, **{k: v for k, v in window.items() if k != 'collection_started_at'})
             source['collection_started_at'] = window.get('collection_started_at', started)
             criteria_for_products=dict(row.criteria,require_all_skus_in_stock=False) if source.get('variant_groups_checked') else row.criteria
-            result = screen_products(products, orders, criteria_for_products, row.seller_id, source.get('orders_complete'))
+            evaluate = screen_mx if local else screen_products
+            result = evaluate(products, orders, criteria_for_products, row.seller_id, source.get('orders_complete'))
             if source.get('variant_groups_checked'):
                 expanded=[]
                 filter_sales = 'sales_max' in row.criteria
@@ -331,17 +384,26 @@ class ScreeningWorkbench(models.Model):
             if row.batch_id:
                 return row.outcome
             # Authorization is rechecked at the persistence boundary.
-            self._screen_shop(shop.id)
-            if run_line:
+            self._read_screen_shop(shop.id)
+            if run_line or local:
                 # Detect a binding change committed during the remote read.
                 self.env.cr.execute('SELECT id FROM meli_independent_store WHERE id=%s FOR SHARE', [shop.id])
                 shop.invalidate_recordset()
-                self._check_screen_line(run_line)
+                if run_line:
+                    self._check_screen_line(run_line)
+                if local and (shop.account_type != 'local' or shop.seller_id != row.seller_id
+                              or shop.company_id != row.company_id):
+                    raise AccessError('本土店绑定已改变')
             scoped = self.with_company(shop.company_id)
             batch = self.env[PREFIX + 'batch'].with_company(shop.company_id).create({'name': f'自动筛选 · {shop.name} · {row.request_key}'})
             cases = []
             lines = []
             for product in result['matches']:
+                if local:
+                    line = result_line(product['id'], None, product['available_quantity'], 'listed')
+                    lines.append(dict(line, listing_title=product.get('title'), order_count=product['order_count'],
+                                      sales_units=product['sales_units']))
+                    continue
                 scope=product.get('_variant_scope')
                 if scope:
                     fence=f'{shop.company_id.id}:{shop.id}:{product["id"]}'
@@ -401,6 +463,10 @@ class ScreeningWorkbench(models.Model):
                 lines.append(result_line(product['id'], scope, product.get('available_quantity'), 'created', case.id))
             row._save_result_list(lines, 'saved')
             outcome = dict(preview_id=row.id, batch_id=batch.id, case_ids=cases, matched=len(cases), result_list_counts=result_counts([line['disposition'] for line in lines], len(result['unknown'])), unknown=result['unknown'], evaluated=result['evaluated'], source=source, observed_at=observed_at, committed_at=committed_at)
+            if local:
+                outcome.update(matched=len(lines), read_only=True, items=[
+                    {k: line[k] for k in ('item_id', 'stock', 'order_count', 'sales_units')} for line in lines
+                ])
             bounded(outcome)
             row._set({'batch_id': batch.id, 'outcome': outcome})
             row.sudo()._set({'private_checkpoint': None})

@@ -629,3 +629,90 @@ class DomainTests(unittest.TestCase):
         bad = dict(cases['image.qc'], schema_version='1', evidence=evidence())
         bad['checks'][0]['status'] = 'unknown'
         self.reject('invalid_result', domain.validate_result, 'image.qc', bad)
+
+
+class LocalMXScreening(unittest.TestCase):
+    def setUp(self):
+        from odoo.addons.meli_platform_adapter import local_mx
+        self.adapter = local_mx
+        self.screen = importlib.import_module('optimization_unit.domain.screening')
+        self.resume = importlib.import_module('optimization_unit.domain.screening_resume')
+        self.criteria = self.screen.mx_criteria(dict(site_id='MLM', stock_min=16, orders_max=4),
+                                                datetime(2026, 11, 8, 0, 42, tzinfo=timezone.utc))
+        self.shop = types.SimpleNamespace(id=42, seller_id='7', site='MLM', account_type='local')
+        self.route = types.SimpleNamespace(code='mx_01')
+        self.client = local_mx.LocalMXClient(self.shop, 'fake', self.route)
+
+    def order(self, oid, item='MLM1', **extra):
+        record = dict(id=oid, seller={'id': 7}, status='paid', date_created=self.criteria['start'],
+                      order_items=[dict(item=dict(id=item, variation_id=vid), quantity=2) for vid in (11, 12)])
+        return dict(record, **extra)
+
+    def test_paid_order_boundaries_unknown_and_sku_dedup(self):
+        products = [dict(id='MLM'+str(i+1), seller_id=7, site_id='MLM', variations=[], available_quantity=q)
+                    for i, q in enumerate([16, 15, 16, None, 16])]
+        products[-1]['variations'] = [dict(id=1, available_quantity=15)]
+        orders = [self.order(i+1) for i in range(4)] + [self.order(i+10, 'MLM3') for i in range(5)]
+        evaluate = self.screen.screen_mx
+        result = evaluate(products, orders, self.criteria, '7', True)
+        self.assertEqual([(r['id'], r['order_count'], r['sales_units']) for r in result['matches']], [('MLM1', 4, 16)])
+        self.assertEqual([r['item_id'] for r in result['unknown']], ['MLM4', 'MLM5'])
+        with self.assertRaises(ValueError):
+            evaluate(products, [], self.criteria, '7', False)
+        with self.assertRaises(ValueError):
+            evaluate(products, [self.order(1, seller={'id': 8})], self.criteria, '7', True)
+        with self.assertRaises(ValueError):
+            self.screen.mx_criteria(dict(self.criteria, sales_max=4), None)
+
+    def test_local_api_paging_scope_and_time_filter(self):
+        from unittest.mock import patch
+        import json
+        def response(*rows, offset=0, total=2):
+            raw = dict(paging=dict(offset=offset, total=total, limit=50), results=rows)
+            return self.adapter.transport.PlatformResponse(200, [], io.BytesIO(json.dumps(raw).encode()))
+        start, end = self.criteria['start'], self.criteria['end']
+        error = self.adapter.transport.BffError
+        with patch.object(self.adapter.transport, 'send') as send:
+            send.side_effect = [response(self.order(1, buyer={'email':'secret'})),
+                                response(self.order(2, date_created=end), offset=1)]
+            orders = self.client.paid_orders(start, end)
+            self.assertEqual([str(o['id']) for o in orders], ['1'])
+            self.assertNotIn('secret', str(orders))
+            self.assertEqual(send.call_args.args, ('GET', '/orders/search'))
+            self.assertIs(send.call_args.kwargs['route'], self.route)
+            query = dict(send.call_args.kwargs['query'])
+            self.assertEqual((query['seller'], query['order.status'], query['offset']), ('7', 'paid', '1'))
+            self.assertGreaterEqual(self.screen.timestamp(query['order.date_created.to']), self.screen.timestamp(end))
+            for invalid in [response(), response(self.order(1), offset=1),
+                            response(self.order(1, seller={'id':99}), total=1), response(self.order(1, 'MLB1'), total=1),
+                            response(self.order(1), self.order(1))]:
+                send.side_effect = [invalid]
+                with self.assertRaises(error):
+                    self.client.paid_orders(start, end)
+            detail = self.order(10)
+            send.side_effect = [response({'id': 10}, total=1),
+                                self.adapter.transport.PlatformResponse(200, [], io.BytesIO(json.dumps(detail).encode()))]
+            self.assertEqual(len(self.client.paid_orders(start, end)), 1)
+            self.assertEqual(send.call_args.args, ('GET', '/orders/10'))
+            send.side_effect = [response({'id': 10, 'seller': {'id': 8}}, total=1)]
+            with self.assertRaises(error):
+                self.client.paid_orders(start, end)
+            send.reset_mock()
+            with self.assertRaises(error):
+                self.client.get_item('MLM1/../users/me')
+            with self.assertRaises(error):
+                self.adapter.LocalMXClient(self.shop, 'fake', None)
+            send.assert_not_called()
+
+    def test_bound_checkpoint_and_privacy(self):
+        checkpoint = {}
+        self.resume.bind_mx(checkpoint, 1, 42, '7', self.criteria)
+        checkpoint['responses'] = [{}]
+        for changed in [(1, 43, '7', self.criteria), (2, 42, '7', self.criteria),
+                        (1, 42, '8', self.criteria), (1, 42, '7', dict(self.criteria, end='changed'))]:
+            with self.assertRaises(self.resume.CheckpointExpired):
+                self.resume.bind_mx(checkpoint, *changed)
+        raw = dict(results=[self.order(1, buyer={'email':'secret'})], paging=dict(total=1, limit=50, offset=0))
+        saved = self.resume.minimized('/orders/search', raw)
+        self.assertNotIn('secret', str(saved))
+        self.assertEqual(saved['results'][0]['order_items'][0]['quantity'], 2)

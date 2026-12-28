@@ -28,7 +28,11 @@ class ScreeningLine(models.Model):
     variant_ids = ExactJson(required=True)
     stock = fields.Integer()
     stock_known = fields.Boolean()
+    listing_title = fields.Char()
+    order_count = fields.Integer()
+    sales_units = fields.Integer()
     disposition = fields.Selection([
+        ('listed', 'Read-only listing'),
         ('created', 'Created'), ('existing', 'Existing'), ('unresolved', 'Unresolved'),
     ], required=True)
     case_id = fields.Many2one(PREFIX + 'case', ondelete='restrict')
@@ -103,10 +107,10 @@ class ScreeningResultWorkbench(models.Model):
                 not isinstance(item, str) or not re.fullmatch(r'MLM[0-9]{1,18}', item) for item in items):
             raise ValidationError('请提供本页的墨西哥站商品 ID')
         try:
-            shop = self._screen_shop(shop_id)
+            shop = self._read_screen_shop(shop_id)
         except service.BffError as exc:
             raise AccessError('无法访问该店铺的订单') from exc
-        if shop.site != 'MLM' or screen.seller_id != shop.marketplace_seller_id:
+        if shop.site != 'MLM' or screen.seller_id != shop._effective_seller_id():
             raise ValidationError('当前店铺与筛选时的卖家或站点不一致')
         lines = self.env[PREFIX + 'screening.line'].sudo().search([
             ('screening_id', '=', screen.id), ('company_id', '=', self.env.company.id),
@@ -161,7 +165,7 @@ class ScreeningResultWorkbench(models.Model):
     def workbench_screening_results(self, batch_id, query='', disposition='', page=0):
         if type(page) is not int or page < 0:
             raise ValidationError('Invalid screening list request')
-        if not isinstance(query, str) or disposition not in ('', 'created', 'existing', 'exact', 'unresolved'):
+        if not isinstance(query, str) or disposition not in ('', 'created', 'existing', 'exact', 'unresolved', 'listed'):
             raise ValidationError('Invalid screening list filter')
         screen = self._screening_for_results(batch_id)
         if not screen:
@@ -197,7 +201,7 @@ class ScreeningResultWorkbench(models.Model):
                 payloads[cid] = payload
         display = self._page_display(visible_cases.browse(list(payloads)), payloads, include_metrics=False)
         readings = {}
-        if lines and shop.site == 'MLM' and screen.seller_id == shop.marketplace_seller_id:
+        if lines and shop.site == 'MLM' and screen.seller_id == shop._effective_seller_id():
             metrics = self.env[PREFIX + 'listing.orders7d'].sudo().search_fetch([
                 ('company_id', '=', self.env.company.id), ('shop_id', '=', shop.id),
                 ('seller_id', '=', screen.seller_id), ('item_id', 'in', lines.mapped('item_id'))],
@@ -214,6 +218,8 @@ class ScreeningResultWorkbench(models.Model):
             'rows': [{
                 'id': line.id, 'item_id': line.item_id, 'variant': line.variant_label or '',
                 'orders_7d': readings.get(line.item_id, {}),
+                **({'title': line.listing_title, 'order_count': line.order_count, 'sales_units': line.sales_units}
+                   if line.disposition == 'listed' else {}),
                 'stock': line.stock if line.stock_known else None, 'disposition': line.disposition,
                 'case_id': line.case_id.id if line.case_id.id in visible_ids else False,
                 **self._screening_row_display(line, payloads.get(line.case_id.id), display.get(line.case_id.id)),

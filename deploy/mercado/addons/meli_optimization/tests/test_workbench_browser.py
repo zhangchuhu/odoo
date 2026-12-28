@@ -12,6 +12,54 @@ from .test_garment_finalize import FinalizeCase
 class WorkbenchBrowserCase(HttpCase):
     browser_size = '1440x1000'
 
+    def test_local_screening_preview(self):
+        from datetime import timedelta
+        import os
+        from odoo import fields
+
+        stores = self.env['meli.independent.store'].sudo()
+        if 'token_version' not in stores._fields:
+            self.skipTest('Local preview requires meli_token_sync')
+        self.enterContext(patch.dict(os.environ, MELI_MX_CLIENT_ID='123', MELI_MX_ENABLED='1',
+                                    MELI_NODE_ROLE='replica', MELI_MX_READ_ENABLED='1',
+                                    MELI_MX_PROXY_URL='http://10.88.0.1:3128'))
+        for key in ('store_scope_v2', 'bulk_screening'):
+            self.env['ir.config_parameter'].sudo().set_param('meli_optimization.' + key, '1')
+        self.env.ref('base.user_admin').write({'group_ids': [(4, self.env.ref(group).id) for group in (
+            'meli_bff.group_reader', 'meli_oerp.group_mercadolibre_manager')]})
+        shop = stores.create(dict(name='MX pilot', account_type='local', seller_id='17', state='connected',
+                                  access_token='synthetic', expires_at=fields.Datetime.now()+timedelta(hours=3),
+                                  token_verified_at=fields.Datetime.now(), token_role='replica', token_enabled=True,
+                                  token_remote_id=501, token_status='healthy', token_version=1))
+        shop.write({'token_binding': shop._identity()})
+        os.environ['MELI_MX_PILOT_STORE_IDS'] = str(shop.id)
+        _prepare_gallery_browser(self)
+        action = self.env.ref('meli_optimization.workbench_action').id
+        self.browser_js(f'/odoo/action-{action}', """
+            (async () => {
+                const wait = async (fn, label) => {
+                    for (let i = 0; i < 150; i++) {
+                        const found = fn();
+                        if (found) return found;
+                        await new Promise(resolve => setTimeout(resolve, 100));
+                    }
+                    throw Error(label + ' ' + document.body.innerText.slice(0, 650));
+                };
+                const click = async text => (await wait(() => [...document.querySelectorAll('.meli-workbench button')]
+                    .find(el => el.innerText.includes(text) && !el.disabled), text)).click();
+                await click('优化批次');
+                await click('我的批量筛选');
+                await click('全选可用店铺');
+                await click('一键套用上次示例');
+                await wait(() => document.querySelector('.mw-bulk input[aria-label="订单数"]')?.value === '5', 'orders');
+                await click('预览筛选');
+                await wait(() => document.querySelector('.mw-bulk')?.innerText.includes('已付款订单最多 4 单'), 'preview');
+                await click('确认筛选 1 家店铺');
+                await wait(() => document.querySelector('.mw-bulk')?.innerText.includes('后台执行中'), 'confirm');
+                console.log('test successful');
+            })().catch(error => console.error(error));
+        """, login='admin', timeout=60)
+
     def test_switch_store_in_workbench(self):
         self.env['ir.config_parameter'].sudo().set_param('meli_optimization.store_scope_v2', '1')
         self.env.ref('base.user_admin').write({'group_ids': [(4, self.env.ref(group).id) for group in (

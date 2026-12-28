@@ -20,8 +20,10 @@ class ScreeningDispatch(models.Model):
     def _screen_run_token(self, shop):
         # Keep the identity check and credential read on the same fresh row.
         # Token refresh stays with the existing sync service.
+        if shop.account_type != 'global':
+            raise AccessError('本土店禁止直接读取访问令牌')
         with StoreCredentialStorage.refresh_context(shop) as current:
-            if (current.id != shop.id or current.state != 'connected' or current.company_id != self.env.company
+            if (current.account_type != 'global' or current.id != shop.id or current.state != 'connected' or current.company_id != self.env.company
                     or any(current[k] != shop[k] for k in ('seller_id','marketplace_seller_id','site','logistic_type'))):
                 raise AccessError('店铺已改绑，请重新预览')
             if getattr(current, 'token_role', False):

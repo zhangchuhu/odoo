@@ -19,7 +19,9 @@ class StoreScope(models.Model):
             raise AccessError('店铺已失效或不属于当前公司')
         shop.check_access('read')
         if screening:
-            self._screen_shop(shop.id)
+            self._read_screen_shop(shop.id)
+            if shop.account_type == 'local':
+                return shop
             if shop.site != 'MLM' or shop.logistic_type != 'fulfillment':
                 raise ValidationError('仅支持墨西哥 Full 仓')
             auth = shop.sudo()
@@ -66,7 +68,7 @@ class StoreScope(models.Model):
                     reason = '缺少店铺筛选权限'
                 except ValidationError as exc:
                     reason = str(exc)
-                rows.append(dict(id=shop.id, name=shop.name, site=shop.site, available=not reason,
+                rows.append(dict(id=shop.id, name=shop.name, site=shop.site, account_type=shop.account_type, available=not reason,
                                  reason=reason, warning=warning))
         return dict(company_id=self.env.company.id, enabled=enabled, stores=rows,
                     can_screen=enabled and editor and self._store_feature('bulk_screening'))

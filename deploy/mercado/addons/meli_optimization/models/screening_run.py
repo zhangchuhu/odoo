@@ -6,7 +6,7 @@ from odoo import api, fields, models
 from odoo.exceptions import AccessError, ValidationError
 from odoo.addons.meli_platform_adapter.transport import BffError
 from .optimization import PREFIX, ExactJson, bounded
-from ..domain.screening_run import freeze, summary
+from ..domain.screening_run import freeze, freeze_mx, summary
 
 RUN = PREFIX + 'screening.run'
 LINE = RUN + '.line'
@@ -42,9 +42,9 @@ class ScreeningRunLine(models.Model):
     shop_id = fields.Many2one('meli.independent.store', required=True, ondelete='restrict')
     screening_id = fields.Many2one(PREFIX + 'screening', required=True, ondelete='restrict')
     seller_id = fields.Char(required=True)
-    marketplace_seller_id = fields.Char(required=True)
+    marketplace_seller_id = fields.Char()
     site = fields.Char(required=True)
-    logistic_type = fields.Char(required=True)
+    logistic_type = fields.Char()
     semantics = fields.Text(required=True)
     state = fields.Char(required=True, default='preview', index=True)
     attempts = fields.Integer()
@@ -85,7 +85,8 @@ class ScreeningRunWorkbench(models.Model):
         row = line.screening_id
         if (line.run_id.requested_by.id != self.env.uid or line.company_id != self.env.company
                 or row.shop_id != shop or row.company_id != self.env.company or row.criteria != line.run_id.criteria
-                or row.seller_id != shop.marketplace_seller_id or any(line[k] != shop[k] for k in
+                or row.seller_id != shop._effective_seller_id()
+                or ('orders_max' in row.criteria) != (shop.account_type == 'local') or any(line[k] != shop[k] for k in
                     ('seller_id', 'marketplace_seller_id', 'site', 'logistic_type'))):
             raise AccessError('店铺身份已变化，请重新预览')
         return shop
@@ -110,10 +111,6 @@ class ScreeningRunWorkbench(models.Model):
             if old.input_digest != fingerprint:
                 raise ValidationError('条件已变化，请使用新请求重新预览')
             return ui.workbench_screen_run_status(old.id)
-        try:
-            criteria = freeze(filters, datetime.now(timezone.utc))
-        except ValueError as exc:
-            raise ValidationError(str(exc)) from exc
         shops, errors = [], []
         for sid in ids:
             try:
@@ -123,6 +120,13 @@ class ScreeningRunWorkbench(models.Model):
                 errors.append(f'#{sid} {reason}')
         if errors:
             raise ValidationError('请先处理或移除不可用店铺\n' + '\n'.join(errors))
+        local = shops[0].account_type == 'local'
+        if any(shop.account_type != shops[0].account_type for shop in shops):
+            raise ValidationError('本土店按订单数筛选，跨境店按件数筛选，请分开提交')
+        try:
+            criteria = (freeze_mx if local else freeze)(filters, datetime.now(timezone.utc))
+        except ValueError as exc:
+            raise ValidationError(str(exc)) from exc
         run = runs._append(dict(company_id=company, requested_by=self.env.uid, request_key=request_key,
                                 input_digest=fingerprint, criteria=criteria))
         identities = []
@@ -166,7 +170,7 @@ class ScreeningRunWorkbench(models.Model):
         for line in run.line_ids:
             try:
                 shop = self._wb_store(line.shop_id.id)
-                self._screen_shop(shop.id)
+                self._read_screen_shop(shop.id)
                 if any(shop[k] != line[k] for k in ('seller_id','marketplace_seller_id','site','logistic_type')):
                     raise AccessError('店铺已改绑')
             except (AccessError, ValidationError, BffError):

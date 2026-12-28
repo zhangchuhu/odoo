@@ -25,7 +25,16 @@ export class ScreeningRunPanel extends Component {
     label(value) { return LABELS[value] || value || '—'; }
     count(line,key) { return line.counts?.[key] ?? '—'; }
     active(run) { return ACTIVE.includes(run?.state); }
+    get local() {
+        return this.props.stores.some(shop => shop.account_type === 'local' && this.state.ids.includes(shop.id));
+    }
+    selectable(shop) {
+        return shop.available && (!this.state.ids.length || (shop.account_type === 'local') === this.local);
+    }
     get metrics() {
+        if (this.state.run?.criteria.orders_max !== undefined) {
+            return {evaluated:'已评估商品', matched:'清单商品', diagnostics:'异常'};
+        }
         return {evaluated:'已评估链接',matched:'命中变体组',created:'新建',existing:'已有',unresolved:'待核对',diagnostics:'异常'};
     }
     change() {
@@ -38,14 +47,18 @@ export class ScreeningRunPanel extends Component {
     toggle(id) {
         const ids=this.state.ids;
         this.state.ids=ids.includes(id) ? ids.filter(i=>i!==id) : [...ids,id];
+        if (this.local && this.state.salesOp === 'off') this.state.salesOp = 'lt';
         this.change();
     }
     selectAll() {
-        this.state.ids=this.props.stores.filter(s=>s.available).map(s=>s.id);
+        const eligible = this.props.stores.filter(s => s.available);
+        const local = this.state.ids.length ? this.local : eligible[0]?.account_type === 'local';
+        this.state.ids = eligible.filter(shop => (shop.account_type === 'local') === local).map(shop => shop.id);
+        if (local && this.state.salesOp === 'off') this.state.salesOp = 'lt';
         this.change();
     }
     example() {
-        Object.assign(this.state,{stockOp:'gt',stock:'15',salesOp:'lt',sales:'3',window:'rolling_168h',allSizes:false});
+        Object.assign(this.state,{stockOp:'gt',stock:'15',salesOp:'lt',sales:this.local ? '5' : '3',window:'rolling_168h',allSizes:false});
         this.change();
     }
     async fetchRun(action,args,background=false) {
@@ -82,8 +95,13 @@ export class ScreeningRunPanel extends Component {
     show(id,background=false) { return this.fetchRun('_status',[id],background); }
     preview() {
         const s=this.state;
-        const filters={stock_op:s.stockOp,stock_value:Number(s.stock),sales_op:s.salesOp,require_all_skus_in_stock:s.allSizes};
-        if (s.salesOp!=='off') Object.assign(filters,{sales_value:Number(s.sales),window:s.window});
+        const filters = {stock_op:s.stockOp, stock_value:Number(s.stock)};
+        if (this.local) {
+            Object.assign(filters, {orders_op:s.salesOp, orders_value:Number(s.sales), window:'rolling_168h'});
+        } else {
+            Object.assign(filters, {sales_op:s.salesOp, require_all_skus_in_stock:s.allSizes});
+            if (s.salesOp!=='off') Object.assign(filters,{sales_value:Number(s.sales),window:s.window});
+        }
         this.key ||= crypto.randomUUID();
         return this.fetchRun('_preview',[[...s.ids],this.key,filters]);
     }
