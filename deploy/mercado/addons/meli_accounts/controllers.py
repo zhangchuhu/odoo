@@ -9,9 +9,9 @@ from urllib.parse import urlencode
 import requests
 from markupsafe import escape
 from psycopg2 import Error as DatabaseError
-from odoo import fields, http
+from odoo import fields, http, models, tools
 from odoo.http import request
-from odoo.exceptions import UserError, ValidationError
+from odoo.exceptions import AccessDenied, UserError, ValidationError
 from odoo.addons.meli_platform_adapter import api as platform_api, oauth
 from odoo.addons.meli_platform_adapter.errors import PlatformError
 from odoo.addons.meli_oerp.controllers.main import MercadoLibreLogin
@@ -19,7 +19,6 @@ from .models import MANAGER as GROUP
 from .oauth_attempt import digest
 
 KEY = 'meli_independent_oauth'
-MX_KEY = 'meli_local_oauth'
 MX_PREFIX = 'store2_mx_'
 MX_HOST = 'erp.yingshi.dev'
 REDIRECT = 'https://' + MX_HOST + '/meli_login'
@@ -28,8 +27,8 @@ INVALID = 'Authorization unavailable or expired. Start again from the store page
 
 def _redact_callback(record):
     # Odoo's CommonRequestHandler logs the complete request target via werkzeug.
-    if '/meli_login?' in str(record.msg) or '/meli_login?' in str(record.args):
-        record.msg = re.sub(r'(/meli_login)\?[^\s"]*', r'\1', record.getMessage())
+    if '/meli_login' in str(record.msg) or '/meli_login' in str(record.args):
+        record.msg = re.sub(r'(/meli_login/?)\?[^\s"]*', r'\1', record.getMessage())
         record.args = ()
     return True
 
@@ -64,13 +63,41 @@ def _challenge(verifier):
     return base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b'=').decode()
 
 
-def _entries():
-    entries = request.session.get(MX_KEY, {})
-    now = time.time()
-    active = {key: item for key, item in entries.items() if item['expires'] > now}
-    if len(active) != len(entries):
-        request.session[MX_KEY] = active
-    return active
+def _session_hash():
+    # Odoo retains this random identifier on soft rotation and replaces it
+    # on login/logout. Never persist a session cookie or its raw identifier.
+    session_id = request.session.sid[:http.STORED_SESSION_BYTES]
+    return tools.hmac(request.env(su=True), 'meli-local-session', (session_id, request.env.uid))
+
+
+def _verifier(state_hash, session_hash):
+    # Concurrent requests can overwrite each other's whole session file.
+    # Derive the unique S256 verifier with a server secret instead of saving
+    # it. Only a live, single-use attempt can authorize an exchange.
+    return tools.hmac(request.env(su=True), 'meli-local-pkce', (session_hash, state_hash))
+
+
+def _live_attempts(session_hash, state_hash=None):
+    domain = [('user_id', '=', request.env.uid), ('session_digest', '=', session_hash),
+              ('stage', 'in', ('pending', 'exchanging')), ('expires_at', '>', fields.Datetime.now())]
+    if state_hash:
+        domain.append(('state_digest', '=', state_hash))
+    return request.env['meli.oauth.attempt'].sudo().search(domain, limit=1)
+
+
+def _current_store(store):
+    # Regular HTTP requests lack the active company context sent by RPC.
+    # The first cids value selects a company but cannot grant membership.
+    cookies = request.cookies.getlist('cids')
+    if not cookies:
+        return store if store.company_id == request.env.company else None
+    if len(cookies) != 1 or not re.fullmatch(r'[1-9][0-9]*(?:[-,][1-9][0-9]*)*', cookies[0]):
+        return None
+    selected = re.split('[-,]', cookies[0])
+    allowed = {str(company_id) for company_id in request.env.companies.ids}
+    if selected[0] != str(store.company_id.id) or not set(selected) <= allowed:
+        return None
+    return store.with_context(allowed_company_ids=[store.company_id.id])
 
 
 def _trusted_origin():
@@ -90,18 +117,18 @@ def _response_data(response):
         response.close()
 
 
-def _exchange_local(store, attempt_id, state_hash, entry, code):
+def _exchange_local(store, attempt_id, state_hash, session_hash, code):
     # A fresh snapshot under the refresh lock closes the claim/POST race.
     with store._token_transaction() as row:
         route, secret = row._local_authority()
         attempt = row.env['meli.oauth.attempt'].browse(attempt_id).exists()
-        if not attempt._matches(row, state_hash, digest(entry['binding']), 'exchanging'):
+        if not attempt._matches(row, state_hash, session_hash, 'exchanging'):
             return reply(INVALID)
         try:
             grant = _response_data(oauth.exchange({
                 'grant_type': 'authorization_code', 'client_id': attempt.app_id,
                 'client_secret': secret, 'code': code, 'redirect_uri': REDIRECT,
-                'code_verifier': entry['verifier']}, route=route))
+                'code_verifier': _verifier(state_hash, session_hash)}, route=route))
             seller = str(grant.get('user_id'))
             if (str(grant.get('token_type')).lower() != 'bearer'
                     or type(grant.get('expires_in')) is not int or not 0 < grant['expires_in'] <= 31536000
@@ -112,7 +139,7 @@ def _exchange_local(store, attempt_id, state_hash, entry, code):
             profile = _response_data(platform_api.request(
                 'GET', '/users/me', token=grant['access_token'], timeout=30, route=route))
             if (str(profile.get('id')) != seller or profile.get('site_id') != 'MLM'
-                    or not attempt._matches(row, state_hash, digest(entry['binding']), 'exchanging')):
+                    or not attempt._matches(row, state_hash, session_hash, 'exchanging')):
                 raise ValueError()
             with row.env.cr.savepoint():
                 row._accept_local_grant(grant, profile, attempt)
@@ -135,6 +162,19 @@ def store_for_user(store_id):
     if not request.env.user.has_group(GROUP):
         return None
     return request.env['meli.independent.store'].search([('id', '=', store_id)], limit=1)
+
+
+class CallbackErrors(models.AbstractModel):
+    _inherit = 'ir.http'
+
+    @classmethod
+    def _handle_error(cls, exception):
+        # HTTP dispatch normally forwards the complete URL to /web/login
+        # before calling any auth='user' endpoint. Do not relay OAuth codes.
+        if (isinstance(exception, (http.SessionExpiredException, AccessDenied))
+                and request.httprequest.path.rstrip('/') == '/meli_login'):
+            return reply('Session expired. Sign in and start a new authorization.', 401)
+        return super()._handle_error(exception)
 
 
 class StoreAuthorization(MercadoLibreLogin):
@@ -160,19 +200,17 @@ class StoreAuthorization(MercadoLibreLogin):
         return _private(request.redirect(url, local=False))
 
     def _start_local(self, store):
-        if not _trusted_origin() or 'token_version' not in store._fields:
+        store = _current_store(store)
+        if not store or not _trusted_origin() or 'token_version' not in store._fields:
             return reply(INVALID)
         state = MX_PREFIX + secrets.token_urlsafe(32)
         state_hash = digest(state)
-        binding, verifier = secrets.token_urlsafe(32), secrets.token_urlsafe(64)
+        session_hash = _session_hash()
+        verifier = _verifier(state_hash, session_hash)
         try:
-            app_id = store._begin_local_authorization(state_hash, digest(binding))
+            app_id = store._begin_local_authorization(state_hash, session_hash)
         except (UserError, PlatformError, DatabaseError):
             return reply(INVALID)
-        entries = {key: item for key, item in _entries().items() if item['store'] != store.id}
-        entries[state_hash] = {'store': store.id, 'verifier': verifier, 'binding': binding,
-                               'expires': time.time() + 900}
-        request.session[MX_KEY] = entries
         url = 'https://auth.mercadolibre.com.mx/authorization?' + urlencode({
             'client_id': app_id, 'response_type': 'code', 'redirect_uri': REDIRECT,
             'state': state, 'code_challenge': _challenge(verifier), 'code_challenge_method': 'S256'})
@@ -181,26 +219,26 @@ class StoreAuthorization(MercadoLibreLogin):
     def _finish_local(self, codes):
         if not _trusted_origin() or request.httprequest.path != '/meli_login':
             return reply(INVALID)
-        entries = _entries()
         state_hash = digest(codes['state'])
-        entry = entries.pop(state_hash, None)
-        if not entry:
+        session_hash = _session_hash()
+        attempt = _live_attempts(session_hash, state_hash)
+        if not attempt or attempt.stage != 'pending':
             return reply(INVALID)
-        request.session[MX_KEY] = entries
-        store = store_for_user(entry['store'])
+        store = store_for_user(attempt.store_id.id)
+        store = store and _current_store(store)
         if not store or 'token_version' not in store._fields:
             return reply(INVALID)
         cancelled = 'error' in codes or not codes.get('code')
         try:
-            attempt_id = store._claim_local_authorization(state_hash, digest(entry['binding']), cancelled)
+            attempt_id = store._claim_local_authorization(state_hash, session_hash, cancelled)
             if not attempt_id:
                 return reply('Authorization cancelled or denied.' if cancelled else INVALID)
-            return _exchange_local(store, attempt_id, state_hash, entry, codes['code'])
+            return _exchange_local(store, attempt_id, state_hash, session_hash, codes['code'])
         except (UserError, PlatformError, DatabaseError):
             # A failed commit must never trigger a second POST via ORM retry.
             return reply(INVALID)
 
-    @http.route(['/meli_login'], type='http', auth='user', methods=['GET'], website=True)
+    @http.route(['/meli_login'], type='http', auth='user', methods=['GET'], website=False, multilang=False)
     def index(self, **codes):
         args = request.httprequest.args
         if any(len(args.getlist(key)) != 1 for key in args) or request.httprequest.form:
@@ -208,10 +246,9 @@ class StoreAuthorization(MercadoLibreLogin):
         state = codes.get('state', '')
         if state.startswith(MX_PREFIX):
             return self._finish_local(codes)
-        if request.session.get(MX_KEY):
-            _entries()
+        if not state.startswith('store2_') and _live_attempts(_session_hash()):
             # meli_oerp uses str(datetime.now()) as its explicit legacy state.
-            if not state.startswith('store2_') and not re.fullmatch(
+            if not re.fullmatch(
                     r'\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d{6})?', state):
                 return reply(INVALID)
         pending = request.session.get(KEY)

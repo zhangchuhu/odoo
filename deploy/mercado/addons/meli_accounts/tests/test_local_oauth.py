@@ -3,7 +3,6 @@ import base64
 import hashlib
 import logging
 import os
-from copy import deepcopy
 from datetime import timedelta
 from unittest.mock import Mock, patch
 from urllib.parse import parse_qsl, urlsplit
@@ -13,7 +12,7 @@ from werkzeug.test import create_environ
 
 from odoo import fields, http
 from odoo.exceptions import AccessError
-from odoo.tests import TransactionCase, tagged
+from odoo.tests import HttpCase, TransactionCase, tagged
 from .. import controllers
 
 
@@ -53,9 +52,13 @@ class TestLocalOAuth(TransactionCase):
         self.exchange.return_value = response(dict(self.grant, user_id=seller))
         self.profile.return_value = response(dict(id=seller, nickname='Test', site_id='MLM'))
 
-    def call(self, store=None, query=(), session=None, env=None, origin='https://erp.yingshi.dev'):
+    def session_snapshot(self):
+        return http.Session(dict(self.session), self.session.sid)
+
+    def call(self, store=None, query=(), session=None, env=None, origin='https://erp.yingshi.dev', cids=None):
         path = '/meli/stores/%s/authorize' % store.id if store else '/meli_login'
-        environ = create_environ(path=path, base_url=origin, query_string=list(query))
+        environ = create_environ(path=path, base_url=origin, query_string=list(query),
+                                 headers={'Cookie': 'cids=' + cids} if cids is not None else {})
         req = http.Request(http.HTTPRequest(environ))
         req.env = env or self.user_env
         req.db = None
@@ -65,8 +68,8 @@ class TestLocalOAuth(TransactionCase):
                 return self.controller.start(store.id)
             return self.controller.index(**req.httprequest.args.to_dict())
 
-    def start(self, store):
-        result = self.call(store)
+    def start(self, store, **kwargs):
+        result = self.call(store, **kwargs)
         self.assertEqual(result.status_code, 303)
         url = urlsplit(result.location)
         self.assertEqual((url.scheme, url.netloc, url.path), ('https', 'auth.mercadolibre.com.mx', '/authorization'))
@@ -82,7 +85,11 @@ class TestLocalOAuth(TransactionCase):
         return self.call(query=[('state', params['state']), ('code', 'fake-code')], **kwargs)
 
     def test_two_stores_reverse_callbacks(self):
-        a, b = self.start(self.first), self.start(self.second)
+        # Both tabs started from the same disk state before either saved.
+        tab1, tab2 = self.session_snapshot(), self.session_snapshot()
+        a = self.start(self.first, session=tab1)
+        b = self.start(self.second, session=tab2)
+        self.session = tab2  # last session save wins
         for params, store, seller in ((b, self.second, 812), (a, self.first, 711)):
             self.identity(seller)
             result = self.callback(params)
@@ -102,13 +109,11 @@ class TestLocalOAuth(TransactionCase):
             self.assertEqual(store.token_version, 1)
             self.assertFalse(store.token_enabled)
             self.assertEqual(store.token_status, 'healthy')
-        self.assertFalse(self.session.get(controllers.MX_KEY))
+        self.assertFalse(self.session.is_dirty)
 
     def test_wrong_browser_or_company(self):
         params = self.start(self.first)
-        self.assertEqual(self.callback(params, session={}).status_code, 400)
-        other = deepcopy(dict(self.session))
-        next(iter(other[controllers.MX_KEY].values()))['binding'] = 'another-browser'
+        other = http.Session(dict(self.session), 'other-browser')
         self.assertEqual(self.callback(params, session=other).status_code, 400)
         company = self.env['res.company'].create({'name': 'Other company'})
         user = self.user_env.user.sudo()
@@ -117,6 +122,19 @@ class TestLocalOAuth(TransactionCase):
         env = self.user_env(context={'allowed_company_ids': [company.id, self.first.company_id.id]})
         self.assertGreaterEqual(self.callback(params, env=env).status_code, 400)
         self.exchange.assert_not_called()
+
+    def test_active_company_cookie_checked_twice(self):
+        company = self.env['res.company'].create({'name': 'Second company'})
+        user = self.user_env.user.sudo()
+        user.company_ids |= company
+        self.env.flush_all()
+        switched = '%s-1' % company.id
+        self.assertEqual(self.call(self.first, cids=switched).status_code, 400)
+        params = self.start(self.first, cids='1-%s' % company.id)
+        self.assertEqual(self.callback(params, cids=switched).status_code, 400)
+        self.assertEqual(self.callback(params, cids='bad').status_code, 400)
+        self.exchange.assert_not_called()
+        self.assertEqual(self.callback(params, cids='1').status_code, 303)
 
     def test_expired_or_duplicate_state(self):
         params = self.start(self.first)
@@ -146,7 +164,7 @@ class TestLocalOAuth(TransactionCase):
         params = self.start(self.first)
         # Re-enter via another cursor with a pre-claim copy of the session,
         # while the first request is still waiting for its POST response.
-        other = deepcopy(dict(self.session))
+        other = self.session_snapshot()
         def paused(*args, **kwargs):
             self.assertEqual(self.callback(params, session=other).status_code, 400)
             return response(self.grant)
@@ -189,7 +207,7 @@ class TestLocalOAuth(TransactionCase):
 
     def test_lost_response_no_replay(self):
         params = self.start(self.first)
-        other = deepcopy(dict(self.session))
+        other = self.session_snapshot()
         self.exchange.side_effect = requests.Timeout('synthetic-private-marker')
         result = self.callback(params)
         self.assertEqual(result.status_code, 502)
@@ -197,6 +215,7 @@ class TestLocalOAuth(TransactionCase):
         self.assertEqual(self.callback(params, session=other).status_code, 400)
         self.exchange.assert_called_once()
         attempt = self.env['meli.oauth.attempt'].sudo().search([('store_id', '=', self.first.id)])
+        attempt.invalidate_recordset()  # claim and exchange use their own cursors
         self.assertEqual(attempt.stage, 'unknown')
 
     def test_source_gate_and_stale_version(self):
@@ -229,7 +248,8 @@ class TestLocalOAuth(TransactionCase):
 
     def test_callback_log_redaction(self):
         with self.assertLogs('werkzeug', level='INFO') as logs:
-            logging.getLogger('werkzeug').info('"%s" %s', 'GET /meli_login?code=leak-marker&state=x HTTP/1.1', 303)
+            for path in ('/meli_login', '/meli_login/'):
+                logging.getLogger('werkzeug').info('"%s" %s', f'GET {path}?code=leak-marker&state=x HTTP/1.1', 303)
         self.assertNotIn('leak-marker', str(logs.output))
         with self.assertLogs('odoo.sql_db', level='INFO') as logs:
             logging.getLogger('odoo.sql_db').info('bad query: %s', 'UPDATE meli_independent_store SET access_token=leak-marker')
@@ -237,3 +257,15 @@ class TestLocalOAuth(TransactionCase):
         with self.assertNoLogs(controllers.MercadoLibreLogin.__module__, level='INFO'):
             logging.getLogger(controllers.MercadoLibreLogin.__module__).info(
                 'Meli: Authorize: REDIRECT_URI: example, code: leak-marker')
+
+
+@tagged('post_install', '-at_install')
+class TestOAuthHTTP(HttpCase):
+    def test_expired_session_never_forwards_query(self):
+        response = self.url_open('/meli_login?state=store2_mx_private-marker&code=private-marker',
+                                 headers={'Accept-Language': 'es-MX'}, allow_redirects=False)
+        self.assertEqual(response.status_code, 401)
+        self.assertNotIn('Location', response.headers)
+        self.assertNotIn('private-marker', response.text)
+        self.assertEqual(response.headers['Cache-Control'], 'no-store')
+        self.assertEqual(response.headers['Referrer-Policy'], 'no-referrer')

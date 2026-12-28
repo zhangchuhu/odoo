@@ -1,4 +1,4 @@
-"""Private, single-use OAuth claims. Only digests leave the server session."""
+"""Private, single-use OAuth claims. Only state and session digests are persisted."""
 from datetime import timedelta
 import hashlib
 
@@ -19,7 +19,7 @@ class OAuthAttempt(models.Model):
     _rec_name = 'store_id'
 
     state_digest = fields.Char(required=True)
-    session_digest = fields.Char(required=True)
+    session_digest = fields.Char(required=True, index=True)
     user_id = fields.Many2one('res.users', required=True)
     company_id = fields.Many2one('res.company', required=True)
     store_id = fields.Many2one('meli.independent.store', required=True, ondelete='cascade')
