@@ -355,3 +355,69 @@ class TestSync(TransactionCase):
         shop.invalidate_recordset()
         self.assertEqual(shop.token_status, 'healthy')
         self.assertEqual(shop.token_version, 2)
+
+    def test_interrupted_refresh_must_reauthorize(self):
+        from types import SimpleNamespace
+        shop = self._local('source')
+        shop.write(dict(state='connected', seller_id='333', refresh_token='one-use', token_version=7,
+                        token_role='source', token_enabled=True, token_binding=dict(shop._identity(), seller_id='333')))
+        claims = self.env['meli.oauth.attempt'].sudo().create([
+            dict(state_digest=stage, session_digest='session', user_id=shop.env.uid, company_id=shop.company_id.id,
+                 store_id=shop.id, app_id='555', token_version=7, stage=stage,
+                 expires_at=fields.Datetime.now() + timedelta(minutes=15))
+            for stage in ('pending', 'exchanging')])
+        self.env.flush_all()
+        with patch.object(protocol, 'exchange', side_effect=RuntimeError('interrupted')) as exchange, \
+             patch.object(protocol, 'verify') as verify:
+            # Odoo's assertRaises rolls back the outer test savepoint too.
+            try:
+                shop._refresh_source()
+            except RuntimeError as exc:
+                self.assertEqual(str(exc), 'interrupted')
+            else:
+                self.fail('Expected interrupted exchange')
+            shop.invalidate_recordset()
+            self.assertEqual(shop.token_status, 'pending')
+            attempt = shop.token_attempt
+            self.assertTrue(attempt)
+            with self.assertRaises(UserError):
+                shop._reconcile_local_refresh('333', 7, attempt)
+            shop.token_checked_at = fields.Datetime.now() - timedelta(minutes=6)
+            self.env.flush_all()
+            shop._refresh_source()
+            shop._reconcile_local_refresh('333', 7, attempt)
+            shop.invalidate_recordset()
+            claims.invalidate_recordset()
+            self.assertEqual(claims.mapped('stage'), ['superseded', 'superseded'])
+            self.assertEqual((shop.token_status, shop.token_version), ('unknown', 7))
+            self.assertFalse(shop.token_attempt or shop.token_verified_at or shop.token_retry_at)
+            self.assertEqual(shop.refresh_token, 'one-use')
+            with self.assertRaises(UserError):
+                shop._reconcile_local_refresh('333', 7, attempt)
+            shop._refresh_source()
+            exchange.assert_called_once()
+            verify.assert_not_called()
+        fresh = SimpleNamespace(store_id=shop, app_id='555', token_version=7, stage='exchanging',
+                                expected_seller='333')
+        grant = dict(user_id=333, token_type='Bearer', access_token='fresh', refresh_token='new', expires_in=21600)
+        shop._accept_local_grant(grant, dict(id=333, site_id='MLM'), fresh)
+        self.assertEqual((shop.token_status, shop.token_version), ('healthy', 8))
+        self.assertEqual(shop.refresh_token, 'new')
+
+    def test_reconcile_rechecks_pending_snapshot_and_authority(self):
+        import os
+        shop = self._local('source')
+        shop.write(dict(state='connected', seller_id='333', refresh_token='old', token_version=7,
+                        token_role='source', token_enabled=True, token_binding=dict(shop._identity(), seller_id='333'),
+                        token_status='pending', token_attempt='current',
+                        token_checked_at=fields.Datetime.now() - timedelta(minutes=6)))
+        self.env.flush_all()
+        for args in (('333', 7, 'other'), ('333', 8, 'current'), ('334', 7, 'current')):
+            with self.assertRaises(UserError):
+                shop._reconcile_local_refresh(*args)
+        with self.assertRaises(AccessError):
+            shop.with_user(self.env.ref('base.public_user'))._reconcile_local_refresh('333', 7, 'current')
+        with patch.dict(os.environ, MELI_NODE_ROLE='replica'), self.assertRaises(UserError):
+            shop._reconcile_local_refresh('333', 7, 'current')
+        shop.invalidate_recordset()
+        self.assertEqual((shop.token_status, shop.token_attempt, shop.token_version), ('pending', 'current', 7))

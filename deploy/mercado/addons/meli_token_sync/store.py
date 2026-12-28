@@ -122,7 +122,8 @@ class TokenStore(models.Model):
     def _record_token_state(self, status, error=None, delay=0, **values):
         now = fields.Datetime.now()
         failures = self.token_failures + 1 if error else 0
-        if error and not delay:
+        # Zero selects the usual backoff. None freezes an interrupted grant.
+        if error and delay == 0:
             delay = (30, 120, 300, 900)[min(failures - 1, 3)]
         entry = dict(at=str(now), status=status, error=error, version=values.get('token_version', self.token_version))
         if error or status != self.token_status or 'token_synced_at' in values:

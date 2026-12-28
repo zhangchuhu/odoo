@@ -38,6 +38,32 @@ class Source(models.Model):
         row.write(dict(token_enabled=True, mx_confirm_seller=False))
         return True
 
+    def _reconcile_local_refresh(self, expected_seller, expected_version, expected_attempt):
+        """Retire one interrupted intent from the source admin shell. Never retry its grant."""
+        self.ensure_one()
+        if not self.env.su:
+            raise AccessError('仅授权服务器管理员可处理未决轮换')
+        with self._token_transaction() as row:
+            try:
+                row._guard_local('source')
+            except protocol.Failure:
+                raise UserError('请检查本土授权端配置') from None
+            if (row.company_id != self.env.company or row.token_role != 'source' or not row._bound()
+                    or row.seller_id != expected_seller or type(expected_version) is not int
+                    or row.token_version != expected_version or row.token_status != 'pending'
+                    or not expected_attempt or row.token_attempt != expected_attempt
+                    or not row.token_checked_at or row.token_checked_at > fields.Datetime.now() - timedelta(minutes=5)):
+                raise UserError('未决轮换不足五分钟或授权状态已变更，请重新核对')
+            # The refresh worker checks token_attempt again under this same lock.
+            # Retiring it also prevents older browser callbacks for this version
+            # from supplying a grant after the operator has requested recovery.
+            row.env['meli.oauth.attempt'].search([
+                ('store_id', '=', row.id), ('stage', 'in', ('pending', 'exchanging')),
+            ]).write({'stage': 'superseded'})
+            row._record_token_state('unknown', 'refresh_interrupted', delay=None,
+                                    token_attempt=False, token_verified_at=False)
+        return True
+
     def _refresh_source(self):
         # Persist an intent before sending. After a crash another process sees
         # pending and can only reconcile, never replay the same exchange.
