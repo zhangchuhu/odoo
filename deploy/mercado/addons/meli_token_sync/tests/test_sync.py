@@ -148,3 +148,210 @@ class TestSync(TransactionCase):
         self.assertEqual(self.store.refresh_token, 'b')
         self.assertEqual(self.store.token_status, 'unverified')
         self.assertFalse(self.store._usable())
+
+    def test_global_v1_binding(self):
+        self.assertTrue(protocol.matches(self.store._identity(), self.row))
+        for field in ('company_id', 'seller_id', 'marketplace_seller_id', 'site', 'logistic_type'):
+            self.assertFalse(protocol.matches(self.store._identity(), dict(self.row, **{field: False})))
+
+    def test_local_cannot_downgrade(self):
+        local = dict(company_id=1, schema_version=2, account_type='local', seller_id='111',
+                     site='MLM', oauth_app_id='555', egress_code='mx_01')
+        self.assertTrue(protocol.matches(local, local))
+        for field in local:
+            self.assertFalse(protocol.matches(local, {k: v for k, v in local.items() if k != field}))
+        self.assertFalse(protocol.matches(self.store._identity(), dict(self.row, **local)))
+        self.assertFalse(protocol.matches(dict(self.row, **local), self.row))
+
+    def test_app_mismatch(self):
+        local = dict(self.row, schema_version=2, account_type='local', oauth_app_id='555', egress_code='mx_01')
+        with self.assertRaises(protocol.Failure):
+            protocol.check_export(dict(local, oauth_app_id='556'), local, 3, 1, fields.Datetime.now())
+
+    def _local(self, role):
+        import os
+        self.enterContext(patch.dict(os.environ, MELI_MX_ENABLED='1', MELI_MX_CLIENT_ID='555',
+                                     MELI_MX_CLIENT_SECRET='mock-secret' if role == 'source' else '',
+                                     MELI_NODE_ROLE=role, MELI_MX_PROXY_URL='http://10.88.0.1:3128'))
+        shop = self.store.create(dict(name='Local MX', account_type='local'))
+        os.environ['MELI_MX_PILOT_STORE_IDS'] = str(shop.id)
+        self.env.flush_all()
+        return shop
+
+    def test_refresh_once_after_lost_response(self):
+        shop = self._local('source')
+        shop.write(dict(state='connected', seller_id='333', refresh_token='one-use', token_version=1,
+                        token_role='source', token_enabled=True, token_binding=dict(shop._identity(), seller_id='333')))
+        self.env.flush_all()
+        with patch.object(protocol.requests, 'Session') as Session:
+            session = Session.return_value.__enter__.return_value
+            session.post.side_effect = protocol.requests.ReadTimeout()
+            shop._refresh_source()
+            shop._refresh_source()
+            session.post.assert_called_once()
+            self.assertFalse(session.trust_env)
+            self.assertEqual(session.post.call_args.kwargs['proxies']['https'], 'http://10.88.0.1:3128')
+            self.assertEqual(session.post.call_args.kwargs['data']['client_id'], '555')
+        shop.invalidate_recordset()
+        self.assertEqual(shop.token_status, 'unknown')
+
+    def test_replica_no_refresh_secret(self):
+        shop = self._local('replica')
+        ident = dict(shop._identity(), seller_id='444')
+        shop.write(dict(state='connected', seller_id='444', token_role='replica', token_remote_id=17,
+                        token_binding=ident, token_enabled=True))
+        self.env.flush_all()
+        data = dict(ident, id=17, version=1, access_token='local', status='healthy', expires_at=self.row['expires_at'])
+        with patch.object(protocol, 'pull', return_value={'17': data}) as pull, patch.object(protocol, 'verify') as verify:
+            shop._pull_stores()
+            pull.assert_called_once_with({'17': -1}, local=True)
+            verify.assert_called_once_with('local', ident)
+        shop.invalidate_recordset()
+        self.assertFalse(shop.refresh_token)
+        self.assertEqual(shop._mx_access_token(), 'local')
+        with self.assertRaises(UserError):
+            shop._token()
+        with self.assertRaises(protocol.Failure):
+            shop._accept_export(dict(data, refresh_token='invalid'), True)
+        with self.assertRaises(protocol.Failure):
+            shop._accept_export(dict(data, expires_at=str(fields.Datetime.now() + timedelta(hours=7))), True)
+
+    def test_bind_pending_local(self):
+        shop = self._local('replica')
+        data = dict(shop._identity(), seller_id='444', id=17, version=1, status='healthy', expires_at=self.row['expires_at'])
+        with patch.object(protocol, 'pull', return_value={'17': data}) as pull:
+            shop._bind_local(17, '444')
+            pull.assert_called_once_with({'17': -2}, local=True)
+        shop.invalidate_recordset()
+        self.assertTrue(shop._bound())
+        self.assertFalse(shop.token_enabled or shop.access_token or shop.refresh_token)
+        self.assertEqual(shop.token_status, 'waiting')
+        self.assertEqual(shop.token_remote_id, 17)
+        with self.assertRaises(UserError):
+            shop._mx_access_token()
+
+    def test_duplicate_remote_rejected(self):
+        shop = self._local('replica')
+        self.store.write(dict(token_role='replica', token_remote_id=17))
+        self.env.flush_all()
+        data = dict(shop._identity(), seller_id='444', id=17, version=1, status='healthy', expires_at=self.row['expires_at'])
+        with patch.object(protocol, 'pull', return_value={'17': data}), self.assertRaises(protocol.Failure):
+            shop._bind_local(17, '444')
+        shop.invalidate_recordset()
+        self.assertFalse(shop.token_role)
+
+    def test_metadata_only_before_confirm(self):
+        shop = self._local('replica')
+        data = dict(shop._identity(), seller_id='444', id=17, version=1, status='healthy', expires_at=self.row['expires_at'])
+        for changes in ({'access_token': 'invalid'}, {'seller_id': '445'}, {'status': 'pending'}, {'oauth_app_id': '556'}):
+            with patch.object(protocol, 'pull', return_value={'17': dict(data, **changes)}) as pull, self.assertRaises(protocol.Failure):
+                shop._bind_local(17, '444')
+            pull.assert_called_once_with({'17': -2}, local=True)
+        shop.invalidate_recordset()
+        self.assertFalse(shop.token_role)
+
+    def test_source_confirmation_and_export_isolation(self):
+        from types import SimpleNamespace
+        from .. import export
+        shop = self._local('source')
+        attempt = SimpleNamespace(store_id=shop, app_id='555', token_version=0, stage='exchanging',
+                                  expected_seller=False)
+        grant = dict(user_id=444, token_type='Bearer', access_token='test', refresh_token='private', expires_in=21600)
+        profile = dict(id=444, site_id='MLM', nickname='Local test')
+        shop._accept_local_grant(grant, profile, attempt)
+        self.assertEqual(shop.token_version, 1)
+        self.assertFalse(shop.token_enabled)
+        key = str(shop.id)
+        payload = dict(schema_version=2, versions={key: -2})
+
+        def select(request):
+            self.env.flush_all()
+            _, query, args = export._request(request)
+            self.env.cr.execute(query, args)
+            return {r['id']: r for r in self.env.cr.dictfetchall()}
+
+        self.assertNotIn(shop.id, select(payload))
+        shop.mx_confirm_seller = '445'
+        with self.assertRaises(UserError):
+            shop.action_enable_local_sync()
+        shop.mx_confirm_seller = '444'
+        shop.action_enable_local_sync()
+        self.assertTrue(shop.token_enabled)
+        self.assertEqual(shop.token_version, 1)
+        self.assertNotIn(shop.id, select({key: -1}))
+        self.assertIn(self.store.id, select({str(self.store.id): -2}))
+        result = select(payload)
+        self.assertNotIn(self.store.id, result)
+        self.assertNotIn('access_token', result[shop.id])
+        self.assertNotIn('refresh_token', result[shop.id])
+        self.assertTrue(protocol.matches(shop._identity(), result[shop.id]))
+        attempt.token_version = 1
+        attempt.expected_seller = '444'
+        shop._accept_local_grant(dict(grant, access_token='updated'), profile, attempt)
+        self.assertEqual(shop.token_version, 2)
+        self.assertTrue(shop.token_enabled)
+        shop.token_binding = dict(shop._identity(), oauth_app_id='556')
+        self.assertNotIn(shop.id, select(payload))
+
+    def test_sample_only_uses_local_route(self):
+        shop = self._local('replica')
+        identity = dict(shop._identity(), seller_id='444')
+        with patch.object(protocol.requests, 'Session') as Session:
+            session = Session.return_value.__enter__.return_value
+            response = session.get.return_value.__enter__.return_value
+            response.status_code = 200
+            response.json.side_effect = [dict(id=444, site_id='MLM'), dict(results=['MLM123']),
+                                         dict(id='MLM123', seller_id=444, site_id='MLM')]
+            self.assertEqual(protocol.verify('local', identity, sample=True), 'MLM123')
+            self.assertFalse(session.trust_env)
+            self.assertEqual([call.args[0] for call in session.get.call_args_list],
+                             [protocol.API + path for path in ('/users/me', '/users/444/items/search', '/items/MLM123')])
+            for call in session.get.call_args_list:
+                self.assertFalse(call.kwargs['allow_redirects'])
+                self.assertEqual(call.kwargs['proxies']['https'], 'http://10.88.0.1:3128')
+
+    def test_v2_envelope_and_mixed_batches(self):
+        import json
+        import os
+        shop = self._local('replica')
+        identity = dict(shop._identity(), seller_id='444')
+        shop.write(dict(state='connected', seller_id='444', token_role='replica', token_remote_id=17,
+                        token_binding=identity, token_enabled=True))
+        self.store.write(dict(token_role='replica', token_remote_id=3))
+        self.env.flush_all()
+        shops = self.store | shop
+        with patch.object(protocol.subprocess, 'run') as ssh:
+            ssh.return_value.returncode = 0
+            ssh.return_value.stdout = '{}'
+            shops._pull_stores(force=True)
+            self.assertEqual([json.loads(call.kwargs['input']) for call in ssh.call_args_list],
+                             [{'3': -1}, {'schema_version': 2, 'versions': {'17': -1}}])
+            ssh.reset_mock()
+            os.environ['MELI_MX_PILOT_STORE_IDS'] = ''
+            shops._pull_stores(force=True)
+            ssh.assert_called_once()
+            self.assertEqual(json.loads(ssh.call_args.kwargs['input']), {'3': -1})
+            data = self.store.token_dashboard('check')
+            self.assertEqual(next(r for r in data if r['id'] == shop.id)['comparison'], 'route')
+
+    def test_local_rotation_verify_retries_only_get(self):
+        shop = self._local('source')
+        shop.write(dict(state='connected', seller_id='333', refresh_token='old', token_version=1,
+                        token_role='source', token_enabled=True, token_binding=dict(shop._identity(), seller_id='333')))
+        self.env.flush_all()
+        grant = dict(access_token='new', refresh_token='rotated', expires_in=21600)
+        with patch.object(protocol, 'exchange', return_value=grant) as exchange, \
+             patch.object(protocol, 'verify', side_effect=[protocol.Failure('verify_network'), None]) as verify:
+            shop._refresh_source()
+            shop.invalidate_recordset()
+            self.assertEqual(shop.token_status, 'unverified')
+            self.assertEqual(shop.refresh_token, 'rotated')
+            self.assertEqual(shop.token_version, 2)
+            shop.write(dict(token_retry_at=False, token_rotated_at=fields.Datetime.now() - timedelta(hours=4)))
+            self.env.flush_all()
+            shop._refresh_source()
+            exchange.assert_called_once()
+            self.assertEqual(verify.call_count, 2)
+        shop.invalidate_recordset()
+        self.assertEqual(shop.token_status, 'healthy')
+        self.assertEqual(shop.token_version, 2)

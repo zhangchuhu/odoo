@@ -16,11 +16,19 @@ def run(env, args):
     from odoo.addons.meli_token_sync import protocol
     stores = env['meli.independent.store']
     approved = stores.search([('company_id', '=', env.company.id), ('token_role', '=', 'replica')], order='id')
+    if args.action == 'bind-local':
+        row = stores.search([('id', '=', args.shop_id), ('company_id', '=', env.company.id)])
+        row.ensure_one()
+        row._bind_local(args.remote_id, args.expected_seller)
+        print('Local mapping verified', row.id, args.remote_id)
+        return 0
     if args.action == 'bind':
         if not args.shop_id or not args.remote_id:
             raise ValueError('specify local and remote store')
         row = stores.search([('id', '=', args.shop_id), ('company_id', '=', env.company.id)])
         row.ensure_one()
+        if row.account_type != 'global':
+            raise protocol.Failure('identity')
         key = str(args.remote_id)
         metadata = protocol.pull({key: -2}).get(key, {})
         with row._token_transaction() as current:
@@ -46,6 +54,10 @@ def run(env, args):
         for store in approved:
             try:
                 with store._token_transaction(lock=False) as row:
+                    if row.account_type == 'local':
+                        if not args.shop_id or not env.su:
+                            raise protocol.Failure('explicit_shop_required')
+                        row._guard_local('replica')
                     if not row._usable() or row.refresh_token:
                         raise protocol.Failure('unavailable')
                     item = protocol.verify(row.access_token, row._identity(), sample=True)
@@ -58,7 +70,7 @@ def run(env, args):
     rows = stores.token_dashboard(action, args.shop_id)
     failures = 0
     for row in rows:
-        if not args.shop_id or row['id'] == args.shop_id:
+        if row['id'] in approved.ids:
             row.pop('history')
             print(json.dumps(row, ensure_ascii=False, default=str))
             failures += (row['status'] not in ('healthy', 'disabled') or
@@ -68,15 +80,18 @@ def run(env, args):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('action', choices=['status', 'sync', 'check', 'sample', 'bind', 'enable', 'disable'])
+    parser.add_argument('action', choices=['status', 'sync', 'check', 'sample', 'bind', 'bind-local', 'enable', 'disable'])
     group = parser.add_mutually_exclusive_group()
     group.add_argument('--shop-id', type=int)
     group.add_argument('--all', action='store_true')
+    parser.add_argument('--expected-seller')
     parser.add_argument('--remote-id', type=int)
     parser.add_argument('--force', action='store_true')
     args = parser.parse_args()
-    if args.action in ('bind', 'enable', 'disable') and not args.shop_id:
+    if args.action in ('bind', 'bind-local', 'enable', 'disable') and not args.shop_id:
         parser.error('explicit --shop-id required')
+    if args.action == 'bind-local' and (not args.remote_id or not args.expected_seller):
+        parser.error('explicit --remote-id and --expected-seller required')
     conf = ROOT / '.local/odoo.conf'
     options = ConfigParser(interpolation=None)
     options.read(conf)
