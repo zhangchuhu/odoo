@@ -155,6 +155,8 @@ class PatrolDispatch(models.Model):
                         row._set(dict(state='incomplete', finished_at=fields.Datetime.now(), diagnostics=result,
                                       checkpoint=None, next_retry_at=False))
                     else:
+                        if role == 'publish':
+                            result.update(state=row.state, publication_id=row.publication_id.id)
                         # Never discard an in-flight publication or release its exclusion.
                         row._set(dict(reasons=[result['code']], next_retry_at=fields.Datetime.now() + LEASE))
                 else:

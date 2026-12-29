@@ -17,6 +17,7 @@ from ..domain.variant_groups import publishable_variants
 from ..domain.image_batch_plan import plan_global_batches, start_plan, batch_update_payload, reconcile_batch_step, finish_batch_step, retry_batch_step, group_picture_capacity, select_publish_images, propose_limit_reduction
 
 _logger = logging.getLogger(__name__)
+_PATROL_PUBLISH = object()
 
 class ImagePublication(models.Model):
     _name = PREFIX + 'image.publication'
@@ -188,8 +189,25 @@ class ImagePublishingWorkbench(models.Model):
         return capacity, limit_code
 
     def _image_publish_check_patrol(self, proposal_id):
-        if self.env[PREFIX + 'patrol.line'].sudo().search_count([('proposal_id', '=', proposal_id)], limit=1):
+        line = self.env[PREFIX + 'patrol.line'].sudo().search([('proposal_id', '=', proposal_id)], limit=1)
+        if not line:
+            # A retired proposal may no longer be the line's current approval.
+            proposal = self.env[PREFIX + 'proposal'].sudo().browse(proposal_id).exists()
+            if proposal:
+                proposal._check_patrol_approval(proposal.payload)
+            return
+        if (self.env.context.get('_patrol_publish') is not _PATROL_PUBLISH
+                or not line.lease_id or self.env.context.get('_patrol_token') != line.lease_id
+                or line.approved_by.id != self.env.uid):
             raise AccessError('巡检方案只能由后台按审批清单发布')
+        return line
+
+    def _image_publish_parent_busy(self, seller_id, parent_id):
+        active = self.env[PREFIX + 'image.publication'].sudo().search([
+            ('state', 'in', ['queued', 'uploading', 'linking', 'updating', 'reconciliation_required'])])
+        return any(isinstance(job.preview, dict) and job.preview.get('seller_id') == seller_id
+                   and isinstance(job.preview.get('target'), dict)
+                   and job.preview['target'].get('parent_id') == parent_id for job in active)
 
     @api.model
     def workbench_image_publish_preview(self, case_id, proposal_id, digest, variant_id=None, image_indices=None):
@@ -273,9 +291,7 @@ class ImagePublishingWorkbench(models.Model):
             if existing.actor_id.id != self.env.uid:
                 raise ValidationError('该图片方案已有其他用户发起的发布，请由发起人继续处理')
             return {'id':existing.id, 'state':existing.state}
-        active = model.sudo().search([('state', 'in', ['queued','uploading','linking','updating','reconciliation_required'])])
-        if any(isinstance(job.preview, dict) and job.preview.get('seller_id') == preview['seller_id']
-               and isinstance(job.preview.get('target'), dict) and job.preview['target'].get('parent_id') == preview['target']['parent_id'] for job in active):
+        if self._image_publish_parent_busy(preview['seller_id'], preview['target']['parent_id']):
             raise ValidationError('该平台商品已有发布操作未完成，请先处理')
         progress = {'phase':'ready', 'uploaded':[], 'total':len(preview['desired_value'])}
         if preview['target'].get('selected_group_variant_ids'):
@@ -381,6 +397,7 @@ class ImagePublishingWorkbench(models.Model):
         row = self.env[PREFIX + 'image.publication'].browse(publication_id).exists()
         if not row or row.case_id != case or row.actor_id.id != self.env.uid:
             raise AccessError('发布记录不属于当前用户或商品')
+        self._image_publish_check_patrol(row.proposal_id.id)
         row._authorize('editor')
         case._lock()
         row._lock()
@@ -422,11 +439,24 @@ class ImagePublishingWorkbench(models.Model):
     def _image_publish_fence(self, publication_id, nonce):
         # The dispatch marker is committed before making an external request.
         with self.env.registry.cursor() as cr:
+            if self.env.context.get('_patrol_publish') is _PATROL_PUBLISH:
+                self.env.registry.check_signaling(cr)
             env = api.Environment(cr, self.env.uid, dict(self.env.context))
             row = env[PREFIX + 'image.publication'].browse(publication_id).exists()
             if not row or row.actor_id.id != env.uid:
                 raise AccessError('发布记录不属于当前用户')
             row._authorize('editor')
+            ui = env[PREFIX + 'case']
+            line = ui._image_publish_check_patrol(row.proposal_id.id)
+            if line:
+                ui.sudo()._patrol_lease('line', line.id, line.lease_id)
+                ui._patrol_authorize_publish(line)
+                # Read the persisted emergency stop, even if the process cache
+                # still holds the value from before the platform preflight.
+                enabled = env['ir.config_parameter'].sudo().search([
+                    ('key', '=', 'meli_optimization.patrol_publish_enabled')], limit=1).value
+                if line.publication_id != row or enabled != '1':
+                    raise AccessError('巡检发布已暂停')
             row._lock()
             try:
                 progress = mark_dispatched(row.progress, nonce)
@@ -474,13 +504,15 @@ class ImagePublishingWorkbench(models.Model):
         if not row or row.case_id != case or row.actor_id.id != self.env.uid:
             raise AccessError('发布记录不属于当前用户或商品')
         row._authorize('editor')
-        self._image_publish_check_patrol(row.proposal_id.id)
+        line = self._image_publish_check_patrol(row.proposal_id.id)
         progress = row.progress or {}
         if progress.get('phase') != 'in_flight' or progress.get('nonce') != nonce or progress.get('dispatched'):
             raise ValidationError('发布步骤未领取或已派发')
         shop = case._gallery_shop(case, case._wb_snapshot(case).payload)
         is_group = progress.get('model') == 'traditional_group'
-        if is_group:
+        if line:
+            self._patrol_dispatch_scope(line, row, shop)
+        elif is_group:
             current = self._image_publish_group_current(case, row, shop)
             batch = progress.get('batch')
             expected = (batch['initial'] if batch and batch['index'] == 0 else
@@ -536,7 +568,9 @@ class ImagePublishingWorkbench(models.Model):
                     outcome = 'success'
                 else:
                     stage = 'readback'
-                    if is_group:
+                    if line:
+                        observed = self._patrol_dispatch_scope(line, row, shop, readback=True)
+                    elif is_group:
                         observed = self._image_publish_group_current(case, row, shop)
                     elif row.preview['target']['model'] == 'user_product':
                         product = self._image_publish_read(shop, '/user-products/' + row.preview['target']['target_id'])
@@ -578,6 +612,7 @@ class ImagePublishingWorkbench(models.Model):
         row = self.env[PREFIX + 'image.publication'].browse(publication_id).exists()
         if not row or row.case_id != case or row.actor_id.id != self.env.uid:
             raise AccessError('发布记录不属于当前用户或商品')
+        self._image_publish_check_patrol(row.proposal_id.id)
         row._authorize('editor')
         progress = dict(row.progress or {})
         if progress.get('phase') == 'in_flight' and progress.get('dispatched'):
