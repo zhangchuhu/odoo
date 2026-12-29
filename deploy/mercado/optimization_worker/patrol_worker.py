@@ -37,6 +37,11 @@ class Worker:
                 env['meli.optimization.patrol.policy']._cron_patrol_due(self.odoo.fields.Datetime.now())
             self.next_due = now + 60
 
+    def _wait_seconds(self, role, wake_at):
+        if role != 'publish':
+            wake_at = min(wake_at, self.next_due)
+        return max(0, wake_at - time.monotonic())
+
     def _advance(self, claim, role):
         stop = Event()
         deadline = None
@@ -45,14 +50,22 @@ class Worker:
         def pulse():
             nonlocal deadline
             try:
-                while not stop.wait(HEARTBEAT):
-                    with self._transaction() as env:
-                        until = env['meli.optimization.case']._patrol_renew(*claim)
-                    if not until:
-                        raise RuntimeError('Patrol lease lost')
-                    # Advertise a renewal only after the independent commit.
-                    deadline = until
-                    self._schedule(role)
+                next_renew = time.monotonic() + HEARTBEAT
+                while not stop.wait(self._wait_seconds(role, next_renew)):
+                    if time.monotonic() >= next_renew:
+                        with self._transaction() as env:
+                            until = env['meli.optimization.case']._patrol_renew(*claim)
+                        if not until:
+                            raise RuntimeError('Patrol lease lost')
+                        # Advertise a renewal only after the independent commit.
+                        deadline = until
+                        next_renew = time.monotonic() + HEARTBEAT
+                    try:
+                        self._schedule(role)
+                    except (SerializationFailure, DeadlockDetected):
+                        # Retry only the scheduler in a fresh transaction.
+                        # Never discard an unrelated, successfully renewed step.
+                        self.next_due = time.monotonic() + IDLE
             except Exception as exc:
                 errors.append(exc)
 
@@ -101,11 +114,12 @@ def main(argv=None):
             # Roll back and poll again. Never replay an external step here.
             if args.once:
                 raise
-            busy = False
+            time.sleep(IDLE)
+            continue
         if args.once:
             return
         if not busy:
-            time.sleep(IDLE)
+            time.sleep(worker._wait_seconds(args.role, time.monotonic() + IDLE))
 
 
 if __name__ == '__main__':

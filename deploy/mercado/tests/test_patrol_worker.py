@@ -93,3 +93,60 @@ class TestPatrolWorker(unittest.TestCase):
             worker.main(['--once', '--role', 'publish'])
         self.assertIsNone(transactions[0].__exit__.call_args.args[0])
         self.assertIs(transactions[1].__exit__.call_args.args[0], RuntimeError)
+
+    def virtual_steps(self, seconds, *roles):
+        """Drive the pulse inside each simulated advance without wall-clock sleeps."""
+        runner = worker.Worker(self.odoo, self.registry, {})
+        self.now = 0
+        self.transactions = []
+
+        def cursor():
+            transaction = MagicMock()
+            self.transactions.append(transaction)
+            return transaction
+
+        def advance(*claim):
+            end = self.now + seconds
+
+            def wait(delay):
+                if self.now + delay > end:
+                    self.now = end
+                    return True
+                self.now += delay
+                return False
+
+            stop.return_value.wait.side_effect = wait
+            thread.call_args.kwargs['target']()
+
+        self.registry.cursor.side_effect = cursor
+        self.ui._patrol_advance.side_effect = advance
+        with patch.object(worker.time, 'monotonic', side_effect=lambda: self.now), \
+                patch.object(worker, 'Thread') as thread, patch.object(worker, 'Event') as stop:
+            for role in roles:
+                self.assertTrue(runner.step(role))
+
+    def test_minute_tick_spans_two_59_second_steps(self):
+        ticks = []
+        self.ui._cron_patrol_due.side_effect = lambda *_: ticks.append(self.now)
+        self.virtual_steps(59, 'scan', 'all')
+        self.assertEqual(self.now, 118)
+        self.assertEqual(ticks, [0, 60])
+
+    def test_schedule_conflict_retries_without_rolling_back_renewed_advance(self):
+        self.ui._cron_patrol_due.side_effect = [0, worker.SerializationFailure(), 1]
+        self.virtual_steps(70, 'scan')
+        self.ui._patrol_advance.assert_called_once()
+        self.ui._patrol_renew.assert_called_once()
+        self.assertEqual(self.ui._cron_patrol_due.call_count, 3)
+        self.assertEqual(len(self.transactions), 6)
+        self.assertIsNone(self.transactions[2].__exit__.call_args.args[0])
+        self.assertIs(self.transactions[4].__exit__.call_args.args[0], worker.SerializationFailure)
+        self.assertIsNone(self.transactions[5].__exit__.call_args.args[0])
+
+    def test_schedule_database_mismatch_still_aborts_advance(self):
+        self.db.check_cursor.side_effect = [None] * 4 + [ValueError('deployment')]
+        with self.assertRaisesRegex(ValueError, 'deployment'):
+            self.virtual_steps(70, 'all')
+        self.ui._patrol_renew.assert_called_once()
+        self.ui._cron_patrol_due.assert_called_once()
+        self.assertIs(self.transactions[2].__exit__.call_args.args[0], ValueError)
