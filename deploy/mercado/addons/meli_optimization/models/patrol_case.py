@@ -68,18 +68,24 @@ class PatrolCase(models.Model):
         # the listing. Their snapshots alone cannot prove a color assignment.
         self.flush_model(['shop_id', 'company_id', 'variant_item_id', 'collection'])
         self.env[PREFIX + 'snapshot'].flush_model(['case_id', 'payload'])
+        # Site IDs can change independently of the parent-based case identity.
+        # Include immutable snapshots from before such remaps, even when the
+        # case never changed identity and therefore has no variant_history.
         self.env.cr.execute("""
-            SELECT c.id FROM meli_optimization_case c
+            SELECT c.id, jsonb_agg(DISTINCT s.payload->'variant_scope'->'site_variant_ids')
+            FROM meli_optimization_case c
+            LEFT JOIN meli_optimization_snapshot s ON s.case_id=c.id
             WHERE c.company_id=%s AND c.shop_id=%s AND c.collection IS NOT TRUE
-              AND (c.variant_item_id=%s OR (c.variant_item_id IS NULL AND EXISTS (
-                    SELECT FROM meli_optimization_snapshot s WHERE s.case_id=c.id
-                      AND COALESCE(s.payload->>'item_id', s.payload->>'id')=%s)))
+              AND (c.variant_item_id=%s OR (c.variant_item_id IS NULL
+                   AND COALESCE(s.payload->>'item_id', s.payload->>'id')=%s))
+            GROUP BY c.id
         """, [shop.company_id.id, shop.id, target['item_id'], target['item_id']])
-        cases = self.browse([row[0] for row in self.env.cr.fetchall()])
+        site_groups = dict(self.env.cr.fetchall())
+        cases = self.browse(list(site_groups))
         latest = self._latest_snapshots_by_case(cases)
         matches, identities = [], set()
         members, site = set(target['members']), set(target['site_members'])
-        historical = set()
+        historical, historical_site = set(), set()
         conflict = False
         for case in cases:
             snapshot = latest.get(case.id)
@@ -100,9 +106,10 @@ class PatrolCase(models.Model):
             all_members = set(case.variant_members)
             for entry in previous:
                 all_members.update(entry['members'])
+            all_site = {sku for group in site_groups[case.id] for sku in (group or [])}
             if signature != target['signature']:
                 if (not signature or not members or not case.variant_members or members & all_members
-                        or site.intersection(scope.get('site_variant_ids') or [])):
+                        or site & all_site):
                     conflict = True
                 continue
             if members and not members.intersection(case.variant_members):
@@ -112,8 +119,9 @@ class PatrolCase(models.Model):
             identities.add(case.variant_identity)
             identities.update(entry['identity'] for entry in previous)
             historical.update(all_members)
+            historical_site.update(all_site)
         return dict(case_ids=matches, identities=sorted(identities), members=sorted(historical),
-                    conflict=conflict or len(matches) > 1)
+                    site_members=sorted(historical_site), conflict=conflict or len(matches) > 1)
 
     def _patrol_last_change(self, target):
         # Earlier scans and historical callers may only have publication scope.
@@ -133,13 +141,16 @@ class PatrolCase(models.Model):
         return history
 
     def _patrol_obstruction(self, line, lineage, siblings):
-        if lineage['conflict'] or any(set(lineage['members']).intersection(ids) for ids in siblings):
+        parents, site = set(lineage['members']), set(lineage['site_members'])
+        if lineage['conflict'] or any(parents.intersection(other['members']) or site.intersection(other['site_members'])
+                                      for other in siblings):
             return _block(line, 'identity_review')
         case = self.browse(lineage['case_ids'])
         active = self.env[LINE].sudo().search([
             ('company_id', '=', line.company_id.id), ('shop_id', '=', line.shop_id.id),
             ('item_id', '=', line.item_id), ('state', 'in', ACTIVE_LINES)])
         if any(other.variant_key == line.variant_key or set(line.members).intersection(other.members or [])
+               or set(line.site_members).intersection(other.site_members or [])
                or (case and other.case_id == case) for other in active):
             return _block(line, 'patrol_active', case_id=case.id)
         if not case:
@@ -166,7 +177,7 @@ class PatrolCase(models.Model):
             return
         lineage = self._patrol_lineage(line.decision['target'])
         siblings = line.search([('run_id', '=', run.id), ('item_id', '=', line.item_id), ('id', '!=', line.id)])
-        self._patrol_obstruction(line, lineage, siblings.mapped('members'))
+        self._patrol_obstruction(line, lineage, siblings)
 
     def _patrol_prepare(self, line) -> dict:
         line.ensure_one()
@@ -207,7 +218,7 @@ class PatrolCase(models.Model):
         if case and not lineage['conflict']:
             case = self._wb_case(case.id, True)
             case._lock()
-        siblings = [g['target']['members'] for g in groups if g is not matches[0]]
+        siblings = [g['target'] for g in groups if g is not matches[0]]
         blocked = self._patrol_obstruction(line, lineage, siblings)
         if blocked:
             return blocked

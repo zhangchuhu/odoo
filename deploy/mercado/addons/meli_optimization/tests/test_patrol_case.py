@@ -120,6 +120,44 @@ class TestPatrolCase(TransactionCase):
         target = self.ui._patrol_targets(self.shop.id, 'MLM123')[0]['target']
         self.assertTrue(self.ui._patrol_lineage(dict(target, parent_id='CBT999', members=['1']))['conflict'])
 
+    def assert_site_split_blocked(self, case, site_id):
+        original = self.ui._wb_snapshot(case)
+        self.platform.return_value = listing([(1, 'blue'), (3, 'pink')])
+        self.platform.return_value[0]['variations'][1]['id'] = site_id
+        decisions = []
+        for _ in range(2):
+            preview = self.preview()
+            lines = make_line(self.ui, self.shop)
+            results = [self.ui._patrol_prepare(line) for line in lines]
+            decisions.append((preview.mapped('state'), [r.get('code') for r in results]))
+        self.assertEqual(decisions, [(['check', 'check'], ['identity_review', 'identity_review'])] * 2)
+        self.assertEqual(self.ui._wb_snapshot(case), original)
+        self.assertEqual(self.job.search_count([('shop_id', '=', self.shop.id)]), 1)
+
+    def test_site_split_blocks_both_colors_across_scans(self):
+        self.platform.return_value = listing([(1, 'blue'), (2, 'blue')])
+        self.assert_site_split_blocked(self.manual(), 102)
+
+    def test_removed_site_sku_cannot_reappear_under_other_color(self):
+        self.platform.return_value = listing([(1, 'blue'), (2, 'blue')])
+        case = self.manual()
+        self.platform.return_value = listing([(1, 'blue')])
+        line = make_line(self.ui, self.shop)
+        self.assertEqual(self.ui._patrol_prepare(line)['case_id'], case.id)
+        self.assertEqual(line.state, 'preparing')
+        line._set(dict(state='skipped'))
+        self.assert_site_split_blocked(case, 102)
+
+    def test_site_only_remap_retains_old_site_sku_evidence(self):
+        self.platform.return_value[0]['variations'][0]['id'] = 102
+        case = self.manual()
+        self.platform.return_value = listing([(1, 'blue')])
+        line = make_line(self.ui, self.shop)
+        self.assertEqual(self.ui._patrol_prepare(line)['case_id'], case.id)
+        self.assertEqual(line.state, 'preparing')
+        line._set(dict(state='skipped'))
+        self.assert_site_split_blocked(case, 102)
+
     def test_merge_never_reassigns_members(self):
         self.platform.return_value = listing([(1, 'blue'), (2, 'pink')])
         cases = self.manual()
