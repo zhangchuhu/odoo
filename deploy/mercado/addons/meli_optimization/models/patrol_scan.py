@@ -54,7 +54,13 @@ def _groups(run, item_id, get):
     try:
         scope = collect_preflight(get, item_id, run.site, run.seller_id, run.marketplace_seller_id, run.logistic_type)
         parent = get('/marketplace/items/' + scope['parent_id'])
-        return verified_targets(info, item, parent, scope)
+        groups = verified_targets(info, item, parent, scope)
+        # Parent and site IDs and display order differ. Only pair a size with its own site SKU.
+        sizes = {str(v['id']): next((a.get('value_name') for a in v.get('attribute_combinations', [])
+                                    if a.get('id') == 'SIZE'), None) for v in item.get('variations', [])}
+        for group in groups:
+            group['sku_sizes'] = {sku: sizes.get(sku) for sku in group['sku_qty']}
+        return groups
     except ScreeningCheckError:
         raise
     except (ValueError, TypeError, KeyError, AttributeError):
@@ -83,7 +89,8 @@ def _listing(run, cp, get):
                     variant_key=target.get('variant_key') or '__listing__', signature=target.get('signature'),
                     variant_identity=identity if target.get('variant_key') else False, members=members,
                     site_members=target.get('site_members', []), sku_qty=group['sku_qty'],
-                    decision=dict(target=target, read_at=fields.Datetime.to_string(fields.Datetime.now())),
+                    decision=dict(target=target, sku_sizes=group.get('sku_sizes', {}),
+                                  read_at=fields.Datetime.to_string(fields.Datetime.now())),
                     reasons=[group['reason']] if group['reason'] else []))
         cp['offset'] += 1
     if cp['offset'] == len(cp['items']):
@@ -337,8 +344,19 @@ class PatrolScan(models.Model):
         run._set(dict(checkpoint=cp, retry_count=0, next_retry_at=False, diagnostics=None))
         return dict(state=run.state)
 
-    def _patrol_results(self, page, run_id=None, filters=None, *, lines=False):
+    def _patrol_downstream(self, runs):
+        complete = runs.filtered(lambda run: run.state == 'complete')
+        counts = {rid: {} for rid in complete.ids}
+        if counts:
+            for run, state, number in self.env[LINE].sudo()._read_group(
+                    [('company_id', '=', self.env.company.id), ('run_id', 'in', complete.ids)],
+                    ['run_id', 'state'], ['__count']):
+                counts[run.id][state] = number
+        return counts
+
+    def _patrol_results(self, page, run_id=None, filters=None, *, lines=False, policy_id=None):
         if (not _id(page, 0) or (run_id is not None and not _id(run_id))
+                or (policy_id is not None and not _id(policy_id))
                 or not isinstance(filters, dict) or filters.keys() - {'shop_id', 'state', 'item_id'}
                 or ('shop_id' in filters and not _id(filters['shop_id']))
                 or any(not isinstance(filters[k], str) or not filters[k] or len(filters[k]) > 64
@@ -352,6 +370,8 @@ class PatrolScan(models.Model):
             for shop in shops.values() if selected is None or selected == shop.id])
         if run_id:
             domain &= fields.Domain('id', '=', run_id)
+        if policy_id:
+            domain &= fields.Domain('policy_id', '=', policy_id)
         if lines:
             domain = fields.Domain('run_id', 'any', domain) & fields.Domain('company_id', '=', self.env.company.id)
             for name, value in filters.items():
@@ -365,6 +385,11 @@ class PatrolScan(models.Model):
         page = min(page, max(0, (total - 1) // _PAGE))
         records = model.search(domain, offset=page * _PAGE, limit=_PAGE, order='id desc')
         rows = []
+        if lines:
+            usages = {(u.line_id.id, u.attempt): u for u in self.env[PREFIX + 'patrol.usage'].sudo().search([
+                ('company_id', '=', self.env.company.id), ('line_id', 'in', records.ids), ('origin', '=', 'patrol')])}
+        else:
+            downstream = self._patrol_downstream(records)
         for record in records:
             run = record.run_id if lines else record
             end = run.started_at
@@ -379,10 +404,15 @@ class PatrolScan(models.Model):
                            decision=record.decision, case_id=record.case_id.id, snapshot_id=record.snapshot_id.id)
                 if run.state != 'complete':
                     row.update(state='pending', decision={}, reasons=[], orders=None)
+                else:
+                    usage = usages.get((record.id, record.attempt))
+                    row.update(publication_id=record.publication_id.id, plan_id=usage.plan_id.id if usage else None,
+                               task_ids=(usage.task_ids or []) if usage else [])
             else:
                 checkpoint = run.checkpoint or {}
                 row.update(criteria=run.criteria, finished_at=fields.Datetime.to_string(run.finished_at),
-                           counts=run.counts or {}, diagnostics=run.diagnostics or {},
+                           counts=run.counts or {}, downstream=downstream.get(run.id, {}),
+                           diagnostics=run.diagnostics or {},
                            stage=checkpoint.get('stage'), offset=checkpoint.get('offset'),
                            listing_total=checkpoint.get('total'), next_retry_at=fields.Datetime.to_string(run.next_retry_at))
             rows.append(row)
@@ -397,8 +427,8 @@ class PatrolScan(models.Model):
         return dict(rows=rows, page=page, total=total, limit=_PAGE, counts=counts)
 
     @api.model
-    def workbench_patrol_runs(self, page=0):
-        return self._patrol_results(page, filters={})
+    def workbench_patrol_runs(self, page=0, run_id=None, policy_id=None):
+        return self._patrol_results(page, run_id, filters={}, policy_id=policy_id)
 
     @api.model
     def workbench_patrol_lines(self, run_id=None, page=0, filters=None):

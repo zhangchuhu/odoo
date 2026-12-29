@@ -1,0 +1,244 @@
+/** @odoo-module **/
+import { Component, onWillStart, onWillDestroy, useState } from '@odoo/owl';
+import { useService } from '@web/core/utils/hooks';
+
+const defaults = {timezone:'Asia/Shanghai', local_time:'02:00', stock_gt:15, orders_lt:3, days_gt:14, size_mode:'any'};
+const labels = {
+    draft:'草稿', active:'已启用', paused:'已暂停', manual:'手动', scheduled:'定时', preview:'预览',
+    queued:'等待扫描', scanning:'扫描中', incomplete:'数据不完整', complete:'扫描完成',
+    catalog:'读取在售清单', observe:'采集商品', orders:'读取已付款订单', verify_catalog:'复核在售清单',
+    verify:'复核商品', evaluate:'筛选图片变体', pending:'待扫描完成', missed:'未命中', check:'待核对',
+    eligible:'待处理', occupied:'已在处理', preparing:'准备资料', ready:'待分配', reserved:'已预占图组',
+    waiting_category:'待分类', classified:'已纠正分类', waiting_library:'待补库', needs_review:'待核对资料',
+    generating:'生成中', review:'待审批', approved:'已批准待发布', publishing:'发布中', published:'已发布',
+    unknown:'结果待核对', failed:'失败', skipped:'已跳过', scan_in_progress:'本次触发已合并到正在进行的扫描',
+    authorization_or_identity:'请检查店铺授权和执行人权限', stock_gt:'库存未超过下限', orders_lt:'已达订单上限',
+    days_gt:'距上次换图未超过设定天数', size_mode:'断码条件不符', stock_unknown:'库存未知',
+    orders_unknown:'订单数未知', history_unknown:'历史证据待核对', group_unverified:'图片分组无法核验',
+    unsupported_model:'暂不支持此刊登类型', cross_site:'影响其他站点或刊登', ownership_unverified:'商品归属待核对',
+    identity_review:'变体归属待核对', version_changed:'来源版本已变化', generation_changed:'生成条件已变化',
+    reference_blocked:'服装参考不可用', binding_changed:'图库绑定已变化', snapshot_changed:'快照已变化',
+    reference_changed:'服装参考已变化', manual_active:'已有手工任务', patrol_active:'已有巡检任务',
+    publication_active:'已有在途发布', invalid_evidence:'数据校验失败', platform_request_failed:'平台读取失败',
+};
+const exceptions = ['check','needs_review','unknown','failed','waiting_category','waiting_library'];
+const progress = ['eligible','preparing','ready','reserved','generating','approved','publishing'];
+const emptyPage = () => ({page:0,limit:20,total:0,rows:[],counts:{}});
+const blankDetail = () => ({run:null,runId:null,lines:emptyPage(),filter:'',query:'',itemId:'',categories:{}});
+const beijing = new Intl.DateTimeFormat('zh-CN',{
+    timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',
+});
+
+export class PatrolPanel extends Component {
+    static template = 'meli_optimization.PatrolPanel';
+    static props = {shopId:Number, onReview:Function};
+
+    setup() {
+        this.orm = useService('orm');
+        this.shopId = this.props.shopId;
+        this.sequence = 0;
+        this.keys = new Map();
+        this.state = useState({view:'jobs',jobs:emptyPage(),history:emptyPage(),policyId:null,form:null,
+            error:'',notice:'',writing:false,loading:false,...blankDetail()});
+        onWillStart(() => this.refresh());
+        onWillDestroy(() => {
+            this.destroyed = true;
+            this.cancel();
+            Object.assign(this.state,blankDetail(),{jobs:emptyPage(),history:emptyPage()});
+        });
+    }
+
+    sizes = {any:'不限',broken:'仅断码',intact:'仅不断码'};
+    thresholds = [
+        {key:'stock_gt',label:'可售库存',op:'大于',min:0,unit:'件'},
+        {key:'orders_lt',label:'近 7 天订单数',op:'小于',min:1,unit:'单'},
+        {key:'days_gt',label:'距上次换图',op:'超过',min:0,unit:'天'},
+    ];
+    categories = {
+        dress:'连衣裙', formal_gown:'礼服裙', jumpsuit:'连体裤', overalls:'背带裤', womens_suit:'女式西装',
+        womens_pants_set:'长裤套装', womens_shorts_set:'短裤套装', womens_skirt_set:'半裙套装',
+        top:'上衣', blouse:'女式衬衫', shirt:'衬衫', vest:'背心', blazer:'西装外套', jacket:'夹克',
+        coat:'大衣', sweater:'毛衣', cardigan:'开衫', pants:'长裤', shorts:'短裤', skirt:'半身裙', shoes:'鞋',
+    };
+    label(code) { return labels[code] || code; }
+    lineLabel(state) { return state === 'preview' ? '可生成' : this.label(state); }
+    time(value) { return value ? beijing.format(new Date(value.replace(' ','T')+'Z')) : '—'; }
+    exceptions(row) { return exceptions.reduce((sum,key)=>sum+(row.downstream?.[key] || 0),0); }
+    rules(f) {
+        return '库存 > '+f.stock_gt+' 件 · 近 7 天订单 < '+f.orders_lt+' 单 · 换图间隔 > '+f.days_gt+' 天 · 断码'+this.sizes[f.size_mode];
+    }
+    sizeText(d) {
+        if (d.broken) return '缺 '+d.zero_skus.map(sku=>d.sku_sizes?.[sku] || sku).join('、');
+        return d.broken === false ? '不断码' : '库存未知';
+    }
+    canClassify(line) {
+        return line.mode !== 'preview' && ['waiting_category','waiting_library','classified'].includes(line.state);
+    }
+    get available() { return this.state.jobs.shop?.id === this.shopId; }
+    get valid() {
+        const f = this.state.form;
+        return this.available && !!f?.name.trim() && /^([01]\d|2[0-3]):[0-5]\d$/.test(f.local_time)
+            && this.thresholds.every(({key,min})=>Number.isInteger(f[key]) && f[key]>=min && f[key]<=2147483647);
+    }
+    get currentPage() {
+        return this.state.view === 'jobs' ? this.state.jobs :
+            this.state.view === 'history' ? this.state.history : this.state.lines;
+    }
+    cancel() {
+        clearTimeout(this.timer);
+        this.timer = null;
+        this.sequence++;
+        this.state.loading = false;
+    }
+    rpc(action,args) {
+        return this.orm.call('meli.optimization.case','workbench_patrol_'+action,args,
+            {context:{optimization_scope_v2:true,meli_store_selection:this.shopId}});
+    }
+    async write(action,args) {
+        const signature = JSON.stringify([action,...args]);
+        if (!this.keys.has(signature)) this.keys.set(signature,crypto.randomUUID());
+        const result = await this.rpc(action,[...args,this.keys.get(signature)]);
+        this.keys.delete(signature);
+        return result;
+    }
+    async request(action,writing=false) {
+        const s = this.state;
+        if (this.destroyed || s.writing) return;
+        this.cancel();
+        const version = this.sequence;
+        const current = () => version === this.sequence && this.props.shopId === this.shopId;
+        Object.assign(s,{loading:true,writing,error:''});
+        try {
+            await action(current);
+        } catch (e) {
+            if (current()) s.error = e.data?.message || e.message || '巡检请求失败，请重试';
+        } finally {
+            if (current()) {
+                Object.assign(s,{loading:false,writing:false});
+                const live = row => ['queued','scanning'].includes(row.last_state || row.state)
+                    || progress.some(key=>row.downstream?.[key]);
+                const running = s.run ? live(s.run) : ['jobs','history'].includes(s.view) && this.currentPage.rows.some(live);
+                if (!s.error && running) this.timer = setTimeout(()=>this.refresh(),5000);
+            }
+        }
+    }
+    refresh() {
+        return this.request(current=>this.read(current));
+    }
+    async read(current, page=this.currentPage.page) {
+        const s = this.state;
+        if (s.view === 'jobs') {
+            const jobs = await this.rpc('policies',[page]);
+            if (current()) s.jobs = jobs;
+        } else if (s.view === 'history') {
+            const history = await this.rpc('runs',[page,null,s.policyId]);
+            if (current()) s.history = history;
+        } else if (s.runId) {
+            const {rows:[run]} = await this.rpc('runs',[0,s.runId]);
+            if (!current()) return;
+            if (run?.shop_id !== this.shopId || run.id !== s.runId) {
+                Object.assign(s,blankDetail());
+                throw Error('无法访问本轮记录，请核对店铺授权');
+            }
+            s.run = run;
+            if (run.state !== 'complete') return;
+            const filters = {shop_id:this.shopId};
+            if (s.filter) filters.state = s.filter;
+            if (s.itemId) filters.item_id = s.itemId;
+            const lines = await this.rpc('lines',[s.runId,page,filters]);
+            if (current()) s.lines = lines;
+        }
+    }
+    page(delta) {
+        return this.request(current=>this.read(current,this.currentPage.page+delta));
+    }
+    filter(state) {
+        const s = this.state;
+        if (s.writing) return;
+        Object.assign(s,{filter:state,itemId:s.query.trim().toUpperCase(),lines:emptyPage()});
+        return this.refresh();
+    }
+    show(view,policyId=null,runId=null) {
+        if (this.state.writing) return;
+        Object.assign(this.state,blankDetail(),{view,policyId,runId,notice:'',form:null});
+        return this.request(current=>this.read(current,0));
+    }
+    edit(policy=null) {
+        if (!this.available || this.state.writing) return;
+        this.cancel();
+        const form = {name:'店铺 '+this.shopId+' · 每日低订单换图',shop_id:this.shopId,...defaults};
+        if (policy) {
+            for (const key of Object.keys(form)) form[key] = policy[key];
+            form.id = policy.id;
+        }
+        Object.assign(this.state,blankDetail(),{view:'edit',form,rev:policy?.rev || 0,status:policy?.state || 'draft',
+            saved:null,instant:false,error:'',notice:''});
+    }
+    change(key,value) {
+        if (this.state.writing) return;
+        this.cancel();
+        this.state.form[key] = value;
+        Object.assign(this.state,blankDetail(),{saved:null,notice:'',error:''});
+    }
+    preview() {
+        if (!this.valid) return;
+        return this.request(async current=>{
+            const result = await this.write('preview',[{...this.state.form}]);
+            if (!current()) return;
+            Object.assign(this.state,blankDetail(),{runId:result.run_id,notice:''});
+            await this.read(current);
+        },true);
+    }
+    async runNow(policy,current) {
+        const {run_id,merged} = await this.write('run',[policy.id,policy.rev]);
+        if (!current()) return;
+        Object.assign(this.state,blankDetail(),{view:'detail',form:null,runId:run_id,policyId:policy.id,
+            notice:merged ? labels.scan_in_progress : '已提交后台巡检'});
+        await this.read(current);
+    }
+    save(activate) {
+        const s = this.state;
+        if (!this.valid || (activate && !s.jobs.enabled)) return;
+        return this.request(async current=>{
+            // Resume the same activation after an uncertain response, without saving a second revision.
+            let policy = s.saved || await this.write('save',[{...s.form},s.rev]);
+            if (!current()) return;
+            s.saved = policy;
+            s.form.id = policy.id;
+            s.rev = policy.rev;
+            s.status = policy.state;
+            s.notice = '已保存任务';
+            if (activate && policy.state !== 'active') {
+                policy = await this.write('resume',[policy.id,policy.rev]);
+                if (!current()) return;
+                s.saved = policy;
+                s.rev = policy.rev;
+                s.status = policy.state;
+                s.notice = '任务已启用';
+            }
+            if (activate && s.instant) return this.runNow(policy,current);
+            Object.assign(s,blankDetail(),{view:'jobs',form:null});
+            await this.read(current,0);
+        },true);
+    }
+    manage(policy,action) {
+        if (!this.available || (!this.state.jobs.enabled && action !== 'pause')) return;
+        return this.request(async current=>{
+            if (action === 'run') return this.runNow(policy,current);
+            await this.write(action,[policy.id,policy.rev]);
+            if (!current()) return;
+            this.state.notice = action === 'pause' ? '已暂停新调度，已有审批和发布继续处理' : '任务已启用';
+            await this.read(current);
+        },true);
+    }
+    classify(line) {
+        const code = this.state.categories[line.id];
+        if (!this.canClassify(line) || !this.categories[code]) return;
+        return this.request(async current=>{
+            await this.write('category',[line.id,code,line.revision]);
+            if (!current()) return;
+            this.state.notice = '分类已纠正，下次巡检将重新判断是否符合条件';
+            await this.read(current);
+        },true);
+    }
+}

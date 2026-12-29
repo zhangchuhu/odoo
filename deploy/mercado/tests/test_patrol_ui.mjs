@@ -172,3 +172,181 @@ test('selection changes require a new matching digest and a lost response retrie
     assert.equal(writes[0][1][0].item_id,'MLM11');
     assert.deepEqual(p.state.rows.map(r=>r.input.item_id),['MLM12']);
 });
+
+test('binding close and Escape cannot dismiss a pending write before the parent refreshes', async () => {
+    const {panel} = await bindings();
+    const {OptimizationWorkbench} = await component('workbench');
+    const ui = Object.create(OptimizationWorkbench.prototype);
+    ui.state = {modal:'garment-binding', garments:{}};
+    panel.props.onWriting = ui.bindingWriting.bind(ui);
+    let release;
+    panel.props.onChanged = () => new Promise(resolve => { release = resolve; });
+    const pending = panel.unbind({id:1,rev:2});
+    ui.modalKeydown({key:'Escape'});
+    assert.equal(ui.state.modal,'garment-binding');
+    await new Promise(resolve=>setImmediate(resolve));
+    ui.closeWorkbenchDialog();
+    assert.equal(ui.state.modal,'garment-binding');
+    release();
+    await pending;
+    ui.modalKeydown({key:'Escape'});
+    assert.equal(ui.state.modal,'');
+});
+
+async function patrol(available=true) {
+    const mod = await component('patrol_panel');
+    const p = new mod.PatrolPanel();
+    p.props = {shopId:1584,onReview(){}};
+    p.setup();
+    const calls = [];
+    const page = {page:0,total:0,rows:[],limit:20,counts:{}};
+    let run;
+    p.orm = {async call(model, method, args, {context}) {
+        assert.equal(model,'meli.optimization.case');
+        assert.deepEqual(context,{optimization_scope_v2:true,meli_store_selection:1584});
+        calls.push([method,structuredClone(args)]);
+        switch (method) {
+            case 'workbench_patrol_policies': return {...page,enabled:true,shop:available ? {id:1584,name:'墨西哥'} : null};
+            case 'workbench_patrol_preview': {
+                const selected = {any:['蓝色','粉色'],broken:['蓝色'],intact:['粉色']}[args[0].size_mode];
+                run = {id:calls.length,shop_id:1584,mode:'preview',state:'complete',criteria:args[0],
+                    counts:{matched_variants:selected.length,matched_items:1},downstream:{preview:selected.length},selected};
+                return {run_id:run.id};
+            }
+            case 'workbench_patrol_runs':
+                assert.equal(args[1],run.id);
+                return {...page,total:1,rows:[run]};
+            case 'workbench_patrol_lines':
+                assert.equal(args[2].shop_id,1584);
+                return {...page,rows:run.selected.map((label,id)=>({id,shop_id:1584,run_id:run.id,decision:{target:{label}}}))};
+            case 'workbench_patrol_save': return {id:31,rev:1,state:'draft'};
+            case 'workbench_patrol_resume': return {id:31,rev:2,state:'active'};
+            case 'workbench_patrol_run':
+                run = {id:45,shop_id:1584,mode:'manual',state:'queued',counts:{},downstream:{}};
+                return {run_id:45};
+            default: throw Error(method);
+        }
+    }};
+    const hooks = mod.hooks();
+    await hooks.start();
+    p.edit();
+    return {p,calls,destroy:hooks.destroy};
+}
+
+test('patrol_preview_is_read_only_and_store_scoped', async () => {
+    const {p,calls,destroy} = await patrol();
+    const f = p.state.form;
+    assert.deepEqual([f.stock_gt,f.orders_lt,f.days_gt,f.size_mode,f.local_time],[15,3,14,'any','02:00']);
+    const counts = [];
+    for (const mode of ['any','broken','intact']) {
+        p.change('size_mode',mode);
+        await p.preview();
+        assert.equal(p.state.error,'');
+        counts.push(p.state.run.counts.matched_variants);
+        assert.deepEqual(p.state.lines.rows.map(r=>r.decision.target.label),
+            {any:['蓝色','粉色'],broken:['蓝色'],intact:['粉色']}[mode]);
+    }
+    assert.deepEqual(counts,[2,1,1]);
+    assert.equal(calls.some(([m])=>/_(save|run|resume|category)$/.test(m)),false);
+    let finish;
+    p.orm.call = () => new Promise(resolve=>{finish=resolve;});
+    const pending = p.refresh();
+    p.props.shopId = 1585;
+    destroy();
+    finish({rows:[{id:99,shop_id:1584}]});
+    await pending;
+    assert.equal(p.state.lines.rows.length,0);
+});
+
+test('patrol activation respects identity, revision, immediate option and teardown',async()=>{
+    const unavailable = await patrol(false);
+    await unavailable.p.save(true);
+    assert.equal(unavailable.calls.length,1);
+    unavailable.destroy();
+    for (const instant of [false,true]) {
+        const {p,calls,destroy} = await patrol();
+        p.state.instant = instant;
+        await Promise.all([p.save(true),p.save(true)]);
+        const writes = calls.filter(([m])=>/_(save|run|resume)$/.test(m));
+        assert.equal(p.state.error,'');
+        assert.deepEqual(writes.map(([m])=>m.split('_').pop()),instant?['save','resume','run']:['save','resume']);
+        assert.equal(writes[0][1][0].shop_id,1584);
+        assert.equal(writes[0][1][1],0);
+        assert.deepEqual(writes[1][1].slice(0,2),[31,1]);
+        if (instant) {
+            assert.deepEqual(writes[2][1].slice(0,2),[31,2]);
+            assert.ok(p.timer);
+        }
+        destroy();
+        assert.ok(!p.timer);
+    }
+});
+
+test('lost activation acknowledgment retries only the unconfirmed step with its original UUID',async()=>{
+    const {p,calls,destroy} = await patrol();
+    const call = p.orm.call;
+    let failed;
+    p.orm.call = (...args) => {
+        if (args[1] === 'workbench_patrol_resume' && !failed) {
+            failed = args[2];
+            throw Error('timeout');
+        }
+        return call(...args);
+    };
+    await p.save(true);
+    assert.equal(p.state.error,'timeout');
+    assert.equal(p.state.form.id,31);
+    await p.save(true);
+    assert.equal(calls.filter(([m])=>m==='workbench_patrol_save').length,1);
+    assert.deepEqual(calls.find(([m])=>m==='workbench_patrol_resume')[1],failed);
+    destroy();
+});
+
+test('history filters use the run and store, and only actionable live lines allow corrections',async()=>{
+    const {p,calls,destroy} = await patrol();
+    await p.preview();
+    const id = p.state.runId;
+    const line = {id:8,revision:3,state:'waiting_category',mode:'preview'};
+    p.state.categories[8] = 'dress';
+    const before = calls.length;
+    await p.classify(line);
+    assert.equal(calls.length,before);
+    p.state.query = ' mlm123 ';
+    await p.filter('waiting_category');
+    assert.deepEqual(calls.at(-1)[1],[id,0,{shop_id:1584,item_id:'MLM123',state:'waiting_category'}]);
+    const call = p.orm.call;
+    let payload;
+    p.orm.call = (...args) => {
+        if (args[1] === 'workbench_patrol_category') {
+            payload = args[2];
+            return {state:'classified'};
+        }
+        return call(...args);
+    };
+    await p.classify({...line,mode:'manual'});
+    assert.deepEqual(payload.slice(0,3),[8,'dress',3]);
+    assert.match(payload[3],/^[a-f0-9-]{36}$/);
+    destroy();
+});
+
+test('editing thresholds cancels an in-flight poll and refuses invalid preview inputs',async()=>{
+    const {p,calls,destroy} = await patrol();
+    await p.preview();
+    const old = p.state.run;
+    let resolve;
+    p.orm.call = () => new Promise(finish=>{resolve=finish;});
+    const pending = p.refresh();
+    p.change('orders_lt',0);
+    resolve({rows:[old]});
+    await pending;
+    assert.equal(p.state.run,null);
+    assert.deepEqual(p.state.lines.rows,[]);
+    const before = calls.length;
+    p.orm.call = async (...args)=>calls.push(args);
+    await p.preview();
+    p.change('orders_lt',3);
+    p.change('stock_gt',1.5);
+    await p.save(true);
+    assert.equal(calls.length,before);
+    destroy();
+});

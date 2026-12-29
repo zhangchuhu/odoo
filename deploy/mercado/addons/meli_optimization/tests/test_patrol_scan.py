@@ -341,3 +341,37 @@ class TestPatrolScan(TransactionCase):
         self.assertEqual(run.state, 'incomplete')
         self.assertEqual(run.diagnostics['code'], 'order_search_changed')
         self.assertFalse(run.line_ids)
+
+    def test_store_scoped_panel_counts_and_site_sizes(self):
+        other = self.env['meli.independent.store'].create(shop_vals(601))
+        for shop in (self.shop, other):
+            self.ui.workbench_patrol_save(dict(name='Daily', shop_id=shop.id), 0, key())
+        ui = self.ui.with_context(optimization_scope_v2=True, meli_store_selection=self.shop.id)
+        self.assertEqual(ui.workbench_patrol_policies()['total'], 1)
+        self.assertEqual(ui.workbench_patrol_policies()['shop']['id'], self.shop.id)
+
+        for idx, (color, stock) in enumerate([('blue', [8, 0, 10]), ('pink', [6, 5, 6])]):
+            for n, size in enumerate('SML'):
+                for listing, base in [(self.item, 200), (self.parent, 100)]:
+                    sku = variation(base + idx * 3 + n, color, stock[n])
+                    sku['attribute_combinations'][1]['value_name'] = size
+                    listing['variations'].insert(0, sku)
+        self.orders = lambda index: page([dict(config=dict(items=[dict(id='MLM34')]), orders=[
+            dict(id=i, seller=dict(id=392), status='paid', date_created=self.ranges[-1][0].isoformat(),
+                 order_items=[dict(item=dict(id='MLM34'))]) for i in (123, 124)])])
+        for mode, colors in [('any', ['blue', 'pink']), ('broken', ['blue']), ('intact', ['pink'])]:
+            result = ui.workbench_patrol_preview(dict(name='Scan', shop_id=self.shop.id, size_mode=mode), key())
+            run = self.finish(self.env[RUN].browse(result['run_id']))
+            row, = ui.workbench_patrol_runs(run_id=run.id)['rows']
+            self.assertEqual(row['counts']['matched_variants'], len(colors))
+            self.assertEqual(sum(row['downstream'].values()), 2)
+            lines = ui.workbench_patrol_lines(run.id)['rows']
+            self.assertEqual(sorted(line['decision']['target']['label'] for line in lines
+                                    if line['state'] != 'missed'), colors)
+            self.assertEqual([line['orders'] for line in lines], [2, 2])
+            blue = next(line for line in lines if line['decision']['target']['label'] == 'blue')
+            self.assertEqual(blue['decision']['sku_sizes']['201'], 'M')
+            self.assertEqual(blue['sku_qty']['201'], 0)
+        result = ui.workbench_patrol_lines(filters=dict(state='missed', item_id='MLM34'))
+        self.assertEqual((result['counts'], result['total']), ({'missed': 2}, 2))
+        self.assertEqual(ui.workbench_patrol_lines(filters=dict(shop_id=other.id))['total'], 0)

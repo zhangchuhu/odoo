@@ -3,6 +3,7 @@ import { Component, onWillStart, useState, useEffect, onWillUnmount } from '@odo
 import { registry } from '@web/core/registry';
 import { useService } from '@web/core/utils/hooks';
 import { user } from '@web/core/user';
+import { PatrolPanel } from './patrol_panel';
 import { GarmentBindingPanel, bindingStores } from './garment_binding';
 import { ScreeningRunPanel } from './screening_run';
 import { session } from '@web/session';
@@ -17,7 +18,7 @@ const SIZE_CHART_FIELDS = {
 
 export class OptimizationWorkbench extends Component {
     static template = 'meli_optimization.Workbench';
-    static get components() { return { ScreeningRunPanel, GarmentBindingPanel }; }
+    static get components() { return { ScreeningRunPanel, GarmentBindingPanel, PatrolPanel }; }
     bulkActivity(busy,dirty) { this.state.bulkBusy=busy; this.state.bulkDirty=dirty; }
     showRuns(id=false) {
         if (this.state.bulkBusy) return;
@@ -219,7 +220,11 @@ export class OptimizationWorkbench extends Component {
         if (event.key !== 'Escape') return;
         this.closeWorkbenchDialog();
     }
+    bindingWriting(writing) {
+        this.state.garments.bindingWriting = writing;
+    }
     closeWorkbenchDialog() {
+        if (this.state.garments.bindingWriting) return;
         const g = this.state.garments;
         const scope = {'garment-detail':g.page,'garment-picker':g.picker,'library-select':g.mix}[this.state.modal];
         if (scope?.zoom) scope.zoom = null;
@@ -504,7 +509,7 @@ export class OptimizationWorkbench extends Component {
         if (this.disposed || (id!=='unassigned' && !this.state.scope.stores.some(s=>s.id===id))) return false;
         if (id===this.state.selection) return true;
         const s=this.state;
-        if (this.writing || this.activityWrites || s.priceBusy || s.metricBusy || s.garmentUploadBusy || s.bulkBusy) {
+        if (s.garments?.bindingWriting || this.writing || this.activityWrites || s.priceBusy || s.metricBusy || s.garmentUploadBusy || s.bulkBusy) {
             this.notification.add('操作进行中，请完成后切换店铺。',{type:'warning'});
             return false;
         }
@@ -833,8 +838,13 @@ export class OptimizationWorkbench extends Component {
             this.state.detail=detail; this.state.tab=detail.collection ? 'tasks' : 'snapshot'; this.state.selections={}; this.state.preview=null;
         },null,true);
     }
+    async openPatrolReview(lineId, caseId) {
+        if (!caseId) return;
+        await this.navigate('cases');
+        if (this.state.section === 'cases') await this.open(caseId);
+    }
     async navigate(section) {
-        if (this.state.bulkBusy) return;
+        if (this.state.bulkBusy || this.state.garments?.bindingWriting) return;
         this.state.bulkOpen=false;
         this.state.returnRun=false;
         this.back(); this.state.section=section; this.state.status=''; this.state.page=0; return this.refresh(); }

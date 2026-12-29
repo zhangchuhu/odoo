@@ -81,7 +81,7 @@
     </t>
     <div class="mw-actions">
       <span role="status" t-if="state.busy" t-esc="state.busy === 'write' ? '正在保存…' : '正在读取…'"/>
-      <button class="mw-button" t-on-click="() => props.onClose()">关闭</button>
+      <button class="mw-button" t-att-disabled="state.busy === 'write'" t-on-click="() => props.onClose()">关闭</button>
     </div>
   </div>
 </t>

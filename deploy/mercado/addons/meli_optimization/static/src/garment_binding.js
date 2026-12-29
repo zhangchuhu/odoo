@@ -14,7 +14,7 @@ export function bindingStores(scope) {
 
 export class GarmentBindingPanel extends Component {
     static template = 'meli_optimization.GarmentBindingPanel';
-    static props = {garmentId:Number, onClose:Function, onChanged:Function};
+    static props = {garmentId:Number, onClose:Function, onChanged:Function, onWriting:{type:Function, optional:true}};
 
     setup() {
         this.orm = useService('orm');
@@ -36,11 +36,13 @@ export class GarmentBindingPanel extends Component {
         const sequence = ++this.sequence;
         const current = () => this.sequence === sequence;
         Object.assign(s,{busy:action, error:'', notice:''});
+        if (action === 'write') this.props.onWriting?.(true);
         try {
             await request(current);
         } catch (error) {
             if (current()) s.error = error.data?.message || error.message || '操作失败，请重试';
         } finally {
+            if (action === 'write') this.props.onWriting?.(false);
             if (current()) s.busy = '';
         }
     }
@@ -174,7 +176,7 @@ export class GarmentBindingPanel extends Component {
             s.digest = '';
             if (action === 'apply') s.rows = s.rows.filter(row => !row.selected);
             s.notice = action === 'apply' ? '已保存所选绑定' : '已解除该条绑定';
-            this.props.onChanged();
+            await this.props.onChanged();
             await this.readList(action === 'apply' ? 0 : s.list.page,current);
         });
     }

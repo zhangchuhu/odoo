@@ -199,15 +199,22 @@ class PatrolWorkbench(models.Model):
         if not _id(page, 0):
             raise ValidationError('页码无效')
         shops = self._patrol_visible_shops()
+        selected = self._wb_selection()
+        if selected is not None:
+            shops = {i: shop for i, shop in shops.items() if i == selected}
         policies = self.env[POLICY].sudo().search([
             ('company_id', '=', self.env.company.id), ('shop_id', 'in', list(shops)),
         ]).filtered(lambda p: p.identity == _identity(shops[p.shop_id.id]))
         page = min(page, max(0, (len(policies) - 1) // _PAGE))
+        visible = policies[page * _PAGE:(page + 1) * _PAGE]
+        downstream = self._patrol_downstream(visible.last_run_id)
         rows = [dict(p._criteria(), id=p.id, rev=p.revision, state=p.state, shop_name=shops[p.shop_id.id].name,
                      owner_id=p.owner_id.id, next_run_at=fields.Datetime.to_string(p.next_run_at),
                      last_run_id=p.last_run_id.id, last_run_at=fields.Datetime.to_string(p.last_run_id.create_date),
-                     diagnostic=p.diagnostic) for p in policies[page * _PAGE:(page + 1) * _PAGE]]
-        return dict(rows=rows, total=len(policies), page=page, limit=_PAGE, enabled=self._store_feature('patrol_enabled'))
+                     last_state=p.last_run_id.state, counts=p.last_run_id.counts or {},
+                     downstream=downstream.get(p.last_run_id.id, {}), diagnostic=p.diagnostic) for p in visible]
+        return dict(rows=rows, total=len(policies), page=page, limit=_PAGE, enabled=self._store_feature('patrol_enabled'),
+                    shop=dict(id=selected, name=shops[selected].name) if selected in shops else None)
 
     def _patrol_request(self, action, key, *inputs):
         self._authorize()
