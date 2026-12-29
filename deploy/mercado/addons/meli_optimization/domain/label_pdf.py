@@ -31,9 +31,10 @@ def _find_label_rects(page):
 
 
 def _crop_label_images(pdf_bytes):
-    """Return ``[{png, width_mm, height_mm}, ...]`` in reading order.
+    """Return ``[{png, text, width_mm, height_mm}, ...]`` in reading order.
 
-    ``png`` holds the raw PNG bytes of one cropped label.
+    ``png`` holds the raw PNG bytes of one cropped label and ``text`` the
+    plain text printed inside it (its first line is the ML inventory code).
     """
     source = fitz.open(stream=pdf_bytes, filetype="pdf")
     labels = []
@@ -44,6 +45,7 @@ def _crop_label_images(pdf_bytes):
             for rect in rects:
                 labels.append({
                     "png": page.get_pixmap(dpi=600, clip=rect).tobytes("png"),
+                    "text": page.get_text(clip=rect),
                     "width_mm": round(rect.width / 72 * 25.4, 2),
                     "height_mm": round(rect.height / 72 * 25.4, 2),
                 })
@@ -52,16 +54,29 @@ def _crop_label_images(pdf_bytes):
     return labels
 
 
+def _label_code(text):
+    """Return the first non-empty line of a label text (the ML code row)."""
+    for line in (text or '').splitlines():
+        line = line.strip()
+        if line:
+            return line
+    return ''
+
+
 def crop_labels_from_pdf(pdf_bytes):
     """Crop every label out of ``pdf_bytes``.
 
     Returns a list of dicts in reading order::
 
-        {"png_b64": "...", "width_mm": 60.2, "height_mm": 40.0}
+        {"inventory_id": "HAZE81928", "png_b64": "...", "width_mm": 60.2,
+         "height_mm": 40.0}
 
+    ``inventory_id`` is the ML code read from the label text itself, so it
+    stays correct even when the PDF order differs from the request order.
     ``png_b64`` is a base64-encoded PNG ready to embed in an ``<img>``.
     """
     return [{
+        "inventory_id": _label_code(label["text"]),
         "png_b64": base64.b64encode(label["png"]).decode("ascii"),
         "width_mm": label["width_mm"],
         "height_mm": label["height_mm"],
@@ -84,19 +99,20 @@ def _fix_settings_zoom_bytes(docx_bytes):
 def build_labels_docx(pdf_bytes, quantities=None):
     """Crop labels and lay them out into an A4 Word document (3 columns).
 
-    ``quantities`` is a list aligned with the cropped labels; each label is
-    repeated that many times (defaults to one copy each).  Returns .docx bytes.
+    ``quantities`` maps each ML inventory code to its print quantity.  Every
+    label is matched by the code printed inside it, so a shuffled label order
+    in the source PDF can never misplace quantities (defaults to one copy).
+    Returns .docx bytes.
     """
     from docx import Document
     from docx.shared import Cm, Mm
 
     labels = _crop_label_images(pdf_bytes)
-    quantities = list(quantities or [])
+    quantities = dict(quantities or {})
     expanded = []
-    for index, label in enumerate(labels):
-        quantity = quantities[index] if index < len(quantities) else 1
+    for label in labels:
         try:
-            quantity = int(quantity)
+            quantity = int(quantities.get(_label_code(label["text"]), 1))
         except (TypeError, ValueError):
             quantity = 1
         quantity = quantity if quantity > 0 else 1

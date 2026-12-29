@@ -282,13 +282,17 @@ class ShippingPlanWorkbench(models.Model):
 
         labels = []
         for index, inventory_id in enumerate(inventory_ids):
-            data = cropped[index] if index < len(cropped) else None
+            data = cropped[index] if index < len(cropped) else {}
+            # The PDF label order may differ from the request order, so trust
+            # the ML code printed inside each cropped label when mapping the
+            # print quantity instead of relying on positional alignment.
+            code = data.get('inventory_id') or inventory_id
             labels.append({
-                'inventory_id': inventory_id,
-                'quantity': quantities.get(inventory_id, 1),
-                'png_b64': (data or {}).get('png_b64') or '',
-                'width_mm': (data or {}).get('width_mm') or 0,
-                'height_mm': (data or {}).get('height_mm') or 0,
+                'inventory_id': code,
+                'quantity': quantities.get(code, 1),
+                'png_b64': data.get('png_b64') or '',
+                'width_mm': data.get('width_mm') or 0,
+                'height_mm': data.get('height_mm') or 0,
             })
         return {'success': True, 'labels': labels}
 
@@ -303,7 +307,7 @@ class ShippingPlanWorkbench(models.Model):
         plan = self._shipping_plan(plan_id)
         inventory_ids, quantities = self._shipping_parse_label_items(items)
         pdf_bytes = self._shipping_download_labels_pdf(plan, inbound_id, inventory_ids)
-        docx_bytes = label_pdf.build_labels_docx(pdf_bytes, [quantities[i] for i in inventory_ids])
+        docx_bytes = label_pdf.build_labels_docx(pdf_bytes, quantities)
         filename = 'Etiquetas_%s.docx' % inbound_id
         return {
             'success': True,
