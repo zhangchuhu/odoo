@@ -135,9 +135,9 @@ class PatrolPublish(models.Model):
             for group in target['picture_groups']:
                 group.pop('stock', None)
 
-    def _patrol_dispatch_scope(self, line, row, shop, *, readback=False, initial=False):
-        # Partial updates intentionally diverge from the archived images. Compare
-        # with the last verified step before dispatch and the planned step after it.
+    def _patrol_current_gallery(self, line, row, shop):
+        # All publication paths, including a manual recheck, require every
+        # seller, site binding and group to match before comparing picture IDs.
         @cache
         def get(path):
             return self._image_publish_read(shop, path)
@@ -151,6 +151,23 @@ class PatrolPublish(models.Model):
             # Persist the actual returned order even if SKU verification fails.
             evidence.update(readback=_gallery(live))
         self._patrol_bind_site_groups(live, item)
+        if (_structure(target) != _structure(live)
+                or sorted(live.get('selected_group_variant_ids', [])) != line.members):
+            raise ValidationError('平台图片、类别或影响范围已变化')
+        info = dict(_identity(shop), company_id=shop.company_id.id, shop_id=shop.id, account_type=shop.account_type)
+        groups = verified_targets(info, item, get('/marketplace/items/' + live['parent_id']), live)
+        approved = line.decision['target']
+        matches = [g['target'] for g in groups if g['target']['variant_key'] == line.variant_key]
+        if (any(g['reason'] for g in groups) or len(matches) != 1
+                or any(matches[0].get(k) != v for k, v in approved.items() if k not in ('picture_ids', 'thumbnail'))):
+            raise ValidationError('在售状态或站点规格已变化')
+        return _gallery(live)
+
+    def _patrol_dispatch_scope(self, line, row, shop, *, readback=False, initial=False):
+        # Partial updates intentionally diverge from the archived images. Compare
+        # with the last verified step before dispatch and the planned step after it.
+        current = self._patrol_current_gallery(line, row, shop)
+        target = row.preview['target']
         progress = row.progress
         expected = _gallery(target)
         batch = progress.get('batch')
@@ -165,17 +182,9 @@ class PatrolPublish(models.Model):
                 expected['root'] = expected['root'] + progress['linked']
                 if readback:
                     expected['root'].append(progress['uploaded'][progress['index']])
-        if (_structure(target) != _structure(live) or _gallery(live) != expected
-                or sorted(live.get('selected_group_variant_ids', [])) != line.members):
-            raise ValidationError('平台图片、类别或影响范围已变化')
-        info = dict(_identity(shop), company_id=shop.company_id.id, shop_id=shop.id, account_type=shop.account_type)
-        groups = verified_targets(info, item, get('/marketplace/items/' + live['parent_id']), live)
-        approved = line.decision['target']
-        matches = [g['target'] for g in groups if g['target']['variant_key'] == line.variant_key]
-        if (any(g['reason'] for g in groups) or len(matches) != 1
-                or any(matches[0].get(k) != v for k, v in approved.items() if k not in ('picture_ids', 'thumbnail'))):
-            raise ValidationError('在售状态或站点规格已变化')
-        return _gallery(live) if line.members else live['picture_ids']
+        if current != expected:
+            raise ValidationError('平台图片已变化')
+        return current if line.members else current['root']
 
     def _patrol_publish_start(self, line):
         if self._image_publish_parent_busy(line.run_id.seller_id, line.parent_id):

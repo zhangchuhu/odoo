@@ -9,7 +9,8 @@ from .garment_generation import _id
 from .image_publish import _PATROL_RECOVERY
 from ..domain import canonical_hash
 from .optimization import ExactJson, PREFIX
-from .patrol_publish import _checkpoint
+from ..domain.image_batch_plan import plan_global_batches
+from .patrol_publish import _checkpoint, _gallery
 from .patrol_run import LINE
 
 
@@ -33,6 +34,23 @@ class PatrolConfirmation(models.Model):
         return super().is_valid() and not self.patrol_retired
 
 
+def _never_dispatched(row):
+    progress = row.progress
+    if progress.get('uploaded') != [] or any(progress.get(k) for k in (
+            'linked', 'batch', 'diagnostics', 'dispatched', 'dispatched_at', 'last_completed_at', 'reconciled_at')):
+        return False
+    return ((row.state == 'queued' and progress.get('phase') == 'ready') or
+            (row.state == 'uploading' and progress.get('phase') == 'in_flight' and progress.get('nonce')
+             and progress.get('operation') == 'upload' and progress.get('index') == 0))
+
+
+def _verifiable(line):
+    row = line.publication_id
+    progress = row.progress or {}
+    return bool(row.state in ('published', 'failed', 'reconciliation_required') or progress.get('dispatched')
+                or (line.state == 'unknown' and (progress.get('linked') or (progress.get('batch') or {}).get('index'))))
+
+
 def _wait(progress):
     if not progress.get('dispatched'):
         return 0
@@ -50,6 +68,7 @@ _MESSAGES = {
     'authorization_or_identity': '原发布人的授权或店铺身份已变化，暂停写入。',
     'step_complete': '本步已核验，后台将按原审批继续。',
     'partial_hold': '部分图片已生效，母商品仍锁定。请人工处理后复核。',
+    'restored': '已核实完整原图序，可以关闭旧凭证并重新审批。',
     'no_dispatch': '没有在途请求，需关闭旧凭证后重新审批。',
     'platform_unavailable': '暂时无法读取平台，请稍后重试。',
     'publication_check_required': '未能确认整组图片和关联范围，保留母商品锁。',
@@ -94,6 +113,45 @@ class PatrolRecovery(models.Model):
                     or preview['desired_value'] != line.proposal_id.payload['desired_value']):
                 raise ValidationError('发布记录与审批不匹配')
 
+    def _patrol_recheck_partial(self, line, row):
+        # An administrator may have verified a step without permission to
+        # continue the plan. Never reserve a nonce or simulate a receipt here.
+        shop = self._wb_store(line.shop_id.id, screening=True)
+        current = self._patrol_current_gallery(line, row, shop)
+        target = row.preview['target']
+        initial = _gallery(target)
+        if current == initial:
+            return _checkpoint(line, 'unknown', 'restored', delay=300)
+        progress = dict(row.progress)
+        uploaded = progress['uploaded']
+        if len(uploaded) != len(row.preview['desired_value']):
+            raise ValidationError('无法确认完整上传清单')
+        if line.members:
+            batch = dict(progress['batch'])
+            plan = plan_global_batches(target['picture_ids'], target['variants'], target['selected_group_variant_ids'],
+                                       uploaded, min(50, target['picture_limit']), target['variant_picture_limit'],
+                                       enforce_root_limit=target.get('picture_limit_policy') != 'variant_only_v1')
+            if batch['initial'] != initial or batch['plan'] != plan or not 0 < batch['index'] < len(plan):
+                raise ValidationError('无法确认发布计划')
+            previous, final = [{k: step[k] for k in ('root', 'variants')}
+                               for step in (plan[batch['index'] - 1], plan[-1])]
+            batch.update(phase='published', index=len(plan))
+            batch.pop('nonce', None)
+            batch.pop('dispatched', None)
+            progress.update(batch=batch)
+        else:
+            previous = dict(initial, root=initial['root'] + progress['linked'])
+            final = dict(initial, root=uploaded)
+        if current != final:
+            code = 'partial_hold' if current == previous else 'publication_check_required'
+            return _checkpoint(line, 'unknown', code, delay=300)
+        for name in ('nonce', 'operation', 'index', 'dispatched'):
+            progress.pop(name, None)
+        progress.update(phase='published', code='verified', verified_after_hold=True,
+                        reconciled_at=fields.Datetime.to_string(fields.Datetime.now()))
+        row._set(dict(state='published', progress=progress))
+        return self._patrol_publish_result(line, dict(state='published', progress=progress))
+
     def _patrol_reconcile(self, line) -> dict:
         line.ensure_one()
         try:
@@ -105,8 +163,9 @@ class PatrolRecovery(models.Model):
                 if row.state in ('published', 'failed'):
                     return self._patrol_publish_result(line, dict(state=row.state))
                 if not progress.get('dispatched') and row.state != 'reconciliation_required':
-                    partial = progress.get('linked') or (progress.get('batch') or {}).get('index')
-                    return _checkpoint(line, 'unknown', 'partial_hold' if partial else 'no_dispatch', delay=300)
+                    if _verifiable(line):
+                        return self._patrol_recheck_partial(line, row)
+                    return _checkpoint(line, 'unknown', 'no_dispatch', delay=300)
                 if wait := _wait(progress):
                     return _checkpoint(line, 'unknown', 'dispatch_in_progress', delay=wait)
                 ui = self.with_context(_patrol_recovery=_PATROL_RECOVERY)
@@ -133,13 +192,16 @@ class PatrolRecovery(models.Model):
             upload = progress.get('operation') == 'upload' and progress.get('dispatched')
             if upload and row.actor_id.id != self.env.uid:
                 raise AccessError('只有原发布人可以放弃未知上传')
-            # A previous step may have applied even when this nonce never left
-            # reserve. Require the full original scope, not just the target SKU.
-            shop = self._wb_store(line.shop_id.id, screening=True)
-            try:
-                self._patrol_dispatch_scope(line, row, shop, initial=True)
-            except (ValueError, ValidationError, BffError, OSError) as exc:
-                raise ValidationError('无法证明平台图片与发布前完全一致，不能关闭') from exc
+            if _never_dispatched(row):
+                self.env.context['_patrol_evidence'].update(proof='never_dispatched')
+            else:
+                # A previous step may have applied even when this nonce never left
+                # reserve. Require the full original scope, not just the target SKU.
+                shop = self._wb_store(line.shop_id.id, screening=True)
+                try:
+                    self._patrol_dispatch_scope(line, row, shop, initial=True)
+                except (ValueError, ValidationError, BffError, OSError) as exc:
+                    raise ValidationError('无法证明平台图片与发布前完全一致，不能关闭') from exc
             if upload:
                 ui = self.with_context(_patrol_recovery=_PATROL_RECOVERY)
                 if progress['phase'] == 'in_flight':
@@ -179,8 +241,7 @@ class PatrolRecovery(models.Model):
             event.update(approval=ui._patrol_current_usage(line).decision)
             result = ui._patrol_close_unapplied(line)
         else:
-            if not row or (row.state not in ('published', 'failed', 'reconciliation_required')
-                           and not row.progress.get('dispatched')):
+            if not _verifiable(line):
                 raise ValidationError('没有待核对的已发送请求')
             if self.env.uid != line.approved_by.id:
                 line._set(dict(recovery_hold=True))
@@ -202,7 +263,7 @@ class PatrolRecovery(models.Model):
         allowed = self._patrol_recovery_allowed(line) and not line.lease_id
         upload = progress.get('operation') == 'upload' and bool(progress.get('dispatched'))
         code = next(iter(line.reasons or []), '')
-        verifiable = row.state in ('published', 'failed', 'reconciliation_required') or progress.get('dispatched')
+        verifiable = _verifiable(line)
         if (line.state in ('approved', 'publishing') and not verifiable
                 and (not allowed or line.approved_by.id == self.env.uid)):
             return detail
@@ -215,7 +276,7 @@ class PatrolRecovery(models.Model):
             code, allowed = 'publication_check_required', False
         detail['recovery'] = dict(actor=line.approved_by.name, publication_id=row.id, upload=upload,
                                   message=_MESSAGES.get(code, '请核对平台记录和原审批。'),
-                                  can_verify=allowed and bool(verifiable),
+                                  can_verify=allowed and verifiable,
                                   can_close=allowed and row.state not in ('published', 'failed')
                                   and (not upload or line.approved_by.id == self.env.uid))
         return detail

@@ -165,6 +165,13 @@ class TestPatrolRecovery(PatrolPublishCase):
         self.assertEqual(line.recovery_log[-1]['operator_id'], admin.env.uid)
         self.assertEqual(line.recovery_log[-1]['reason'], '人工核对平台记录')
         self.assertEqual(line.recovery_log[-1]['readback']['variants']['1'], ['blue', 'new0'])
+        self.assertTrue(admin.workbench_patrol_review(line.id)['recovery']['can_verify'])
+        self.parent['pictures'].reverse()
+        self.assertEqual(self.resolve(admin, line)['state'], 'unknown')
+        self.assertEqual(line.recovery_log[-1]['readback']['root'], ['new0', 'pink', 'blue'])
+        self.assertEqual(line.recovery_log[-1]['operator_id'], admin.env.uid)
+        self.parent['pictures'].reverse()
+        self.assertEqual(self.resolve(admin, line)['code'], 'partial_hold')
         with self.assertRaises(ValidationError):
             self.resolve(admin, line, 'close_unapplied')
         self.assertTrue(self.api._image_publish_parent_busy(line.run_id.seller_id, line.parent_id))
@@ -172,6 +179,58 @@ class TestPatrolRecovery(PatrolPublishCase):
                            (4, self.env.ref('meli_oerp.group_mercadolibre_manager').id)]})
         self.turn(line)
         self.assertEqual(line.state, 'unknown')
+        self.assertEqual(self.send.call_count, 3)
+
+    def test_held_group_can_verify_manual_completion_after_partial_receipt(self):
+        line = self.stage(7)
+        row = line.publication_id
+        self.revoke()
+        self.assertEqual(self.turn(line)['state'], 'unknown')
+        admin = self.operator(admin=True)
+        self.enabled(False)
+        self.assertEqual(self.resolve(admin, line)['code'], 'partial_hold')
+        # The platform was corrected manually. Require every site binding as
+        # well as the exact approved final gallery before releasing the lock.
+        for obj in (self.parent, self.item):
+            obj['pictures'] = [dict(id=p, secure_url=f'https://http2.mlstatic.com/{p}.jpg')
+                               for p in ('new0', 'new1', 'pink')]
+            obj['variations'][0]['picture_ids'] = ['new0', 'new1']
+        self.item['variations'][0]['id'] = 999
+        self.assertEqual(self.resolve(admin, line)['state'], 'unknown')
+        self.assertTrue(self.api._image_publish_parent_busy(line.run_id.seller_id, line.parent_id))
+        self.item['variations'][0]['id'] = 101
+        self.assertEqual(self.resolve(admin, line)['state'], 'published')
+        self.assertEqual(row.state, 'published')
+        self.assertEqual(row.progress['batch']['index'], 2)
+        self.assertEqual(row.actor_id, self.editor)
+        self.assertTrue(line.last_verified_at)
+        self.assertEqual(self.send.call_count, 3)
+        self.assertFalse(self.api._image_publish_parent_busy(line.run_id.seller_id, line.parent_id))
+
+    def test_reserved_first_upload_closes_without_requiring_an_unchanged_gallery(self):
+        line = self.stage(2)
+        row, confirmation = line.publication_id, line.confirmation_id
+        self.assertFalse(row.progress.get('dispatched'))
+        self.revoke()
+        self.turn(line)
+        self.parent['pictures'].reverse()
+        self.api._image_publish_read.reset_mock()
+        admin = self.operator(admin=True)
+        self.assertEqual(self.resolve(admin, line, 'close_unapplied')['state'], 'review')
+        self.api._image_publish_read.assert_not_called()
+        self.assertTrue(confirmation.patrol_retired)
+        self.assertEqual(row.state, 'failed')
+        self.assertEqual(line.recovery_log[-1]['proof'], 'never_dispatched')
+        self.send.assert_not_called()
+
+    def test_reserved_next_update_keeps_earlier_partial_locked(self):
+        line = self.stage(8)
+        self.revoke()
+        self.turn(line)
+        admin = self.operator(admin=True)
+        with self.assertRaises(ValidationError):
+            self.resolve(admin, line, 'close_unapplied')
+        self.assertTrue(self.api._image_publish_parent_busy(line.run_id.seller_id, line.parent_id))
         self.assertEqual(self.send.call_count, 3)
 
     def test_lost_final_receipt_checks_site_membership_and_preserves_actor(self):
