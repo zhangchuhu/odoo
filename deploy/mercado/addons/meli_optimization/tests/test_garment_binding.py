@@ -89,6 +89,22 @@ class TestGarmentBinding(GarmentSelectionCase):
         self.bind(self.rows[1:2])
         self.assertFalse(self.api._patrol_binding(target(self.shops[0], 'MLM12'))['excluded_garment_ids'])
 
+    def test_apply_and_unbind_share_keys(self):
+        apply_key, unbind_key = key(), key()
+        rows = self.rows[:1]
+        digest = self.api.workbench_garment_binding_preview(self.gid, rows)['digest']
+        apply = self.api.workbench_garment_binding_apply
+        unbind = self.api.workbench_garment_binding_unbind
+        receipt = apply(self.gid, rows, digest, apply_key)
+        binding, = receipt['binding_ids']
+        with self.assertRaises(ValidationError):
+            unbind(binding, 1, apply_key)
+        removal = unbind(binding, 1, unbind_key)
+        with self.assertRaises(ValidationError):
+            apply(self.gid, rows, digest, unbind_key)
+        self.assertEqual(receipt, apply(self.gid, rows, digest, apply_key))
+        self.assertEqual(removal, unbind(binding, 1, unbind_key))
+
     def test_single_group_preview_expires_after_unbind(self):
         row = self.rows[0]
         raw = dict(shop_id=row['shop_id'], item_id=row['item_id'])
@@ -186,8 +202,8 @@ class TestGarmentBinding(GarmentSelectionCase):
 
 @tagged('post_install', '-at_install')
 class TestGarmentBindingRace(GarmentCase):
-    @mute_logger('odoo.sql_db')
-    def test_concurrent_targets(self):
+    def setUp(self):
+        super().setUp()
         if self.env.cr.dbname != 'odoo_opt_test':
             self.skipTest('Requires disposable cluster')
         db = sql_db.db_connect(self.env.cr.dbname)
@@ -198,7 +214,8 @@ class TestGarmentBindingRace(GarmentCase):
             cr.execute("SET LOCAL lock_timeout='5s'")
             env = api.Environment(cr, SUPERUSER_ID, {})
             shop = env['meli.independent.store'].create(store(987))
-            self.targets[shop.id, 'MLM21'] = [dict(target=target(shop, 'MLM21'), reason='', sku_qty={})]
+            for item in ('MLM21', 'MLM22'):
+                self.targets[shop.id, item] = [dict(target=target(shop, item), reason='', sku_qty={})]
             for i in (1, 2):
                 identity = dict(self.identity, item_key=f'concurrent-{i}')
                 garment = env[PREFIX + 'case']._garment_create(identity, dict(
@@ -212,33 +229,63 @@ class TestGarmentBindingRace(GarmentCase):
                 fixtures.append((garment.id, line.id, case.id, case.batch_id.id))
             cr.commit()
         self.addCleanup(self.cleanup_race, db, shop.id, fixtures)
+        self.db, self.shop_id, self.fixtures = db, shop.id, fixtures
+        # The committed fixtures have no COS tables or BFF roles. Both gates
+        # are exercised separately by the editor and permission tests above.
+        self.enterContext(patch.object(type(self.ui), '_garment_access'))
+        self.enterContext(patch.object(type(self.ui), '_screen_shop'))
+
+    def prepare(self, ui, index, item, request):
+        gid, anchor = self.fixtures[index][:2]
+        rows = [dict(shop_id=self.shop_id, item_id=item, variant_key='blue', anchor_line_id=anchor)]
+        digest = ui.workbench_garment_binding_preview(gid, rows)['digest']
+        return lambda: ui.workbench_garment_binding_apply(gid, rows, digest, request)
+
+    @mute_logger('odoo.sql_db')
+    def race(self, operations):
         barrier = Barrier(2)
 
-        def submit(ui, fixture):
+        def submit(ui, operation):
             cr = ui.env.cr
             cr.execute("SET LOCAL lock_timeout='5s'")
-            gid, anchor = fixture[:2]
-            rows = [dict(shop_id=shop.id, item_id='MLM21', variant_key='blue', anchor_line_id=anchor)]
-            digest = ui.workbench_garment_binding_preview(gid, rows)['digest']
+            cr.execute('SELECT 1')
             barrier.wait(timeout=5)
             try:
-                result = ui.workbench_garment_binding_apply(gid, rows, digest, key())
+                result = operation()
                 cr.commit()
                 return result
             except ConcurrencyError:
                 cr.rollback()
 
-        # The two committed fixtures have no COS tables or BFF roles. Both gates
-        # are exercised separately by the editor and permission tests above.
-        with patch.object(type(self.ui), '_garment_access'), patch.object(type(self.ui), '_screen_shop'):
-            with db.cursor() as first, db.cursor() as second:
-                writers = [api.Environment(cr, SUPERUSER_ID, {})[PREFIX + 'case'] for cr in (first, second)]
-                with ThreadPoolExecutor(max_workers=2) as pool:
-                    results = list(pool.map(submit, writers, fixtures))
+        with self.db.cursor() as first, self.db.cursor() as second:
+            writers = [api.Environment(cr, SUPERUSER_ID, {})[PREFIX + 'case'] for cr in (first, second)]
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                results = list(pool.map(submit, writers, operations(*writers)))
         self.assertEqual(results.count(None), 1)
-        with db.cursor() as cr:
+        return next(filter(None, results))
+
+    def test_concurrent_targets(self):
+        self.race(lambda a, b: [self.prepare(a, 0, 'MLM21', key()), self.prepare(b, 1, 'MLM21', key())])
+        with self.db.cursor() as cr:
             bindings = api.Environment(cr, SUPERUSER_ID, {})[PREFIX + 'garment.binding']
-            self.assertEqual(bindings.search_count([('shop_id', '=', shop.id), ('state', '=', 'active')]), 1)
+            self.assertEqual(bindings.search_count([('shop_id', '=', self.shop_id), ('state', '=', 'active')]), 1)
+
+    def test_shared_key_across_concurrent_apply_and_unbind(self):
+        with self.db.cursor() as cr:
+            ui = api.Environment(cr, SUPERUSER_ID, {})[PREFIX + 'case']
+            binding, = self.prepare(ui, 0, 'MLM21', key())()['binding_ids']
+            cr.commit()
+        request = key()
+        winner = self.race(lambda a, b: [self.prepare(a, 1, 'MLM22', request),
+                                         lambda: b.workbench_garment_binding_unbind(binding, 1, request)])
+        with self.db.cursor() as cr:
+            bindings = api.Environment(cr, SUPERUSER_ID, {})[PREFIX + 'garment.binding']
+            claimed = bindings.search([('shop_id', '=', self.shop_id), ('request_key', '=', request)])
+            self.assertEqual(claimed.response, winner)
+            self.assertEqual(claimed.operation, 'apply' if 'binding_ids' in winner else 'unbind')
+            active = bindings.search([('shop_id', '=', self.shop_id), ('state', '=', 'active')])
+            expected = {'MLM21', 'MLM22'} if 'binding_ids' in winner else set()
+            self.assertEqual(set(active.mapped('item_id')), expected)
 
     @staticmethod
     def cleanup_race(db, shop_id, fixtures):

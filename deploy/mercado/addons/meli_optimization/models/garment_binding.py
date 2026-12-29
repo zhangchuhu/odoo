@@ -48,20 +48,17 @@ class GarmentBinding(models.Model):
     bound_at = fields.Datetime(required=True, default=fields.Datetime.now)
     closed_by = fields.Many2one('res.users', ondelete='restrict')
     closed_at = fields.Datetime()
-    # The first row of each atomic batch retains the receipt for all rows.
+    # The batch's first binding and each unbind tombstone share one UUID namespace.
+    operation = fields.Selection([('apply', 'Apply'), ('unbind', 'Unbind')], required=True, default='apply')
     request_key = fields.Char()
     request_hash = fields.Char()
     response = ExactJson()
-    unbind_key = fields.Char()
-    unbind_hash = fields.Char()
-    unbind_response = ExactJson()
 
     _one_active = models.UniqueIndex(
         "(company_id, shop_id, site, item_id, variant_key) WHERE state = 'active'", '该目标已绑定')
     _source = models.Index('(company_id, garment_id, state, id DESC)')
     _history = models.Index('(company_id, shop_id, site, item_id, variant_key)')
-    _one_apply = models.Constraint('UNIQUE(company_id, request_key)', '重复绑定请求')
-    _one_unbind = models.Constraint('UNIQUE(company_id, unbind_key)', '重复解绑请求')
+    _one_request = models.Constraint('UNIQUE(company_id, request_key)', '重复绑定或解绑请求')
 
     def _same_shop(self, shop):
         return self.shop_id.id == shop.id and all(self[k] == shop[k] for k in _STORE)
@@ -140,7 +137,15 @@ class GarmentBindingWorkbench(models.Model):
         return active & fields.Domain.OR(domains)
 
     def _binding_history(self, target):
-        return self._bindings().search([(k, '=', target[k]) for k in _TARGET])
+        domain = [(k, '=', target[k]) for k in _TARGET]
+        return self._bindings().search(domain + [('operation', '=', 'apply')])
+
+    def _binding_replay(self, operation, key, request):
+        prior = self._bindings().search([('company_id', '=', self.env.company.id),
+                                         ('request_key', '=', key)], limit=1)
+        if prior and (prior.operation != operation or prior.request_hash != request):
+            raise ValidationError('请求标识已用于其他操作')
+        return prior.response if prior else None
 
     def _patrol_binding(self, target):
         self._garment_access()
@@ -265,15 +270,12 @@ class GarmentBindingWorkbench(models.Model):
         key = _uuid(key)
         model = self._bindings()
         request = canonical_hash([self.env.uid, garment.id, rows, digest])
-        prior = model.search([('company_id', '=', self.env.company.id), '|',
-                              ('request_key', '=', key), ('unbind_key', '=', key)], limit=1)
+        prior = self._binding_replay('apply', key, request)
         if prior:
-            if prior.request_hash != request:
-                raise ValidationError('请求标识已用于其他操作')
-            for b in model.browse(prior.response['binding_ids']):
+            for b in model.browse(prior['binding_ids']):
                 if not b._same_shop(self._binding_shop(b.shop_id.id)):
                     raise AccessError('店铺身份已变化')
-            return prior.response
+            return prior
         preview, changes = self._binding_preview(garment, rows)
         if not preview['can_apply'] or digest != preview['digest']:
             raise ValidationError('预览已失效或存在冲突，请重新核对')
@@ -306,15 +308,14 @@ class GarmentBindingWorkbench(models.Model):
             raise ValidationError('绑定编号或版本无效')
         key = _uuid(key)
         model = self._bindings()
-        b = model.search([('company_id', '=', self.env.company.id), ('id', '=', binding_id)], limit=1)
+        b = model.search([('company_id', '=', self.env.company.id), ('id', '=', binding_id),
+                          ('operation', '=', 'apply')], limit=1)
         if not b or not b._same_shop(self._binding_shop(b.shop_id.id)):
             raise AccessError('无权操作该绑定')
         request = canonical_hash([self.env.uid, binding_id, rev])
-        if b.unbind_key == key and b.unbind_hash == request:
-            return b.unbind_response
-        if model.search_count([('company_id', '=', self.env.company.id), '|',
-                               ('request_key', '=', key), ('unbind_key', '=', key)]):
-            raise ValidationError('请求标识已用于其他操作')
+        prior = self._binding_replay('unbind', key, request)
+        if prior:
+            return prior
         self._binding_guard_stores([b.shop_id.id])
         b._lock()
         if b.state != 'active' or b.revision != rev:
@@ -323,8 +324,12 @@ class GarmentBindingWorkbench(models.Model):
         try:
             with self.env.cr.savepoint():
                 b._set(dict(state='unbound', revision=rev + 1, closed_by=self.env.uid,
-                            closed_at=fields.Datetime.now(), unbind_key=key,
-                            unbind_hash=request, unbind_response=response))
+                            closed_at=fields.Datetime.now()))
+                # Preserve the original apply receipt, even for a one-row batch.
+                # A competing request loses the insert and rolls back the closure.
+                receipt = dict(operation='unbind', state='unbound', request_key=key,
+                               request_hash=request, response=response)
+                model._append(b.copy_data(receipt))
         except UniqueViolation as exc:
             raise ConcurrencyError('解绑重复提交，请重新读取') from exc
         return response
