@@ -91,7 +91,7 @@ class PatrolPublishCase(PatrolReviewCase):
 
 @tagged('post_install', '-at_install')
 class TestPatrolPublish(PatrolPublishCase):
-    def test_siblings_serialize_and_preserve_other_skus(self):
+    def approved_siblings(self):
         for obj, offset in ((self.parent, 0), (self.item, 100)):
             obj['variations'].extend([variation(offset + 2, 'blue', 23), variation(offset + 3, 'pink', 24)])
             obj.update(price=99, video_id='keep', marketing=['promo'])
@@ -116,6 +116,44 @@ class TestPatrolPublish(PatrolPublishCase):
                 self.succeed(task, usage.plan_id, n)
             self.api._patrol_collect(line)
             self.approve(line)
+        return blue, pink
+
+    def test_missing_sibling_site_sku_after_final_put_keeps_parent_locked(self):
+        blue, pink = self.approved_siblings()
+
+        def remove_pink(method, path, **kwargs):
+            response = self.marketplace(method, path, **kwargs)
+            if method == 'PUT' and self.parent['variations'][0]['picture_ids'] == self.uploaded:
+                self.item['variations'].pop()
+            return response
+
+        self.send.side_effect = remove_pink
+        self.turn(blue)
+        self.assertEqual(self.turn(pink)['code'], 'parent_busy')
+        for _ in range(8):
+            self.turn(blue)
+        self.assertEqual(self.parent['variations'][-1]['picture_ids'], ['pink'])
+        self.assertEqual([v['id'] for v in self.item['variations']], [101, 102])
+        self.assertEqual(blue.state, 'unknown')
+        self.assertEqual(blue.publication_id.state, 'reconciliation_required')
+        self.assertFalse(blue.last_verified_at)
+        self.assertFalse(self.env[PREFIX + 'effect.observation'].search_count([
+            ('publication_id', '=', blue.publication_id.id)]))
+        self.assertEqual(self.turn(pink)['code'], 'parent_busy')
+        self.assertFalse(pink.publication_id)
+
+    def test_sibling_site_sku_replaced_before_dispatch(self):
+        blue, pink = self.approved_siblings()
+        self.turn(blue)
+        self.turn(pink)
+        self.turn(blue)
+        self.item['variations'][-1].update(id=999)
+        self.turn(blue)
+        self.send.assert_not_called()
+        self.assertEqual(blue.state, 'unknown')
+
+    def test_siblings_serialize_and_preserve_other_skus(self):
+        blue, pink = self.approved_siblings()
         before = deepcopy(self.parent)
         self.assertEqual(self.turn(blue)['state'], 'publishing')
         self.assertFalse(blue.last_verified_at)

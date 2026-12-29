@@ -9,6 +9,7 @@ from odoo.exceptions import AccessError, ValidationError
 from ..domain.image_batch_plan import plan_global_batches
 from ..domain.image_publish import collect_preflight
 from ..domain.patrol_target import verified_targets
+from ..domain.variant_groups import bind_site_variations
 from .image_publish import _PATROL_PUBLISH
 from .optimization import PREFIX, bounded
 from .patrol_policy import _identity
@@ -126,6 +127,14 @@ class PatrolPublish(models.Model):
             raise ValidationError('发布单与批准清单不一致')
         case._validate_image_plan_proposal(proposal.payload)
 
+    def _patrol_bind_site_groups(self, target, item):
+        if target.get('picture_groups'):
+            # Bind by exact ordered picture IDs. The scope comparison also needs
+            # to catch a site SKU replacement that leaves the same group count.
+            target['picture_groups'] = bind_site_variations(target['picture_groups'], item.get('variations'))
+            for group in target['picture_groups']:
+                group.pop('stock', None)
+
     def _patrol_dispatch_scope(self, line, row, shop, *, readback=False):
         # Partial updates intentionally diverge from the archived images. Compare
         # with the last verified step before dispatch and the planned step after it.
@@ -136,6 +145,8 @@ class PatrolPublish(models.Model):
         target = row.preview['target']
         live = collect_preflight(get, line.item_id, shop.site, shop.seller_id, shop.marketplace_seller_id,
                                  shop.logistic_type, line.members[0] if line.members else None)
+        item = get('/marketplace/items/' + line.item_id)
+        self._patrol_bind_site_groups(live, item)
         progress = row.progress
         expected = _gallery(target)
         batch = progress.get('batch')
@@ -148,11 +159,11 @@ class PatrolPublish(models.Model):
                 or sorted(live.get('selected_group_variant_ids', [])) != line.members):
             raise ValidationError('平台图片、类别或影响范围已变化')
         info = dict(_identity(shop), company_id=shop.company_id.id, shop_id=shop.id, account_type=shop.account_type)
-        groups = verified_targets(info, get('/marketplace/items/' + line.item_id),
-                                  get('/marketplace/items/' + live['parent_id']), live)
+        groups = verified_targets(info, item, get('/marketplace/items/' + live['parent_id']), live)
         approved = line.decision['target']
-        if not any(not g['reason'] and all(g['target'].get(k) == v for k, v in approved.items()
-                                           if k not in ('picture_ids', 'thumbnail')) for g in groups):
+        matches = [g['target'] for g in groups if g['target']['variant_key'] == line.variant_key]
+        if (any(g['reason'] for g in groups) or len(matches) != 1
+                or any(matches[0].get(k) != v for k, v in approved.items() if k not in ('picture_ids', 'thumbnail'))):
             raise ValidationError('在售状态或站点规格已变化')
         return _gallery(live) if line.members else live['picture_ids']
 

@@ -6,6 +6,7 @@ import logging
 import time
 import uuid
 from datetime import timedelta
+from functools import cache
 from odoo import api, fields, models
 from odoo.exceptions import AccessError, ValidationError
 from odoo.addons.meli_platform_adapter import transport
@@ -123,13 +124,19 @@ class ImagePublishingWorkbench(models.Model):
 
     def _image_publish_scope(self, case, snapshot, shop, variant_id, proposal_id=None, *, get=None):
         """Read and validate the platform scope without requiring a proposal or a confirmation."""
+        @cache
         def read(path):
             return self._image_publish_read(shop, path)
 
         started = time.monotonic()
         try:
-            target = collect_preflight(get or read,
+            get = get or read
+            target = collect_preflight(get,
                 snapshot.payload.get('item_id'), shop.site, shop.seller_id, shop.marketplace_seller_id, shop.logistic_type, variant_id)
+            # Freeze every site SKU in both the approval and the worker preview.
+            # Manual publication keeps its original preview format and digest.
+            if proposal_id is None or self.env.context.get('_patrol_publish') is _PATROL_PUBLISH:
+                self._patrol_bind_site_groups(target, get('/marketplace/items/' + target['item_id']))
         except ValueError as exc:
             raise ValidationError(str(exc)) from exc
         finally:
