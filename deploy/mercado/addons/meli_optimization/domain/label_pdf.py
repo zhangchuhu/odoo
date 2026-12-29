@@ -63,6 +63,24 @@ def _label_code(text):
     return ''
 
 
+def _dedupe_labels(labels):
+    """Keep only the first label per ML code.
+
+    The seller-center PDF emits one label *per unit* in the inbound (e.g. four
+    identical labels for a 4-unit item).  The user's quantity already controls
+    how many copies to print, so collapse repeats to a single label per code.
+    """
+    seen = set()
+    unique = []
+    for label in labels:
+        code = _label_code(label["text"])
+        if code in seen:
+            continue
+        seen.add(code)
+        unique.append(label)
+    return unique
+
+
 def crop_labels_from_pdf(pdf_bytes):
     """Crop every label out of ``pdf_bytes``.
 
@@ -80,7 +98,7 @@ def crop_labels_from_pdf(pdf_bytes):
         "png_b64": base64.b64encode(label["png"]).decode("ascii"),
         "width_mm": label["width_mm"],
         "height_mm": label["height_mm"],
-    } for label in _crop_label_images(pdf_bytes)]
+    } for label in _dedupe_labels(_crop_label_images(pdf_bytes))]
 
 
 def _fix_settings_zoom_bytes(docx_bytes):
@@ -107,7 +125,7 @@ def build_labels_docx(pdf_bytes, quantities=None):
     from docx import Document
     from docx.shared import Cm, Mm
 
-    labels = _crop_label_images(pdf_bytes)
+    labels = _dedupe_labels(_crop_label_images(pdf_bytes))
     quantities = dict(quantities or {})
     expanded = []
     for label in labels:
