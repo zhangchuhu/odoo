@@ -51,6 +51,11 @@ class PatrolUsage(models.Model):
 
     def init(self):
         self.env.cr.execute("""
+            CREATE TABLE IF NOT EXISTS meli_optimization_patrol_category (
+                company_id integer REFERENCES res_company(id) ON DELETE CASCADE,
+                code text NOT NULL, version bigint NOT NULL DEFAULT 1,
+                PRIMARY KEY (company_id, code)
+            );
             CREATE TABLE IF NOT EXISTS meli_optimization_patrol_backfill (
                 company_id integer PRIMARY KEY REFERENCES res_company(id) ON DELETE CASCADE,
                 cursor_id integer NOT NULL DEFAULT 0, done boolean NOT NULL DEFAULT false
@@ -246,6 +251,7 @@ class PatrolPlanHistory(models.Model):
             '|', ('case_id', 'in', lineage['case_ids']),
             '&', ('item_id', '=', target['item_id']), ('shop_id', 'in', [False, target['shop_id']])])
         unresolved = lineage['conflict']
+        reserved = False
         groups, digests = set(), set()
         for usage in usages:
             # Uncertain ownership blocks the listing. Missing target evidence
@@ -255,10 +261,11 @@ class PatrolPlanHistory(models.Model):
                 continue
             if (usage.case_id.id in lineage['case_ids'] or usage.variant_identity in lineage['identities']
                     or usage.variant_key == target['variant_key']):
+                reserved |= usage.state == 'reserved'
                 if (usage.unresolved or usage.variant_key != target['variant_key']
                         or usage.variant_identity not in lineage['identities']):
                     unresolved = True
                 if usage.group_key:
                     groups.add(usage.group_key)
                 digests.update(usage.digests or [])
-        return dict(groups=sorted(groups), digests=sorted(digests), unresolved=unresolved)
+        return dict(groups=sorted(groups), digests=sorted(digests), unresolved=unresolved, reserved=reserved)

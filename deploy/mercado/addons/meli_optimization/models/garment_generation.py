@@ -236,6 +236,7 @@ class GarmentGeneration(models.Model):
         ui._garment_access(write=True)
         try:
             with self.env.cr.savepoint():
+                ui._patrol_guard_manual(case)
                 case._lock()
                 library = ui.env[PREFIX + 'library'].browse(selection['library_id']).exists()
                 if not library:

@@ -12,7 +12,7 @@ from odoo.addons.meli_platform_adapter.transport import BffError
 from .garment_binding import _uuid
 from .garment_generation import _id
 from .optimization import ExactJson, PREFIX, bounded
-from .patrol_run import IDENTITY, POLICY, RUN
+from .patrol_run import IDENTITY, LINE, POLICY, RUN
 
 
 _DEFAULTS = dict(timezone='Asia/Shanghai', local_time='02:00', stock_gt=15, orders_lt=3, days_gt=14, size_mode='any')
@@ -225,8 +225,12 @@ class PatrolWorkbench(models.Model):
             ON CONFLICT (bucket) DO UPDATE SET version = fence.version + 1
         ''', [f'patrol:{company}:{key}'])
         ui.env[POLICY].flush_model(['receipts'])
+        ui.env[LINE].flush_model(['receipts'])
         self.env.cr.execute("""SELECT receipts -> %s FROM meli_optimization_patrol_policy
-                               WHERE company_id = %s AND receipts ? %s LIMIT 1""", [key, company, key])
+                               WHERE company_id = %s AND receipts ? %s
+                               UNION ALL
+                               SELECT receipts -> %s FROM meli_optimization_patrol_line
+                               WHERE company_id = %s AND receipts ? %s LIMIT 1""", [key, company, key] * 2)
         receipt = self.env.cr.fetchone()
         result = None
         if receipt:

@@ -2317,6 +2317,7 @@ class CollectionWorkbench(models.Model):
     @api.model
     def workbench_library_generate(self, case_id, library_id, indices, source_artifact_ids, expected_revision=None):
         case = self._wb_case(case_id, True)
+        self._patrol_guard_manual(case)
         case._lock()
         if type(expected_revision) is not int or expected_revision != case.revision:
             raise ValidationError('目标商品快照已改变或版本缺失，请刷新并重新选择图库')

@@ -59,6 +59,12 @@ class PatrolDispatch(models.Model):
                 JOIN meli_optimization_patrol_run r ON r.id = job.run_id
                   AND r.state = 'complete' AND r.mode != 'preview' AND r.company_id = job.company_id
             """)
+            # Finish measuring each available line before selecting the most
+            # constrained variant. Preserve normal rotation outside allocation.
+            priority = SQL("") if kind == 'run' else SQL("""
+                CASE WHEN job.state='ready' THEN (job.decision->>'candidate_count')::integer END NULLS FIRST,
+                CASE WHEN job.state='ready' AND job.decision ? 'candidate_count' THEN job.id END,
+            """)
             candidates.append(SQL("""SELECT * FROM (
                 SELECT %s AS kind, job.id, job.shop_id, job.shop_id <= last.shop AS wrap,
                        COALESCE(l.turn, 0) AS turn
@@ -67,8 +73,8 @@ class PatrolDispatch(models.Model):
                 CROSS JOIN last
                 WHERE job.state IN %s AND (job.next_retry_at IS NULL OR job.next_retry_at <= %s)
                   AND (job.lease_id IS NULL OR COALESCE(l.renewed_until, job.lease_until) <= %s)
-                ORDER BY wrap, job.shop_id, turn, job.id LIMIT 1 FOR UPDATE OF job SKIP LOCKED
-            ) candidate""", kind, SQL.identifier(model._table), scope, kind, states, now, now))
+                ORDER BY wrap, job.shop_id, %s turn, job.id LIMIT 1 FOR UPDATE OF job SKIP LOCKED
+            ) candidate""", kind, SQL.identifier(model._table), scope, kind, states, now, now, priority))
         if not candidates:
             return None
         self.env.cr.execute(SQL("""

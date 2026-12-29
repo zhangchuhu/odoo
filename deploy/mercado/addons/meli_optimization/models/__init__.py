@@ -43,3 +43,4 @@ from . import patrol_scan
 from . import patrol_case
 from . import patrol_reference
 from . import patrol_usage
+from . import patrol_allocation
