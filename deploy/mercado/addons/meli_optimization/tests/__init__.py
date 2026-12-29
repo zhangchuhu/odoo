@@ -26,6 +26,7 @@ from . import test_garment_upload
 from . import test_garment_finalize
 from . import test_garment_read
 from . import test_garment_selection
+from . import test_garment_binding
 from . import test_garment_generation
 from . import test_garment_flow
 from . import test_mango_video

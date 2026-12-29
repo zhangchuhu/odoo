@@ -1,6 +1,7 @@
 """Current-company pages and on-demand garment details."""
 from datetime import date
 import logging
+import re
 
 from odoo import api, fields, models
 from odoo.exceptions import AccessError, ValidationError
@@ -125,12 +126,32 @@ class GarmentRead(models.Model):
         self._garment_access()
         if type(page) is not int or page < 0:
             raise ValidationError('页码无效')
+        if not isinstance(filters, dict):
+            raise ValidationError('公司图库筛选条件无效')
+        filters = filters.copy()
+        shop = filters.pop('bindingShopId', None)
+        item = filters.pop('bindingItemId', '')
+        if ((shop is not None and (type(shop) is not int or not 0 < shop <= 2147483647))
+                or not isinstance(item, str) or (item and not re.fullmatch('MLM[0-9]{1,20}', item))):
+            raise ValidationError('绑定店铺或商品编号无效')
         domain = _domain(self.env.company.id, filters)
+        bindings = self._bindings()
+        visible = self._visible_bindings()
+        if shop or item:
+            targets = visible & fields.Domain('shop_id', '=', shop) if shop else visible
+            if item:
+                targets &= fields.Domain('item_id', '=', item)
+            domain.append(('id', 'in', bindings._search(targets).subselect('garment_id')))
         garments = self.env[PREFIX + 'garment']
         total = garments.search_count(domain)
         page = min(page, max(0, (total - 1) // _LIMIT))
         records = garments.search(domain, offset=page * _LIMIT, limit=_LIMIT)
         rows = _page_rows(records)
+        counts = bindings._read_group(visible & fields.Domain('garment_id', 'in', records.ids),
+                                      ['garment_id'], ['__count'])
+        by_garment = {record.id: count for record, count in counts}
+        for row in rows:
+            row['binding_count'] = by_garment.get(row['id'], 0)
         ids = [row[key] for row in rows for key in ('cover_id', 'collect_cover_id')]
         return dict(rows=rows, total=total, page=page, limit=_LIMIT,
                     media=public_urls(self.env.cr, self.env.company.id, ids, ('300',)))
