@@ -545,3 +545,72 @@ test('lost approval receipt retries the same digest and UUID without re-saving',
     assert.deepEqual(calls.map(c=>c[0]),['lines','review','save_draft','approve','approve']);
     assert.deepEqual(calls[3],calls[4]);
 });
+
+test('failed review clears previous images and allows only redo or skip with the selected shop revision',async()=>{
+    for (const action of ['skip','redo']) {
+        const {panel:p,calls} = await reviewPanel();
+        p.edit({id:'33',to:0});
+        p.state.queue.rows.push({id:18,shop_id:1584,state:'review',revision:6,item_id:'MLM9',decision:{target:{label:'蓝'}}});
+        const rpc = p.orm.call;
+        p.orm.call = async (...args)=>{
+            if (args[1] === 'workbench_patrol_review') throw Error('商品或快照已变化');
+            return rpc(...args);
+        };
+        await p.select(18);
+        assert.equal(p.state.error,'商品或快照已变化');
+        assert.equal(p.state.detail?.line_id,18);
+        assert.equal(p.state.detail.target.label,'蓝');
+        assert.deepEqual(p.state.slots,[]);
+        assert.equal(p.canApprove,false);
+        await p.decide('approve');
+        await p.decide(action);
+        assert.deepEqual(calls.slice(2).map(c=>c.slice(0,-1)),[[action,18,6]]);
+    }
+});
+
+test('direct review of a line outside the first page only trusts the scoped handoff',async()=>{
+    for (const [id,shop_id,allowed] of [[44,1584,true],[44,1585,false],[45,1584,false]]) {
+        const {panel:p,calls} = await reviewPanel();
+        const rpc = p.orm.call;
+        p.props.lineId = 44;
+        p.props.line = {id,shop_id,state:'review',revision:9,item_id:'MLM21'};
+        p.orm.call = async (...args)=>{
+            if (args[1] === 'workbench_patrol_review') throw Error('绑定已变化');
+            return rpc(...args);
+        };
+        await p.load(0,44);
+        await p.decide('skip');
+        assert.deepEqual(calls.slice(3).map(c=>c.slice(0,-1)),allowed ? [['skip',44,9]] : []);
+    }
+});
+
+test('a successful retry replaces failed evidence with the fresh server review',async()=>{
+    const {panel:p} = await reviewPanel();
+    Object.assign(p.state.queue.rows[0],{shop_id:1584,revision:1});
+    const rpc = p.orm.call;
+    p.orm.call = async ()=>{ throw Error('平台暂不可用'); };
+    await p.select(7);
+    assert.equal(p.state.detail?.revision,1);
+    assert.equal(p.canApprove,false);
+    p.orm.call = rpc;
+    await p.select(7);
+    assert.equal(p.state.error,'');
+    assert.equal(p.state.detail.revision,2);
+    assert.equal(p.canApprove,true);
+});
+
+test('review navigation carries only the selected store line out of the patrol results',async()=>{
+    const {OptimizationWorkbench} = await component('workbench');
+    const ui = Object.create(OptimizationWorkbench.prototype);
+    ui.state = {section:'patrol',selection:1584};
+    ui.back = ()=>{};
+    ui.refresh = async()=>{};
+    const row = {id:22,shop_id:1584,revision:4,state:'review'};
+    await ui.openPatrolReview(22,90,{...row,shop_id:1585});
+    assert.equal(ui.state.section,'patrol');
+    await ui.openPatrolReview(22,90,row);
+    assert.equal(ui.state.section,'review');
+    assert.equal(ui.state.reviewLine,row);
+    await ui.navigate('review');
+    assert.equal(ui.state.reviewLine,undefined);
+});

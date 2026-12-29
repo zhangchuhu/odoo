@@ -231,7 +231,7 @@
           </p>
           <p t-if="target.picture_ids?.length">在售图序 · <t t-esc="target.picture_ids.join('、')"/></p>
           <button class="mw-button" t-if="line.state === 'occupied' and line.case_id and props.onOpenCase" t-on-click="() => props.onOpenCase(line.shop_id,line.case_id)">查看已有优化记录</button>
-          <button class="mw-button primary" t-if="line.state === 'review' and line.mode !== 'preview'" t-on-click="() => props.onReview(line.id,line.case_id)">查看审批</button>
+          <button class="mw-button primary" t-if="line.state === 'review' and line.mode !== 'preview'" t-on-click="() => props.onReview(line.id,line.case_id,line)">查看审批</button>
         </div>
       </details>
     </div>

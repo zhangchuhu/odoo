@@ -130,20 +130,22 @@
             <div t-elif="!valid(state.slots)" class="pt-warning">请将商品图设为主图，尺码表不能作为主图。</div>
             <div t-elif="state.slots.length > limit" class="pt-warning">图片超出限制，请移除 <t t-esc="state.slots.length-limit"/> 张。</div>
             <div t-elif="d.limit_code === 'existing_picture_limit'" class="pt-warning">在售图超出平台限制，请先核对。</div>
-            <footer class="pt-bar mw-card">
-              <div><strong>发布 <t t-esc="state.slots.length"/> 张</strong> · <t t-esc="changed ? '已调整' : '整组原顺序'"/>
-                <small t-if="!d.publish_enabled">写入已关闭，批准后等待开启</small>
-              </div>
-              <div class="mw-actions">
-                <button class="mw-button" t-att-disabled="state.busy" t-on-click="() => this.decide('skip')">跳过本轮</button>
-                <button class="mw-button" t-att-disabled="state.busy" t-on-click="() => this.decide('redo')">驳回换组重做</button>
-                <button class="mw-button primary" t-att-disabled="!canApprove" t-on-click="() => this.decide('approve')">
-                  <i class="fa fa-check"/> 通过并发布到 <t t-esc="d.shop_name"/> 店铺
-                </button>
-              </div>
-            </footer>
           </t>
         </t>
+        <footer t-if="d.state === 'review'" class="pt-bar mw-card">
+          <div t-if="d.scope"><strong>发布 <t t-esc="state.slots.length"/> 张</strong> · <t t-esc="changed ? '已调整' : '整组原顺序'"/>
+            <small t-if="!d.publish_enabled">写入已关闭，批准后等待开启</small>
+          </div>
+          <div t-else="">无法核对预览，暂时不能批准。</div>
+          <div class="mw-actions">
+            <button t-if="!d.scope" class="mw-button" t-att-disabled="state.busy" t-on-click="() => this.select(d.line_id)">重试预览</button>
+            <button class="mw-button" t-att-disabled="state.busy" t-on-click="() => this.decide('skip')">跳过本轮</button>
+            <button class="mw-button" t-att-disabled="state.busy" t-on-click="() => this.decide('redo')">驳回换组重做</button>
+            <button t-if="d.scope" class="mw-button primary" t-att-disabled="!canApprove" t-on-click="() => this.decide('approve')">
+              <i class="fa fa-check"/> 通过并发布到 <t t-esc="d.shop_name"/> 店铺
+            </button>
+          </div>
+        </footer>
       </t>
     </section>
   </div>

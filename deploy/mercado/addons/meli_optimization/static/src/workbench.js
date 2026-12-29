@@ -844,8 +844,9 @@ export class OptimizationWorkbench extends Component {
         await this.navigate('cases');
         if (!this.disposed && this.state.section === 'cases' && this.state.selection === shopId) await this.open(caseId);
     }
-    openPatrolReview(lineId) {
-        if (this.state.section === 'patrol') return this.navigate('review',lineId);
+    openPatrolReview(lineId,caseId,line) {
+        if (this.state.section !== 'patrol' || (line && (line.id !== lineId || line.shop_id !== this.state.selection))) return;
+        return this.navigate('review',line || {id:lineId});
     }
     async navigate(section,reviewLine) {
         if (this.state.bulkBusy || this.state.garments?.bindingWriting) return;

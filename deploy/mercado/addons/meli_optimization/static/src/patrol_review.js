@@ -20,7 +20,7 @@ export function orderedSlots(slots,{id,to,remove}) {
 
 export class PatrolReviewPanel extends Component {
     static template = 'meli_optimization.PatrolReviewPanel';
-    static props = {shopId:Number, lineId:{type:Number,optional:true}};
+    static props = {shopId:Number, lineId:{type:Number,optional:true}, line:{type:Object,optional:true}};
 
     setup() {
         this.orm = useService('orm');
@@ -76,18 +76,32 @@ export class PatrolReviewPanel extends Component {
     }
     async read(id) {
         const s = this.state;
-        s.detail = null;
+        Object.assign(s,{detail:null,slots:[],history:[],selected:null,acceptPartial:false,zoom:null});
         this.dragId = null;
-        const row = s.queue.rows.find(r=>r.id === id);
-        if (row && ['skipped','preparing','failed'].includes(row.state) && !row.publication_id) {
+        // A link from a patrol run can point outside the first queue page.
+        const row = s.queue.rows.find(r=>r.id === id) || this.props.line;
+        const scoped = row?.id === id && row.shop_id === this.shopId;
+        if (scoped && ['skipped','preparing','failed'].includes(row.state) && !row.publication_id) {
             s.detail = {line_id:id,...row,target:row.decision?.target};
             return;
         }
-        const d = await this.rpc('review',[id]);
+        let d;
+        try {
+            d = await this.rpc('review',[id]);
+        } catch (error) {
+            // A changed snapshot or binding blocks approval, but redo and skip
+            // only need the scoped queue identity. The server checks its revision.
+            if (this.current && scoped && row.state === 'review' && row.mode !== 'preview'
+                    && Number.isInteger(row.revision) && row.revision > 0) {
+                s.detail = {line_id:id,revision:row.revision,state:row.state,shop_id:row.shop_id,
+                    shop_name:row.shop_name,run_id:row.run_id,item_id:row.item_id,
+                    target:row.decision?.target,can_approve:false};
+            }
+            throw error;
+        }
         if (!this.current) return;
         if (d.shop_id !== this.shopId || d.line_id !== id) throw Error('店铺或审批单已变化，请刷新');
-        Object.assign(s,{detail:d,slots:d.slots,selected:d.slots[0].artifact_id,history:[],
-            original:0,reference:0,acceptPartial:false,zoom:null});
+        Object.assign(s,{detail:d,slots:d.slots,selected:d.slots[0].artifact_id,original:0,reference:0});
     }
     select(id) {
         return this.request(()=>this.read(id));

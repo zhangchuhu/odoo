@@ -1,4 +1,4 @@
-"""One real Owl approval against a disposable database and synthetic marketplace."""
+"""Owl approval and recovery against a disposable database and synthetic marketplace."""
 from unittest.mock import patch
 
 from odoo.tests import HttpCase, tagged
@@ -6,6 +6,7 @@ from odoo.tests import HttpCase, tagged
 from ..domain import image_publish, variant_groups
 from ..models.optimization import PREFIX
 from .test_patrol_review import PatrolReviewCase
+from .test_patrol_schedule import key
 from .test_workbench_browser import _prepare_gallery_browser
 
 
@@ -13,20 +14,22 @@ from .test_workbench_browser import _prepare_gallery_browser
 class TestPatrolBrowser(PatrolReviewCase, HttpCase):
     browser_size = '1440x1000'
 
-    def test_reorder_and_approve_once(self):
+    def _generate(self):
         _prepare_gallery_browser(self)
         # Keep the synthetic listing and its thumbnail on the disposable HTTP server.
         for module in (image_publish, variant_groups):
             self.enterContext(patch.object(module, 'validate_url', return_value='/web/static/img/favicon.ico'))
         line, usage = self.generated(partial=True)
-        first, _, third, _ = usage.task_ids
         self.env['ir.config_parameter'].set_param('meli_optimization.store_scope_v2', '1')
         self.editor.password = self.editor.login
-        calls = []
+        return line, usage
+
+    def _review_browser(self, code):
+        self.calls = []
         review = type(self.api)._patrol_review_action
 
         def track(ui, action, *args, **kwargs):
-            calls.append(action)
+            self.calls.append(action)
             return review(ui, action, *args, **kwargs)
 
         self.enterContext(patch.object(type(self.api), '_patrol_review_action', track))
@@ -52,6 +55,36 @@ class TestPatrolBrowser(PatrolReviewCase, HttpCase):
                 }
                 await wait(() => document.querySelector(".mw-scope")?.innerText.includes("Patrol shop"));
                 await click('换图审批');
+        """ + code + """
+                console.log('test successful');
+            })().catch(e => console.error(e));
+        """, login=self.editor.login, timeout=60)
+        self.env.invalidate_all()
+
+    def test_skip_after_binding_change(self):
+        line, usage = self._generate()
+        self.api.workbench_garment_binding_unbind(usage.reference['binding_id'], usage.reference['binding_rev'], key())
+        self._review_browser("""
+                await wait(() => document.querySelector('.mw-review [role=alert]')?.innerText.includes('图库绑定已变化'));
+                const detail = document.querySelector('.mw-review .rv-detail');
+                if (!detail.innerText.includes('MLM811902') || detail.innerText.includes('通过并发布到'))
+                    throw Error('Stale evidence must still identify the item without exposing approval');
+                await click('重试预览');
+                await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+                await wait(() => document.querySelector('.mw-review [role=alert]')?.innerText.includes('图库绑定已变化'));
+                await click('跳过本轮');
+                await wait(() => detail.innerText.includes('已跳过本轮'));
+        """)
+        self.assertEqual(self.calls, ['skip'])
+        self.assertEqual(line.state, 'skipped')
+        self.assertEqual(usage.decision['action'], 'skip')
+        self.assertFalse(line.proposal_id or line.confirmation_id or line.publication_id)
+        self.send.assert_not_called()
+
+    def test_reorder_and_approve_once(self):
+        line, usage = self._generate()
+        first, _, third, _ = usage.task_ids
+        self._review_browser("""
                 const tiles = () => all('.mw-review [data-slot]');
                 const order = () => tiles().map(b => b.dataset.slot).join(',');
                 await wait(() => tiles().length === 4);
@@ -99,11 +132,8 @@ class TestPatrolBrowser(PatrolReviewCase, HttpCase):
                 if (order() !== [c,a].join(',') || approve()) throw Error('incorrect approved history');
                 await click('自动换图巡检');
                 await wait(() => !document.querySelector('.mw-review'));
-                console.log('test successful');
-            })().catch(e => console.error(e));
-        """, login=self.editor.login, timeout=60)
-        self.env.invalidate_all()
-        self.assertEqual(calls, ['draft', 'approve'])
+        """)
+        self.assertEqual(self.calls, ['draft', 'approve'])
         self.assertEqual(line.proposal_id.payload['task_ids'], [third, first])
         self.assertEqual([s['kind'] for s in line.manifest['slots']], ['generated', 'generated'])
         self.assertTrue(usage.decision['accept_partial'])
