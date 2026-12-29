@@ -17,6 +17,23 @@ from .patrol_run import ACTIVE_LINES, LINE
 from .patrol_usage import USAGE, _object, _ref
 
 
+_FACTS_GUARD = object()
+
+
+class PatrolFactsTask(models.Model):
+    _inherit = PREFIX + 'task'
+
+    @api.model_create_multi
+    def create(self, vals_list):
+        # The worker may read a verified reference from another company-owned
+        # case. A browser must never be able to supply that list of images.
+        if self.env.context.get('_patrol_facts_guard') is not _FACTS_GUARD:
+            default = self.env.context.get('default_payload')
+            if any('patrol_images' in _object(v.get('payload', default)) for v in vals_list):
+                raise AccessError('巡检分类图片由系统核验')
+        return super().create(vals_list)
+
+
 class AllocationLine(models.Model):
     _inherit = LINE
 
@@ -93,6 +110,25 @@ class PatrolAllocation(models.Model):
         line._set(dict(state='classified', decision=decision, reasons=[], revision=rev + 1))
         return ui._patrol_receipt(line, key, digest, dict(state=line.state, revision=line.revision, code=code))
 
+    def _patrol_facts_task(self, line, snapshot):
+        ref = line.decision['reference']
+        if (ref.get('kind') == 'snapshot' and ref.get('artifact_ids')
+                and list(map(str, ref['artifact_ids'])) == snapshot.payload.get('source_image_artifact_ids')
+                and not snapshot.payload.get('source_images')):
+            return self.workbench_task(snapshot.case_id.id, 'product.facts', {})
+        # A fresh binding has no archived listing images. Recheck the frozen
+        # choice without downloading bytes while holding the product lock.
+        if not ref.get('artifact_ids') or ref != self._patrol_reference(line, preview=True):
+            return None
+        originals = self.env[PREFIX + 'artifact'].browse(ref['artifact_ids'])
+        originals._authorize('worker')
+        images = [dict(artifact_id=str(a.id), case_id=a.case_id.id, digest=a.digest) for a in originals]
+        tasks = self.env[PREFIX + 'task'].with_context(
+            {}, allowed_company_ids=[self.env.company.id], _patrol_facts_guard=_FACTS_GUARD)
+        return tasks.create(dict(case_id=snapshot.case_id.id, snapshot_id=snapshot.id,
+            task_type='product.facts', payload=dict(schema_version='1', product_snapshot_id=str(snapshot.id),
+                                                    patrol_images=images))).id
+
     def _patrol_category(self, line, snapshot, *, preview):
         if not snapshot:
             return dict(code=None, source='missing')
@@ -117,11 +153,16 @@ class PatrolAllocation(models.Model):
                 evidence.update(code=codes[0])
             else:
                 evidence.update(source='ambiguous')
-        elif not preview and not tasks:
-            task_id = self.workbench_task(snapshot.case_id.id, 'product.facts', {})
-            evidence.update(task_ids=[task_id], pending=True)
         elif any(t.state in ('queued', 'running', 'waiting') for t in tasks):
             evidence.update(pending=True)
+        elif not preview and (not tasks or (
+                not payload.get('source_image_artifact_ids') and not payload.get('source_images')
+                and not any(t.payload.get('patrol_images') for t in tasks))):
+            task_id = self._patrol_facts_task(line, snapshot)
+            if task_id:
+                evidence.update(task_ids=[task_id], pending=True)
+            else:
+                evidence.update(source='reference_changed')
         else:
             evidence.update(source='missing')
         return evidence
@@ -284,6 +325,8 @@ class PatrolAllocation(models.Model):
         category, history = self._patrol_options(line, preview=False)
         if history['unresolved']:
             return _finish(line, 'check', 'history_unknown')
+        if category['source'] == 'reference_changed':
+            return _finish(line, 'check', 'reference_changed')
         if category.get('pending'):
             line._set(dict(decision=dict(line.decision, category=category),
                            next_retry_at=fields.Datetime.now() + timedelta(seconds=30)))

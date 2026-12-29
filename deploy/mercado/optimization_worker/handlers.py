@@ -111,6 +111,35 @@ def _garment_context(client, claim, snapshot, artifact):
     return context
 
 
+def _patrol_facts_context(client, claim, snapshot):
+    """Use only the server-selected clothing images, never the live listing as well."""
+    images = claim['payload']['patrol_images']
+    error = DomainError('invalid_input', 'Patrol facts image evidence changed')
+    if (snapshot.get('snapshot_id') != claim['snapshot_id'] or snapshot.get('company_id') != claim['company_id']
+            or not isinstance(images, list) or not 1 <= len(images) <= 100):
+        raise error
+    artifacts = {}
+    for row in images:
+        ref = row.get('artifact_id') if isinstance(row, dict) else None
+        if (not isinstance(ref, str) or not re.fullmatch('[1-9][0-9]*', ref) or ref in artifacts
+                or type(row.get('case_id')) is not int or row['case_id'] <= 0
+                or not isinstance(row.get('digest'), str) or not re.fullmatch('[0-9a-f]{64}', row['digest'])):
+            raise error
+        image = client.artifact(ref)
+        if (str(image.get('artifact_id')) != ref or image.get('case_id') != row['case_id']
+                or image.get('company_id') != claim['company_id'] or image.get('digest') != row.get('digest')
+                or image.get('mime_type') not in ('image/png', 'image/jpeg', 'image/webp') or not image.get('data')):
+            raise error
+        try:
+            raw = base64.b64decode(image['data'], validate=True)
+        except (TypeError, ValueError) as exc:
+            raise error from exc
+        if hashlib.sha256(raw).hexdigest() != row['digest']:
+            raise error
+        artifacts[ref] = image
+    return {'snapshot': snapshot, 'artifacts': artifacts}
+
+
 def prepare(client, claim):
     kind, payload = claim['task_type'], claim['payload']
     validate_input(kind, payload)
@@ -130,6 +159,8 @@ def prepare(client, claim):
     snapshot = client.snapshot(claim['snapshot_id'])
     if kind == 'product.facts' and payload['product_snapshot_id'] != str(claim['snapshot_id']):
         raise DomainError('invalid_input', 'Product snapshot does not match claim')
+    if kind == 'product.facts' and 'patrol_images' in payload:
+        return _patrol_facts_context(client, claim, snapshot)
     context = {'snapshot': snapshot, 'artifacts': {}}
     if kind in ('image.generate', 'image.qc'):
         ref = payload['generation_plan_id']

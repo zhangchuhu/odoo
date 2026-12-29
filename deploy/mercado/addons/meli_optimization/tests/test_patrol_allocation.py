@@ -1,4 +1,7 @@
-from unittest.mock import patch
+from pathlib import Path
+import sys
+import tempfile
+from unittest.mock import Mock, patch
 
 from psycopg2.errors import SerializationFailure
 
@@ -8,6 +11,7 @@ from odoo.tests import tagged, TransactionCase
 from odoo.tests.common import new_test_user
 from odoo.tools import mute_logger
 
+from ..models import optimization
 from ..models.optimization import PREFIX, bounded
 from ..models.patrol_run import LINE, RUN
 from ..models.patrol_usage import USAGE
@@ -110,6 +114,72 @@ class TestPatrolAllocation(GarmentSelectionCase):
         self.assertEqual(preview.run_id.counts['estimated_images'], 4, preview.decision)
         self.assertEqual(preview.decision['allocation']['library_id'], self.library.id)
         self.assertEqual([self.env[PREFIX + m].search_count([]) for m in ('task', 'case', 'patrol.usage')], before)
+
+    def test_preview_counts_unreleased_reservation_as_exception(self):
+        held = self.ready(lines(self.api, self.shop))
+        self.assertTrue(self.api._patrol_reserve(held))
+        held._set(dict(state='check'))
+        preview = lines(self.api, self.shop, 'preview')
+        preview.run_id._set(dict(state='scanning', checkpoint=dict(stage='evaluate', orders={})))
+        for _ in range(2):
+            self.api._patrol_scan_step(preview.run_id)
+        self.assertEqual(preview.state, 'check')
+        self.assertEqual(preview.reasons, ['history_unknown'])
+        self.assertEqual(preview.run_id.counts['exceptions'], 1)
+
+    def test_fresh_binding_supplies_only_verified_images_to_facts(self):
+        with patch.object(sys, 'path', [str(Path(__file__).resolve().parents[3]), *sys.path]):
+            from optimization_worker.handlers import prepare, DomainError
+            from optimization_worker.host_session import SessionStore
+            from optimization_worker.facts_merge import merge_visual_facts
+
+        self.enable_cos()
+        self.identity = dict(self.identity, color_name='Blue')
+        version = self.collect([55, 56])
+        gid = version.garment_id.id
+        line = lines(self.api, self.shop)
+        rows = [dict(shop_id=self.shop.id, item_id=ITEM, variant_key=line.variant_key)]
+        with patch.object(optimization, '_image_mode', return_value='cos_direct'):
+            preview = self.api.workbench_garment_binding_preview(gid, rows)
+            self.api.workbench_garment_binding_apply(gid, rows, preview['digest'], key())
+        self.api._patrol_prepare(line)
+        self.api._patrol_reference_step(line)
+        self.assertEqual(line.decision['reference']['kind'], 'bound')
+        snap = line.snapshot_id
+        self.assertFalse(snap.payload.get('source_image_artifact_ids'))
+        self.assertIsNone(self.api._patrol_reserve(line))
+        task = self.env[PREFIX + 'task'].search([('case_id', '=', line.case_id.id)])
+        self.assertEqual((task.task_type, task.snapshot_id), ('product.facts', snap))
+
+        def artifact(ref):
+            art = self.env[PREFIX + 'artifact'].browse(int(ref))
+            return dict(artifact_id=art.id, digest=art.digest, data=art.data.decode(), mime_type=art.mime_type,
+                        case_id=art.case_id.id, company_id=art.company_id.id)
+        client = Mock()
+        client.snapshot.return_value = dict(snapshot_id=snap.id, case_id=snap.case_id.id,
+                                            company_id=snap.company_id.id, payload=snap.payload)
+        client.artifact.side_effect = artifact
+        context = prepare(client, task._envelope())
+        with tempfile.TemporaryDirectory() as folder:
+            store = SessionStore(Path(folder) / 'host.sqlite', 'synthetic')
+            store.enqueue('patrol', task.task_type, task.payload, context)
+            action = store.next(kinds={'product.facts'}, states={'prepared'})
+            refs = list(map(str, line.decision['reference']['artifact_ids']))
+            self.assertEqual(set(action['image_paths']), set(refs))
+        with self.assertRaises(AccessError):
+            task.with_user(self.editor).create(dict(case_id=line.case_id.id, snapshot_id=snap.id,
+                                                    task_type='product.facts', payload=task.payload))
+        client.artifact.side_effect = lambda ref: dict(artifact(ref), data=self.library.payload['images'][0]['sha256'])
+        with self.assertRaises(DomainError):
+            prepare(client, task._envelope())
+        evidence = [dict(id='image:' + ref, source='artifact:' + ref + ':sha256:' + artifact(ref)['digest'],
+                         observed_at='2026-12-28T00:00:00+00:00') for ref in refs]
+        result = merge_visual_facts(context['snapshot'],
+            [dict(name='服装类别', value='连衣裙', evidence_ids=[evidence[0]['id']])], [], evidence)
+        task._set(dict(state='succeeded', result=result))
+        self.assertTrue(self.api._patrol_reserve(line))
+        self.assertEqual(line.decision['category']['code'], 'dress')
+        self.assertEqual(line.snapshot_id, snap)
 
     def test_facts_then_correction_on_next_scan(self):
         line = self.ready(lines(self.api, self.shop), None)

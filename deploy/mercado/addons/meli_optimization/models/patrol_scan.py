@@ -297,11 +297,12 @@ class PatrolScan(models.Model):
             else:
                 matched = lines.search(domain + [('state', 'in', ['matched', 'preview'])])
                 counts = dict(matched_items=len(set(matched.mapped('item_id'))), matched_variants=len(matched),
-                              variants=lines.search_count(domain), exceptions=lines.search_count(domain + [('state', '=', 'check')]))
+                              variants=lines.search_count(domain))
                 if run.mode == 'preview':
                     counts.update(self._patrol_simulate(run, matched))
                 else:
                     matched._set(dict(state='eligible'))
+                counts['exceptions'] = lines.search_count(domain + [('state', '=', 'check')])
                 run._set(dict(state='complete', counts=counts, finished_at=fields.Datetime.now(), checkpoint=None))
             return dict(state=run.state)
         try:
