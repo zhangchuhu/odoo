@@ -32,11 +32,12 @@ class VariantWorkbench(models.Model):
     variant_identity = fields.Char(readonly=True, index=True)
     variant_item_id = fields.Char(readonly=True, index=True)
     variant_members = ExactJson(readonly=True)
+    variant_history = ExactJson(readonly=True, copy=False)
     _variant_identity_unique = models.Constraint('UNIQUE(company_id, variant_identity)', '该变体已有优化记录')
 
     @api.model_create_multi
     def create(self, values_list):
-        protected=('variant_identity','variant_item_id','variant_members')
+        protected=('variant_identity','variant_item_id','variant_members','variant_history')
         if any('default_'+k in self.env.context for k in protected) or any(any(k in v for k in protected) for v in values_list):
             raise AccessError('变体身份由平台核验后设置')
         return super().create(values_list)
@@ -134,25 +135,43 @@ class VariantWorkbench(models.Model):
         if len(selected)!=len(group_keys) or any(not g['selectable'] for g in selected):raise ValidationError('选择的变体不可创建')
         self._check_wb_owner(shop_id)
         shop=self._screen_shop(shop_id)
-        fence=f'{shop.company_id.id}:{shop.id}:{item_id}'
-        self.env.cr.execute('''INSERT INTO meli_optimization_variant_creation_fence (target_key,version) VALUES (%s,1)
-            ON CONFLICT (target_key) DO UPDATE SET version=meli_optimization_variant_creation_fence.version+1''',[fence])
+        self._variant_creation_lock(shop, item_id)
         existing=self.sudo().search([('company_id','=',shop.company_id.id),('shop_id','=',shop.id),('variant_item_id','=',item_id)])
         for group in selected:
             ids=set(group['variant_ids'])
             if existing.filtered(lambda c: bool(ids.intersection(set(c.variant_members or []))) or (not ids and c.variant_members==[])):
                 raise ValidationError('变体已创建，请重新读取')
         batch=self.env[PREFIX+'batch'].create({'name':batch_name.strip() or '手动优化批次'})
-        result=[]
-        for g in selected:
-            identity=canonical_hash({'company_id':shop.company_id.id,'shop_id':shop.id,'item_id':item_id,'members':g['variant_ids']})
-            case=self.create({'name':item_id+' · '+g['label']+' · '+preview['item']['title'],'batch_id':batch.id,'shop_id':shop.id})
-            case._set({'variant_identity':identity,'variant_item_id':item_id,'variant_members':g['variant_ids']})
-            scope={'model':'traditional','parent_id':preview['item']['parent_id'],'key':g['key'],'label':g['label'],
-                   'variant_ids':g['variant_ids'],'site_variant_ids':g.get('site_variant_ids',[]),'picture_ids':g['picture_ids'],'sizes':g['sizes'], 'attribute_signature':g.get('attribute_signature')}
-            payload={'shop':shop.name,'shop_id':shop.id,'item_id':item_id,'title':preview['item']['title'],'site_id':shop.site,
-                     'available_quantity':g['stock'],'value_status':'known' if g['stock'] is not None else 'unknown',
-                     'source':'platform_variant','variant_scope':scope}
-            snapshot=self.env[PREFIX+'snapshot'].with_context(_variant_snapshot_guard=_VARIANT_SNAPSHOT_GUARD).create({'case_id':case.id,'payload':payload})
-            result.append({'case_id':case.id,'snapshot_id':snapshot.id,'revision':case.revision,'label':g['label']})
-        return result
+        return [self._variant_record(shop, preview['item'], group, batch=batch) for group in selected]
+
+    def _variant_creation_lock(self, shop, item_id):
+        fence=f'{shop.company_id.id}:{shop.id}:{item_id}'
+        self.env.cr.execute('''INSERT INTO meli_optimization_variant_creation_fence (target_key,version) VALUES (%s,1)
+            ON CONFLICT (target_key) DO UPDATE SET version=meli_optimization_variant_creation_fence.version+1''',[fence])
+
+    def _variant_record(self, shop, item, group, *, batch=None, case=None):
+        """Persist a verified group under the listing creation fence."""
+        members = group['variant_ids']
+        identity = canonical_hash(dict(company_id=shop.company_id.id, shop_id=shop.id,
+                                       item_id=item['item_id'], members=members))
+        if not case:
+            name = ' · '.join([item['item_id'], group['label'], item['title']])
+            case = self.create(dict(name=name, batch_id=batch.id, shop_id=shop.id))
+            case._set(dict(variant_identity=identity, variant_item_id=item['item_id'], variant_members=members))
+        elif case.variant_identity != identity:
+            previous = self._wb_snapshot(case)
+            entry = dict(identity=case.variant_identity, members=case.variant_members, snapshot_id=previous.id,
+                         actor_id=self.env.uid, changed_at=fields.Datetime.to_string(fields.Datetime.now()))
+            case._set(dict(variant_identity=identity, variant_members=members,
+                           variant_history=[*(case.variant_history or []), entry]))
+        scope = dict(model='traditional', parent_id=item['parent_id'], key=group['key'], label=group['label'],
+                     variant_ids=members, site_variant_ids=group.get('site_variant_ids', []),
+                     picture_ids=group['picture_ids'], sizes=group['sizes'],
+                     attribute_signature=group.get('attribute_signature'))
+        payload = dict(shop=shop.name, shop_id=shop.id, item_id=item['item_id'], title=item['title'], site_id=shop.site,
+                       seller_id=shop.marketplace_seller_id, parent_seller_id=shop.seller_id,
+                       available_quantity=group['stock'], value_status='known' if group['stock'] is not None else 'unknown',
+                       source='platform_variant', variant_scope=scope)
+        snapshots = self.env[PREFIX + 'snapshot'].with_context(_variant_snapshot_guard=_VARIANT_SNAPSHOT_GUARD)
+        snapshot = snapshots.create(dict(case_id=case.id, payload=payload))
+        return dict(case_id=case.id, snapshot_id=snapshot.id, revision=case.revision, label=group['label'])

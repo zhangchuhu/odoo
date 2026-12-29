@@ -7,6 +7,7 @@ from .optimization import ExactJson, PREFIX
 POLICY = PREFIX + 'patrol.policy'
 RUN = PREFIX + 'patrol.run'
 LINE = PREFIX + 'patrol.line'
+ACTIVE_LINES = ('preparing', 'reserved', 'generating', 'review', 'approved', 'publishing', 'unknown')
 IDENTITY = ('site', 'seller_id', 'marketplace_seller_id', 'logistic_type')
 
 
@@ -105,3 +106,6 @@ class PatrolLine(models.Model):
     publication_id = fields.Many2one(PREFIX + 'image.publication', ondelete='restrict')
 
     _one_variant = models.Constraint('UNIQUE(run_id, item_id, variant_key)', '本轮已记录该图片变体')
+    _one_active = models.UniqueIndex(
+        f"(company_id, shop_id, item_id, variant_key) WHERE state IN {ACTIVE_LINES}",
+        '该图片变体已有巡检任务')

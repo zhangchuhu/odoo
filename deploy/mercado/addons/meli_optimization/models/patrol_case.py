@@ -1,0 +1,235 @@
+"""Admit only unoccupied, unambiguous picture groups to an optimization case."""
+from datetime import timedelta
+
+from odoo import api, fields, models
+from odoo.exceptions import AccessError, ValidationError
+from odoo.addons.meli_platform_adapter.transport import BffError
+
+from ..domain import canonical_hash
+from ..domain.patrol_filter import evaluate
+from .optimization import PREFIX
+from .patrol_policy import _identity, _utc
+from .patrol_run import ACTIVE_LINES, LINE
+
+
+def _identity_for(target, members):
+    return canonical_hash(dict(company_id=target['company_id'], shop_id=target['shop_id'],
+                               item_id=target['item_id'], members=members))
+
+
+def _block(line, code, *, case_id=False):
+    state = 'occupied' if code in ('patrol_active', 'manual_active', 'publication_active') else 'check'
+    reasons = [code, *(line.reasons or [])]
+    line._set(dict(state=state, reasons=reasons, case_id=case_id,
+                   decision=dict(line.decision, eligible=False, reasons=reasons)))
+    return dict(state=state, blocked=True, code=code, case_id=case_id)
+
+
+# The case row is the existing image-QC concurrency fence. Merely locking it
+# cannot expose a concurrent insert under PostgreSQL REPEATABLE READ. Bump the
+# fence on admissions in either direction without invalidating the snapshot.
+class PatrolImageProposal(models.Model):
+    _inherit = PREFIX + 'proposal'
+
+    @api.model_create_multi
+    def create(self, vals_list):
+        proposals = super().create(vals_list)
+        images = proposals.filtered(lambda p: isinstance(p.payload, dict) and p.payload.get('action') == 'images')
+        for case in images.case_id.filtered('variant_identity'):
+            case._bump_qc_revision()
+        return proposals
+
+
+class PatrolImagePublication(models.Model):
+    _inherit = PREFIX + 'image.publication'
+
+    def _append(self, vals):
+        publication = super()._append(vals)
+        if publication.case_id.variant_identity:
+            publication.case_id._bump_qc_revision()
+        return publication
+
+
+class PatrolCase(models.Model):
+    _inherit = PREFIX + 'case'
+
+    def _check_image_task(self, snapshot_id, payload):
+        result = super()._check_image_task(snapshot_id, payload)
+        if self.variant_identity:
+            self._bump_qc_revision()
+        return result
+
+    def _patrol_lineage(self, target: dict) -> dict:
+        shop = self._patrol_shop(target['shop_id'])
+        if (target['company_id'] != self.env.company.id or target['seller_id'] != shop.seller_id
+                or target['site'] != shop.site):
+            raise AccessError('巡检商品归属已变化')
+        # Legacy, non-variant cases can still own manual plans or writes for
+        # the listing. Their snapshots alone cannot prove a color assignment.
+        self.flush_model(['shop_id', 'company_id', 'variant_item_id', 'collection'])
+        self.env[PREFIX + 'snapshot'].flush_model(['case_id', 'payload'])
+        self.env.cr.execute("""
+            SELECT c.id FROM meli_optimization_case c
+            WHERE c.company_id=%s AND c.shop_id=%s AND c.collection IS NOT TRUE
+              AND (c.variant_item_id=%s OR (c.variant_item_id IS NULL AND EXISTS (
+                    SELECT FROM meli_optimization_snapshot s WHERE s.case_id=c.id
+                      AND COALESCE(s.payload->>'item_id', s.payload->>'id')=%s)))
+        """, [shop.company_id.id, shop.id, target['item_id'], target['item_id']])
+        cases = self.browse([row[0] for row in self.env.cr.fetchall()])
+        latest = self._latest_snapshots_by_case(cases)
+        matches, identities = [], set()
+        members, site = set(target['members']), set(target['site_members'])
+        historical = set()
+        conflict = False
+        for case in cases:
+            snapshot = latest.get(case.id)
+            payload = snapshot.payload if snapshot and isinstance(snapshot.payload, dict) else {}
+            scope = payload.get('variant_scope') or {}
+            if (not case.variant_identity or not isinstance(scope, dict)
+                    or scope.get('model') != 'traditional' or scope.get('parent_id') != target['parent_id']
+                    or scope.get('variant_ids') != case.variant_members
+                    or case.variant_identity != _identity_for(target, case.variant_members)
+                    or payload.get('item_id') != target['item_id'] or payload.get('shop_id') != shop.id
+                    or payload.get('site_id') != shop.site
+                    or str(payload.get('parent_seller_id', shop.seller_id)) != shop.seller_id
+                    or str(payload.get('seller_id', shop.marketplace_seller_id)) != shop.marketplace_seller_id):
+                conflict = True
+                continue
+            signature = scope.get('attribute_signature') if case.variant_members else 'default'
+            previous = case.variant_history or []
+            all_members = set(case.variant_members)
+            for entry in previous:
+                all_members.update(entry['members'])
+            if signature != target['signature']:
+                if (not signature or not members or not case.variant_members or members & all_members
+                        or site.intersection(scope.get('site_variant_ids') or [])):
+                    conflict = True
+                continue
+            if members and not members.intersection(case.variant_members):
+                conflict = True
+                continue
+            matches.append(case.id)
+            identities.add(case.variant_identity)
+            identities.update(entry['identity'] for entry in previous)
+            historical.update(all_members)
+        return dict(case_ids=matches, identities=sorted(identities), members=sorted(historical),
+                    conflict=conflict or len(matches) > 1)
+
+    def _patrol_last_change(self, target):
+        # Earlier scans and historical callers may only have publication scope.
+        if not target.get('signature'):
+            return super()._patrol_last_change(target)
+        return self._patrol_change_for_lineage(target, self._patrol_lineage(target))
+
+    def _patrol_change_for_lineage(self, target, lineage):
+        if lineage['conflict']:
+            return dict(verified_at=None, unknown=True)
+        members = sorted(set(target['members']).union(lineage['members']))
+        history = super()._patrol_last_change(dict(target, members=members))
+        if lineage['case_ids'] and not history['verified_at']:
+            snapshot = self._wb_snapshot(self.browse(lineage['case_ids']))
+            if snapshot.payload['variant_scope'].get('picture_ids') != target.get('picture_ids'):
+                history['unknown'] = True
+        return history
+
+    def _patrol_obstruction(self, line, lineage, siblings):
+        if lineage['conflict'] or any(set(lineage['members']).intersection(ids) for ids in siblings):
+            return _block(line, 'identity_review')
+        case = self.browse(lineage['case_ids'])
+        active = self.env[LINE].sudo().search([
+            ('company_id', '=', line.company_id.id), ('shop_id', '=', line.shop_id.id),
+            ('item_id', '=', line.item_id), ('state', 'in', ACTIVE_LINES)])
+        if any(other.variant_key == line.variant_key or set(line.members).intersection(other.members or [])
+               or (case and other.case_id == case) for other in active):
+            return _block(line, 'patrol_active', case_id=case.id)
+        if not case:
+            return
+        domain = [('case_id', '=', case.id)]
+        publications = self.env[PREFIX + 'image.publication'].sudo().search(domain)
+        if any(row.state not in ('published', 'failed') for row in publications):
+            return _block(line, 'publication_active', case_id=case.id)
+        tasks = self.env[PREFIX + 'task'].sudo()
+        requests = self.env[PREFIX + 'external.request'].sudo()
+        kinds = ('image.generate', 'image.qc')
+        if (tasks.search_count(domain + [('task_type', 'in', kinds), ('state', 'in', ('queued', 'running', 'waiting'))])
+                or requests.search_count([('task_id.case_id', '=', case.id), ('task_id.task_type', 'in', kinds),
+                                          ('state', 'in', ('unknown', 'dispatched')), ('retry_superseded', '=', False)])):
+            return _block(line, 'manual_active', case_id=case.id)
+        proposals = self.env[PREFIX + 'proposal'].sudo().search(domain + [('input_revision', '=', case.revision)])
+        if any(isinstance(p.payload, dict) and p.payload.get('action') == 'images'
+               for p in proposals - publications.proposal_id):
+            return _block(line, 'manual_active', case_id=case.id)
+
+    def _patrol_decide(self, run, line, orders):
+        super()._patrol_decide(run, line, orders)
+        if not line.signature or line.state == 'missed':
+            return
+        lineage = self._patrol_lineage(line.decision['target'])
+        siblings = line.search([('run_id', '=', run.id), ('item_id', '=', line.item_id), ('id', '!=', line.id)])
+        self._patrol_obstruction(line, lineage, siblings.mapped('members'))
+
+    def _patrol_prepare(self, line) -> dict:
+        line.ensure_one()
+        run = line.run_id
+        if (run.mode == 'preview' or run.state != 'complete' or line.state != 'eligible'
+                or line.company_id != run.company_id or not (line.decision or {}).get('eligible')):
+            raise ValidationError('仅可处理完整巡检中可执行的变体')
+        shop = self._patrol_shop(line.shop_id.id, _identity(run))
+        if self.env.uid != run.actor_id.id or self.env.company != run.company_id:
+            raise AccessError('巡检执行人或公司不匹配')
+        if not self._store_feature('patrol_enabled'):
+            line._set(dict(next_retry_at=fields.Datetime.now() + timedelta(minutes=5)))
+            return dict(blocked=True, code='patrol_disabled')
+        # No product locks across a platform read. Require the exact group,
+        # mapping and images observed by the finished scan.
+        target = line.decision['target']
+        try:
+            groups = self._patrol_targets(shop.id, line.item_id)
+        except (BffError, ValidationError):
+            if line.retry_count >= 2:
+                return _block(line, 'target_unverified')
+            line._set(dict(retry_count=line.retry_count + 1,
+                           next_retry_at=fields.Datetime.now() + timedelta(seconds=5 * 2**line.retry_count)))
+            return dict(blocked=True, code='target_unverified')
+        matches = [g for g in groups if not g['reason'] and g['target']['variant_key'] == line.variant_key]
+        if (len(matches) != 1 or any(target[k] != matches[0]['target'][k] for k in (
+                'company_id', 'shop_id', 'item_id', 'parent_id', 'site', 'seller_id', 'signature',
+                'members', 'site_members', 'picture_ids', 'sizes', 'title'))
+                or not isinstance(target['title'], str) or not target['title'].strip()
+                or any(line[k] != target[k] for k in ('parent_id', 'signature', 'members', 'site_members'))
+                or line.variant_identity != _identity_for(target, target['members'])):
+            return _block(line, 'identity_review')
+
+        self._variant_creation_lock(shop, line.item_id)
+        line._lock()
+        lineage = self._patrol_lineage(target)
+        case = self.browse(lineage['case_ids'])
+        if case and not lineage['conflict']:
+            case = self._wb_case(case.id, True)
+            case._lock()
+        siblings = [g['target']['members'] for g in groups if g is not matches[0]]
+        blocked = self._patrol_obstruction(line, lineage, siblings)
+        if blocked:
+            return blocked
+        history = self._patrol_change_for_lineage(target, lineage)
+        current = evaluate(matches[0]['sku_qty'], line.orders, history['verified_at'], _utc(run.started_at), run.criteria)
+        if history['unknown'] or not current['eligible']:
+            return _block(line, 'history_unknown' if history['unknown'] else current['reasons'][0], case_id=case.id)
+
+        snapshot = self._wb_snapshot(case) if case else None
+        scope = snapshot.payload['variant_scope'] if snapshot else {}
+        if (case and case.variant_identity == line.variant_identity
+                and scope.get('site_variant_ids', []) == line.site_members
+                and scope.get('picture_ids') == target['picture_ids']):
+            case._bump_qc_revision()
+            result = dict(case_id=case.id, snapshot_id=snapshot.id, revision=case.revision)
+        else:
+            batch = None if case else self.env[PREFIX + 'batch'].create(dict(name=run.criteria['name']))
+            group = dict(variant_ids=line.members, site_variant_ids=line.site_members, label=target['label'],
+                         stock=current['stock'], sizes=target['sizes'], picture_ids=target['picture_ids'],
+                         key=canonical_hash(line.members) if line.members else 'default',
+                         attribute_signature=line.signature if line.members else None)
+            result = self._variant_record(shop, target, group, batch=batch, case=case)
+        line._set(dict(case_id=result['case_id'], snapshot_id=result['snapshot_id'], state='preparing',
+                       retry_count=0, next_retry_at=False))
+        return result

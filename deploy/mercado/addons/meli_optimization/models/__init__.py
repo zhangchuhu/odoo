@@ -40,3 +40,4 @@ from . import keyword_collection
 from . import shipping_plan
 from . import patrol_run, patrol_policy, patrol_dispatch
 from . import patrol_scan
+from . import patrol_case
