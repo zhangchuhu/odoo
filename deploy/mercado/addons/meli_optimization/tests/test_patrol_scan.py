@@ -116,7 +116,8 @@ class TestPatrolScan(TransactionCase):
         row, = self.ui.workbench_patrol_lines(preview.id)['rows']
         self.assertEqual(row['orders'], 0)
         self.assertTrue(row['decision']['eligible'])
-        self.assertEqual(row['decision']['reference'], 'not_evaluated')
+        self.assertEqual(row['decision']['reference']['kind'], 'snapshot')
+        self.assertTrue(row['decision']['reference']['pending_archive'])
         self.assertIsNone(self.job._patrol_claim('scan', fields.Datetime.now()))
 
     def test_retry_preserves_window_and_stops_after_two_retries(self):

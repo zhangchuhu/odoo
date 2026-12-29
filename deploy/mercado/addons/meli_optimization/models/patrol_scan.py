@@ -274,7 +274,7 @@ class PatrolScan(models.Model):
             state = 'preview' if run.mode == 'preview' else 'matched'
         result.update(line.decision, orders=orders, eligible=not reasons, reasons=reasons,
                       history_unknown=history['unknown'],
-                      reference='not_evaluated', allocation='not_evaluated')
+                      reference=None, allocation='not_evaluated')
         line._set(dict(state=state, decision=result, reasons=reasons, orders=orders,
                        last_verified_at=verified.replace(tzinfo=None) if verified else False))
 

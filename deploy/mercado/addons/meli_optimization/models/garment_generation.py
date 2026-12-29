@@ -67,6 +67,18 @@ def _check_image(image, case, digest, mime):
         raise ValidationError('图片归属、格式或摘要无效，请重新选择')
 
 
+def _verified_source_data(original, digest):
+    data = original.data
+    try:
+        raw = base64.b64decode(data, validate=True)
+    except (ValueError, TypeError) as exc:
+        raise ValidationError('服装图片编码无效') from exc
+    verified_image(raw, original.mime_type)
+    if hashlib.sha256(raw).hexdigest() != digest:
+        raise ValidationError('服装图片摘要不匹配')
+    return data
+
+
 def _originals(snapshot, chosen):
     if not chosen:
         return []
@@ -172,21 +184,25 @@ class GarmentGeneration(models.Model):
         originals = _originals(snapshot, selection['snapshot_ids'])
         group = selection['garment']
         company = _company_images(self._garment_for_edit(group['id']), group) if group else []
+        color = target_color(snapshot.payload, case.variant_members if case.variant_identity else None)
+        return self._resolve_garment_sources(originals, company, color, selection['anchor_ref'], targets, blockers)
+
+    @api.model
+    def _resolve_garment_sources(self, originals, company, color, anchor_ref, targets, blockers):
         sources = merge_sources(originals, company)
         if not sources:
             blockers.append('请至少选择一张服装参考图')
         if len(sources) > 100:
             blockers.append('去重后服装参考图最多 100 张，请精简后重试')
 
-        color = target_color(snapshot.payload, case.variant_members if case.variant_identity else None)
         if not color:
             blockers.append('无法确定唯一目标色，请核对当前商品颜色和规格')
         needs_anchor = any(row['origin'] == 'upload' or color_name(row['color_name']) != color for row in company)
         # The operator confirms a selected photo, never a replacement colour.
         # Observed clothing colour is independently checked at generation time.
         aliases = {alias: row['ref'] for row in sources for alias in row['aliases']}
-        anchor = aliases.get(selection['anchor_ref'])
-        if not anchor and (needs_anchor or selection['anchor_ref'] is not None):
+        anchor = aliases.get(anchor_ref)
+        if not anchor and (needs_anchor or anchor_ref is not None):
             blockers.append('请从已选图片中确认一张与目标商品同色的服装图作为颜色依据')
         result = dict(sources=sources, targets=targets, target_color=color, needs_anchor=needs_anchor,
                       anchor_ref=anchor, task_count=len(targets), max_per_target=min(9, len(sources)),
@@ -259,14 +275,7 @@ class GarmentGeneration(models.Model):
             # Every alias was selected. Verify even duplicates before reusing the first image.
             for index, origin in enumerate(source['origins']):
                 original = artifacts.browse(int(origin['artifact_id']))
-                data = original.data
-                try:
-                    raw = base64.b64decode(data, validate=True)
-                except (ValueError, TypeError) as exc:
-                    raise ValidationError('服装图片编码无效') from exc
-                verified_image(raw, original.mime_type)
-                if hashlib.sha256(raw).hexdigest() != source['digest']:
-                    raise ValidationError('服装图片摘要不匹配')
+                data = _verified_source_data(original, source['digest'])
                 if index == 0:
                     local = original
                     if 'garment_id' in origin:

@@ -7,7 +7,7 @@ from .optimization import ExactJson, PREFIX
 POLICY = PREFIX + 'patrol.policy'
 RUN = PREFIX + 'patrol.run'
 LINE = PREFIX + 'patrol.line'
-ACTIVE_LINES = ('preparing', 'reserved', 'generating', 'review', 'approved', 'publishing', 'unknown')
+ACTIVE_LINES = ('preparing', 'ready', 'reserved', 'generating', 'review', 'approved', 'publishing', 'unknown')
 IDENTITY = ('site', 'seller_id', 'marketplace_seller_id', 'logistic_type')
 
 

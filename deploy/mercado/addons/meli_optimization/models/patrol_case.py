@@ -177,7 +177,8 @@ class PatrolCase(models.Model):
             return
         lineage = self._patrol_lineage(line.decision['target'])
         siblings = line.search([('run_id', '=', run.id), ('item_id', '=', line.item_id), ('id', '!=', line.id)])
-        self._patrol_obstruction(line, lineage, siblings)
+        if not self._patrol_obstruction(line, lineage, siblings) and line.state == 'preview':
+            self._patrol_preview_reference(line)
 
     def _patrol_prepare(self, line) -> dict:
         line.ensure_one()
@@ -205,7 +206,7 @@ class PatrolCase(models.Model):
         matches = [g for g in groups if not g['reason'] and g['target']['variant_key'] == line.variant_key]
         if (len(matches) != 1 or any(target[k] != matches[0]['target'][k] for k in (
                 'company_id', 'shop_id', 'item_id', 'parent_id', 'site', 'seller_id', 'signature',
-                'members', 'site_members', 'picture_ids', 'sizes', 'title'))
+                'members', 'site_members', 'picture_ids', 'sizes', 'title', 'color', 'label'))
                 or not isinstance(target['title'], str) or not target['title'].strip()
                 or any(line[k] != target[k] for k in ('parent_id', 'signature', 'members', 'site_members'))
                 or line.variant_identity != _identity_for(target, target['members'])):

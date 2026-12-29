@@ -2,6 +2,7 @@
 
 from collections import Counter
 
+from .garment_selection import target_color
 from .variant_groups import bind_site_variations, site_gallery_group, traditional_groups
 
 
@@ -27,6 +28,7 @@ def _group_target(base, group, parent, item, scope, unique_pictures):
         if (scope.get('variants') or item['variations'] or not site_group['selectable']
                 or site_group['picture_ids'] != group['picture_ids']):
             return _blocked(target, 'group_unverified')
+        target['color'] = target_color(dict(attributes=item.get('attributes')), None) or ''
         return dict(target=target, sku_qty={item['id']: _quantity(item)}, reason='')
 
     # The platform's publishable group must cover precisely the same parent SKUs.

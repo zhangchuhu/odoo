@@ -22,7 +22,8 @@ STAGES = {
     },
     'line': {
         'eligible': ('scan', '_patrol_prepare'),
-        'preparing': ('scan', '_patrol_reserve'),
+        'preparing': ('scan', '_patrol_reference_step'),
+        'ready': ('scan', '_patrol_reserve'),
         'reserved': ('scan', '_patrol_generate_step'),
         'generating': ('scan', '_patrol_collect'),
         'approved': ('publish', '_patrol_publish_step'),
