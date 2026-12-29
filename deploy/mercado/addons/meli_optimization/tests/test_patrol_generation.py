@@ -172,3 +172,52 @@ class TestPatrolGeneration(PatrolGenerationCase):
         self.api._patrol_generate_step(line)
         self.assertEqual((line.state, usage.state), ('needs_review', 'released'))
         self.assertFalse(usage.plan_id)
+
+    def bind_gallery(self, line, number, replace=None):
+        self.identity = dict(self.identity, color_name='Blue', color_key=f'id:{number}')
+        version = self.collect([number])
+        gid = version.garment_id.id
+        row = dict(shop_id=line.shop_id.id, item_id=line.item_id, variant_key=line.variant_key)
+        if replace:
+            row.update(replace_id=replace.id, replace_rev=replace.revision)
+        preview = self.api.workbench_garment_binding_preview(gid, [row])
+        receipt = self.api.workbench_garment_binding_apply(gid, [row], preview['digest'], key())
+        return self.api._bindings().browse(receipt['binding_ids'])
+
+    def fallback(self, same_source):
+        line = self.ready(lines(self.api, self.shop))
+        binding = self.bind_gallery(line, 61)
+        version = binding.garment_id.current_version_id
+        self.ui._garment_apply(binding.garment_id._identity_values(), 'remove',
+                               [dict(line_id=version.line_ids.id)], self.editor.id, expected_version=version.id)
+        if same_source:
+            self.identity = dict(platform='mercado-libre-mx', item_key=line.item_id, color_name='Blue', color_key='id:6')
+            self.collect([62, 63])
+        line._set(dict(state='preparing'))
+        self.api._patrol_reference_step(line)
+        usage = self.env[USAGE].browse(self.api._patrol_reserve(line))
+        self.assertEqual(usage.reference['kind'], 'same_source' if same_source else 'snapshot')
+        self.assertFalse(usage.reference['binding_id'])
+        return line, usage, binding
+
+    def test_same_source_fallback_pauses_after_rebinding(self):
+        line, usage, binding = self.fallback(True)
+        first = self.api._patrol_generate_step(line)
+        for number, task in enumerate(self.tasks.browse(first['task_ids']), 81):
+            self.succeed(task, usage.plan_id, number)
+        self.assertEqual(self.api._patrol_collect(line)['state'], 'review')
+        self.bind_gallery(line, 64, binding)
+        self.assertEqual(self.api._patrol_collect(line)['state'], 'needs_review')
+        self.assertEqual(usage.reference['target_binding_id'], binding.id)
+        self.assertEqual(usage.reference['target_binding_rev'], 1)
+        self.assertEqual(usage.state, 'used')
+
+    def test_snapshot_fallback_remembers_empty_binding(self):
+        line, usage, binding = self.fallback(False)
+        self.api._patrol_generate_step(line)
+        self.assertEqual(usage.state, 'used')
+        self.assertEqual(usage.reference['target_binding_id'], binding.id)
+        self.assertEqual(usage.reference['target_binding_rev'], binding.revision)
+        self.api.workbench_garment_binding_unbind(binding.id, binding.revision, key())
+        self.tasks.browse(usage.task_ids)._set(dict(state='failed'))
+        self.assertEqual(self.api._patrol_collect(line)['state'], 'needs_review')

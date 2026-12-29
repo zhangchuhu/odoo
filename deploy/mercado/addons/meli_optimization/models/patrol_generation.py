@@ -129,9 +129,9 @@ class PatrolGeneration(models.Model):
     def _patrol_binding_changed(self, line, ref):
         lookup = self._patrol_binding(line.decision['target'])
         binding = lookup['binding']
-        return bool(lookup['reason'] or ref['garment_id'] in lookup['excluded_garment_ids']
-                    or (ref['binding_id'] and (binding.id != ref['binding_id']
-                                               or binding.revision != ref['binding_rev'])))
+        current = (binding.id, binding.revision) if binding else (None, None)
+        observed = (ref.get('target_binding_id', ref['binding_id']), ref.get('target_binding_rev', ref['binding_rev']))
+        return bool(lookup['reason'] or ref['garment_id'] in lookup['excluded_garment_ids'] or current != observed)
 
     def _patrol_submit_reserved(self, line, usage, case, digest):
         library = self.env[PREFIX + 'library'].browse(usage.library_id.id)
@@ -141,8 +141,8 @@ class PatrolGeneration(models.Model):
         if ref['garment_id']:
             garment = self._garment_for_edit(ref['garment_id'])
             garment._lock()
-        if ref['binding_id']:
-            self._bindings().browse(ref['binding_id'])._lock()
+        if binding_id := ref.get('target_binding_id', ref['binding_id']):
+            self._bindings().browse(binding_id)._lock()
         if self._patrol_binding_changed(line, ref):
             raise ValidationError('图库绑定已变化')
         if ref['garment_id'] and garment.current_version_id.id != ref['version_id']:

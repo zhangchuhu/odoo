@@ -228,6 +228,14 @@ class PatrolReference(models.Model):
         if lookup['reason']:
             raise ValidationError(lookup['reason'])
         bound = lookup['binding']
+
+        def observed(result):
+            # A fallback may use other images while this target still has a binding.
+            ref, inputs = result
+            ref.update(target_binding_id=bound.id if bound else None,
+                       target_binding_rev=bound.revision if bound else None)
+            return ref, inputs
+
         excluded = list(lookup['excluded_garment_ids'])
         reason = ''
         if bound:
@@ -235,7 +243,7 @@ class PatrolReference(models.Model):
             garment = self._garment_for_edit(bound.garment_id.id)
             result = self._patrol_garment_reference(garment, bound, color, preview, reason)
             if result:
-                return result
+                return observed(result)
             excluded.append(garment.id)
             reason = '绑定图库没有可用服装图'
         candidates = self.env[PREFIX + 'garment'].search([
@@ -250,7 +258,7 @@ class PatrolReference(models.Model):
                 raise ValidationError('同源图库颜色或花型不唯一，请明确绑定')
             result = self._patrol_garment_reference(matches, None, color, preview, reason)
             if result:
-                return result
+                return observed(result)
         pending = self.env[PREFIX + 'detail.link'].sudo().search([
             ('company_id', '=', self.env.company.id), ('destination', '=', 'garment'),
             ('state', '=', 'waiting_cos'), ('garment_id', '=', False)])
@@ -262,7 +270,7 @@ class PatrolReference(models.Model):
                     and color_name(metadata.get('color_name')) in (None, color)):
                 raise _Pending('同源图库正在等待 COS 同步')
         reason = reason or '没有可用的同源图库服装图'
-        return self._patrol_snapshot_reference(line, case, target, color, reason, preview, archive)
+        return observed(self._patrol_snapshot_reference(line, case, target, color, reason, preview, archive))
 
     def _patrol_garment_reference(self, garment, binding, color, preview, reason):
         garment._authorize('worker')
