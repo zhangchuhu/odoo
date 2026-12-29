@@ -4,6 +4,7 @@ from odoo import api, fields, models
 from odoo.exceptions import AccessError, ValidationError
 from ..domain import canonical_hash
 from ..domain.image_publish import collect_preflight
+from ..domain.patrol_target import verified_targets
 from ..domain.variant_groups import traditional_groups, bind_site_variations
 from .optimization import PREFIX, ExactJson
 
@@ -53,14 +54,37 @@ class VariantWorkbench(models.Model):
                 result.append({'id':shop.id,'name':shop.name,'site':shop.site})
         return result
 
-    def _variant_read_product(self, shop, item_id):
-        cache={}
+    def _variant_preflight(self, shop, item_id):
+        cache = {}
+
         def get(path):
-            if path not in cache:cache[path]=self._image_publish_read(shop,path)
+            if path not in cache:
+                cache[path] = self._image_publish_read(shop, path)
             return cache[path]
+
+        scope = collect_preflight(get, item_id, shop.site, shop.seller_id,
+                                  shop.marketplace_seller_id, shop.logistic_type)
+        return get('/marketplace/items/' + item_id), get('/marketplace/items/' + scope['parent_id']), scope
+
+    @api.model
+    def _patrol_targets(self, shop_id: int, item_id: str) -> list[dict]:
+        self._authorize('editor')
+        self._wb_store(shop_id)
+        shop = self._screen_shop(shop_id)
+        if shop.site != 'MLM' or shop.account_type != 'global':
+            raise ValidationError('仅支持墨西哥跨境店铺')
+        info = dict(company_id=shop.company_id.id, shop_id=shop.id, site=shop.site,
+                    account_type=shop.account_type, seller_id=shop.seller_id,
+                    marketplace_seller_id=shop.marketplace_seller_id, logistic_type=shop.logistic_type)
         try:
-            target=collect_preflight(get,item_id,shop.site,shop.seller_id,shop.marketplace_seller_id,shop.logistic_type)
-            item=get('/marketplace/items/'+item_id);parent=get('/marketplace/items/'+target['parent_id'])
+            item, parent, scope = self._variant_preflight(shop, item_id)
+            return verified_targets(info, item, parent, scope)
+        except (ValueError, KeyError, TypeError) as exc:
+            raise ValidationError(str(exc)) from exc
+
+    def _variant_read_product(self, shop, item_id):
+        try:
+            item, parent, target = self._variant_preflight(shop, item_id)
             if target['model']!='traditional':
                 raise ValueError('该商品使用 User Product，暂不能安全识别全部图片变体')
             groups=traditional_groups(parent)
