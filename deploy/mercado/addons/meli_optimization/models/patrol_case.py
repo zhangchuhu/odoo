@@ -167,8 +167,12 @@ class PatrolCase(models.Model):
                                           ('state', 'in', ('unknown', 'dispatched')), ('retry_superseded', '=', False)])):
             return _block(line, 'manual_active', case_id=case.id)
         proposals = self.env[PREFIX + 'proposal'].sudo().search(domain + [('input_revision', '=', case.revision)])
-        if any(isinstance(p.payload, dict) and p.payload.get('action') == 'images'
-               for p in proposals - publications.proposal_id):
+        pending = proposals - publications.proposal_id
+        if pending:
+            # A patrol approval can be closed before a publication exists.
+            pending -= self.env[PREFIX + 'confirmation'].sudo().search([
+                ('proposal_id', 'in', pending.ids), ('patrol_retired', '=', True)]).proposal_id
+        if any(isinstance(p.payload, dict) and p.payload.get('action') == 'images' for p in pending):
             return _block(line, 'manual_active', case_id=case.id)
 
     def _patrol_decide(self, run, line, orders):

@@ -28,7 +28,7 @@ export class PatrolReviewPanel extends Component {
         this.keys = new Map();
         this.state = useState({queue:{rows:[],total:0,page:0,limit:20},filter:'review',item:'',run:'',
             detail:null,slots:[],history:[],selected:null,original:0,reference:0,acceptPartial:false,
-            busy:false,error:'',zoom:null});
+            busy:false,error:'',zoom:null,reason:'',resolution:''});
         onWillStart(()=>this.load(0,this.props.lineId));
         onPatched(()=>{
             // Moving the focused tile in the DOM can clear keyboard focus.
@@ -39,7 +39,7 @@ export class PatrolReviewPanel extends Component {
     }
 
     statuses = {review:'待审批',approved:'已批准待发布',publishing:'发布中',published:'已发布',
-        unknown:'结果待核对',preparing:'准备资料',skipped:'已跳过',failed:'失败'};
+        unknown:'结果待核对',needs_review:'需人工处理',preparing:'准备资料',skipped:'已跳过',failed:'失败'};
     sources = {bound:'公司图库 · 明确绑定',same_source:'公司图库 · 同源匹配',snapshot:'商品快照'};
     get current() { return !this.destroyed && this.shopId === this.props.shopId; }
     rpc(action,args) {
@@ -76,7 +76,7 @@ export class PatrolReviewPanel extends Component {
     }
     async read(id) {
         const s = this.state;
-        Object.assign(s,{detail:null,slots:[],history:[],selected:null,acceptPartial:false,zoom:null});
+        Object.assign(s,{detail:null,slots:[],history:[],selected:null,acceptPartial:false,zoom:null,reason:'',resolution:''});
         this.dragId = null;
         // A link from a patrol run can point outside the first queue page.
         const row = s.queue.rows.find(r=>r.id === id) || this.props.line;
@@ -197,6 +197,25 @@ export class PatrolReviewPanel extends Component {
         const result = await this.rpc(action,[...args,this.keys.get(signature)]);
         this.keys.delete(signature);
         return result;
+    }
+    resolve(action) {
+        const s = this.state, d = s.detail, reason = s.reason.trim();
+        const allowed = action === 'verify' ? d?.recovery?.can_verify :
+            action === 'close_unapplied' && d?.recovery?.can_close;
+        if (!allowed || !reason) return;
+        return this.request(async()=>{
+            const receipt = await this.write('resolve',[d.line_id,action,reason,d.revision]);
+            if (!this.current) return;
+            Object.assign(d,receipt,{recovery:null});
+            if (this.query && this.matchingRow && receipt.state !== this.query.filters.state) {
+                const {run,filters} = this.query;
+                const queue = await this.rpc('lines',[run,s.queue.page,filters]);
+                if (!this.current) return;
+                s.queue = queue;
+            }
+            await this.read(d.line_id);
+            if (this.current) s.resolution = receipt.message;
+        });
     }
     decide(action) {
         const s = this.state, d = s.detail;

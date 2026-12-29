@@ -51,6 +51,24 @@
           <t t-if="d.confirmation_id"> · 确认凭证 #<t t-esc="d.confirmation_id"/></t>
           <t t-if="d.reasons?.length"> · <t t-esc="d.reasons.join('、')"/></t>
         </div>
+        <p t-if="state.resolution" role="status" class="pt-notice" t-esc="state.resolution"/>
+        <div t-if="d.recovery" class="mw-card">
+          <strong>发布核对 · <t t-esc="d.recovery.actor"/></strong>
+          <span t-if="d.recovery.publication_id"> · 发布单 #<t t-esc="d.recovery.publication_id"/></span>
+          <p t-esc="d.recovery.message"/>
+          <t t-if="d.recovery.can_verify || d.recovery.can_close">
+            <label>核对原因与平台证据
+              <input t-model="state.reason" maxlength="500" t-att-disabled="state.busy" placeholder="请填写核对依据"/>
+            </label>
+            <div class="mw-actions">
+              <button t-if="d.recovery.can_verify" class="mw-button" t-att-disabled="state.busy || !state.reason.trim()"
+                      t-on-click="() => this.resolve('verify')">只读核验</button>
+              <button t-if="d.recovery.can_close" class="mw-button" t-att-disabled="state.busy || !state.reason.trim()"
+                      t-on-click="() => this.resolve('close_unapplied')"
+                      t-esc="d.recovery.upload ? '确认未绑定，放弃上传并退回审批' : '确认未生效，关闭并退回审批'"/>
+            </div>
+          </t>
+        </div>
         <t t-if="d.scope">
           <div class="rv-scope">
             <strong><i class="fa fa-exchange"/> 替换本组全部 <t t-esc="d.target.site_members.length || 1"/> 个 SKU 的图片</strong>

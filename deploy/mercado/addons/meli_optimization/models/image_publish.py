@@ -19,6 +19,12 @@ from ..domain.image_batch_plan import plan_global_batches, start_plan, batch_upd
 
 _logger = logging.getLogger(__name__)
 _PATROL_PUBLISH = object()
+_PATROL_RECOVERY = object()
+
+
+class PatrolPublishPaused(AccessError):
+    pass
+
 
 class ImagePublication(models.Model):
     _name = PREFIX + 'image.publication'
@@ -195,7 +201,7 @@ class ImagePublishingWorkbench(models.Model):
             limit_code = 'final_picture_limit'
         return capacity, limit_code
 
-    def _image_publish_check_patrol(self, proposal_id):
+    def _image_publish_check_patrol(self, proposal_id, *, recovery=None):
         line = self.env[PREFIX + 'patrol.line'].sudo().search([('proposal_id', '=', proposal_id)], limit=1)
         if not line:
             # A retired proposal may no longer be the line's current approval.
@@ -203,6 +209,11 @@ class ImagePublishingWorkbench(models.Model):
             if proposal:
                 proposal._check_patrol_approval(proposal.payload)
             return
+        # Only reconcile/abandon pass the matching publication. This capability
+        # never authorizes preview, reserve, dispatch or a retry.
+        if (recovery and self.env.context.get('_patrol_recovery') is _PATROL_RECOVERY
+                and line.publication_id == recovery and line.approved_by == recovery.actor_id):
+            return line
         if (self.env.context.get('_patrol_publish') is not _PATROL_PUBLISH
                 or not line.lease_id or self.env.context.get('_patrol_token') != line.lease_id
                 or line.approved_by.id != self.env.uid):
@@ -404,7 +415,7 @@ class ImagePublishingWorkbench(models.Model):
         row = self.env[PREFIX + 'image.publication'].browse(publication_id).exists()
         if not row or row.case_id != case or row.actor_id.id != self.env.uid:
             raise AccessError('发布记录不属于当前用户或商品')
-        self._image_publish_check_patrol(row.proposal_id.id)
+        self._image_publish_check_patrol(row.proposal_id.id, recovery=row)
         row._authorize('editor')
         case._lock()
         row._lock()
@@ -462,8 +473,10 @@ class ImagePublishingWorkbench(models.Model):
                 # still holds the value from before the platform preflight.
                 enabled = env['ir.config_parameter'].sudo().search([
                     ('key', '=', 'meli_optimization.patrol_publish_enabled')], limit=1).value
-                if line.publication_id != row or enabled != '1':
-                    raise AccessError('巡检发布已暂停')
+                if line.publication_id != row:
+                    raise AccessError('巡检发布单已变化')
+                if enabled != '1':
+                    raise PatrolPublishPaused('巡检发布已暂停')
             row._lock()
             try:
                 progress = mark_dispatched(row.progress, nonce)
@@ -490,6 +503,8 @@ class ImagePublishingWorkbench(models.Model):
                 progress = finish_step(row.progress, nonce, outcome, **values)
             except ValueError:
                 progress = finish_step(row.progress, nonce, 'unknown')
+            # An intermediate readback cannot date a later completed PUT.
+            progress.pop('reconciled_at', None)
             progress['last_completed_at'] = fields.Datetime.to_string(fields.Datetime.now())
             entries = list(progress.get('diagnostics') or [])
             if entries and entries[-1].get('nonce') == nonce:
@@ -617,9 +632,11 @@ class ImagePublishingWorkbench(models.Model):
         if not self.env.su and not self.env.user.has_group('meli_bff.group_writer'):
             raise AccessError('发布需要店铺平台写入权限')
         row = self.env[PREFIX + 'image.publication'].browse(publication_id).exists()
-        if not row or row.case_id != case or row.actor_id.id != self.env.uid:
+        if not row or row.case_id != case:
             raise AccessError('发布记录不属于当前用户或商品')
-        self._image_publish_check_patrol(row.proposal_id.id)
+        line = self._image_publish_check_patrol(row.proposal_id.id, recovery=row)
+        if not line and row.actor_id.id != self.env.uid:
+            raise AccessError('发布记录不属于当前用户或商品')
         row._authorize('editor')
         progress = dict(row.progress or {})
         if progress.get('phase') == 'in_flight' and progress.get('dispatched'):
@@ -642,8 +659,10 @@ class ImagePublishingWorkbench(models.Model):
         shop = case._gallery_shop(case, case._wb_snapshot(case).payload)
         if shop.id != row.preview.get('shop_id') or shop.company_id != case.company_id:
             raise ValidationError('发布店铺已变化，无法核对')
+        if line:
+            observed = self._patrol_dispatch_scope(line, row, shop, readback=True)
         if progress.get('model') == 'traditional_group':
-            current = self._image_publish_group_current(case, row, shop)
+            current = observed if line else self._image_publish_group_current(case, row, shop)
             case._lock()
             row._lock()
             if row.progress != progress:
@@ -659,12 +678,13 @@ class ImagePublishingWorkbench(models.Model):
             state = 'linking' if batch['phase'] == 'ready' else batch['phase']
             row._set({'state':state, 'progress':progress})
             return {'id':row.id, 'state':state, 'code':progress['code']}
+        target = row.preview['target']
         try:
-            current = collect_preflight(lambda path: self._image_publish_read(shop, path), row.preview['target']['item_id'],
-                shop.site, shop.seller_id, shop.marketplace_seller_id, shop.logistic_type, row.preview['target'].get('selected_variant_id'))
+            current = (dict(target, picture_ids=observed) if line else collect_preflight(
+                lambda path: self._image_publish_read(shop, path), target['item_id'], shop.site, shop.seller_id,
+                shop.marketplace_seller_id, shop.logistic_type, target.get('selected_variant_id')))
         except ValueError as exc:
             raise ValidationError(str(exc)) from exc
-        target = row.preview['target']
         if current['model'] != target['model'] or current['target_id'] != target['target_id'] or current['parent_id'] != target['parent_id']:
             raise ValidationError('平台商品关联已变化，无法核对')
         case._lock()

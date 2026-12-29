@@ -614,3 +614,15 @@ test('review navigation carries only the selected store line out of the patrol r
     await ui.navigate('review');
     assert.equal(ui.state.reviewLine,undefined);
 });
+
+test('recovery requires a reason, respects read-only access and refreshes the resolved line',async()=>{
+    const {panel:p,calls} = await reviewPanel({state:'unknown',recovery:{can_verify:true,can_close:false}});
+    await p.resolve('verify');
+    p.state.reason = ' 检查平台记录 ';
+    await p.resolve('close_unapplied');
+    await Promise.all([p.resolve('verify'),p.resolve('verify')]);
+    assert.deepEqual(calls.filter(([a])=>a==='resolve').map(c=>c.slice(0,-1)),
+        [['resolve',7,'verify','检查平台记录',2]]);
+    assert.deepEqual(calls.at(-1),['review',7]);
+    assert.equal(p.state.reason,'');
+});

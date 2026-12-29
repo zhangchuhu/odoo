@@ -10,7 +10,7 @@ from ..domain.image_batch_plan import plan_global_batches
 from ..domain.image_publish import collect_preflight
 from ..domain.patrol_target import verified_targets
 from ..domain.variant_groups import bind_site_variations
-from .image_publish import _PATROL_PUBLISH
+from .image_publish import _PATROL_PUBLISH, _PATROL_RECOVERY, PatrolPublishPaused
 from .optimization import PREFIX, bounded
 from .patrol_policy import _identity
 
@@ -135,7 +135,7 @@ class PatrolPublish(models.Model):
             for group in target['picture_groups']:
                 group.pop('stock', None)
 
-    def _patrol_dispatch_scope(self, line, row, shop, *, readback=False):
+    def _patrol_dispatch_scope(self, line, row, shop, *, readback=False, initial=False):
         # Partial updates intentionally diverge from the archived images. Compare
         # with the last verified step before dispatch and the planned step after it.
         @cache
@@ -146,15 +146,25 @@ class PatrolPublish(models.Model):
         live = collect_preflight(get, line.item_id, shop.site, shop.seller_id, shop.marketplace_seller_id,
                                  shop.logistic_type, line.members[0] if line.members else None)
         item = get('/marketplace/items/' + line.item_id)
+        evidence = self.env.context.get('_patrol_evidence')
+        if self.env.context.get('_patrol_recovery') is _PATROL_RECOVERY and evidence is not None:
+            # Persist the actual returned order even if SKU verification fails.
+            evidence.update(readback=_gallery(live))
         self._patrol_bind_site_groups(live, item)
         progress = row.progress
         expected = _gallery(target)
         batch = progress.get('batch')
-        if batch and (readback or batch['index']):
+        # On closure the original gallery must match, including every sibling.
+        if not initial and batch and (readback or batch['index']):
             step = batch['plan'][batch['index'] if readback else batch['index'] - 1]
             expected = {key: step[key] for key in ('root', 'variants')}
-        elif not line.members:
-            expected['root'] = progress['uploaded'] if readback else expected['root'] + progress['linked']
+        elif not initial and not line.members:
+            if readback and progress.get('operation') == 'update':
+                expected['root'] = progress['uploaded']
+            else:
+                expected['root'] = expected['root'] + progress['linked']
+                if readback:
+                    expected['root'].append(progress['uploaded'][progress['index']])
         if (_structure(target) != _structure(live) or _gallery(live) != expected
                 or sorted(live.get('selected_group_variant_ids', [])) != line.members):
             raise ValidationError('平台图片、类别或影响范围已变化')
@@ -199,7 +209,7 @@ class PatrolPublish(models.Model):
         line.ensure_one()
         row = line.publication_id
         if row and (row.state in ('published', 'failed', 'reconciliation_required') or row.progress.get('dispatched')):
-            return self._patrol_publish_result(line, dict(state=row.state))
+            return self._patrol_reconcile(line)
         if not self._store_feature('patrol_publish_enabled'):
             return _checkpoint(line, line.state, 'publish_disabled', delay=60)
         ui = self.with_context(_patrol_publish=_PATROL_PUBLISH, _patrol_token=line.lease_id)
@@ -215,8 +225,11 @@ class PatrolPublish(models.Model):
                 return ui._patrol_publish_result(line, result)
         except (OSError, BffError):
             return _checkpoint(line, line.state, 'platform_unavailable', delay=60)
+        except PatrolPublishPaused:
+            return _checkpoint(line, line.state, 'publish_disabled', delay=60)
         except AccessError:
-            return _checkpoint(line, line.state, 'authorization_or_identity', delay=300)
+            line._set(dict(recovery_hold=True))
+            return _checkpoint(line, 'unknown', 'authorization_or_identity', delay=300)
         except (ValidationError, ValueError) as exc:
             if 'COS' in str(exc) or 'HTTP 429' in str(exc) or 'HTTP 5' in str(exc):
                 return _checkpoint(line, line.state, 'platform_unavailable', delay=60)
