@@ -1,5 +1,7 @@
 from pathlib import Path
+import plistlib
 import sys
+import tempfile
 from threading import Event
 import unittest
 from unittest.mock import MagicMock, patch
@@ -10,6 +12,9 @@ from optimization_worker import patrol_worker as worker
 
 class TestPatrolWorker(unittest.TestCase):
     def setUp(self):
+        temp = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.object(worker, 'ROOT', Path(temp)))
+        (worker.ROOT / '.local').mkdir()
         self.odoo = MagicMock()
         self.registry = self.odoo.orm.registry.Registry.return_value
         self.registry.check_signaling.return_value = self.registry
@@ -150,3 +155,31 @@ class TestPatrolWorker(unittest.TestCase):
         self.ui._patrol_renew.assert_called_once()
         self.ui._cron_patrol_due.assert_called_once()
         self.assertIs(self.transactions[2].__exit__.call_args.args[0], ValueError)
+
+    def test_launch_agents_and_exclusive_role_locks(self):
+        from optimization_worker.patrol_launchd import build_plist
+
+        root = worker.ROOT
+        with self.assertRaises(ValueError):
+            build_plist(root, 'all')
+        for role in ('scan', 'publish'):
+            plist = plistlib.loads(build_plist(root, role))
+            self.assertEqual(plist['Label'], 'local.odoo.mercado-patrol-' + role)
+            self.assertEqual(plist['ProgramArguments'], [str(root / '.venv/bin/python'), '-m',
+                'optimization_worker.patrol_worker', '--serve', '--role', role])
+            self.assertEqual(plist['WorkingDirectory'], str(root))
+            self.assertEqual(plist['EnvironmentVariables']['PYTHONPATH'], str(root / 'deploy/mercado'))
+            self.assertEqual(plist['StandardOutPath'], str(root / f'.local/patrol-{role}.log'))
+            self.assertEqual(plist['StandardErrorPath'], str(root / f'.local/patrol-{role}-errors.log'))
+            self.assertEqual(plist['Umask'], 0o077)
+            self.assertTrue(plist['KeepAlive'] and plist['RunAtLoad'])
+            with worker.role_lock(role):
+                with self.assertRaises(BlockingIOError):
+                    worker.main(['--once', '--role', role])
+                with self.assertRaises(BlockingIOError):
+                    worker.main(['--once', '--role', 'all'])
+        self.db.probe.assert_not_called()
+        with worker.role_lock('scan'):
+            worker.main(['--once', '--role', 'publish'])
+        worker.main(['--once'])
+        self.assertEqual(self.db.probe.call_count, 2)

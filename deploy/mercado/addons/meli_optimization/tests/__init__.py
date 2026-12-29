@@ -50,3 +50,4 @@ from . import test_patrol_review
 from . import test_patrol_browser
 from . import test_patrol_publish
 from . import test_patrol_recovery
+from . import test_patrol_e2e

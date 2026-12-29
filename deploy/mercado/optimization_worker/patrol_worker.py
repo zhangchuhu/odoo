@@ -1,7 +1,8 @@
 """Run one committed patrol checkpoint at a time on a verified Mercado server."""
 import argparse
 from configparser import ConfigParser
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
+import fcntl
 from pathlib import Path
 import sys
 from threading import Event, Thread
@@ -91,6 +92,17 @@ class Worker:
         return True
 
 
+@contextmanager
+def role_lock(role):
+    # A combined invocation must not bypass either launch agent's lock.
+    roles = ('scan', 'publish') if role == 'all' else (role,)
+    with ExitStack() as stack:
+        for name in roles:
+            lock = stack.enter_context((ROOT / f'.local/patrol-{name}.lock').open('a'))
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser()
     mode = parser.add_mutually_exclusive_group(required=True)
@@ -98,6 +110,11 @@ def main(argv=None):
     mode.add_argument('--serve', action='store_true')
     parser.add_argument('--role', choices=('scan', 'publish', 'all'), default='all')
     args = parser.parse_args(argv)
+    with role_lock(args.role):
+        run(args)
+
+
+def run(args):
     conf = ROOT / '.local/odoo.conf'
     options = ConfigParser(interpolation=None)
     options.read(conf)
