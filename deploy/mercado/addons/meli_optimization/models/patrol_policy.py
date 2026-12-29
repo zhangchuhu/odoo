@@ -92,6 +92,15 @@ class PatrolPolicy(models.Model):
     _receipts = models.Index('USING gin (receipts)')
     _due = models.Index("(next_run_at, id) WHERE state = 'active'")
 
+    def init(self):
+        # Bounded synchronization slots only. Receipts stay on their business records.
+        self.env.cr.execute('''
+            CREATE TABLE IF NOT EXISTS meli_optimization_patrol_request_fence (
+                bucket integer PRIMARY KEY,
+                version bigint NOT NULL DEFAULT 1
+            )
+        ''')
+
     def _criteria(self):
         return dict({k: self[k] for k in _DEFAULTS}, shop_id=self.shop_id.id, name=self.name)
 
@@ -206,12 +215,15 @@ class PatrolWorkbench(models.Model):
         company = self.env.company.id
         digest = bounded([company, self.env.uid, action, *inputs])
         ui = self.with_context({}, allowed_company_ids=[company])
-        # A key may identify a new run or a policy mutation (including a
-        # manual trigger merged into a scan that already has its own key).
-        self.env.cr.execute('SELECT pg_try_advisory_xact_lock(hashtextextended(%s, 0))',
-                            [f'patrol:{company}:{key}'])
-        if not self.env.cr.fetchone()[0]:
-            raise ConcurrencyError('该巡检请求正在处理中')
+        # A merged trigger stores its receipt on a policy, a new run on
+        # another table. Write the same slot before checking either. A stale
+        # REPEATABLE READ snapshot then fails with 40001 and Odoo retries.
+        # Unrelated keys sharing a slot still have independent receipts.
+        self.env.cr.execute('''
+            INSERT INTO meli_optimization_patrol_request_fence AS fence (bucket)
+            VALUES (hashtextextended(%s, 0) & 65535)
+            ON CONFLICT (bucket) DO UPDATE SET version = fence.version + 1
+        ''', [f'patrol:{company}:{key}'])
         ui.env[POLICY].flush_model(['receipts'])
         self.env.cr.execute("""SELECT receipts -> %s FROM meli_optimization_patrol_policy
                                WHERE company_id = %s AND receipts ? %s LIMIT 1""", [key, company, key])

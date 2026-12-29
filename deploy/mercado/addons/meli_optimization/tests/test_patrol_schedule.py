@@ -2,10 +2,13 @@ from datetime import date, datetime
 from unittest.mock import patch
 from uuid import uuid4
 
+from psycopg2.errors import SerializationFailure
+
 from odoo import api, fields, sql_db, SUPERUSER_ID
 from odoo.exceptions import AccessError, ValidationError
 from odoo.tests import tagged, TransactionCase
 from odoo.tests.common import new_test_user
+from odoo.tools import mute_logger
 
 from ..models.optimization import PREFIX
 
@@ -183,7 +186,8 @@ class TestPatrolSchedule(TransactionCase):
 
 @tagged('post_install', '-at_install')
 class TestPatrolScheduleRace(TransactionCase):
-    def test_two_transactions_due(self):
+    def setUp(self):
+        super().setUp()
         if self.env.cr.dbname != 'odoo_opt_test':
             self.skipTest('Requires disposable cluster')
         db = sql_db.db_connect(self.env.cr.dbname)
@@ -196,19 +200,52 @@ class TestPatrolScheduleRace(TransactionCase):
             ui = env[PREFIX + 'case'].with_user(editor)
             saved = ui.workbench_patrol_save(dict(name='Race', shop_id=shop.id), 0, key())
             with patch.object(fields.Datetime, 'now', return_value=datetime(2026, 12, 28, 17)):
-                ui.workbench_patrol_resume(saved['id'], saved['rev'], key())
+                self.saved = ui.workbench_patrol_resume(saved['id'], saved['rev'], key())
             env['ir.config_parameter'].set_param(ENABLED, '1')
             cr.commit()
         self.addCleanup(self.clean, db, shop.id, editor.id)
-        with db.cursor() as first, db.cursor() as second:
+        self.db, self.shop_id, self.editor_id = db, shop.id, editor.id
+
+    def test_two_transactions_due(self):
+        with self.db.cursor() as first, self.db.cursor() as second:
             second.execute("SET LOCAL lock_timeout='2s'")
             policies = [api.Environment(c, SUPERUSER_ID, {})[PREFIX + 'patrol.policy'] for c in (first, second)]
             self.assertEqual([p._cron_patrol_due(DUE) for p in policies], [1, 0])
             first.commit()
             second.commit()
-        with db.cursor() as cr:
+        with self.db.cursor() as cr:
             runs = api.Environment(cr, SUPERUSER_ID, {})[PREFIX + 'patrol.run']
-            self.assertEqual(runs.search_count([('shop_id', '=', shop.id)]), 1)
+            self.assertEqual(runs.search_count([('shop_id', '=', self.shop_id)]), 1)
+
+    @mute_logger('odoo.sql_db')
+    def test_stale_snapshot_cannot_reuse_merged_key_across_policies(self):
+        def operator(cr):
+            return api.Environment(cr, self.editor_id, {})[PREFIX + 'case']
+
+        with self.db.cursor() as cr:
+            ui = operator(cr)
+            another = ui.workbench_patrol_save(dict(name='Second', shop_id=self.shop_id), 0, key())
+            active = ui.workbench_patrol_resume(another['id'], another['rev'], key())
+            initial = ui.workbench_patrol_run(self.saved['id'], self.saved['rev'], key())
+            cr.commit()
+        request = key()
+        first = self.saved['id'], self.saved['rev'], request
+        second = active['id'], active['rev'], request
+        with self.db.cursor() as stale, self.db.cursor() as winner:
+            stale.execute('SELECT 1')
+            receipt = operator(winner).workbench_patrol_run(*first)
+            self.assertEqual(receipt, dict(run_id=initial['run_id'], merged=True))
+            winner.commit()
+            with self.assertRaises(SerializationFailure):
+                operator(stale).workbench_patrol_run(*second)
+            stale.rollback()
+        with self.db.cursor() as cr:
+            ui = operator(cr)
+            self.assertEqual(ui.workbench_patrol_run(*first), receipt)
+            with self.assertRaises(ValidationError):
+                ui.workbench_patrol_run(*second)
+            runs = ui.env[PREFIX + 'patrol.run'].sudo()
+            self.assertEqual(runs.search_count([('shop_id', '=', self.shop_id)]), 1)
 
     @staticmethod
     def clean(db, shop_id, editor_id):
