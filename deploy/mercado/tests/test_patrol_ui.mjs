@@ -2,13 +2,16 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 
+import {moveSelection} from '../addons/meli_optimization/static/src/workbench_helpers.js';
+
 async function component(file) {
     const src = await readFile(new URL('../addons/meli_optimization/static/src/' + file + '.js', import.meta.url), 'utf8');
     const mock = `
+        ${file === "patrol_review" ? moveSelection.toString() : ""}
         class Component {}
         const useState = state => state, useService = () => null;
         let start, destroy;
-        const onWillStart = fn => start = fn, onWillDestroy = fn => destroy = fn;
+        const onWillStart = fn => start = fn, onWillDestroy = fn => destroy = fn, onPatched = () => {};
         export const hooks = () => ({start,destroy});
     `;
     return import('data:text/javascript,' + encodeURIComponent(mock + src
@@ -411,4 +414,134 @@ test('occupied lines open the linked case only while the originating shop stays 
     ui.navigate = async section=>Object.assign(ui.state,{section,selection:1585});
     await ui.openPatrolCase(1584,13);
     assert.deepEqual(opened,[[1584,12]]);
+});
+
+const slots = ['11','22','33','44'].map((artifact_id,i)=>({
+    kind:i===3 ? 'source_chart':'generated', task_id:i===3 ? 1 : i+1, artifact_id, digest:'sha'+artifact_id,
+}));
+
+test('slot moves preserve the original objects and distinguish a chart from its witness task',async()=>{
+    const {orderedSlots} = await component('patrol_review');
+    const [a,b,c,chart] = slots;
+    const moved = orderedSlots(slots,{id:'33',to:0});
+    assert.deepEqual(moved,[c,a,b,chart]);
+    assert.equal(moved[0],c);
+    assert.deepEqual(orderedSlots(moved,{id:'44',remove:true}),[c,a,b]);
+    assert.deepEqual(orderedSlots(slots,{id:'11',to:2}),[b,c,a,chart]);
+    assert.deepEqual(slots,[a,b,c,chart]);
+});
+
+async function reviewPanel(values={}, lineId) {
+    const mod = await component('patrol_review');
+    const panel = new mod.PatrolReviewPanel();
+    const calls = [];
+    panel.props = {shopId:1584,lineId};
+    panel.setup();
+    panel.orm = {async call(model,method,args,options) {
+        assert.equal(model,'meli.optimization.case');
+        assert.deepEqual(options.context,{optimization_scope_v2:true,meli_store_selection:1584});
+        const action = method.replace(/^workbench_patrol_/,'');
+        calls.push([action,...args]);
+        if (action==='lines') return {rows:[{id:7,state:'review'}],page:0,total:1,limit:20};
+        if (action==='review') return {line_id:args[0],shop_id:1584,state:'review',revision:2,digest:'whole',
+            slots, default_slots:slots, can_approve:true, chart_task_ids:[], failed:[],skipped:[],
+            capacity:{max_new:5},allocation:{indices:[0,1,2]},target_artifact_ids:['a','b','c'],...values};
+        if (action==='save_draft') return {state:'review',revision:3,digest:'edited'};
+        return {state:{approve:'approved',redo:'preparing',skip:'skipped'}[action],revision:args.at(-2)+1};
+    }};
+    const hooks = mod.hooks();
+    await hooks.start();
+    return {panel,calls,destroy:hooks.destroy};
+}
+
+test('approval uses the preview digest once and does not save untouched slots',async()=>{
+    const {panel:p,calls,destroy} = await reviewPanel({},99);
+    assert.equal(p.state.detail.line_id,99);
+    await Promise.all([p.decide('approve'),p.decide('approve')]);
+    await p.decide('approve');
+    destroy();
+    assert.deepEqual(calls.filter(([a])=>!['lines','review'].includes(a)).map(c=>c.slice(0,-1)),
+        [['approve',99,'whole',false,2]]);
+});
+
+test('partial approval is explicit and binds the edited order to its saved digest',async()=>{
+    const {panel:p,calls} = await reviewPanel({failed:[1],skipped:[3],capacity:{max_new:2},
+        allocation:{indices:[0,1,2,3,4]},target_artifact_ids:['a','b','c','d','e']});
+    assert.equal(p.canApprove,false);
+    p.edit({id:'44',to:0});
+    assert.deepEqual(p.state.slots,slots);
+    p.edit({id:'33',to:0});
+    assert.equal(p.composition,'e');
+    p.edit({id:'22',remove:true});
+    p.edit({id:'44',remove:true});
+    await p.decide('approve');
+    assert.deepEqual(calls.map(c=>c[0]),['lines','review']);
+    p.state.acceptPartial = true;
+    await p.decide('approve');
+    assert.deepEqual(calls[2].slice(0,-1),['save_draft',7,[slots[2],slots[0]],2]);
+    assert.deepEqual(calls[3].slice(0,-1),['approve',7,'edited',true,3]);
+    assert.notEqual(calls[2].at(-1),calls[3].at(-1));
+});
+
+test('closing an edited review is local and closing during draft save cannot approve',async()=>{
+    for (const submit of [false,true]) {
+        const {panel:p,calls,destroy} = await reviewPanel();
+        p.edit({id:'33',to:0});
+        const pending = submit && p.decide('approve');
+        destroy();
+        await pending;
+        assert.deepEqual(calls.slice(2).map(c=>c[0]),submit ? ['save_draft'] : []);
+    }
+});
+
+test('redo and skip require no draft or approval and remain bound to the chosen line',async()=>{
+    for (const action of ['redo','skip']) {
+        const {panel:p,calls} = await reviewPanel();
+        p.edit({id:'22',remove:true});
+        await p.decide(action);
+        assert.deepEqual(calls.slice(2).map(c=>c.slice(0,-1)),[[action,7,2]]);
+    }
+});
+
+test('review filters stay shop-scoped and an approval on a full page keeps the next page reachable',async()=>{
+    const {panel:p,calls} = await reviewPanel();
+    p.state.run = '42';
+    p.state.item = ' mlm19 ';
+    await p.load();
+    assert.deepEqual(calls[2],['lines',42,0,{state:'review',item_id:'MLM19',shop_id:1584}]);
+    Object.assign(p.state.queue,{total:21,limit:20,rows:Array.from({length:20},(_,i)=>({id:7+i}))});
+    const rpc = p.orm.call;
+    p.orm.call = async (...args)=>args[1] === 'workbench_patrol_lines' ?
+        {total:20,page:0,limit:20,rows:Array.from({length:20},(_,i)=>({id:8+i}))} : rpc(...args);
+    await p.decide('approve');
+    assert.equal(p.state.queue.total,20);
+    assert.equal(p.state.queue.rows.at(-1).id,27);
+    assert.equal(p.state.detail.state,'approved');
+});
+
+test('permission and capacity gates keep invalid slots out of approval',async()=>{
+    for (const options of [{can_approve:false},{capacity:null,scope:{picture_limit:5,picture_ids:['a','b']}},
+        {chart_task_ids:[1]}]) {
+        const {panel:p,calls} = await reviewPanel(options);
+        await p.decide('approve');
+        assert.equal(p.canApprove,false);
+        assert.deepEqual(calls.map(c=>c[0]),['lines','review']);
+    }
+});
+
+test('lost approval receipt retries the same digest and UUID without re-saving',async()=>{
+    const {panel:p,calls} = await reviewPanel();
+    const rpc = p.orm.call;
+    p.edit({id:'33',to:0});
+    p.orm.call = async (...args)=>{
+        const result = await rpc(...args);
+        if (args[1]==='workbench_patrol_approve') throw Error('receipt lost');
+        return result;
+    };
+    await p.decide('approve');
+    assert.equal(p.state.error,'receipt lost');
+    p.orm.call = rpc;
+    await p.decide('approve');
+    assert.deepEqual(calls.map(c=>c[0]),['lines','review','save_draft','approve','approve']);
+    assert.deepEqual(calls[3],calls[4]);
 });

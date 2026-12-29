@@ -3,6 +3,7 @@ import { Component, onWillStart, useState, useEffect, onWillUnmount } from '@odo
 import { registry } from '@web/core/registry';
 import { useService } from '@web/core/utils/hooks';
 import { user } from '@web/core/user';
+import { PatrolReviewPanel } from './patrol_review';
 import { PatrolPanel } from './patrol_panel';
 import { GarmentBindingPanel, bindingStores } from './garment_binding';
 import { ScreeningRunPanel } from './screening_run';
@@ -18,7 +19,7 @@ const SIZE_CHART_FIELDS = {
 
 export class OptimizationWorkbench extends Component {
     static template = 'meli_optimization.Workbench';
-    static get components() { return { ScreeningRunPanel, GarmentBindingPanel, PatrolPanel }; }
+    static get components() { return { ScreeningRunPanel, GarmentBindingPanel, PatrolPanel, PatrolReviewPanel }; }
     bulkActivity(busy,dirty) { this.state.bulkBusy=busy; this.state.bulkDirty=dirty; }
     showRuns(id=false) {
         if (this.state.bulkBusy) return;
@@ -518,7 +519,7 @@ export class OptimizationWorkbench extends Component {
         this.loadGeneration=(this.loadGeneration||0)+1;
         this.effectsRequest=(this.effectsRequest||0)+1;
         commit();
-        Object.assign(s,{selection:id,activity:null,data:null,batch:'',page:0,query:'',shop:'',site:'',status:'',tab:'snapshot',
+        Object.assign(s,{selection:id,reviewLine:undefined,activity:null,data:null,batch:'',page:0,query:'',shop:'',site:'',status:'',tab:'snapshot',
             screening:null,screeningShowCases:false,screeningQuery:'',screeningDisposition:'',screeningPage:0,
             selections:{},form:{},variantForm:{},variantShops:[],variantPreview:null,variantSelection:[],variantResults:null,
             librarySelection:null,libraryContext:null,libraryIndices:[],effects:null,effectDraft:{date:'',type:'price',note:''},
@@ -843,14 +844,14 @@ export class OptimizationWorkbench extends Component {
         await this.navigate('cases');
         if (!this.disposed && this.state.section === 'cases' && this.state.selection === shopId) await this.open(caseId);
     }
-    openPatrolReview(lineId, caseId) {
-        return this.openPatrolCase(this.state.selection, caseId);
+    openPatrolReview(lineId) {
+        if (this.state.section === 'patrol') return this.navigate('review',lineId);
     }
-    async navigate(section) {
+    async navigate(section,reviewLine) {
         if (this.state.bulkBusy || this.state.garments?.bindingWriting) return;
         this.state.bulkOpen=false;
         this.state.returnRun=false;
-        this.back(); this.state.section=section; this.state.status=''; this.state.page=0; return this.refresh(); }
+        this.back(); this.state.reviewLine=reviewLine; this.state.section=section; this.state.status=''; this.state.page=0; return this.refresh(); }
     async page(delta) { this.state.page += delta; return this.refresh(); }
     async createForm() {
         this.state.variantForm={shop_id:Number.isInteger(this.state.selection)?String(this.state.selection):'',item_id:'',batch_name:''};this.state.variantShops=[];this.state.variantPreview=null;this.state.variantSelection=[];this.state.variantResults=null;this.state.modal='variant-create';

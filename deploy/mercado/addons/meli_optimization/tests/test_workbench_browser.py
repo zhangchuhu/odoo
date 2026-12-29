@@ -637,7 +637,13 @@ class WorkbenchBrowserCase(HttpCase):
                     await wait(()=>document.querySelectorAll('.mw-source-images img').length===2);
                     const displayed=[...document.querySelectorAll('.mw-source-images img')].map(i=>i.getAttribute('src'));
                     if(!displayed.every((url,i)=>url.includes('/'+sourceRefs[i]+'/')))throw Error('Source gallery order changed');
-                    await wait(()=>button('爆款复刻'));button('爆款复刻').click();await wait(()=>button('从爆款图库选择换装目标'));if(!document.body.textContent.includes('文本宿主心跳不代表图片能力可用'))throw Error('Missing image host capability guidance');button('从爆款图库选择换装目标').click();
+                    await wait(()=>button('爆款复刻'));button('爆款复刻').click();
+                    await wait(()=>button('从爆款图库选择换装目标'));
+                    const host = await wait(()=>[...document.querySelectorAll('.mw-note .mw-badge')]
+                        .find(el=>el.innerText.trim()==='图片服务离线' && el.getClientRects().length));
+                    if(!host.closest('.mw-note').innerText.includes('请检查 Mac 图片服务及连接'))
+                        throw Error('Missing image host capability guidance');
+                    button('从爆款图库选择换装目标').click();
                     const libraryRow=await wait(()=>[...document.querySelectorAll('.mw-library-select-table tbody tr')].find(row=>row.textContent.includes('TEST-SOURCE-SKU')));
                     libraryRow.querySelector('button').click();
                     await wait(()=>document.querySelector('.mw-library-dialog .mw-choice input'));document.querySelector('.mw-library-dialog .mw-choice input').click();

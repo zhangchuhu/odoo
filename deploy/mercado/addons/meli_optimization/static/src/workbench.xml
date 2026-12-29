@@ -28,6 +28,7 @@
     <button t-att-class="state.section === 'cases' ? 'active' : ''" t-on-click="() => this.navigate('cases')"><i class="fa fa-th-large"/>商品优化</button>
     <button t-att-class="state.section === 'batches' ? 'active' : ''" t-on-click="() => this.navigate('batches')"><i class="fa fa-folder-open-o"/>优化批次</button>
     <button t-if="state.scope?.enabled and state.data?.can_edit" t-att-class="state.section === 'patrol' ? 'active' : ''" t-on-click="() => this.navigate('patrol')"><i class="fa fa-calendar-check-o"/>自动换图巡检</button>
+    <button t-if="state.scope?.enabled and state.data?.can_edit" t-att-class="state.section === 'review' ? 'active' : ''" t-on-click="() => this.navigate('review')"><i class="fa fa-check-square-o"/>换图审批</button>
     <button t-att-class="state.section === 'collections' ? 'active' : ''" t-on-click="() => this.navigate('collections')"><i class="fa fa-search"/>独立爆款采集</button>
     <button t-att-class="state.section === 'keywords' ? 'active' : ''" t-on-click="() => this.navigate('keywords')"><i class="fa fa-keyboard-o"/>从搜索词采集</button>
     <button t-att-class="state.section === 'detailLinks' ? 'active' : ''" t-on-click="() => this.navigate('detailLinks')"><i class="fa fa-link"/>从商品链接采集</button>
@@ -44,6 +45,10 @@
       <div t-if="state.loading" class="mw-loading" role="status">正在加载业务数据…</div>
       <t t-if="state.section === 'garments' and state.garments.enabled" t-call="meli_optimization.GarmentPage"/>
       <t t-elif="state.section === 'tokens' and state.data?.can_manage_tokens" t-call="meli_optimization.TokenPage"/>
+      <t t-elif="state.section === 'review'">
+        <PatrolReviewPanel t-if="typeof state.selection === 'number' and state.data?.can_edit" t-key="state.selection" shopId="state.selection" lineId="state.reviewLine"/>
+        <div t-elif="!state.loading" class="mw-card mw-empty">请在顶部选择已授权的墨西哥跨境店铺。</div>
+      </t>
       <t t-elif="state.section === 'patrol'">
         <PatrolPanel t-if="typeof state.selection === 'number' and state.data?.can_edit" t-key="state.selection" shopId="state.selection" onOpenCase.bind="openPatrolCase" onReview.bind="openPatrolReview"/>
         <div t-elif="!state.loading" class="mw-card mw-empty">请在顶部选择已授权的墨西哥跨境店铺。</div>

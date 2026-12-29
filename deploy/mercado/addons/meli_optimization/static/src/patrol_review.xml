@@ -1,0 +1,151 @@
+<templates xml:space="preserve">
+<t t-name="meli_optimization.PatrolReviewPanel">
+  <t t-set="d" t-value="state.detail"/>
+  <t t-set="q" t-value="state.queue"/>
+  <div class="mw-patrol mw-review" t-att-aria-busy="state.busy">
+    <aside class="mw-card rv-queue">
+      <form t-on-submit.prevent="() => this.load()">
+        <div class="pt-bar"><h2>审批队列</h2><small>共 <t t-esc="q.total"/> 组</small></div>
+        <select aria-label="审批状态" t-model="state.filter" t-att-disabled="state.busy" t-on-change="() => this.load()">
+          <option t-foreach="Object.keys(statuses)" t-as="status" t-key="status" t-att-value="status" t-esc="statuses[status]"/>
+        </select>
+        <input type="search" placeholder="商品 ID" aria-label="商品 ID" maxlength="64" t-model="state.item"/>
+        <div class="pt-bar">
+          <input type="number" min="1" placeholder="批次编号" aria-label="批次编号" t-model="state.run"/>
+          <button class="mw-button" t-att-disabled="state.busy"><i class="fa fa-search"/> 查询</button>
+        </div>
+      </form>
+      <div class="rv-list">
+        <button t-foreach="q.rows" t-as="row" t-key="row.id" t-on-click="() => this.select(row.id)"
+                t-att-disabled="state.busy" t-att-class="{active:d?.line_id === row.id}">
+          <t t-set="item" t-value="row.decision?.target"/>
+          <img t-if="item?.thumbnail" t-att-src="item.thumbnail" loading="lazy" alt=""/>
+          <span><strong t-esc="item?.title || row.item_id"/><small t-esc="row.item_id"/>
+            <small><t t-esc="item?.label || '普通刊登'"/> · 批次 #<t t-esc="row.run_id"/></small>
+          </span>
+        </button>
+      </div>
+      <div class="pt-bar rv-pages" t-if="q.page || q.total > q.limit">
+        <button class="mw-button" t-att-disabled="state.busy || !q.page" t-on-click="() => this.load(q.page-1)">上一页</button>
+        <span t-esc="q.page+1"/>
+        <button class="mw-button" t-att-disabled="state.busy || (q.page+1)*q.limit >= q.total" t-on-click="() => this.load(q.page+1)">下一页</button>
+      </div>
+    </aside>
+    <section class="rv-detail">
+      <div t-if="state.error" role="alert" class="mw-error" t-esc="state.error"/>
+      <div t-if="!d and !state.error" class="mw-card mw-empty" t-esc="state.busy ? '正在核对在售图及影响范围…' : '没有符合条件的审批记录'"/>
+      <t t-if="d">
+        <div class="pt-bar">
+          <h2><t t-esc="d.target?.title || d.item_id"/><span class="pt-tag" t-esc="d.target?.label || '普通刊登'"/></h2>
+          <span class="pt-tag" t-esc="statuses[d.state]"/>
+        </div>
+        <p><t t-esc="d.shop_name"/> · <t t-esc="d.target?.item_id || d.item_id"/> · 批次 #<t t-esc="d.run_id"/> · 审批单 #<t t-esc="d.line_id"/>
+          <t t-if="matchingRow?.decision?.stock != null"> · 库存 <t t-esc="matchingRow.decision.stock"/> 件</t>
+          <t t-if="matchingRow?.orders != null"> · 近 7 天 <t t-esc="matchingRow.orders"/> 单</t>
+        </p>
+        <div t-if="d.state !== 'review'" class="pt-notice" role="status">
+          <t t-if="d.state === 'approved'" t-esc="d.publish_enabled ? '已批准，等待后台发布' : '已批准，等待开启平台写入'"/>
+          <t t-elif="d.state === 'preparing'">正在重新核对资格和准备资料</t>
+          <t t-elif="d.state === 'skipped'">已跳过本轮</t>
+          <t t-else="" t-esc="statuses[d.state]"/>
+          <t t-if="d.confirmation_id"> · 确认凭证 #<t t-esc="d.confirmation_id"/></t>
+          <t t-if="d.reasons?.length"> · <t t-esc="d.reasons.join('、')"/></t>
+        </div>
+        <t t-if="d.scope">
+          <div class="rv-scope">
+            <strong><i class="fa fa-exchange"/> 替换本组全部 <t t-esc="d.target.site_members.length || 1"/> 个 SKU 的图片</strong>
+            <span t-if="d.target.sizes.length" t-esc="d.target.sizes.join(' / ')"/>
+            <span t-else="">普通刊登</span>
+            <span>站点 SKU <t t-esc="d.target.site_members.join('、') || d.target.item_id"/></span>
+            <span>母商品 <t t-esc="d.scope.parent_id"/></span>
+            <span t-foreach="d.scope.affected_sites" t-as="site" t-key="site.item_id"><t t-esc="site.site_id"/> · <t t-esc="site.item_id"/> · <t t-esc="site.logistic_type"/></span>
+          </div>
+          <div class="rv-compare">
+            <figure class="mw-card" t-foreach="pictures" t-as="pic" t-key="pic.key" t-att-class="{result:pic.key==='result'}">
+              <figcaption class="pt-bar">
+                <strong t-esc="pic.title"/>
+                <span t-if="pic.total">
+                  <button t-if="pic.total > 1" t-att-aria-label="'上一张'+pic.title" t-on-click="() => this.step(pic,-1)"><i class="fa fa-angle-left"/></button>
+                  <t t-esc="pic.index+1"/> / <t t-esc="pic.total"/>
+                  <button t-if="pic.total > 1" t-att-aria-label="'下一张'+pic.title" t-on-click="() => this.step(pic,1)"><i class="fa fa-angle-right"/></button>
+                </span>
+                <span t-else="" t-esc="pic.label"/>
+              </figcaption>
+              <button t-if="pic.url" class="rv-photo" t-att-aria-label="'放大'+pic.title" t-on-click="(ev) => this.zoom(ev,pic)">
+                <img t-att-src="pic.url" t-att-alt="pic.title"/><i class="fa fa-expand"/>
+              </button>
+              <div t-else="" class="rv-photo">无对应构图</div>
+            </figure>
+          </div>
+          <dialog aria-label="图片预览" t-on-click="(ev) => ev.currentTarget.close()">
+            <button class="mw-button">关闭</button>
+            <img t-if="state.zoom" t-att-src="state.zoom.url" t-att-alt="state.zoom.title"/>
+          </dialog>
+          <p>
+            <strong t-esc="sources[d.reference.kind]"/>
+            <t t-if="d.reference.garment_id"> #<t t-esc="d.reference.garment_id"/> · 版本 #<t t-esc="d.reference.version_id"/></t>
+            <t t-else=""> #<t t-esc="d.reference.snapshot_id"/></t>
+            <t t-if="d.reference.reason"> · <t t-esc="d.reference.reason"/></t>
+            · 爆款图库 #<t t-esc="d.allocation.library_id"/> · <t t-esc="d.allocation.source_platform"/> <t t-esc="d.allocation.source_item_id"/>
+          </p>
+          <div t-if="d.version_changed" class="pt-warning">公司图库已有新版本，本轮沿用生成时的参考图。</div>
+          <div class="mw-card rv-strip">
+            <div class="pt-bar">
+              <h2>图片顺序 <small><t t-if="editable">拖动或用 ← → 键排序</t></small></h2>
+              <div t-if="editable" class="mw-actions">
+                <button class="mw-button" t-on-click="undo" t-att-disabled="!state.history.length || state.busy"><i class="fa fa-undo"/> 撤销</button>
+                <button class="mw-button" t-on-click="() => this.edit({restore:true})" t-att-disabled="!changed || state.busy">恢复默认</button>
+                <button t-foreach="[-1,1]" t-as="delta" t-key="delta" class="mw-button"
+                        t-att-disabled="index+delta &lt; 0 || index+delta >= state.slots.length || !canEdit({id:state.selected,to:index+delta})"
+                        t-on-click="() => this.edit({id:state.selected,to:this.index+delta})" t-esc="delta===-1 ? '前移' : '后移'"/>
+                <button class="mw-button" t-att-disabled="!index || chart(active) || state.busy" t-on-click="() => this.edit({id:state.selected,to:0})">
+                  <i class="fa fa-star-o"/> <t t-esc="index ? '设为主图' : '当前主图'"/>
+                </button>
+                <button class="mw-button rv-remove" t-att-disabled="!canEdit({id:state.selected,remove:true})"
+                        t-on-click="() => this.edit({id:state.selected,remove:true})"><i class="fa fa-trash-o"/> 移除</button>
+              </div>
+            </div>
+            <div class="rv-rail">
+              <button t-foreach="state.slots" t-as="slot" t-key="slot.artifact_id"
+                      t-att-data-slot="slot.artifact_id" t-att-aria-pressed="slot.artifact_id === state.selected ? 'true' : 'false'"
+                      t-att-draggable="editable and !state.busy ? 'true' : 'false'"
+                      t-on-click="() => state.selected = slot.artifact_id"
+                      t-on-keydown="(ev) => this.keydown(ev,slot.artifact_id)"
+                      t-on-dragstart="ev => this.drag(ev,slot.artifact_id)" t-on-dragend="() => this.dragId = null"
+                      t-on-dragover.prevent="() => {}" t-on-drop.prevent="() => this.drop(slot_index)">
+                <img t-att-src="media(slot.artifact_id,300)" draggable="false" t-att-alt="'第 '+(slot_index+1)+' 张'"/>
+                <span t-esc="slot_first ? '★ 主图' : slot_index + 1"/>
+                <b t-if="chart(slot)">尺码表</b>
+              </button>
+            </div>
+            <small>质检通过 <t t-esc="d.default_slots.filter(x => x.kind === 'generated').length"/> 张 · 爆款共 <t t-esc="d.allocation.indices.length"/> 个构图 · 本组限 <t t-esc="limit"/> 张</small>
+            <div class="pt-warning" t-if="partial">
+              <span t-if="d.failed.length">生成或质检失败 · 第 <t t-esc="numbers(d.failed)"/> 张　</span>
+              <span t-if="d.skipped.length">已跳过 · 第 <t t-esc="numbers(d.skipped)"/> 张　</span>
+              <label t-if="editable"><input type="checkbox" t-model="state.acceptPartial" t-att-disabled="state.busy"/> 确认排除以上构图</label>
+            </div>
+          </div>
+          <t t-if="d.state === 'review'">
+            <div t-if="!d.can_approve" class="pt-warning">需要店铺写入权限才能调整和批准。</div>
+            <div t-elif="!valid(state.slots)" class="pt-warning">请将商品图设为主图，尺码表不能作为主图。</div>
+            <div t-elif="state.slots.length > limit" class="pt-warning">图片超出限制，请移除 <t t-esc="state.slots.length-limit"/> 张。</div>
+            <div t-elif="d.limit_code === 'existing_picture_limit'" class="pt-warning">在售图超出平台限制，请先核对。</div>
+            <footer class="pt-bar mw-card">
+              <div><strong>发布 <t t-esc="state.slots.length"/> 张</strong> · <t t-esc="changed ? '已调整' : '整组原顺序'"/>
+                <small t-if="!d.publish_enabled">写入已关闭，批准后等待开启</small>
+              </div>
+              <div class="mw-actions">
+                <button class="mw-button" t-att-disabled="state.busy" t-on-click="() => this.decide('skip')">跳过本轮</button>
+                <button class="mw-button" t-att-disabled="state.busy" t-on-click="() => this.decide('redo')">驳回换组重做</button>
+                <button class="mw-button primary" t-att-disabled="!canApprove" t-on-click="() => this.decide('approve')">
+                  <i class="fa fa-check"/> 通过并发布到 <t t-esc="d.shop_name"/> 店铺
+                </button>
+              </div>
+            </footer>
+          </t>
+        </t>
+      </t>
+    </section>
+  </div>
+</t>
+</templates>

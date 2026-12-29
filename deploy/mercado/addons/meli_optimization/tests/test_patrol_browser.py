@@ -1,0 +1,112 @@
+"""One real Owl approval against a disposable database and synthetic marketplace."""
+from unittest.mock import patch
+
+from odoo.tests import HttpCase, tagged
+
+from ..domain import image_publish, variant_groups
+from ..models.optimization import PREFIX
+from .test_patrol_review import PatrolReviewCase
+from .test_workbench_browser import _prepare_gallery_browser
+
+
+@tagged('post_install', '-at_install', 'optimization_browser')
+class TestPatrolBrowser(PatrolReviewCase, HttpCase):
+    browser_size = '1440x1000'
+
+    def test_reorder_and_approve_once(self):
+        _prepare_gallery_browser(self)
+        # Keep the synthetic listing and its thumbnail on the disposable HTTP server.
+        for module in (image_publish, variant_groups):
+            self.enterContext(patch.object(module, 'validate_url', return_value='/web/static/img/favicon.ico'))
+        line, usage = self.generated(partial=True)
+        first, _, third, _ = usage.task_ids
+        self.env['ir.config_parameter'].set_param('meli_optimization.store_scope_v2', '1')
+        self.editor.password = self.editor.login
+        calls = []
+        review = type(self.api)._patrol_review_action
+
+        def track(ui, action, *args, **kwargs):
+            calls.append(action)
+            return review(ui, action, *args, **kwargs)
+
+        self.enterContext(patch.object(type(self.api), '_patrol_review_action', track))
+        action = self.env.ref('meli_optimization.workbench_action').id
+        self.browser_js(f'/odoo/action-{action}', """
+            (async () => {
+                const all = selector => [...document.querySelectorAll(selector)];
+                const wait = async fn => {
+                    for (let i = 0; i < 100; i++) {
+                        const result = fn();
+                        if (result) return result;
+                        await new Promise(resolve => setTimeout(resolve, 100));
+                    }
+                    throw Error(String(fn) + ' ' + document.body.innerText.slice(-1100));
+                };
+                const click = async text => (await wait(() => all('.meli-workbench button')
+                    .find(b => b.innerText.includes(text) && !b.disabled))).click();
+                await wait(() => document.querySelector(".mw-main"));
+                const header = await wait(() => document.querySelector('.o_meli_store_switcher button'));
+                if (!header.innerText.includes('Patrol shop')) {
+                    header.click();
+                    (await wait(() => all('.dropdown-item').find(b => b.innerText.includes('Patrol shop')))).click();
+                }
+                await wait(() => document.querySelector(".mw-scope")?.innerText.includes("Patrol shop"));
+                await click('换图审批');
+                const tiles = () => all('.mw-review [data-slot]');
+                const order = () => tiles().map(b => b.dataset.slot).join(',');
+                await wait(() => tiles().length === 4);
+                const [a,b,c,chart] = tiles().map(b => b.dataset.slot);
+                const dataTransfer = new DataTransfer();
+                const drag = type => new DragEvent(type, {dataTransfer,bubbles:true,cancelable:true});
+                tiles()[2].dispatchEvent(drag('dragstart'));
+                tiles()[0].dispatchEvent(drag('drop'));
+                await wait(() => order() === [c,a,b,chart].join(','));
+                tiles()[0].focus();
+                const right = () => document.activeElement.dispatchEvent(
+                    new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true}));
+                right();
+                await wait(() => order() === [a,c,b,chart].join(','));
+                if (document.activeElement.dataset.slot !== c) throw Error('selection lost keyboard focus');
+                right();
+                await wait(() => order() === [a,b,c,chart].join(','));
+                tiles()[1].click();
+                await wait(() => tiles()[1].getAttribute('aria-pressed') === 'true');
+                await click('设为主图');
+                await wait(() => order() === [b,a,c,chart].join(','));
+                await click('恢复默认');
+                await wait(() => order() === [a,b,c,chart].join(','));
+                tiles()[2].click();
+                await click('设为主图');
+                await wait(() => order() === [c,a,b,chart].join(','));
+                for (const id of [chart,b]) {
+                    tiles().find(el => el.dataset.slot === id).click();
+                    await wait(() => tiles().some(el => el.dataset.slot === id && el.getAttribute('aria-pressed') === 'true'));
+                    await click('移除');
+                    await wait(() => !tiles().some(el => el.dataset.slot === id));
+                }
+                if (order() !== [c,a].join(',')) throw Error('wrong final order');
+                const approve = () => all('.mw-review button').find(b => b.innerText.includes('通过并发布到 Patrol shop'));
+                if (!approve().disabled) throw Error('partial approval without confirmation');
+                document.querySelector('.mw-review input[type=checkbox]').click();
+                const submit = await wait(() => !approve().disabled && approve());
+                submit.click();
+                submit.click();
+                await wait(() => document.querySelector('.mw-review')?.innerText.includes('已批准，等待开启平台写入'));
+                const filter = document.querySelector('.mw-review select');
+                filter.value = 'approved';
+                filter.dispatchEvent(new Event('change',{bubbles:true}));
+                await wait(() => document.querySelector('.mw-review .rv-list button.active'));
+                if (order() !== [c,a].join(',') || approve()) throw Error('incorrect approved history');
+                await click('自动换图巡检');
+                await wait(() => !document.querySelector('.mw-review'));
+                console.log('test successful');
+            })().catch(e => console.error(e));
+        """, login=self.editor.login, timeout=60)
+        self.env.invalidate_all()
+        self.assertEqual(calls, ['draft', 'approve'])
+        self.assertEqual(line.proposal_id.payload['task_ids'], [third, first])
+        self.assertEqual([s['kind'] for s in line.manifest['slots']], ['generated', 'generated'])
+        self.assertTrue(usage.decision['accept_partial'])
+        self.assertEqual(self.env[PREFIX + 'confirmation'].search_count([('proposal_id', '=', line.proposal_id.id)]), 1)
+        self.assertFalse(line.publication_id)
+        self.send.assert_not_called()
