@@ -42,3 +42,4 @@ from . import patrol_run, patrol_policy, patrol_dispatch
 from . import patrol_scan
 from . import patrol_case
 from . import patrol_reference
+from . import patrol_usage

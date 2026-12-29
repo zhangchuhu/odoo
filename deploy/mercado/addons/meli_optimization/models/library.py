@@ -2354,6 +2354,7 @@ class CollectionWorkbench(models.Model):
         plan = artifacts.create({'case_id': case.id, 'payload': plan_payload, 'digest': bounded(plan_payload)})
         task_ids = [self.workbench_task(case.id, 'image.generate', {'source_artifact_ids': plan_payload['source_artifact_ids'],
             'target_artifact_id': str(a.id), 'generation_plan_id': str(plan.id)}) for a in clones]
+        self.with_company(case.company_id)._patrol_record_plan(plan)
         return {'task_ids': task_ids, 'generation_plan_id': plan.id, 'target_count': len(indices)}
 
     def _clone_library_targets(self, case, library, indices, *, garment=False):

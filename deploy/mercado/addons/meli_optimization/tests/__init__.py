@@ -43,3 +43,4 @@ from . import test_patrol_dispatch
 from . import test_patrol_scan
 from . import test_patrol_case
 from . import test_patrol_reference
+from . import test_patrol_usage

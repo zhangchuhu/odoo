@@ -154,7 +154,10 @@ class PatrolDispatch(models.Model):
                 else:
                     # Only the protected record is elevated. The hook runs as
                     # the actual operator, with an isolated company/shop context.
-                    result = getattr(ui, method)(row.with_env(ui.env).sudo())
+                    # Persist each history page before the first allocation.
+                    result = ui._patrol_backfill_step() if method == '_patrol_reserve' else None
+                    if result is None:
+                        result = getattr(ui, method)(row.with_env(ui.env).sudo())
                 # No dispatch lock across a platform call. A concurrent
                 # replacement causes a serialization failure at this fence.
                 row._lock()

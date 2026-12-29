@@ -257,6 +257,7 @@ class GarmentGeneration(models.Model):
                 tasks = case._create_image_tasks(ui._wb_snapshot(case), payloads)
                 response = dict(generation_plan_id=plan.id, task_ids=tasks.ids, target_count=len(tasks))
                 request._set(dict(response=response))
+                ui._patrol_record_plan(plan)
                 return response
         except UniqueViolation as exc:
             if exc.diag.constraint_name != requests._unique_request.full_name(requests):

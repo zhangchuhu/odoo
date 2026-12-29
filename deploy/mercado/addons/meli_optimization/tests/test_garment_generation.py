@@ -471,7 +471,7 @@ class TestGarmentGeneration(GarmentSelectionCase):
     @staticmethod
     def cleanup_race(db, batch_id, cases):
         with db.cursor() as cr:
-            for table in ('garment_request', 'task', 'artifact', 'library', 'snapshot'):
+            for table in ('patrol_usage', 'garment_request', 'task', 'artifact', 'library', 'snapshot'):
                 cr.execute(f'DELETE FROM meli_optimization_{table} WHERE case_id=ANY(%s)', [cases])
             cr.execute('DELETE FROM meli_optimization_case WHERE id=ANY(%s)', [cases])
             cr.execute('DELETE FROM meli_optimization_batch WHERE id=%s', [batch_id])
