@@ -73,7 +73,7 @@ export class OptimizationWorkbench extends Component {
         this.state = useState({ decisionPages:{}, tokenRows:[], garments:this.newGarments(), loading: false, priceBusy: false, priceProgress: '', metricBusy: false, metricProgress: '', effects: null, effectError: '', effectDraft: {date:'', type:'price', note:''}, effectScope:'listing', error: '', data: null, detail: null, tab: 'snapshot', query: '', page: 0,
             batch: '', status: '', shop: '', site: '', section: 'cases',
             screening: null, screeningShowCases: false, screeningQuery: '', screeningDisposition: '', screeningPage: 0, modal: '', form: {}, variantShops: [], variantForm: {}, variantPreview: null, variantSelection: [], variantResults: null, taskType: 'product.facts',
-            taskValues: {}, selections: {}, imagePlanSelections: {}, preview: null, imagePublishPreview: null, imagePublishVariant: '', imagePublishSkuConfirmed: false, imageDecision: null, collections: [], collectionStartStatus: null, collectionFilters: {query:'',platform:''}, collectionApplied: {}, library: [], librarySelection: null, libraryContext: null, libraryIndices: [], garmentArtifact: '', garmentUploadBusy: false, detailLinkUrl: '', detailLinkPreview: '', detailLinkJobs: [], detailLinkError: '', libraryQuery: '', librarySite: '', libraryFilters: {query:'', platform:'', dateFrom:'', dateTo:''}, libraryApplied: {}, libraryPage: 0, libraryPageSize: 20, libraryTotal: 0, libraryResults: [], shippingStores: [], shippingFilters: {store:'', query:'', status:'', shipping_date:''}, shippingApplied: {}, shippingRows: [], shippingTotal: 0, shippingPlan: null, shippingSku: '', shippingScanBusy: false, shippingHighlight: null, shippingPage: 0, shippingPageSize: 20, pendingDeletePlanId: null, shippingCreateForm: {name:'', plan_name:'', store:'', shipping_date:'', note:''} });
+            taskValues: {}, selections: {}, imagePlanSelections: {}, preview: null, imagePublishPreview: null, imagePublishVariant: '', imagePublishSkuConfirmed: false, imageDecision: null, collections: [], collectionStartStatus: null, collectionFilters: {query:'',platform:''}, collectionApplied: {}, library: [], librarySelection: null, libraryContext: null, libraryIndices: [], garmentArtifact: '', garmentUploadBusy: false, detailLinkUrl: '', detailLinkPreview: '', detailLinkJobs: [], detailLinkError: '', libraryQuery: '', librarySite: '', libraryFilters: {query:'', platform:'', dateFrom:'', dateTo:''}, libraryApplied: {}, libraryPage: 0, libraryPageSize: 20, libraryTotal: 0, libraryResults: [], shippingStores: [], shippingFilters: {store:'', query:'', status:'', shipping_date:''}, shippingApplied: {}, shippingRows: [], shippingTotal: 0, shippingPlan: null, shippingSku: '', shippingScanBusy: false, shippingHighlight: null, shippingPage: 0, shippingPageSize: 20, pendingDeletePlanId: null, shippingCreateForm: {name:'', plan_name:'', store:'', shipping_date:'', note:''}, shippingSelection: [], shippingLabelForm: {inbound_id:'', items:[]}, shippingPrintBusy: false });
         Object.assign(this.state, initialList);
         try { const saved = JSON.parse(sessionStorage.getItem(this.imagePlanKey) || '{}'); if (saved && typeof saved === 'object' && !Array.isArray(saved)) this.state.imagePlanSelections = saved; } catch {}
         this.tabs = [['snapshot','商品快照'],['facts','商品事实'],['tasks','任务队列'],['titles','标题候选'],['research','爆款研究'],
@@ -1614,6 +1614,132 @@ export class OptimizationWorkbench extends Component {
         return this.perform(async () => {
             this.state.shippingPlan = await this.rpc('workbench_shipping_plan_detail', [this.state.shippingPlan.id]);
         });
+    }
+    toggleShippingSelect(lineId, checked) {
+        const set = new Set(this.state.shippingSelection || []);
+        if (checked) set.add(lineId); else set.delete(lineId);
+        this.state.shippingSelection = [...set];
+    }
+    toggleAllShippingSelect(checked) {
+        this.state.shippingSelection = checked ? (this.state.shippingPlan?.rows || []).map(r => r.id) : [];
+    }
+    shippingSelectionCount() {
+        return (this.state.shippingSelection || []).length;
+    }
+    allShippingSelected() {
+        const rows = (this.state.shippingPlan?.rows || []);
+        return rows.length > 0 && (this.state.shippingSelection || []).length === rows.length;
+    }
+    openShippingLabels() {
+        const selected = this.state.shippingSelection || [];
+        const rows = (this.state.shippingPlan?.rows || []).filter(r => selected.includes(r.id));
+        if (!rows.length) {
+            this.notification.add('请先勾选要打印标签的商品', {type:'warning'});
+            return;
+        }
+        this.state.shippingLabelForm = {
+            inbound_id: this.state.shippingPlan.process_id || '',
+            items: rows.map(r => ({
+                inventory_id: r.inventory_id || '',
+                title: r.title || '',
+                seller_sku: r.seller_sku || '',
+                spec: r.spec || '',
+                image_url: r.image_url || '',
+                quantity: Number(r.quantity) || 1,
+            })),
+        };
+        this.state.modal = 'shipping-labels';
+    }
+    updateShippingLabelQty(inventoryId, qty) {
+        const item = (this.state.shippingLabelForm.items || []).find(i => i.inventory_id === inventoryId);
+        if (!item) return;
+        const q = Number(qty);
+        if (Number.isInteger(q) && q >= 1) item.quantity = q;
+    }
+    resetShippingLabelQty() {
+        for (const item of (this.state.shippingLabelForm.items || [])) {
+            item.quantity = 1;
+        }
+    }
+    async printShippingLabels() {
+        const form = this.state.shippingLabelForm;
+        const items = (form.items || []).filter(i => (i.inventory_id || '') && (Number(i.quantity) || 0) > 0);
+        if (!items.length) {
+            this.notification.add('请至少选择一件商品', {type:'warning'});
+            return;
+        }
+        if (!(form.inbound_id || '').trim()) {
+            this.notification.add('请填写物流ID', {type:'warning'});
+            return;
+        }
+        const result = await this.perform(async () => {
+            return await this.rpc('workbench_shipping_plan_labels', [this.state.shippingPlan.id, items, form.inbound_id]);
+        });
+        if (!result || !result.success || !(result.labels || []).length) {
+            return;
+        }
+        this.renderShippingLabels(result.labels);
+    }
+    async downloadShippingLabelsWord() {
+        const form = this.state.shippingLabelForm;
+        const items = (form.items || []).filter(i => (i.inventory_id || '') && (Number(i.quantity) || 0) > 0);
+        if (!items.length) {
+            this.notification.add('请至少选择一件商品', {type:'warning'});
+            return;
+        }
+        if (!(form.inbound_id || '').trim()) {
+            this.notification.add('请填写物流ID', {type:'warning'});
+            return;
+        }
+        const result = await this.perform(async () => {
+            return await this.rpc('workbench_shipping_plan_labels_word', [this.state.shippingPlan.id, items, form.inbound_id]);
+        });
+        if (!result || !result.success || !result.docx_b64) {
+            return;
+        }
+        this.downloadDocx(result.docx_b64, result.filename || 'labels.docx');
+    }
+    downloadDocx(b64, filename) {
+        const byteChars = atob(b64);
+        const bytes = new Uint8Array(byteChars.length);
+        for (let i = 0; i < byteChars.length; i++) bytes[i] = byteChars.charCodeAt(i);
+        const blob = new Blob([bytes], {type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'});
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = filename;
+        link.rel = 'noreferrer';
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        URL.revokeObjectURL(url);
+    }
+    renderShippingLabels(labels) {
+        const parts = [];
+        for (const label of labels) {
+            const q = Math.max(1, Number(label.quantity) || 1);
+            for (let i = 0; i < q; i++) {
+                parts.push(`<img src="data:image/png;base64,${label.png_b64}" style="width:${label.width_mm}mm;height:${label.height_mm}mm"/>`);
+            }
+        }
+        const html = `<!doctype html><html><head><meta charset="utf-8"/><style>
+            @page { size: auto; margin: 0; }
+            body { margin: 0; }
+            img { display:block; page-break-after: always; }
+        </style></head><body>${parts.join('')}</body></html>`;
+        const frame = document.createElement('iframe');
+        frame.setAttribute('aria-hidden', 'true');
+        frame.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;';
+        document.body.appendChild(frame);
+        const win = frame.contentWindow;
+        const doc = win.document;
+        doc.open();
+        doc.write(html);
+        doc.close();
+        setTimeout(() => {
+            try { win.focus(); win.print(); } catch (e) { /* ignore */ }
+            setTimeout(() => frame.remove(), 2000);
+        }, 250);
     }
     async filterLibrary() {
         const context = this.state.libraryContext;

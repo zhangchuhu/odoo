@@ -5,6 +5,7 @@ audit chain), so they live under a separate ``meli.shipping.`` prefix and use
 plain ``models.Model``. The SPA-facing operations hang on ``meli.optimization.case``
 for the same ``_authorize``/store-ownership contract as the rest of the workbench.
 """
+import base64
 import json
 import os
 
@@ -12,6 +13,7 @@ from odoo import api, fields, models
 from odoo.exceptions import AccessError, UserError, ValidationError
 
 from odoo.addons.meli_bff import service as bff_service
+from odoo.addons.meli_optimization.domain import label_pdf
 from odoo.addons.meli_optimization.domain import shipment_plan_push
 
 
@@ -225,6 +227,90 @@ class ShippingPlanWorkbench(models.Model):
         return {'success': True, 'process_id': process_id,
                 'detail': self.workbench_shipping_plan_detail(plan.id)}
 
+    def _shipping_parse_label_items(self, items):
+        """Parse ``[{inventory_id, quantity}, ...]`` into (inventory_ids, quantities).
+
+        Duplicate inventories are collapsed to a single entry; quantities below
+        1 are clamped to 1.
+        """
+        quantities = {}
+        inventory_ids = []
+        for item in (items if isinstance(items, list) else []):
+            if not isinstance(item, dict):
+                continue
+            inventory_id = str(item.get('inventory_id') or '').strip()
+            if not inventory_id or inventory_id in quantities:
+                continue
+            try:
+                quantity = int(item.get('quantity') or 0)
+            except (TypeError, ValueError):
+                quantity = 0
+            quantities[inventory_id] = quantity if quantity > 0 else 1
+            inventory_ids.append(inventory_id)
+        if not inventory_ids:
+            raise ValidationError('请选择要打印标签的商品')
+        return inventory_ids, quantities
+
+    def _shipping_download_labels_pdf(self, plan, inbound_id, inventory_ids):
+        """Download the inbound label PDF for ``inventory_ids`` (raw bytes)."""
+        inbound_id = str(inbound_id or '').strip()
+        if not inbound_id:
+            raise ValidationError('请填写物流ID')
+        supabase_url, service_role_key = self._shipping_frontend_config()
+        seller_id = str(plan.store_id.seller_id or '')
+        try:
+            cookie = shipment_plan_push.get_cookie_from_supabase(
+                supabase_url, service_role_key, seller_id)
+            csrf_token = shipment_plan_push.get_csrf_token_from_cookie(cookie)
+            return shipment_plan_push.download_inbound_labels(
+                cookie, csrf_token, inbound_id, inventory_ids)
+        except shipment_plan_push.ShipmentPushError as exc:
+            raise UserError(str(exc)) from None
+
+    @api.model
+    def workbench_shipping_plan_labels(self, plan_id, items, inbound_id):
+        """Download and crop the inbound product labels for the selected items.
+
+        ``items`` is ``[{inventory_id, quantity}, ...]`` and ``inbound_id`` is
+        the (possibly manually entered) logistics/inbound id from the dialog.
+        Returns one cropped PNG per inventory plus its print quantity.
+        """
+        plan = self._shipping_plan(plan_id)
+        inventory_ids, quantities = self._shipping_parse_label_items(items)
+        pdf_bytes = self._shipping_download_labels_pdf(plan, inbound_id, inventory_ids)
+        cropped = label_pdf.crop_labels_from_pdf(pdf_bytes)
+
+        labels = []
+        for index, inventory_id in enumerate(inventory_ids):
+            data = cropped[index] if index < len(cropped) else None
+            labels.append({
+                'inventory_id': inventory_id,
+                'quantity': quantities.get(inventory_id, 1),
+                'png_b64': (data or {}).get('png_b64') or '',
+                'width_mm': (data or {}).get('width_mm') or 0,
+                'height_mm': (data or {}).get('height_mm') or 0,
+            })
+        return {'success': True, 'labels': labels}
+
+    @api.model
+    def workbench_shipping_plan_labels_word(self, plan_id, items, inbound_id):
+        """Download the labels and export them as an A4 Word document.
+
+        Mirrors the standalone ``pdf_labels_to_word.py`` tooling: labels are
+        cropped along their black border and laid out 3-per-row at their real
+        physical size, repeated by each item's quantity.
+        """
+        plan = self._shipping_plan(plan_id)
+        inventory_ids, quantities = self._shipping_parse_label_items(items)
+        pdf_bytes = self._shipping_download_labels_pdf(plan, inbound_id, inventory_ids)
+        docx_bytes = label_pdf.build_labels_docx(pdf_bytes, [quantities[i] for i in inventory_ids])
+        filename = 'Etiquetas_%s.docx' % inbound_id
+        return {
+            'success': True,
+            'filename': filename,
+            'docx_b64': base64.b64encode(docx_bytes).decode('ascii'),
+        }
+
     def _shipping_frontend_config(self):
         """Supabase cookie store credentials, overridable via system parameters."""
         params = self.env['ir.config_parameter'].sudo()
@@ -293,13 +379,30 @@ class ShippingPlanWorkbench(models.Model):
             'item_id': item_id,
             'user_product_id': item_id,
             'title': str(item.get('title') or ''),
-            'image_url': str(item.get('secure_thumbnail') or ''),
+            'image_url': self._shipping_cover_url(item),
             'price': item.get('price'),
             'site_id': str(item.get('site_id') or ''),
             'seller_sku': self._shipping_extract_sku(item, inventory_code),
             'spec': self._shipping_extract_spec(item, inventory_code),
             'inventory_id': inventory_code,
         }
+
+    def _shipping_cover_url(self, item):
+        """Return the listing cover image matching the seller-center grid view.
+
+        ``secure_thumbnail`` points at the first (historically uploaded)
+        picture, while the seller center shows the last picture in ``pictures``
+        as the current cover. Fall back to ``secure_thumbnail`` when no
+        pictures are present.
+        """
+        pictures = item.get('pictures') if isinstance(item, dict) else None
+        if isinstance(pictures, list) and pictures:
+            last = pictures[-1]
+            if isinstance(last, dict):
+                cover = last.get('secure_url') or last.get('url')
+                if cover:
+                    return str(cover)
+        return str(item.get('secure_thumbnail') or '')
 
     def _shipping_response_error(self, response, fallback):
         """Read a readable error message from a failed platform response.
