@@ -183,3 +183,22 @@ class TestPatrolUsage(GarmentSelectionCase):
         self.assertIsNone(isolated._patrol_backfill_step())
         self.assertTrue(self.api._patrol_backfill_step()['cursor'])
         self.assertIsNone(self.api._patrol_backfill_step())
+
+    def test_legacy_sku_matches_seller_sku_after_reimport(self):
+        gallery = dict(self.library.payload, selected_variant=dict(sku='A'))
+        self.library._set(dict(payload=gallery, result_hash=bounded(gallery)))
+        self.legacy()
+        self.api._patrol_backfill(self.start)
+        history = self.api._patrol_history(self.blue)
+        self.assertFalse(history['unresolved'])
+        image = self.pair(self.library.case_id, 78)
+        self.assertNotIn(image['digest'], history['digests'])
+        for selection, expected in [(dict(sku='B'), False), (dict(seller_sku='A'), True)]:
+            with self.subTest(selection=selection):
+                copy = self.library.copy_data()[0]
+                copy['payload'].update(selected_variant=selection, images=[dict(
+                    gallery['images'][0], artifact_id=str(image['artifact_id']), sha256=image['digest'])])
+                copy['result_hash'] = bounded(copy['payload'])
+                new = self.env[PREFIX + 'library']._append(copy)
+                group = self.api._patrol_group(new)['group_key']
+                self.assertEqual(group in history['groups'], expected)

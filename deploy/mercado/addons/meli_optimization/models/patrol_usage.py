@@ -116,7 +116,7 @@ class PatrolPlanHistory(models.Model):
             selected = _object(library.payload.get('selected_variant'))
         if not platform or not item:
             return {}
-        variant = (selected.get('variant_key') or selected.get('seller_sku')
+        variant = (selected.get('variant_key') or selected.get('seller_sku') or selected.get('sku')
                    or selected.get('color_id') or str(selected.get('color') or '').strip().casefold())
         return dict(source_platform=platform, source_item_id=item, group_key=bounded([platform, item, variant]))
 
