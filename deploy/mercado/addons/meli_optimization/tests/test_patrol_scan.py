@@ -180,7 +180,7 @@ class TestPatrolScan(TransactionCase):
         self.assertFalse(self.ui.workbench_patrol_runs()['total'])
         self.assertFalse(self.ui.workbench_patrol_lines(run.id)['total'])
 
-    def test_publication_scope_time_and_gallery(self):
+    def publication_example(self):
         batch = self.env[PREFIX + 'batch'].create(dict(name='History'))
         case = self.job.create(dict(name='History', shop_id=self.shop.id, batch_id=batch.id))
         snapshot = self.env[PREFIX + 'snapshot'].create(dict(case_id=case.id, payload=dict(item_id='MLM34')))
@@ -194,6 +194,23 @@ class TestPatrolScan(TransactionCase):
         publication = self.env[PREFIX + 'image.publication']._append(dict(
             case_id=case.id, proposal_id=proposal.id, actor_id=self.actor.id, preview_digest='abc',
             preview=preview, state='published', progress=dict(last_completed_at=str(now), uploaded=['blue'])))
+        return publication, target, snapshot, now
+
+    def test_latest_publication_step_without_effect(self):
+        publication, target, _, now = self.publication_example()
+        old = fields.Datetime.to_string(now - timedelta(days=15))
+        recent = now - timedelta(days=1)
+        new = fields.Datetime.to_string(recent)
+        for reconciliation, completion in [(old, new), (new, old), ('invalid', new), (new, 'invalid')]:
+            with self.subTest(reconciliation=reconciliation, completion=completion):
+                publication._set(dict(progress=dict(reconciled_at=reconciliation, last_completed_at=completion,
+                                                    uploaded=['blue'])))
+                self.assertEqual(self.ui._patrol_last_change(target),
+                                 dict(verified_at=recent.replace(tzinfo=timezone.utc), unknown=False))
+
+    def test_publication_scope_time_and_gallery(self):
+        publication, target, snapshot, now = self.publication_example()
+        preview = publication.preview
         change = self.ui._patrol_last_change
         self.assertEqual(change(target), dict(verified_at=now.replace(tzinfo=timezone.utc), unknown=False))
         self.assertEqual(change(dict(target, members=['2'])), dict(verified_at=None, unknown=False))
@@ -296,3 +313,26 @@ class TestPatrolScan(TransactionCase):
         self.assertIsNone(row['orders'])
         self.assertIsNone(row['decision'].get('orders'))
         self.assertFalse(row['decision'].get('eligible'))
+
+    def test_nested_split_cannot_borrow_orders_from_sibling(self):
+        # The left child reported 1,200, but its two children only contain
+        # 600 + 599. An extra group on the right hides the loss at the root.
+        def orders(index):
+            if index <= 2:
+                return page([], 2000 if index == 1 else 1200)
+            if index < 15:
+                first, total, base = 3, 600, 0
+            elif index < 27:
+                first, total, base = 15, 599, 600
+            else:
+                first, total, base = 27, 801, 1199
+            offset = 50 * (index - first)
+            rows = [dict(orders=[dict(id=base + i, seller=dict(id=392), status='cancelled')])
+                    for i in range(offset + 1, min(offset + 50, total) + 1)]
+            return page(rows, total, offset)
+
+        self.orders = orders
+        run = self.finish(self.begin(manual=True))
+        self.assertEqual(run.state, 'incomplete')
+        self.assertEqual(run.diagnostics['code'], 'order_search_changed')
+        self.assertFalse(run.line_ids)

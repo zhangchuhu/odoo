@@ -89,7 +89,8 @@ def _listing(run, cp, get):
     if cp['offset'] == len(cp['items']):
         if cp['stage'] == 'observe':
             end = _utc(run.started_at)
-            cp.update(stage='orders', offset=0, windows=[[(end - _WEEK).isoformat(), end.isoformat()]], orders={})
+            cp.update(stage='orders', offset=0, windows=[[(end - _WEEK).isoformat(), end.isoformat()]],
+                      splits=[], orders={})
         else:
             orders = cp['orders']
             cp.clear()
@@ -116,12 +117,13 @@ def _order_page(run, cp, get):
             or not isinstance(rows, list) or len(rows) > 50 or offset + len(rows) > total
             or cp.get('window_total', total) != total):
         raise OrderEvidenceError('pagination_incomplete')
-    cp.setdefault('expected_groups', total)
+    splits = cp['splits']
     if total > 1000:
         half = ((end - start) // _MS) // 2
         if not half:
             raise OrderEvidenceError('order_window_exceeded')
         mid = start + half * _MS
+        splits.append(dict(end=end.isoformat(), remaining=total))
         cp['windows'][:1] = [[start.isoformat(), mid.isoformat()], [mid.isoformat(), end.isoformat()]]
         return
     if not rows and offset < total:
@@ -159,14 +161,34 @@ def _order_page(run, cp, get):
     cp.pop('page_digest', None)
     cp.update(seen=sorted(seen), offset=offset + len(rows))
     if cp['offset'] == total:
-        cp['expected_groups'] -= cp.pop('window_total')
+        # Depth-first traversal. Every leaf contributes to its open ancestors.
+        # Close each parent at its own boundary, before proceeding to a sibling.
+        cp.pop('window_total')
+        for parent in splits:
+            parent['remaining'] -= total
+            if parent['remaining'] < 0:
+                raise OrderEvidenceError('order_search_changed')
+        while splits and splits[-1]['end'] == end.isoformat():
+            if splits.pop()['remaining']:
+                raise OrderEvidenceError('order_search_changed')
         cp['windows'].pop(0)
         cp['offset'] = 0
         if not cp['windows']:
-            if cp['expected_groups']:
-                raise OrderEvidenceError('order_search_changed')
             cp.pop('seen')
             cp['stage'] = 'verify_catalog'
+
+
+def _last_progress_time(progress):
+    # Either field can describe an intermediate step of a multi-step publication.
+    times = []
+    for key in ('reconciled_at', 'last_completed_at'):
+        value = progress.get(key)
+        if isinstance(value, str) and len(value) == 19:
+            try:
+                times.append(fields.Datetime.to_datetime(value))
+            except ValueError:
+                continue
+    return max(times, default=None)
 
 
 def _published_scope(target, publication):
@@ -223,8 +245,7 @@ class PatrolScan(models.Model):
                     continue
                 obs = effects.get(row.id)
                 progress = row.progress or {}
-                verified = obs.verified_at if obs else fields.Datetime.to_datetime(
-                    progress.get('reconciled_at') or progress.get('last_completed_at'))
+                verified = obs.verified_at if obs else _last_progress_time(progress)
                 if not verified:
                     raise ValueError
                 after = (obs.evidence.get('after') if obs else None) or progress.get('uploaded')
