@@ -8,7 +8,7 @@ from odoo.addons.meli_platform_adapter.transport import BffError
 from ..domain import gallery_image_identity, media_store
 from ..domain.garment_selection import color_name, target_color
 from . import optimization
-from .garment_generation import _company_images, _originals, _verified_source_data
+from .garment_generation import _company_images, _id, _originals, _verified_source_data
 from .optimization import PREFIX, bounded
 from .patrol_policy import _identity
 from .snapshot_gallery import SnapshotColorChanged
@@ -117,6 +117,32 @@ def _check_availability(env, rows, preview):
             _verified_source_data(env[PREFIX + 'artifact'].browse(int(row['artifact_id'])), row['digest'])
 
 
+def _verified_snapshot_source(snapshot, target):
+    payload = snapshot.payload
+    source = payload.get('source')
+    if source == 'platform_variant':
+        return True
+    # Gallery archival copies the original screening source verbatim. Verify
+    # both its immutable receipt and the variant that screening actually created.
+    case = snapshot.case_id
+    if (not isinstance(source, dict) or source.get('variant_groups_checked') is not True
+            or not _id(payload.get('screening_id')) or payload.get('company_id') != snapshot.company_id.id
+            or case.company_id != snapshot.company_id or case.shop_id.id != target['shop_id']
+            or case.variant_item_id != target['item_id'] or payload.get('id') != target['item_id']):
+        return False
+    screening = snapshot.env[PREFIX + 'screening'].search([
+        ('id', '=', payload['screening_id']), ('company_id', '=', snapshot.company_id.id),
+        ('shop_id', '=', case.shop_id.id), ('seller_id', '=', target['marketplace_seller_id']),
+        ('batch_id', '=', case.batch_id.id)])
+    if (not screening or not screening.batch_id or screening.digest != payload.get('screening_digest')
+            or screening.criteria != payload.get('screening_criteria') or not screening.outcome
+            or screening.outcome.get('source') != source or case.id not in screening.outcome.get('case_ids', [])):
+        return False
+    original = snapshot.search([('case_id', '=', case.id)], order='id', limit=1)
+    return (original.digest == bounded(original.payload) and original.payload.get('screening_id') == screening.id
+            and original.payload.get('variant_scope') == payload.get('variant_scope'))
+
+
 def _baseline_rows(snapshot, target, identities):
     payload = snapshot.payload
     scope = payload.get('variant_scope') or {}
@@ -124,7 +150,7 @@ def _baseline_rows(snapshot, target, identities):
     pictures = scope.get('picture_ids')
     refs = payload.get('source_image_artifact_ids')
     if (snapshot.company_id != snapshot.env.company or snapshot.digest != bounded(payload)
-            or payload.get('source') != 'platform_variant' or payload.get('item_id') != target['item_id']
+            or not _verified_snapshot_source(snapshot, target) or payload.get('item_id') != target['item_id']
             or payload.get('shop_id') != target['shop_id'] or payload.get('site_id') != target['site']
             or str(payload.get('parent_seller_id', target['seller_id'])) != target['seller_id']
             or str(payload.get('seller_id', target['marketplace_seller_id'])) != target['marketplace_seller_id']

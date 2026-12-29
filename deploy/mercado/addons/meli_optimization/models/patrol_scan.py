@@ -406,7 +406,8 @@ class PatrolScan(models.Model):
                     row.update(state='pending', decision={}, reasons=[], orders=None)
                 else:
                     usage = usages.get((record.id, record.attempt))
-                    row.update(publication_id=record.publication_id.id, plan_id=usage.plan_id.id if usage else None,
+                    row.update(publication_id=record.publication_id.id, confirmation_id=record.confirmation_id.id,
+                               plan_id=usage.plan_id.id if usage else None,
                                task_ids=(usage.task_ids or []) if usage else [])
             else:
                 checkpoint = run.checkpoint or {}

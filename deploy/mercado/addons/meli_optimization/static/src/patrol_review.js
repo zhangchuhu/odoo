@@ -3,6 +3,11 @@ import { Component, onPatched, onWillStart, onWillDestroy, useState } from '@odo
 import { useService } from '@web/core/utils/hooks';
 import { moveSelection } from './workbench_helpers';
 
+const diagnostics = {
+    binding_changed:'图库绑定已变化，请核对服装参考图',
+    snapshot_changed:'商品快照已变化，请核对在售图片和变体',
+    generation_changed:'生成条件已变化，请核对商品和图组',
+};
 const sameOrder = (a,b) => a.length === b.length && a.every((s,i)=>s.artifact_id === b[i].artifact_id);
 
 // An original chart shares a task with a generated image. Only the artifact is unique.
@@ -81,8 +86,10 @@ export class PatrolReviewPanel extends Component {
         // A link from a patrol run can point outside the first queue page.
         const row = s.queue.rows.find(r=>r.id === id) || this.props.line;
         const scoped = row?.id === id && row.shop_id === this.shopId;
-        if (scoped && ['skipped','preparing','failed'].includes(row.state) && !row.publication_id) {
-            s.detail = {line_id:id,...row,target:row.decision?.target};
+        if (scoped && !row.publication_id && (['skipped','preparing','failed'].includes(row.state)
+                || (row.state === 'needs_review' && row.confirmation_id === false))) {
+            s.detail = {line_id:id,...row,target:row.decision?.target,
+                reasons:(row.reasons || []).map(code=>diagnostics[code] || code)};
             return;
         }
         let d;
@@ -222,7 +229,7 @@ export class PatrolReviewPanel extends Component {
         if (d?.state !== 'review' || (action === 'approve' && !this.canApprove)) return;
         return this.request(async()=>{
             if (action === 'approve' && !sameOrder(s.slots,d.slots)) {
-                const saved = await this.write('save_draft',[d.line_id,s.slots,d.revision]);
+                const saved = await this.write('save_draft',[d.line_id,s.slots,d.digest,d.revision]);
                 if (!this.current) return;
                 Object.assign(d,saved,{slots:s.slots});
             }

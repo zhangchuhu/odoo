@@ -1441,6 +1441,10 @@ def _image_mode(cr):
         return 'database'
 
 
+class ImageUnavailable(ValidationError):
+    """The binary store could not supply verified bytes for this read."""
+
+
 class ImageBinary(fields.Binary):
     """Preserve the existing Base64 interface, including ir.binary and worker reads."""
     def __get__(self, record, owner=None):
@@ -1461,7 +1465,7 @@ class ImageBinary(fields.Binary):
             raw = media_store.read(record.env.cr, record.id, record.company_id.id, record.digest,
                                    legacy if mode != 'cos_only' else None)
         except (OSError, ValueError) as exc:
-            raise ValidationError('图片不可用，请检查 COS 或本地待上传文件') from exc
+            raise ImageUnavailable('图片不可用，请检查 COS 或本地待上传文件') from exc
         if record.env.context.get('bin_size') or record.env.context.get('bin_size_data'):
             from odoo.tools import human_size
             return human_size(len(raw))

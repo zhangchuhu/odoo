@@ -375,7 +375,7 @@ class PatrolAllocation(models.Model):
             attempt=attempt, origin='patrol', state='reserved', request_key=str(uuid4()),
             reference=decision['reference'], **{k: selected[k] for k in (
                 'source_platform', 'source_item_id', 'group_key', 'library_id', 'result_hash', 'indices', 'digests')}))
-        line._set(dict(state='reserved', attempt=attempt, reasons=[], next_retry_at=False,
+        line._set(dict(state='reserved', attempt=attempt, reasons=[], next_retry_at=False, retry_count=0,
                        decision=dict(decision, candidate_count=len(groups), allocation=selected,
                                      expected_revision=case.revision)))
         return usage.id

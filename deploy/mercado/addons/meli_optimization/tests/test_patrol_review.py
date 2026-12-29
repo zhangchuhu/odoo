@@ -61,7 +61,7 @@ class TestPatrolReview(PatrolReviewCase):
         self.assertEqual(detail['scope']['variant_picture_limit'], 5)
         self.assertEqual(detail['revision'], line.revision)
         self.assertFalse(line.proposal_id)
-        draft = self.api.workbench_patrol_save_draft(line.id, [c, a], line.revision, key())
+        draft = self.api.workbench_patrol_save_draft(line.id, [c, a], detail['digest'], line.revision, key())
         self.assertEqual(self.api.workbench_patrol_review(line.id)['digest'], draft['digest'])
         args = (line.id, draft['digest'], False, draft['revision'], key())
         receipt = self.api.workbench_patrol_approve(*args)
@@ -86,7 +86,7 @@ class TestPatrolReview(PatrolReviewCase):
         detail = self.api.workbench_patrol_review(line.id)
         a, b, c, chart = detail['slots']
         self.assertEqual(detail['failed'], [3])
-        draft = self.api.workbench_patrol_save_draft(line.id, [c, chart, b], line.revision, key())
+        draft = self.api.workbench_patrol_save_draft(line.id, [c, chart, b], detail['digest'], line.revision, key())
         with self.assertRaises(ValidationError):
             self.api.workbench_patrol_approve(line.id, draft['digest'], False, line.revision, key())
         self.api.workbench_patrol_approve(line.id, draft['digest'], True, line.revision, key())
@@ -101,12 +101,12 @@ class TestPatrolReview(PatrolReviewCase):
         for slots in ([], [chart], [chart, a], [a, a], [dict(a, url='external')],
                       [dict(a, task_id=True)], [dict(a, artifact_id=b['artifact_id'])]):
             with self.assertRaises(ValidationError):
-                self.api.workbench_patrol_save_draft(line.id, slots, line.revision, key())
-        args = (line.id, [b], line.revision, key())
+                self.api.workbench_patrol_save_draft(line.id, slots, detail['digest'], line.revision, key())
+        args = (line.id, [b], detail['digest'], line.revision, key())
         draft = self.api.workbench_patrol_save_draft(*args)
         self.assertEqual(self.api.workbench_patrol_save_draft(*args), draft)
         with self.assertRaises(ValidationError):
-            self.api.workbench_patrol_save_draft(line.id, [c], line.revision, args[-1])
+            self.api.workbench_patrol_save_draft(line.id, [c], detail['digest'], line.revision, args[-1])
         with self.assertRaises(ValidationError):
             self.api.workbench_patrol_approve(line.id, detail['digest'], False, detail['revision'], key())
         with self.assertRaises(ValidationError):
@@ -115,6 +115,28 @@ class TestPatrolReview(PatrolReviewCase):
         with self.assertRaises(ValidationError):
             self.api.workbench_patrol_approve(line.id, draft['digest'], True, line.revision, key())
         self.assertFalse(line.proposal_id)
+
+    def test_edited_subset_requires_the_displayed_capacity_and_qc(self):
+        line, usage = self.generated(partial=True)
+        detail = self.api.workbench_patrol_review(line.id)
+        a, b, c, chart = detail['slots']
+        for change in ('capacity', 'unselected_qc'):
+            with self.subTest(change=change):
+                self.settings['max_pictures_per_item_var'] = 6 if change == 'capacity' else 5
+                if change == 'unselected_qc':
+                    self.tasks.browse(b['task_id'])._set(dict(state='failed'))
+                with self.assertRaises(ValidationError):
+                    self.api.workbench_patrol_save_draft(line.id, [c, a], detail['digest'], detail['revision'], key())
+                self.assertEqual(line.revision, detail['revision'])
+                self.assertFalse(line.manifest)
+                self.assertFalse(usage.confirmation_id)
+
+    def test_preapproval_check_has_no_confirmation_in_queue(self):
+        line, usage = self.generated()
+        line._set(dict(state='needs_review', reasons=['binding_changed']))
+        row, = self.api.workbench_patrol_lines(filters={'state': 'needs_review'})['rows']
+        self.assertFalse(row['confirmation_id'])
+        self.assertEqual(row['reasons'], ['binding_changed'])
 
     def test_old_workbench_cannot_confirm_or_dispatch(self):
         line, usage = self.generated()
@@ -174,7 +196,7 @@ class TestPatrolReview(PatrolReviewCase):
             approve(*args)
         self.settings['max_pictures_per_item_var'] = 3
         with self.assertRaises(ValidationError):
-            self.api.workbench_patrol_save_draft(line.id, detail['slots'], line.revision, key())
+            self.api.workbench_patrol_save_draft(line.id, detail['slots'], detail['digest'], line.revision, key())
         self.settings['max_pictures_per_item_var'] = 5
         self.collect([57])
         updated = self.api.workbench_patrol_review(line.id)
@@ -185,7 +207,7 @@ class TestPatrolReview(PatrolReviewCase):
         with self.assertRaises(ValidationError):
             approve(*args)
         with self.assertRaises(ValidationError):
-            self.api.workbench_patrol_save_draft(line.id, detail['slots'], line.revision, key())
+            self.api.workbench_patrol_save_draft(line.id, detail['slots'], detail['digest'], line.revision, key())
         self.assertFalse(line.proposal_id)
         self.assertFalse(usage.confirmation_id)
 
@@ -336,7 +358,7 @@ class TestPatrolReview(PatrolReviewCase):
         with self.assertRaises(ValidationError):
             self.api.workbench_patrol_approve(line.id, detail['digest'], False, line.revision, key())
         ordered = [detail['slots'][2], detail['slots'][0]]
-        draft = self.api.workbench_patrol_save_draft(line.id, ordered, line.revision, key())
+        draft = self.api.workbench_patrol_save_draft(line.id, ordered, detail['digest'], line.revision, key())
         self.api.workbench_patrol_approve(line.id, draft['digest'], False, line.revision, key())
         item.update(status='paused')
         history = self.api.workbench_patrol_review(line.id)

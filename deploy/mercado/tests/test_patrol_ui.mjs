@@ -478,7 +478,7 @@ test('partial approval is explicit and binds the edited order to its saved diges
     assert.deepEqual(calls.map(c=>c[0]),['lines','review']);
     p.state.acceptPartial = true;
     await p.decide('approve');
-    assert.deepEqual(calls[2].slice(0,-1),['save_draft',7,[slots[2],slots[0]],2]);
+    assert.deepEqual(calls[2].slice(0,-1),['save_draft',7,[slots[2],slots[0]],'whole',2]);
     assert.deepEqual(calls[3].slice(0,-1),['approve',7,'edited',true,3]);
     assert.notEqual(calls[2].at(-1),calls[3].at(-1));
 });
@@ -544,6 +544,39 @@ test('lost approval receipt retries the same digest and UUID without re-saving',
     await p.decide('approve');
     assert.deepEqual(calls.map(c=>c[0]),['lines','review','save_draft','approve','approve']);
     assert.deepEqual(calls[3],calls[4]);
+});
+
+test('stale edited subset cannot silently acknowledge a new failed slot',async()=>{
+    const {panel:p,calls} = await reviewPanel({failed:[3]});
+    p.edit({id:'33',to:0});
+    p.edit({id:'22',remove:true});
+    p.state.acceptPartial = true;
+    const rpc = p.orm.call;
+    p.orm.call = async (...args)=>{
+        if (args[1] === 'workbench_patrol_save_draft' && args[2][2] === 'whole') throw Error('请重新预览');
+        return rpc(...args);
+    };
+    await p.decide('approve');
+    assert.equal(p.state.error,'请重新预览');
+    assert.equal(p.state.detail.digest,'whole');
+    assert.equal(calls.some(c=>c[0]==='approve'),false);
+});
+
+test('needs_review shows scoped reasons before approval and recovery after confirmation',async()=>{
+    const {panel:p,calls} = await reviewPanel({state:'needs_review',can_approve:false,
+        confirmation_id:92,recovery:{can_close:true}});
+    const row = {id:18,shop_id:1584,state:'needs_review',confirmation_id:false,reasons:['binding_changed']};
+    p.state.queue.rows.push(row,{...row,id:19,confirmation_id:92},{...row,id:20,shop_id:1585});
+    await p.select(18);
+    assert.deepEqual(p.state.detail.reasons,['图库绑定已变化，请核对服装参考图']);
+    assert.equal(p.state.detail.line_id,18);
+    assert.equal(p.state.error,'');
+    assert.equal(p.canApprove,false);
+    assert.deepEqual(p.state.slots,[]);
+    await p.select(19);
+    assert.equal(p.state.detail.recovery.can_close,true);
+    await p.select(20);
+    assert.deepEqual(calls.slice(2),[['review',19],['review',20]]);
 });
 
 test('failed review clears previous images and allows only redo or skip with the selected shop revision',async()=>{

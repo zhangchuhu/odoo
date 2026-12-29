@@ -5,8 +5,8 @@ from odoo import fields
 from odoo.exceptions import AccessError, ValidationError
 from odoo.tests import tagged
 
-from ..models import optimization, snapshot_gallery
-from ..models.optimization import PREFIX
+from ..models import optimization, screening, snapshot_gallery
+from ..models.optimization import PREFIX, bounded
 from .test_garment_selection import GarmentSelectionCase
 from .test_patrol_case import listing, make_line
 from .test_patrol_schedule import ENABLED, key, shop_vals
@@ -62,6 +62,55 @@ class TestPatrolReference(GarmentSelectionCase):
         result = self.api._patrol_prepare(line)
         self.assertIn('snapshot_id', result)
         return line
+
+    def screening_case(self):
+        criteria = dict(site_id='MLM', timezone='America/Mexico_City', start='2026-11-01T00:00:00-06:00',
+                        end='2026-11-08T00:00:00-06:00', sales_max=2, stock_min=10, sales_policy='paid_gross_units')
+        preview = self.api.screening_preview(self.shop.id, key(), criteria)
+        with patch.object(screening, 'collect_shop', return_value=([dict(self.item)], [], dict(orders_complete=True))):
+            for _ in range(6):
+                result = self.api.screening_execute(preview['id'], preview['digest'])
+                if result.get('job_state') != 'running':
+                    break
+        self.assertEqual(result.get('matched'), 1, result)
+        return self.api.browse(result['case_ids'])
+
+    def check_screening_reference(self, prearchive):
+        case = self.screening_case()
+        if prearchive:
+            self.api.workbench_archive_snapshot_gallery(case.id, case.revision)
+        initial = self.api._wb_snapshot(case)
+        line = self.prepare()
+        self.assertEqual(line.case_id, case)
+        self.assertEqual(line.snapshot_id, initial)
+        result = self.api._patrol_reference_step(line)
+        self.assertEqual(line.state, 'ready', result)
+        self.assertEqual(line.snapshot_id == initial, prearchive)
+        ref = result['reference']
+        self.assertEqual((ref['kind'], ref['snapshot_id']), ('snapshot', line.snapshot_id.id))
+        self.assertEqual(ref['artifact_ids'], list(map(int, line.snapshot_id.payload['source_image_artifact_ids'])))
+        self.assertEqual(self.download.call_count, 1)
+        self.api._patrol_resolve_inputs(line, ref)
+
+    def test_existing_screening_archive_is_trusted(self):
+        self.check_screening_reference(True)
+
+    def test_new_screening_archive_is_trusted(self):
+        self.check_screening_reference(False)
+
+    def test_screening_archive_requires_original_screening_evidence(self):
+        case = self.screening_case()
+        self.api.workbench_archive_snapshot_gallery(case.id, case.revision)
+        line = self.prepare()
+        snapshot = line.snapshot_id
+        original = snapshot.payload
+        for change in (dict(screening_id=False), dict(screening_digest='other'),
+                       dict(company_id=0), dict(source=dict(variant_groups_checked=True)),
+                       dict(screening_criteria={}), dict(shop_id=self.shop.id + 1)):
+            with self.subTest(change=change):
+                payload = dict(original, **change)
+                snapshot._set(dict(payload=payload, digest=bounded(payload)))
+                self.assertEqual(self.api._patrol_reference(line, preview=False)['kind'], 'blocked')
 
     def test_second_round_uses_original_then_company(self):
         line = self.prepare()

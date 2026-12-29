@@ -16,6 +16,7 @@ const labels = {
     days_gt:'距上次换图未超过设定天数', size_mode:'断码条件不符', stock_unknown:'库存未知',
     orders_unknown:'订单数未知', history_unknown:'历史证据待核对', group_unverified:'图片分组无法核验',
     unsupported_model:'暂不支持此刊登类型', cross_site:'影响其他站点或刊登', ownership_unverified:'商品归属待核对',
+    target_unverified:'无法核验在售商品和变体', generation_unavailable:'生成资料暂时不可用',
     identity_review:'变体归属待核对', version_changed:'来源版本已变化', generation_changed:'生成条件已变化',
     reference_blocked:'服装参考不可用', binding_changed:'图库绑定已变化', snapshot_changed:'快照已变化',
     reference_changed:'服装参考已变化', manual_active:'已有手工任务', patrol_active:'已有巡检任务',

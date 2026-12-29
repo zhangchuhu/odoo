@@ -60,18 +60,20 @@ class PatrolPublishCase(PatrolReviewCase):
     def approve(self, line):
         detail = self.api.workbench_patrol_review(line.id)
         slots = [detail['slots'][2], detail['slots'][0]]
-        draft = self.api.workbench_patrol_save_draft(line.id, slots, line.revision, key())
+        draft = self.api.workbench_patrol_save_draft(line.id, slots, detail['digest'], line.revision, key())
         self.api.workbench_patrol_approve(line.id, draft['digest'], False, line.revision, key())
         self.params.set_param('meli_optimization.effects.case_id', str(line.case_id.id))
         return line
 
     def turn(self, line):
-        line._set(dict(next_retry_at=False))
-        claim = self.ui._patrol_claim('publish', fields.Datetime.now())
-        self.assertTrue(claim)
-        self.assertEqual(claim[:2], ('line', line.id))
-        with self.enter_registry_test_mode():
-            return self.ui._patrol_advance(*claim)
+        now = fields.Datetime.now()
+        self.publish_now = max(now, getattr(self, 'publish_now', now), line.next_retry_at or now)
+        with patch.object(fields.Datetime, 'now', return_value=self.publish_now):
+            claim = self.ui._patrol_claim('publish', self.publish_now)
+            self.assertTrue(claim)
+            self.assertEqual(claim[:2], ('line', line.id))
+            with self.enter_registry_test_mode():
+                return self.ui._patrol_advance(*claim)
 
     def finish(self, line):
         for _ in range(14):
@@ -188,8 +190,13 @@ class TestPatrolPublish(PatrolPublishCase):
         self.enabled(False)
         self.assertEqual(self.turn(line)['code'], 'publish_disabled')
         self.assertFalse(line.publication_id)
+        due = line.next_retry_at
+        self.assertTrue(due)
+        self.assertFalse(self.ui._patrol_claim('publish', fields.Datetime.now()))
         self.enabled(True)
-        self.turn(line)
+        with patch.object(type(self.ui), '_patrol_claim', wraps=self.ui._patrol_claim) as claim:
+            self.turn(line)
+            self.assertGreaterEqual(claim.call_args.args[1], due)
         self.assertEqual(line.publication_id.progress['phase'], 'ready')
         self.turn(line)
         nonce = line.publication_id.progress['nonce']

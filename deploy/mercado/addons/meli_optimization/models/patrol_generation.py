@@ -8,7 +8,7 @@ from odoo.addons.meli_platform_adapter.transport import BffError
 
 from ..domain.patrol_filter import evaluate
 from .garment_generation import _targets
-from .optimization import PREFIX, bounded
+from .optimization import ImageUnavailable, PREFIX, bounded
 from .patrol_policy import _identity, _utc
 from .patrol_reference import _Pending
 from .patrol_usage import USAGE, _object
@@ -18,9 +18,17 @@ class _VersionChanged(ValidationError):
     """An undispatched selection needs fresh clothing evidence and classification."""
 
 
-def _defer(line, code):
-    line._set(dict(reasons=[code], next_retry_at=fields.Datetime.now() + timedelta(minutes=1)))
+def _defer(line, code, **values):
+    line._set(dict(reasons=[code], next_retry_at=fields.Datetime.now() + timedelta(minutes=1), **values))
     return dict(state=line.state, code=code)
+
+
+def _matches_attempt(line, usage):
+    return (usage and usage.company_id == line.company_id and usage.origin == 'patrol'
+            and usage.line_id == line and usage.attempt == line.attempt
+            and usage.case_id == line.case_id and usage.shop_id == line.shop_id
+            and usage.item_id == line.item_id and usage.variant_key == line.variant_key
+            and usage.variant_identity == line.variant_identity and usage.reference == line.decision['reference'])
 
 
 def _slot(kind, task_id, image):
@@ -41,12 +49,39 @@ class PatrolGeneration(models.Model):
                 or run.mode == 'preview' or run.state != 'complete'):
             raise AccessError('巡检明细不可执行')
         self._patrol_shop(line.shop_id.id, _identity(run))
-        if (not usage or usage.company_id != self.env.company or usage.origin != 'patrol'
-                or usage.line_id != line or usage.attempt != line.attempt
-                or usage.case_id != line.case_id or usage.shop_id != line.shop_id
-                or usage.item_id != line.item_id or usage.variant_key != line.variant_key
-                or usage.variant_identity != line.variant_identity or usage.reference != line.decision['reference']):
+        if not _matches_attempt(line, usage):
             raise ValidationError('本次巡检预占不匹配')
+
+    def _patrol_retry_reserved(self, line, code):
+        # The dispatcher can retire an unused reservation even when it can no
+        # longer impersonate the actor. Never submit or replay as that dispatcher.
+        if (line.state != 'reserved' or line.run_id.company_id != line.company_id
+                or line.run_id.mode == 'preview' or line.run_id.state != 'complete'
+                or (not self.env.su and self.env.uid != line.run_id.actor_id.id)):
+            raise AccessError('巡检预占或执行人不匹配')
+        if line.retry_count < 2:
+            return _defer(line, code, retry_count=line.retry_count + 1)
+        self._binding_guard_stores([line.shop_id.id])
+        self._variant_creation_lock(line.shop_id, line.item_id)
+        line._lock()
+        usage = self.with_company(line.company_id)._patrol_current_usage(line)
+        if usage:
+            usage._lock()
+        case = line.case_id
+        if case:
+            case._lock()
+        # Submission persists the request, plan and tasks atomically. Refuse
+        # release on any evidence, including a request without a response.
+        if (line.state != 'reserved' or not case or case.company_id != line.company_id
+                or case.shop_id != line.shop_id or not _matches_attempt(line, usage)
+                or usage.state != 'reserved' or usage.plan_id or usage.task_ids or usage.unresolved
+                or not usage.request_key or self.env[PREFIX + 'garment.request'].sudo().search_count([
+                    ('company_id', '=', line.company_id.id), ('request_key', '=', usage.request_key)])):
+            return _defer(line, code)
+        usage._set(dict(state='released'))
+        line._set(dict(state='check', reasons=[code], next_retry_at=False,
+                       decision=dict(line.decision, eligible=False, reasons=[code])))
+        return dict(state=line.state, code=code)
 
     def _patrol_generate_step(self, line):
         return self._patrol_generate(line, self._patrol_current_usage(line))
@@ -71,7 +106,7 @@ class PatrolGeneration(models.Model):
                 raise ValidationError('生成请求与本次巡检不匹配')
             self._patrol_record_plan(request.plan_id, usage.id)
             if line.state == 'reserved':
-                line._set(dict(state='generating', next_retry_at=False, reasons=[]))
+                line._set(dict(state='generating', next_retry_at=False, retry_count=0, reasons=[]))
             return dict(request.response)
         if line.state != 'reserved' or usage.state != 'reserved' or usage.plan_id or usage.task_ids:
             raise ValidationError('不能重复派发生成任务')
@@ -83,7 +118,7 @@ class PatrolGeneration(models.Model):
             # Do not lock while reading the marketplace.
             groups = self._patrol_targets(line.shop_id.id, line.item_id)
         except (AccessError, BffError, OSError, ValidationError):
-            return _defer(line, 'target_unverified')
+            return self._patrol_retry_reserved(line, 'target_unverified')
 
         self._binding_guard_stores([line.shop_id.id])
         self._variant_creation_lock(line.shop_id, line.item_id)
@@ -95,8 +130,8 @@ class PatrolGeneration(models.Model):
             with self.env.cr.savepoint():
                 self._patrol_check_target(line, case, groups)
                 response = self._patrol_submit_reserved(line, usage, case, digest)
-        except (_Pending, OSError, AccessError):
-            return _defer(line, 'generation_unavailable')
+        except (_Pending, ImageUnavailable, OSError, AccessError):
+            return self._patrol_retry_reserved(line, 'generation_unavailable')
         except _VersionChanged:
             usage._set(dict(state='released'))
             decision = dict(line.decision)
@@ -106,12 +141,12 @@ class PatrolGeneration(models.Model):
             return dict(state=line.state, code='version_changed')
         except ValidationError as exc:
             if 'COS' in str(exc):
-                return _defer(line, 'generation_unavailable')
+                return self._patrol_retry_reserved(line, 'generation_unavailable')
             usage._set(dict(state='released'))
             line._set(dict(state='needs_review', reasons=['generation_changed'], next_retry_at=False,
                            decision=dict(line.decision, generation_error=str(exc))))
             return dict(state=line.state, code='generation_changed')
-        line._set(dict(state='generating', next_retry_at=False, reasons=[]))
+        line._set(dict(state='generating', next_retry_at=False, retry_count=0, reasons=[]))
         return response
 
     def _patrol_check_target(self, line, case, groups):
@@ -163,6 +198,17 @@ class PatrolGeneration(models.Model):
     def _patrol_collect(self, line):
         usage = self._patrol_current_usage(line)
         self._patrol_check_attempt(line, usage)
+        if line.state == 'generating' and self.env.uid != line.run_id.actor_id.id:
+            raise AccessError('巡检执行人不匹配')
+        try:
+            return self._patrol_collect_results(line, usage)
+        except ImageUnavailable:
+            # A read-only review must never mutate an existing approval.
+            if line.state != 'generating':
+                raise
+            return _defer(line, 'generation_unavailable')
+
+    def _patrol_collect_results(self, line, usage):
         if usage.state != 'used' or not usage.plan_id:
             raise ValidationError('找不到已提交的生成计划')
         case = self._wb_case(line.case_id.id, True)
@@ -196,6 +242,8 @@ class PatrolGeneration(models.Model):
             image = _object(_object(task.result).get('image'))
             try:
                 case._require_passed_image_qc(task, [image], snapshot=line.snapshot_id)
+            except ImageUnavailable:
+                raise
             except ValidationError:
                 failed.append(index)
                 continue
@@ -215,8 +263,6 @@ class PatrolGeneration(models.Model):
         result = dict(slots=slots, failed=failed, skipped=skipped, pending=pending, state=state)
         # Approval reuses this method as a read-only validity check under its own lock.
         if line.state == 'generating':
-            if self.env.uid != line.run_id.actor_id.id:
-                raise AccessError('巡检执行人不匹配')
             line._set(dict(state=state, reasons=reasons, decision=dict(line.decision, generation=result),
                            next_retry_at=fields.Datetime.now() + timedelta(seconds=30) if pending else False))
         return result

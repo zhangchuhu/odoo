@@ -81,27 +81,32 @@ class PatrolReview(models.Model):
             raise ValidationError('平台在售状态、影响范围或原图已变化，请重新核对')
         return scope
 
-    def _patrol_manifest(self, line, usage, scope, rev, slots=None, *, editing=False):
+    def _patrol_manifest(self, line, usage, scope, rev, *, editing=False):
         result = self._patrol_collect(line)
         if result['state'] != 'review':
             raise ValidationError('任务、快照或图库绑定已变化，请重新核对')
         available = result['slots']
         tasks = self.env[PREFIX + 'task'].browse([s['task_id'] for s in available if s['kind'] == 'generated'])
         charts = [t.id for t in tasks if t.result['image'].get('role') == 'size_chart']
-        if slots is None:
-            slots = (line.manifest or {}).get('slots', available)
+        slots = (line.manifest or {}).get('slots', available)
+        manifest = dict(line_id=line.id, revision=rev, attempt=line.attempt, case_id=line.case_id.id,
+                        snapshot_id=line.snapshot_id.id, case_revision=line.case_id.revision, shop_id=line.shop_id.id,
+                        plan_id=usage.plan_id.id, plan_digest=usage.plan_id.digest, scope=scope,
+                        default_slots=available, chart_task_ids=charts, failed=result['failed'], skipped=result['skipped'],
+                        result_hashes=[bounded(t.result) for t in tasks])
+        return self._patrol_order_manifest(line, manifest, slots, editing=editing)
+
+    def _patrol_order_manifest(self, line, manifest, slots, *, editing):
         if editing:
-            slots = _selection(slots, available, charts)
+            slots = _selection(slots, manifest['default_slots'], manifest['chart_task_ids'])
+        scope = manifest['scope']
         capacity, code = self._image_publish_capacity(line.case_id, dict(scope), len(slots))
         if not line.members and len(scope['picture_ids']) + len(slots) > min(50, scope['picture_limit']):
             code = 'temporary_picture_limit'
         if editing and (code or len(slots) > 50):
             raise ValidationError('图片数量超过平台限制，请调整清单')
-        manifest = dict(line_id=line.id, revision=rev, attempt=line.attempt, case_id=line.case_id.id,
-                        snapshot_id=line.snapshot_id.id, case_revision=line.case_id.revision, shop_id=line.shop_id.id,
-                        plan_id=usage.plan_id.id, plan_digest=usage.plan_id.digest, scope=scope, slots=slots,
-                        default_slots=available, chart_task_ids=charts, failed=result['failed'], skipped=result['skipped'],
-                        result_hashes=[bounded(t.result) for t in tasks], capacity=capacity, limit_code=code)
+        manifest.update(slots=slots, capacity=capacity, limit_code=code)
+        manifest.pop('digest', None)
         manifest['digest'] = bounded(manifest)
         return manifest
 
@@ -159,11 +164,16 @@ class PatrolReview(models.Model):
         event = dict(action=action, actor_id=ui.env.uid, at=fields.Datetime.to_string(fields.Datetime.now()))
         if action in ('draft', 'approve'):
             draft = action == 'draft'
-            manifest = ui._patrol_manifest(line, usage, scope, rev + int(draft), inputs.get('slots'), editing=True)
+            # Compare all displayed evidence, including omitted slots, before
+            # applying edits to the same collection of validated results.
+            manifest = ui._patrol_manifest(line, usage, scope, rev, editing=not draft)
+            if manifest['digest'] != inputs['digest']:
+                raise ValidationError('审批清单或影响范围已变化，请重新预览')
+            if draft:
+                manifest['revision'] = rev + 1
+                manifest = ui._patrol_order_manifest(line, manifest, inputs['slots'], editing=True)
             vals.update(manifest=manifest, manifest_revision=manifest['revision'])
             if not draft:
-                if manifest['digest'] != inputs['digest']:
-                    raise ValidationError('审批清单或影响范围已变化，请重新预览')
                 if (manifest['failed'] or manifest['skipped']) and not inputs['accept_partial']:
                     raise ValidationError('请确认排除失败和跳过的构图')
                 ui._patrol_confirm_manifest(line, usage, manifest, vals, event, inputs['accept_partial'])
@@ -283,10 +293,10 @@ class PatrolReview(models.Model):
         return dict(state=line.state)
 
     @api.model
-    def workbench_patrol_save_draft(self, line_id: int, slots: list[dict], rev: int, key: str) -> dict:
-        if not isinstance(slots, list):
+    def workbench_patrol_save_draft(self, line_id: int, slots: list[dict], digest: str, rev: int, key: str) -> dict:
+        if not isinstance(slots, list) or not isinstance(digest, str):
             raise ValidationError('清单格式无效')
-        return self._patrol_review_action('draft', line_id, rev, key, slots=slots)
+        return self._patrol_review_action('draft', line_id, rev, key, slots=slots, digest=digest)
 
     @api.model
     def workbench_patrol_approve(self, line_id: int, digest: str, accept_partial: bool, rev: int, key: str) -> dict:

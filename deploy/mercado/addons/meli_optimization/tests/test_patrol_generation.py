@@ -1,6 +1,7 @@
 from unittest.mock import patch
 
 from odoo import fields
+from odoo.exceptions import ValidationError
 from odoo.tests import tagged
 
 from ..models import optimization
@@ -42,6 +43,106 @@ class PatrolGenerationCase(GarmentResultMixin, PatrolAllocationCase):
 
 @tagged('post_install', '-at_install')
 class TestPatrolGeneration(PatrolGenerationCase):
+    def advance(self, line):
+        now = line.next_retry_at or fields.Datetime.now()
+        with patch.object(fields.Datetime, 'now', return_value=now):
+            claim = self.ui._patrol_claim('scan', now)
+            self.assertEqual(claim[:2], ('line', line.id))
+            return self.ui._patrol_advance(*claim)
+
+    def check_unused_release(self, line, usage, code):
+        for _ in range(2):
+            self.assertEqual(self.advance(line)['code'], code)
+            self.assertEqual((line.state, usage.state), ('reserved', 'reserved'))
+            self.assertTrue(line.next_retry_at)
+            with self.assertRaises(ValidationError):
+                self.api._patrol_guard_manual(line.case_id)
+        self.assertEqual(self.advance(line)['code'], code)
+        self.assertEqual((line.state, usage.state), ('check', 'released'))
+        self.assertFalse(line.next_retry_at)
+        self.assertEqual(line.reasons, [code])
+        self.assertFalse(self.env[PREFIX + 'garment.request'].search([('request_key', '=', usage.request_key)]))
+        self.assertFalse(self.tasks.search([('case_id', '=', line.case_id.id), ('task_type', '=', 'image.generate')]))
+
+    def test_inactive_owner_releases_only_unused_reservation(self):
+        line, usage = self.reserve()
+        self.editor.active = False
+        self.platform.reset_mock()
+        self.check_unused_release(line, usage, 'authorization_or_identity')
+        self.platform.assert_not_called()
+        self.editor.active = True
+        self.api._patrol_guard_manual(line.case_id)
+        self.assertTrue(self.api._patrol_prepare(lines(self.api, self.shop))['case_id'])
+
+    def test_missing_target_releases_only_unused_reservation(self):
+        line, usage = self.reserve()
+        self.platform.side_effect = ValidationError('平台商品信息读取失败 (HTTP 404)')
+        self.check_unused_release(line, usage, 'target_unverified')
+        self.api._patrol_guard_manual(line.case_id)
+
+    def test_inactive_owner_preserves_request_without_receipt_or_usage_links(self):
+        line, usage = self.reserve()
+        response = self.api._patrol_generate_step(line)
+        request = self.env[PREFIX + 'garment.request'].search([('request_key', '=', usage.request_key)])
+        request._set(dict(response=None))
+        line._set(dict(state='reserved'))
+        usage._set(dict(state='reserved', plan_id=False, task_ids=None))
+        self.editor.active = False
+        for _ in range(3):
+            self.advance(line)
+        self.assertEqual((line.state, usage.state), ('reserved', 'reserved'))
+        self.assertEqual(request.plan_id.id, response['generation_plan_id'])
+        self.assertTrue(line.next_retry_at)
+        self.assertFalse(request.response)
+
+    def test_inactive_owner_preserves_committed_dispatch(self):
+        line, usage = self.reserve()
+        response = self.api._patrol_generate_step(line)
+        line._set(dict(state='reserved'))
+        self.editor.active = False
+        for _ in range(3):
+            self.advance(line)
+        self.assertEqual((line.state, usage.state), ('reserved', 'used'))
+        self.assertEqual(usage.task_ids, response['task_ids'])
+        self.editor.active = True
+        with self.assertRaises(ValidationError):
+            self.api._patrol_guard_manual(line.case_id)
+        self.assertEqual(self.advance(line), response)
+        self.assertEqual(line.state, 'generating')
+
+    def check_storage_retry(self, chart):
+        line, usage = self.reserve()
+        self.api._patrol_generate_step(line)
+        tasks = self.tasks.browse(usage.task_ids)
+        for n, task in enumerate(tasks, 81):
+            self.succeed(task, usage.plan_id, n)
+        ref = (self.api._default_source_charts(tasks)[0]['artifact_id'] if chart
+               else tasks[0].result['image']['artifact_id'])
+
+        def read(cur, aid, company, digest, legacy):
+            if aid == int(ref):
+                raise OSError('COS offline')
+            return legacy()
+
+        with patch.object(optimization, '_image_mode', return_value='cos_direct'), \
+                patch.object(optimization.media_store, 'read', side_effect=read):
+            self.advance(line)
+        self.assertEqual(line.state, 'generating')
+        self.assertEqual(line.reasons, ['generation_unavailable'])
+        self.assertTrue(line.next_retry_at)
+        self.assertNotIn('generation', line.decision)
+        result = self.advance(line)
+        self.assertEqual((line.state, result['failed']), ('review', []))
+        self.assertEqual([s['task_id'] for s in result['slots'][:-1]], usage.task_ids)
+        self.assertEqual(result['slots'][-1]['kind'], 'source_chart')
+        self.assertEqual(line.attempt, 1)
+
+    def test_generated_binary_outage_is_not_failed_qc(self):
+        self.check_storage_retry(False)
+
+    def test_source_chart_binary_outage_defers_collection(self):
+        self.check_storage_retry(True)
+
     def test_crash_after_commit_and_rebind(self):
         line, usage = self.reserve()
         ref = usage.reference
