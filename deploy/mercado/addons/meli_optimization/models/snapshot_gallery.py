@@ -6,6 +6,7 @@ import requests
 from odoo import api, models
 from odoo.exceptions import ValidationError
 from ..domain.snapshot_image_fetch import fetch, picture_urls, platform_pictures
+from ..domain.garment_selection import target_color
 from ..domain.image_publish import resolve_target
 from ..domain.variant_groups import site_gallery_group
 from .library import verified_image
@@ -13,6 +14,10 @@ from odoo.addons.meli_platform_adapter import transport
 import re
 
 _logger = logging.getLogger(__name__)
+
+class SnapshotColorChanged(ValidationError):
+    """A different listing color cannot be archived as the same garment."""
+
 
 class SnapshotGallery(models.Model):
     _inherit = 'meli.optimization.case'
@@ -85,6 +90,12 @@ class SnapshotGallery(models.Model):
                         'site_variant_ids': site_ids, 'picture_ids': group['picture_ids'],
                     }
                 else:
+                    previous = target_color(payload, [])
+                    color = target_color(dict(attributes=item.get('attributes')), None)
+                    if previous and previous != color:
+                        raise SnapshotColorChanged('商品颜色已变化，请重新核对商品')
+                    if color:
+                        payload['attributes'] = [dict(id='COLOR', value_name=color)]
                     payload['variant_scope'] = dict(scope, picture_ids=group['picture_ids'])
                     if not payload.get('source_image_artifact_ids') and group['picture_ids'] != scope.get('picture_ids'):
                         raise ValueError('变体图片已变化，请重新读取商品')

@@ -3,6 +3,7 @@ import re
 from odoo import api, fields, models
 from odoo.exceptions import AccessError, ValidationError
 from ..domain import canonical_hash
+from ..domain.garment_selection import target_color
 from ..domain.image_publish import collect_preflight
 from ..domain.patrol_target import verified_targets
 from ..domain.variant_groups import traditional_groups, bind_site_variations
@@ -96,6 +97,7 @@ class VariantWorkbench(models.Model):
             elif item.get('variations') or parent.get('variations'):
                 groups=bind_site_variations(groups,item.get('variations'))
             else:
+                groups[0]['color'] = target_color(dict(attributes=item.get('attributes')), None)
                 quantity=item.get('available_quantity')
                 groups[0]['stock']=quantity if type(quantity) is int and quantity>=0 else None
         except (ValueError,KeyError,TypeError) as exc:
@@ -172,6 +174,11 @@ class VariantWorkbench(models.Model):
                        seller_id=shop.marketplace_seller_id, parent_seller_id=shop.seller_id,
                        available_quantity=group['stock'], value_status='known' if group['stock'] is not None else 'unknown',
                        source='platform_variant', variant_scope=scope)
+        # A listing without SKU groups always has the same identity. Preserve
+        # the verified site color independently of the immutable grouping key.
+        color = item.get('color') or group.get('color')
+        if not members and color:
+            payload['attributes'] = [dict(id='COLOR', value_name=color)]
         snapshots = self.env[PREFIX + 'snapshot'].with_context(_variant_snapshot_guard=_VARIANT_SNAPSHOT_GUARD)
         snapshot = snapshots.create(dict(case_id=case.id, payload=payload))
         return dict(case_id=case.id, snapshot_id=snapshot.id, revision=case.revision, label=group['label'])

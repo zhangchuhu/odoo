@@ -11,6 +11,7 @@ from . import optimization
 from .garment_generation import _company_images, _originals, _verified_source_data
 from .optimization import PREFIX, bounded
 from .patrol_policy import _identity
+from .snapshot_gallery import SnapshotColorChanged
 
 
 class _Pending(ValidationError):
@@ -132,6 +133,8 @@ def _baseline_rows(snapshot, target, identities):
             or members not in identities or not pictures or len(pictures) != len(refs)
             or [p.get('id') for p in payload.get('pictures', [])] != pictures):
         raise ValidationError('历史快照与当前变体的归属或图片证据不符')
+    if not members and (not target['color'] or target_color(payload, []) != color_name(target['color'])):
+        raise ValidationError('历史快照缺少匹配的商品颜色证据')
     if members and payload.get('site_gallery') != dict(
             source='site_variations', item_id=target['item_id'], site_variant_ids=scope.get('site_variant_ids'),
             picture_ids=pictures):
@@ -146,7 +149,7 @@ class PatrolReference(models.Model):
     def _patrol_preview_reference(self, line):
         ref = self._patrol_reference(line, preview=True)
         decision = dict(line.decision, reference=ref)
-        if ref['kind'] == 'blocked':
+        if ref['kind'] == 'blocked' or not color_name(decision['target'].get('color')):
             reasons = ['reference_blocked']
             line._set(dict(state='check', reasons=reasons, decision=dict(decision, eligible=False, reasons=reasons)))
         else:
@@ -212,6 +215,10 @@ class PatrolReference(models.Model):
         color = color_name(target.get('color'))
         if not preview and not color:
             raise ValidationError('缺少已核验的商品颜色')
+        if current and not line.members:
+            previous = target_color(current.payload, [])
+            if previous and previous != color:
+                raise ValidationError('当前快照的商品颜色已变化，请人工核对')
         if not preview and line.members:
             label = target_color(current.payload, line.members)
             if not label or label not in (color, color_name(target['label'])):
@@ -312,6 +319,8 @@ class PatrolReference(models.Model):
                     raise ValidationError('在售图片已变化')
                 rows = _baseline_rows(snap, target, members)
                 line._set(dict(snapshot_id=snap.id))
+        except SnapshotColorChanged:
+            raise
         except ValidationError as exc:
             raise _Pending('商品原图归档失败，请核对站点图库') from exc
         if not rows:

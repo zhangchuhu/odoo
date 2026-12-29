@@ -240,3 +240,37 @@ class TestPatrolReference(GarmentSelectionCase):
             progress=dict(uploaded=['123456-MLM987654321_022024'])))
         self.assertEqual(self.preview_ref()['kind'], 'snapshot')
         self.download.assert_not_called()
+
+    def test_default_color_change_cannot_reuse_archived_originals(self):
+        self.item.update(variations=[], attributes=[dict(id='COLOR', value_name='Blue')])
+        self.parent.update(variations=[])
+        line = self.prepare()
+        first = self.api._patrol_reference(line, preview=False)
+        self.assertEqual(first['kind'], 'snapshot', first)
+        original = line.snapshot_id
+        line._set(dict(state='skipped'))
+        self.item['attributes'][0]['value_name'] = ' BLUE '
+        self.assertEqual(self.preview_ref()['snapshot_id'], original.id)
+
+        self.item['attributes'][0]['value_name'] = 'Pink'
+        ref = self.preview_ref()
+        self.assertEqual(ref['kind'], 'blocked', ref)
+        current = self.prepare()
+        self.assertEqual(current.case_id, line.case_id)
+        self.assertEqual(current.decision['target']['picture_ids'], line.decision['target']['picture_ids'])
+        self.assertEqual(self.api._patrol_reference_step(current)['state'], 'check')
+        with self.assertRaises(ValidationError):
+            self.api._patrol_resolve_inputs(current, first)
+        self.assertEqual(self.api._wb_snapshot(line.case_id), original)
+        self.assertEqual(self.download.call_count, 2)
+
+    def test_default_color_changes_before_archive(self):
+        self.item.update(variations=[], attributes=[dict(id='COLOR', value_name='Blue')])
+        self.parent.update(variations=[])
+        line = self.prepare()
+        before = line.snapshot_id
+        self.item['attributes'][0]['value_name'] = 'Pink'
+        ref = self.api._patrol_reference(line, preview=False)
+        self.assertEqual(ref['kind'], 'blocked', ref)
+        self.assertEqual(self.api._wb_snapshot(line.case_id), before)
+        self.download.assert_not_called()

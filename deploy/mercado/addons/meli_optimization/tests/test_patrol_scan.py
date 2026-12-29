@@ -115,7 +115,11 @@ class TestPatrolScan(TransactionCase):
         self.assertEqual([self.env[PREFIX + model].search_count([]) for model in ('case', 'task')], before)
         row, = self.ui.workbench_patrol_lines(preview.id)['rows']
         self.assertEqual(row['orders'], 0)
-        self.assertTrue(row['decision']['eligible'])
+        self.assertFalse(row['decision']['eligible'])
+        self.assertEqual(row['state'], 'check')
+        self.assertEqual(preview.counts['matched_variants'], 0)
+        self.assertEqual(preview.counts['exceptions'], 1)
+        self.assertIn('颜色', row['decision']['reference']['reason'])
         self.assertEqual(row['decision']['reference']['kind'], 'snapshot')
         self.assertTrue(row['decision']['reference']['pending_archive'])
         self.assertIsNone(self.job._patrol_claim('scan', fields.Datetime.now()))
