@@ -1,0 +1,187 @@
+from datetime import timedelta
+from unittest.mock import patch
+
+from odoo import api, fields, sql_db, SUPERUSER_ID
+from odoo.exceptions import AccessError
+from odoo.tests import TransactionCase, tagged
+from odoo.tests.common import new_test_user
+
+from ..models.optimization import PREFIX
+from ..models.patrol_run import RUN, LINE
+from .test_patrol_schedule import key, shop_vals
+
+
+@tagged('post_install', '-at_install')
+class TestPatrolDispatch(TransactionCase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.actor = new_test_user(cls.env, 'patrol_dispatcher',
+                                  'meli_optimization.group_editor,meli_bff.group_reader,meli_oerp.group_mercadolibre_manager',
+                                  context={'no_reset_password': True})
+        cls.job = cls.env[PREFIX + 'case']
+        cls.shop = cls.env['meli.independent.store'].create(shop_vals(271))
+        cls.now = fields.Datetime.now()
+
+    def preview(self, shop=None):
+        values = dict(name='Dispatch', shop_id=(shop or self.shop).id)
+        result = self.job.with_user(self.actor).workbench_patrol_preview(values, key())
+        return self.env[RUN].browse(result['run_id'])
+
+    def handler(self, method='_patrol_scan_step', fn=None):
+        def advance(ui, row):
+            self.assertEqual(ui.env.uid, self.actor.id)
+            self.assertFalse(ui.env.su)
+            self.assertEqual(ui.env.companies.ids, [self.shop.company_id.id])
+            row._set(dict(state='complete'))
+            return dict(state=row.state)
+        return patch.object(type(self.job), method, fn or advance, create=True)
+
+    def test_reclaimed_lease_cannot_complete(self):
+        first = self.preview()
+        self.preview()
+        other_shop = self.shop.create(shop_vals(273))
+        self.preview(other_shop)
+        with self.handler():
+            original = self.job._patrol_claim('scan', self.now)
+            self.assertEqual(original[:2], ('run', first.id))
+            self.assertEqual(first.lease_until, self.now + timedelta(seconds=300))
+            next_shop = self.env[RUN].browse(self.job._patrol_claim('all', self.now)[1]).shop_id
+            self.assertEqual(next_shop, other_shop)
+            self.job._patrol_claim('scan', self.now)
+            self.assertIsNone(self.job._patrol_claim('scan', self.now))
+            first._set(dict(lease_until=self.now))
+            replacement = self.job._patrol_claim('scan', self.now)
+            self.assertEqual(replacement[:2], original[:2])
+            self.assertNotEqual(original[-1], replacement[-1])
+            revision = first.revision
+            self.assertEqual(self.job._patrol_advance(*original)['code'], 'lease_lost')
+            self.assertEqual(first.revision, revision)
+            self.assertEqual(self.job._patrol_advance(*replacement)['state'], 'complete')
+            self.assertGreater(first.revision, revision)
+            self.assertFalse(first.lease_id)
+
+    def test_no_uninstalled_hooks_preview_lines_or_early_release(self):
+        run = self.preview()
+        line = self.env[LINE]._append(dict(run_id=run.id, item_id='A', variant_key='default', state='eligible'))
+        with patch.object(type(self.job), '_patrol_scan_step', None, create=True), self.handler('_patrol_prepare'):
+            self.assertIsNone(self.job._patrol_claim('scan', self.now))
+            run._set(dict(state='complete'))
+            self.assertIsNone(self.job._patrol_claim('scan', self.now))
+            run._set(dict(mode='manual', state='incomplete'))
+            self.assertIsNone(self.job._patrol_claim('scan', self.now))
+            run._set(dict(state='complete'))
+            line._set(dict(next_retry_at=self.now + timedelta(seconds=2)))
+            self.assertIsNone(self.job._patrol_claim('scan', self.now))
+            self.assertIsNone(self.job._patrol_claim('publish', self.now + timedelta(seconds=2)))
+            self.assertEqual(self.job._patrol_claim('scan', self.now + timedelta(seconds=2))[:2], ('line', line.id))
+
+    def test_expiry_during_step_rolls_back_changes(self):
+        run = self.preview()
+
+        def slow(ui, row):
+            row._set(dict(state='complete'))
+            clock.return_value += timedelta(seconds=301)
+            return {}
+
+        with self.handler(fn=slow), patch.object(fields.Datetime, 'now', return_value=self.now) as clock:
+            claim = self.job._patrol_claim('scan', self.now)
+            self.assertEqual(self.job._patrol_advance(*claim)['code'], 'lease_lost')
+            self.assertEqual(run.state, 'queued')
+            self.assertFalse(self.job._patrol_renew(*claim))
+
+    def test_renew_and_recheck_identity(self):
+        run = self.preview()
+        with self.handler(), patch.object(fields.Datetime, 'now', return_value=self.now) as clock:
+            with self.assertRaises(AccessError):
+                self.job.with_user(self.actor)._patrol_claim('scan', self.now)
+            claim = self.job._patrol_claim('scan', self.now)
+            clock.return_value += timedelta(seconds=200)
+            self.assertTrue(self.job._patrol_renew(*claim))
+            clock.return_value += timedelta(seconds=110)
+            self.assertIsNone(self.job._patrol_claim('scan', clock.return_value))
+            self.shop.write(dict(seller_id='999'))
+            self.assertEqual(self.job._patrol_advance(*claim)['code'], 'authorization_or_identity')
+            self.assertNotEqual(run.state, 'complete')
+
+    def test_publish_uses_approver_and_rechecks_revision(self):
+        run = self.preview()
+        run._set(dict(mode='manual', state='complete', actor_id=SUPERUSER_ID))
+        line = self.env[LINE]._append(dict(run_id=run.id, item_id='A', variant_key='default',
+                                           approved_by=self.actor.id, state='approved'))
+        with self.handler('_patrol_publish_step'):
+            self.assertIsNone(self.job._patrol_claim('scan', self.now))
+            claim = self.job._patrol_claim('publish', self.now)
+            self.assertEqual(claim[:2], ('line', line.id))
+            line._set(dict(revision=line.revision + 1))
+            self.assertEqual(self.job._patrol_advance(*claim)['code'], 'lease_lost')
+            self.assertFalse(self.job._patrol_renew(*claim))
+            claim = self.job._patrol_claim('all', self.now + timedelta(seconds=301))
+            self.assertEqual(self.job._patrol_advance(*claim)['state'], 'complete')
+
+    def test_both_queues_rotate(self):
+        complete = self.preview()
+        complete._set(dict(state='complete', mode='manual'))
+        line = self.env[LINE]._append(dict(run_id=complete.id, item_id='B', variant_key='default', state='eligible'))
+        pending = self.preview(self.shop.create(shop_vals(275)))
+        with self.handler(), self.handler('_patrol_prepare'):
+            self.assertEqual(self.job._patrol_claim('all', self.now)[:2], ('line', line.id))
+            self.assertEqual(self.job._patrol_claim('all', self.now)[:2], ('run', pending.id))
+
+
+@tagged('post_install', '-at_install')
+class TestPatrolDispatchRace(TransactionCase):
+    def test_independent_renewal_does_not_invalidate_advancing_snapshot(self):
+        if self.env.cr.dbname != 'odoo_opt_test':
+            self.skipTest('Requires disposable cluster')
+        now = fields.Datetime.now()
+        db = sql_db.db_connect(self.env.cr.dbname)
+
+        def scheduler(cr):
+            cr.execute("SET LOCAL lock_timeout='2s'")
+            return api.Environment(cr, SUPERUSER_ID, {})[PREFIX + 'case']
+
+        with db.cursor() as cr:
+            job = scheduler(cr)
+            shop = job.env['meli.independent.store'].create(shop_vals(279))
+            actor = new_test_user(job.env, 'patrol_pulse',
+                                  'meli_optimization.group_editor,meli_bff.group_reader,meli_oerp.group_mercadolibre_manager',
+                                  context={'no_reset_password': True})
+            values = dict(name='Pulse', shop_id=shop.id)
+            run_id = job.with_user(actor).workbench_patrol_preview(values, key())['run_id']
+
+        def cleanup():
+            with db.cursor() as cr:
+                cr.execute('DELETE FROM meli_optimization_patrol_lease WHERE shop_id=%s', [shop.id])
+                cr.execute('DELETE FROM meli_optimization_patrol_run WHERE id=%s', [run_id])
+                cr.execute('DELETE FROM meli_independent_store WHERE id=%s', [shop.id])
+                scheduler(cr).env['res.users'].browse(actor.id).unlink()
+
+        self.addCleanup(cleanup)
+        deadline = None
+
+        def slow(ui, row):
+            nonlocal deadline
+            self.assertEqual(ui.env.uid, actor.id)
+            clock.return_value += timedelta(seconds=210)
+            with db.cursor() as heartbeat:
+                deadline = scheduler(heartbeat)._patrol_renew(*claim)
+            clock.return_value += timedelta(seconds=110)
+            with db.cursor() as contender:
+                self.assertIsNone(scheduler(contender)._patrol_claim('scan', clock.return_value))
+            row._set(dict(state='complete'))
+            return dict(state='complete')
+
+        with patch.object(type(self.env[PREFIX + 'case']), '_patrol_scan_step', slow, create=True), \
+                patch.object(fields.Datetime, 'now', return_value=now) as clock:
+            with db.cursor() as first, db.cursor() as second:
+                claim = scheduler(first)._patrol_claim('scan', now)
+                self.assertEqual(claim[:2], ('run', run_id))
+                self.assertIsNone(scheduler(second)._patrol_claim('scan', now))
+            with db.cursor() as advance:
+                ui = scheduler(advance).with_context(_patrol_deadline=lambda: deadline)
+                self.assertEqual(ui._patrol_advance(*claim)['state'], 'complete')
+            with db.cursor() as verify:
+                saved = scheduler(verify).env[RUN].browse(run_id)
+                self.assertEqual(saved.state, 'complete')
+                self.assertFalse(saved.lease_id)

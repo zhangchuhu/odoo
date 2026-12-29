@@ -1,0 +1,116 @@
+"""Run one committed patrol checkpoint at a time on a verified Mercado server."""
+import argparse
+from configparser import ConfigParser
+from contextlib import contextmanager
+from pathlib import Path
+import sys
+from threading import Event, Thread
+import time
+
+from psycopg2.errors import DeadlockDetected, SerializationFailure
+
+from . import db_target
+
+ROOT = Path(__file__).resolve().parents[3]
+HEARTBEAT = 60
+IDLE = 5
+
+
+class Worker:
+    def __init__(self, odoo, registry, options):
+        self.odoo = odoo
+        self.registry = registry
+        self.options = options
+        self.next_due = 0
+
+    @contextmanager
+    def _transaction(self):
+        self.registry = self.registry.check_signaling()
+        with self.registry.cursor() as cr:
+            db_target.check_cursor(cr, self.options)
+            yield self.odoo.api.Environment(cr, self.odoo.SUPERUSER_ID, {})
+
+    def _schedule(self, role):
+        now = time.monotonic()
+        if role != 'publish' and now >= self.next_due:
+            with self._transaction() as env:
+                env['meli.optimization.patrol.policy']._cron_patrol_due(self.odoo.fields.Datetime.now())
+            self.next_due = now + 60
+
+    def _advance(self, claim, role):
+        stop = Event()
+        deadline = None
+        errors = []
+
+        def pulse():
+            nonlocal deadline
+            try:
+                while not stop.wait(HEARTBEAT):
+                    with self._transaction() as env:
+                        until = env['meli.optimization.case']._patrol_renew(*claim)
+                    if not until:
+                        raise RuntimeError('Patrol lease lost')
+                    # Advertise a renewal only after the independent commit.
+                    deadline = until
+                    self._schedule(role)
+            except Exception as exc:
+                errors.append(exc)
+
+        with self._transaction() as env:
+            ui = env['meli.optimization.case'].with_context(_patrol_deadline=lambda: deadline)
+            thread = Thread(target=pulse, daemon=True)
+            thread.start()
+            try:
+                ui._patrol_advance(*claim)
+            finally:
+                stop.set()
+                thread.join()
+            if errors:
+                raise errors[0]
+
+    def step(self, role: str) -> bool:
+        self._schedule(role)
+        with self._transaction() as env:
+            claim = env['meli.optimization.case']._patrol_claim(role, self.odoo.fields.Datetime.now())
+        if not claim:
+            return False
+        self._advance(claim, role)
+        return True
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser()
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument('--once', action='store_true')
+    mode.add_argument('--serve', action='store_true')
+    parser.add_argument('--role', choices=('scan', 'publish', 'all'), default='all')
+    args = parser.parse_args(argv)
+    conf = ROOT / '.local/odoo.conf'
+    options = ConfigParser(interpolation=None)
+    options.read(conf)
+    db_target.probe(options['options'])
+    sys.path.insert(0, str(ROOT))
+    import odoo
+    from odoo.orm.registry import Registry
+    odoo.tools.config.parse_config(['-c', str(conf), '--no-http', '--max-cron-threads=0'])
+    worker = Worker(odoo, Registry('mercado'), options['options'])
+    while True:
+        try:
+            busy = worker.step(args.role)
+        except (SerializationFailure, DeadlockDetected):
+            # Roll back and poll again. Never replay an external step here.
+            if args.once:
+                raise
+            busy = False
+        if args.once:
+            return
+        if not busy:
+            time.sleep(IDLE)
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except Exception as exc:
+        print('Patrol worker stopped', type(exc).__name__, file=sys.stderr)
+        sys.exit(2)

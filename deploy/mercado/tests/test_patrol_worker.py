@@ -1,0 +1,95 @@
+from pathlib import Path
+import sys
+from threading import Event
+import unittest
+from unittest.mock import MagicMock, patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from optimization_worker import patrol_worker as worker
+
+
+class TestPatrolWorker(unittest.TestCase):
+    def setUp(self):
+        self.odoo = MagicMock()
+        self.registry = self.odoo.orm.registry.Registry.return_value
+        self.registry.check_signaling.return_value = self.registry
+        self.registry.cursor.side_effect = lambda: MagicMock()
+        self.ui = self.odoo.api.Environment.return_value.__getitem__.return_value
+        self.ui.with_context.return_value = self.ui
+        self.ui._patrol_claim.return_value = ('run', 5, 'secret')
+        self.db = MagicMock()
+        for p in [patch.dict(sys.modules, {'odoo': self.odoo, 'odoo.orm.registry': self.odoo.orm.registry}),
+                  patch.object(worker, 'ConfigParser', MagicMock()), patch.object(worker, 'db_target', self.db),
+                  patch.object(sys, 'path', list(sys.path))]:
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_probe_and_check_each_transaction_before_work(self):
+        events = []
+        self.db.check_cursor.side_effect = lambda cr, options: events.append(cr)
+        self.ui._patrol_advance.side_effect = lambda *claim: self.assertEqual(len(events), 3)
+        worker.main(['--once', '--role', 'all'])
+        self.db.probe.assert_called_once()
+        self.assertEqual(self.registry.check_signaling.call_count, 3)
+        self.assertEqual(len(set(events)), 3)
+        self.ui._cron_patrol_due.assert_called_once()
+        self.ui._patrol_advance.assert_called_once_with('run', 5, 'secret')
+
+    def test_fail_closed(self):
+        self.db.probe.side_effect = ValueError('endpoint')
+        with self.assertRaisesRegex(ValueError, 'endpoint'):
+            worker.main(['--once'])
+        self.registry.cursor.assert_not_called()
+        self.db.probe.side_effect = None
+        self.db.check_cursor.side_effect = ValueError('deployment')
+        with self.assertRaisesRegex(ValueError, 'deployment'):
+            worker.main(['--once'])
+        self.ui._cron_patrol_due.assert_not_called()
+        self.ui._patrol_claim.assert_not_called()
+
+    def test_schedule_once_a_minute_only_for_scan(self):
+        self.ui._patrol_claim.return_value = None
+        runner = worker.Worker(self.odoo, self.registry, {})
+        with patch.object(worker.time, 'monotonic', return_value=100) as clock:
+            self.assertFalse(runner.step('publish'))
+            self.ui._cron_patrol_due.assert_not_called()
+            self.assertFalse(runner.step('scan'))
+            clock.return_value = 159
+            runner.step('all')
+            self.ui._cron_patrol_due.assert_called_once()
+            clock.return_value = 160
+            runner.step('all')
+            self.assertEqual(self.ui._cron_patrol_due.call_count, 2)
+        self.ui._patrol_advance.assert_not_called()
+
+    def test_long_step_uses_another_checked_cursor(self):
+        pulse = Event()
+
+        def renew(*claim):
+            pulse.set()
+            return self.odoo.fields.Datetime.now()
+
+        self.ui._patrol_renew.side_effect = renew
+        self.ui._patrol_advance.side_effect = lambda *claim: self.assertTrue(pulse.wait(2))
+        with patch.object(worker, 'HEARTBEAT', .01):
+            worker.main(['--once', '--role', 'publish'])
+        self.ui._cron_patrol_due.assert_not_called()
+        self.ui._patrol_renew.assert_called_with('run', 5, 'secret')
+        self.assertGreaterEqual(self.db.check_cursor.call_count, 3)
+
+    def test_failed_renewal_rolls_back_advance(self):
+        pulse = Event()
+        transactions = []
+
+        def cursor():
+            transaction = MagicMock()
+            transactions.append(transaction)
+            return transaction
+
+        self.registry.cursor.side_effect = cursor
+        self.ui._patrol_renew.side_effect = lambda *claim: pulse.set()
+        self.ui._patrol_advance.side_effect = lambda *claim: self.assertTrue(pulse.wait(2))
+        with patch.object(worker, 'HEARTBEAT', .01), self.assertRaisesRegex(RuntimeError, 'lease lost'):
+            worker.main(['--once', '--role', 'publish'])
+        self.assertIsNone(transactions[0].__exit__.call_args.args[0])
+        self.assertIs(transactions[1].__exit__.call_args.args[0], RuntimeError)

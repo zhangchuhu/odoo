@@ -51,6 +51,22 @@ class PatrolRun(models.Model):
     _one_scan = models.UniqueIndex("(policy_id) WHERE state IN ('queued', 'scanning') AND mode != 'preview'",
                                    '巡检仍在采集')
 
+    def init(self):
+        # A heartbeat must not update the business row under the advancing
+        # transaction's REPEATABLE READ snapshot. Reuse one slot per record.
+        self.env.cr.execute("""
+            CREATE TABLE IF NOT EXISTS meli_optimization_patrol_lease (
+                kind text NOT NULL, record_id integer NOT NULL,
+                shop_id integer NOT NULL, role text NOT NULL,
+                turn bigserial NOT NULL, token text NOT NULL,
+                stage text NOT NULL, revision integer NOT NULL,
+                renewed_until timestamp,
+                PRIMARY KEY (kind, record_id)
+            );
+            CREATE INDEX IF NOT EXISTS meli_optimization_patrol_lease_turn
+                ON meli_optimization_patrol_lease (turn DESC)
+        """)
+
 
 class PatrolLine(models.Model):
     _name = LINE

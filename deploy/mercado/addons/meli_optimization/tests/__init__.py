@@ -39,3 +39,4 @@ from . import test_shipping_plan
 from . import test_shipping_workbench
 from . import test_shipping_e2e
 from . import test_patrol_schedule
+from . import test_patrol_dispatch
