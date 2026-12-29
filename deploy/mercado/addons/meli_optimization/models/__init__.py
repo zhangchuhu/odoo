@@ -45,3 +45,4 @@ from . import patrol_reference
 from . import patrol_usage
 from . import patrol_allocation
 from . import patrol_generation
+from . import patrol_review

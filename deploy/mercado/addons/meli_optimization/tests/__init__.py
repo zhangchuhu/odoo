@@ -46,3 +46,4 @@ from . import test_patrol_reference
 from . import test_patrol_usage
 from . import test_patrol_allocation
 from . import test_patrol_generation
+from . import test_patrol_review

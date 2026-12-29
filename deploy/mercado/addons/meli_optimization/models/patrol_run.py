@@ -100,8 +100,10 @@ class PatrolLine(models.Model):
     lease_id = fields.Char()
     lease_until = fields.Datetime()
     manifest_revision = fields.Integer()
+    manifest = ExactJson()
+    approved_at = fields.Datetime()
     approved_by = fields.Many2one('res.users', ondelete='restrict')
-    proposal_id = fields.Many2one(PREFIX + 'proposal', ondelete='restrict')
+    proposal_id = fields.Many2one(PREFIX + 'proposal', ondelete='restrict', index=True)
     confirmation_id = fields.Many2one(PREFIX + 'confirmation', ondelete='restrict')
     publication_id = fields.Many2one(PREFIX + 'image.publication', ondelete='restrict')
 

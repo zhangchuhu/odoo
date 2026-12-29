@@ -1,0 +1,255 @@
+from datetime import timedelta, timezone
+from unittest.mock import patch
+
+from odoo import fields
+from odoo.addons.meli_platform_adapter import transport
+from odoo.exceptions import AccessError, ValidationError
+from odoo.tests import tagged
+
+from ..models.optimization import PREFIX, bounded
+from .test_patrol_generation import PatrolGenerationCase
+from .test_patrol_scan import page
+from .test_patrol_schedule import key
+
+
+class PatrolReviewCase(PatrolGenerationCase):
+    def setUp(self):
+        super().setUp()
+        self.writer = self.env.ref('meli_bff.group_writer')
+        self.editor.write({'group_ids': [(4, self.writer.id)]})
+        item, parent, _ = self.platform.return_value
+        mapping = dict(item_id=item['id'], site_id='MLM', user_id=482, parent_id='CBT456',
+                       parent_user_id=481, logistic_type='fulfillment')
+        parent.update(category_id='CBT99', marketplace_items=[mapping])
+        self.settings = dict(max_pictures_per_item=10, max_pictures_per_item_var=5)
+        self.reads = {
+            '/users/me': dict(id=481),
+            '/marketplace/users/481': dict(user_id=481, marketplaces=[mapping]),
+            '/marketplace/items/' + item['id']: item,
+            '/marketplace/items/CBT456': parent, '/items/CBT456': parent,
+            '/categories/CBT99': dict(id='CBT99', settings=self.settings),
+            '/categories/CBT99/attributes': [dict(id='COLOR', tags=dict(defines_picture=True))],
+            '/marketplace/orders/search': page([]),
+        }
+        self.enterContext(patch.object(type(self.api), '_image_publish_read',
+                                       side_effect=lambda shop, path: self.reads[path]))
+        self.enterContext(patch.object(type(self.api), '_screen_reader',
+                                       return_value=lambda path, *args: self.reads[path]))
+        self.send = self.enterContext(patch.object(transport, 'send', side_effect=AssertionError))
+
+    def generated(self, partial=False):
+        line, usage = self.reserve()
+        self.api._patrol_generate_step(line)
+        for number, task in enumerate(self.tasks.browse(usage.task_ids), 81):
+            if partial and number == 84:
+                task._set(dict(state='failed'))
+            else:
+                self.succeed(task, usage.plan_id, number)
+        self.assertEqual(self.api._patrol_collect(line)['state'], 'review')
+        return line, usage
+
+
+@tagged('post_install', '-at_install')
+class TestPatrolReview(PatrolReviewCase):
+    def test_final_sequence_is_the_confirmed_proposal(self):
+        line, usage = self.generated()
+        detail = self.api.workbench_patrol_review(line.id)
+        a, b, c, d, chart = detail['slots']
+        self.assertEqual(detail['scope']['selected_group_variant_ids'], line.members)
+        self.assertEqual(detail['scope']['variant_picture_limit'], 5)
+        self.assertEqual(detail['revision'], line.revision)
+        self.assertFalse(line.proposal_id)
+        draft = self.api.workbench_patrol_save_draft(line.id, [c, a], line.revision, key())
+        self.assertEqual(self.api.workbench_patrol_review(line.id)['digest'], draft['digest'])
+        args = (line.id, draft['digest'], False, draft['revision'], key())
+        receipt = self.api.workbench_patrol_approve(*args)
+        self.assertEqual(self.api.workbench_patrol_approve(*args), receipt)
+        self.assertEqual(receipt['state'], 'approved')
+        self.assertFalse(receipt['publish_enabled'])
+        self.assertEqual(line.approved_by, self.editor)
+        self.assertEqual(receipt['confirmation_id'], usage.confirmation_id.id)
+        self.assertEqual(line.confirmation_id.proposal_id, line.proposal_id)
+        self.assertEqual(line.confirmation_id.user_id, self.editor)
+        self.assertEqual(line.manifest['slots'], [c, a])
+        self.assertEqual(line.manifest['digest'], draft['digest'])
+        payload = line.proposal_id.payload
+        self.assertEqual(payload['task_ids'], [c['task_id'], a['task_id']])
+        self.assertEqual(payload['desired_value'], [self.tasks.browse(s['task_id']).result['image'] for s in (c, a)])
+        self.assertEqual(self.env[PREFIX + 'confirmation'].search_count([('proposal_id', '=', line.proposal_id.id)]), 1)
+        self.assertFalse(line.publication_id)
+        self.send.assert_not_called()
+
+    def test_partial_confirmation_and_chart_position(self):
+        line, usage = self.generated(partial=True)
+        detail = self.api.workbench_patrol_review(line.id)
+        a, b, c, chart = detail['slots']
+        self.assertEqual(detail['failed'], [3])
+        draft = self.api.workbench_patrol_save_draft(line.id, [c, chart, b], line.revision, key())
+        with self.assertRaises(ValidationError):
+            self.api.workbench_patrol_approve(line.id, draft['digest'], False, line.revision, key())
+        self.api.workbench_patrol_approve(line.id, draft['digest'], True, line.revision, key())
+        self.assertEqual(line.proposal_id.payload['task_ids'], [c['task_id'], b['task_id']])
+        self.assertEqual(line.proposal_id.payload['quality_resolutions'][1], 'source_chart')
+        self.assertTrue(usage.decision['accept_partial'])
+
+    def test_reject_stale_and_untrusted_slots(self):
+        line, usage = self.generated()
+        detail = self.api.workbench_patrol_review(line.id)
+        a, b, c, d, chart = detail['slots']
+        for slots in ([], [chart], [chart, a], [a, a], [dict(a, url='external')],
+                      [dict(a, task_id=True)], [dict(a, artifact_id=b['artifact_id'])]):
+            with self.assertRaises(ValidationError):
+                self.api.workbench_patrol_save_draft(line.id, slots, line.revision, key())
+        args = (line.id, [b], line.revision, key())
+        draft = self.api.workbench_patrol_save_draft(*args)
+        self.assertEqual(self.api.workbench_patrol_save_draft(*args), draft)
+        with self.assertRaises(ValidationError):
+            self.api.workbench_patrol_save_draft(line.id, [c], line.revision, args[-1])
+        with self.assertRaises(ValidationError):
+            self.api.workbench_patrol_approve(line.id, detail['digest'], False, detail['revision'], key())
+        with self.assertRaises(ValidationError):
+            self.api.workbench_patrol_approve(line.id, detail['digest'], False, draft['revision'], key())
+        self.tasks.browse(b['task_id'])._set(dict(state='failed'))
+        with self.assertRaises(ValidationError):
+            self.api.workbench_patrol_approve(line.id, draft['digest'], True, line.revision, key())
+        self.assertFalse(line.proposal_id)
+
+    def test_old_workbench_cannot_confirm_or_dispatch(self):
+        line, usage = self.generated()
+        ui = self.api.with_context(_patrol_approval=True, _patrol_publish=True)
+        with self.assertRaises(AccessError):
+            ui.workbench_image_plan_propose(line.case_id.id, usage.plan_id.id, usage.task_ids)
+        task = self.tasks.browse(usage.task_ids[0])
+        with self.assertRaises(AccessError):
+            ui.workbench_propose(line.case_id.id, task.id, bounded(task.result), 'images', [0])
+        detail = ui.workbench_patrol_review(line.id)
+        ui.workbench_patrol_approve(line.id, detail['digest'], False, line.revision, key())
+        proposal = line.proposal_id.with_env(ui.env)
+        with self.assertRaises(AccessError):
+            ui.workbench_confirm(line.case_id.id, proposal.id, proposal.digest)
+        with self.assertRaises(AccessError):
+            proposal.confirm(proposal.digest)
+        with self.assertRaises(AccessError):
+            proposal.create(dict(case_id=line.case_id.id, payload=proposal.payload))
+        for switch in ('0', '1'):
+            self.env['ir.config_parameter'].set_param('meli_optimization.patrol_publish_enabled', switch)
+            with self.assertRaises(AccessError):
+                ui.workbench_image_publish_start(line.case_id.id, proposal.id, proposal.digest, '', line.members[0], True)
+        self.assertFalse(line.publication_id)
+        publication = self.env[PREFIX + 'image.publication']._append(dict(
+            case_id=line.case_id.id, company_id=self.company.id, actor_id=self.editor.id, proposal_id=proposal.id,
+            preview_digest='blocked', preview={}, progress=dict(phase='ready', uploaded=[], total=5)))
+        for state in ('approved', 'publishing', 'unknown'):
+            line._set(dict(publication_id=publication.id, state=state))
+            with self.assertRaises(AccessError):
+                ui.workbench_image_publish_reserve(line.case_id.id, publication.id)
+            with self.assertRaises(AccessError):
+                ui.workbench_image_publish_dispatch(line.case_id.id, publication.id, 'forged')
+        self.send.assert_not_called()
+
+    def test_check_live_scope_binding_and_writer(self):
+        line, usage = self.generated()
+        detail = self.api.workbench_patrol_review(line.id)
+        approve = self.api.workbench_patrol_approve
+        args = (line.id, detail['digest'], False, line.revision, key())
+        with self.assertRaises(AccessError):
+            self.ui.workbench_patrol_approve(*args)
+        with self.assertRaises(AccessError):
+            self.api.with_context(optimization_scope_v2=True, meli_store_selection='choose').workbench_patrol_approve(*args)
+        manager = self.env.ref('meli_oerp.group_mercadolibre_manager')
+        self.editor.write({'group_ids': [(3, self.writer.id), (3, manager.id)]})
+        self.assertFalse(self.editor.has_group('meli_bff.group_writer'))
+        with self.assertRaises(AccessError):
+            approve(*args)
+        self.editor.write({'group_ids': [(4, self.writer.id), (4, manager.id)]})
+        mapping = self.reads['/items/CBT456']['marketplace_items']
+        mapping.append(dict(site_id='MLA', item_id='MLA45'))
+        with self.assertRaises(ValidationError):
+            approve(*args)
+        mapping.pop()
+        self.settings['max_pictures_per_item_var'] = 6
+        with self.assertRaises(ValidationError):
+            approve(*args)
+        self.settings['max_pictures_per_item_var'] = 3
+        with self.assertRaises(ValidationError):
+            self.api.workbench_patrol_save_draft(line.id, detail['slots'], line.revision, key())
+        self.settings['max_pictures_per_item_var'] = 5
+        self.collect([57])
+        updated = self.api.workbench_patrol_review(line.id)
+        self.assertTrue(updated['version_changed'])
+        self.assertEqual(updated['reference'], usage.reference)
+        self.assertEqual(updated['digest'], detail['digest'])
+        self.api.workbench_garment_binding_unbind(usage.reference['binding_id'], usage.reference['binding_rev'], key())
+        with self.assertRaises(ValidationError):
+            approve(*args)
+        with self.assertRaises(ValidationError):
+            self.api.workbench_patrol_save_draft(line.id, detail['slots'], line.revision, key())
+        self.assertFalse(line.proposal_id)
+        self.assertFalse(usage.confirmation_id)
+
+    def test_redo_checks_current_stock_orders_and_uses_new_group(self):
+        line, usage = self.generated()
+        stock = self.platform.return_value[0]['variations'][0]
+        stock['available_quantity'] = 1
+        with self.assertRaises(ValidationError):
+            self.api.workbench_patrol_redo(line.id, line.revision, key())
+        stock['available_quantity'] = 22
+        created = (fields.Datetime.now().replace(tzinfo=timezone.utc) - timedelta(hours=1)).isoformat()
+        self.reads['/marketplace/orders/search'] = page([dict(config=dict(items=[dict(id=line.item_id)]),
+            orders=[dict(id=i, status='paid', seller=dict(id=482), date_created=created) for i in (9, 10, 11)])])
+        with self.assertRaises(ValidationError):
+            self.api.workbench_patrol_redo(line.id, line.revision, key())
+        self.reads['/marketplace/orders/search'] = page([])
+        image = self.pair(self.library.case_id, 93)
+        payload = dict(images=[dict(artifact_id=str(image['artifact_id']), mime_type='image/png', sha256=image['digest'])],
+                       research_candidate=dict(platform='shein-us', item_id='93', visual_category='dress', sold_display='10'))
+        other = self.library._append(dict(case_id=self.library.case_id.id, snapshot_id=self.library.snapshot_id.id,
+                                          name='Another', site_id='USA', payload=payload, result_hash=bounded(payload)))
+        args = (line.id, line.revision, key())
+        receipt = self.api.workbench_patrol_redo(*args)
+        self.assertEqual(self.api.workbench_patrol_redo(*args), receipt)
+        self.assertEqual(line.state, 'preparing')
+        self.assertEqual(usage.decision['action'], 'redo')
+        self.assertEqual(usage.state, 'used')
+        self.assertFalse(line.manifest)
+        with self.assertRaises(ValidationError):
+            self.api.workbench_patrol_review(line.id)
+        self.api._patrol_reference_step(line)
+        self.assertTrue(self.api._patrol_reserve(line))
+        self.assertEqual(line.attempt, 2)
+        self.assertEqual(self.api._patrol_current_usage(line).library_id, other)
+
+    def test_skip_releases_only_this_round(self):
+        line, usage = self.generated()
+        args = (line.id, line.revision, key())
+        receipt = self.api.workbench_patrol_skip(*args)
+        self.assertEqual(self.api.workbench_patrol_skip(*args), receipt)
+        self.assertEqual(line.state, 'skipped')
+        self.assertEqual(usage.decision['action'], 'skip')
+        self.assertEqual(usage.state, 'used')
+        self.assertFalse(line.confirmation_id)
+        with self.assertRaises(ValidationError):
+            self.api.workbench_patrol_redo(line.id, line.revision, key())
+        self.assertEqual(self.api.workbench_patrol_lines(filters={'state': 'review'})['total'], 0)
+        self.assertEqual(self.api.workbench_patrol_lines(filters={'state': 'skipped'})['rows'][0]['id'], line.id)
+
+    def test_plain_listing_capacity_and_history_after_approval(self):
+        item, parent, _ = self.platform.return_value
+        item.update(variations=[], attributes=[dict(id='COLOR', value_name='Blue')])
+        parent.update(variations=[])
+        self.settings.update(max_pictures_per_item=5)
+        line, usage = self.generated()
+        detail = self.api.workbench_patrol_review(line.id)
+        self.assertEqual(line.members, [])
+        self.assertEqual(detail['limit_code'], 'temporary_picture_limit')
+        with self.assertRaises(ValidationError):
+            self.api.workbench_patrol_approve(line.id, detail['digest'], False, line.revision, key())
+        ordered = [detail['slots'][2], detail['slots'][0]]
+        draft = self.api.workbench_patrol_save_draft(line.id, ordered, line.revision, key())
+        self.api.workbench_patrol_approve(line.id, draft['digest'], False, line.revision, key())
+        item.update(status='paused')
+        history = self.api.workbench_patrol_review(line.id)
+        self.assertFalse(history['can_approve'])
+        self.assertEqual(history['state'], 'approved')
+        self.assertEqual(history['slots'], ordered)
+        self.assertEqual(usage.decision['manifest']['slots'], ordered)

@@ -13,6 +13,8 @@ from ..domain import canonical_hash, global_pool, validate_result
 from odoo.addons.meli_bff import service as bff_service
 from odoo.addons.meli_bff.protocol import Operation
 
+_PATROL_APPROVAL = object()
+
 TASK_INPUTS = {
     'product.facts': [], 'research.keywords': ['facts_artifact_id', 'site_id'],
     'research.bestseller': ['facts_artifact_id', 'keywords_artifact_id', 'site_id'],
@@ -845,9 +847,31 @@ class ResultArtifact(models.Model):
 class ImageProposalConfirmation(models.Model):
     _inherit = PREFIX + 'proposal'
 
+    def _check_patrol_approval(self, payload):
+        # Also guard direct ORM creation, copying and confirmation, including the
+        # single-image path which identifies the plan only through its task.
+        if (self.env.context.get('_patrol_approval') is _PATROL_APPROVAL
+                or not isinstance(payload, dict) or payload.get('action') != 'images'):
+            return
+        plan = payload.get('generation_plan_id')
+        task = payload.get('task_id')
+        if not payload.get('task_ids') and str(task or '').isdigit():
+            task = self.env[PREFIX + 'task'].browse(int(task)).exists()
+            plan = (task.payload or {}).get('generation_plan_id')
+        if str(plan or '').isdigit() and self.env[PREFIX + 'patrol.usage'].sudo().search_count([
+                ('origin', '=', 'patrol'), ('plan_id', '=', int(plan))], limit=1):
+            raise AccessError('巡检生成的图片请在换图审批中确认')
+
+    @api.model_create_multi
+    def create(self, vals_list):
+        for vals in vals_list:
+            self._check_patrol_approval(vals.get('payload', self.env.context.get('default_payload')))
+        return super().create(vals_list)
+
     def confirm(self, digest):
         self._authorize()
         self.ensure_one()
+        self._check_patrol_approval(self.payload)
         if (self.payload or {}).get('action') == 'images':
             self.case_id._bump_qc_revision()
         self.case_id._lock()
