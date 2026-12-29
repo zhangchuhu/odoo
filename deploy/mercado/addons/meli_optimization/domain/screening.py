@@ -190,6 +190,22 @@ def screen_products(products, orders, criteria, seller_id, orders_complete):
     return {'matches': matches, 'unknown': unknown, 'evaluated': len(products)}
 
 
+def listing_page(get, seller_id, offset, *, active=False):
+    """One CBT page, shared by the historic two-pass reader and the patrol cursor."""
+    query = [('status', 'active')] if active else []
+    raw = get('/marketplace/users/' + str(seller_id) + '/items/search',
+              query + [('limit', '50'), ('offset', str(offset))])
+    paging, rows = raw.get('paging', {}), raw.get('results')
+    total = paging.get('total')
+    if (str(raw.get('seller_id')) != str(seller_id) or type(total) is not int or not 0 <= total <= 1000
+            or paging.get('limit') != 50 or type(paging.get('offset', offset)) is not int
+            or paging.get('offset', offset) != offset or not isinstance(rows, list) or len(rows) > 50
+            or offset + len(rows) > total or (not rows and offset < total)):
+        raise ValueError('Product search seller mismatch or unsupported pagination')
+    return dict(rows=[{'id': item} for item in rows], total=total, snapshot=str(total),
+                next=offset + len(rows) if offset + len(rows) < total else None)
+
+
 def collect_shop(get, seller_id, criteria):
     """Official CBT endpoints; GET only. Two passes detect observable search drift.
 
@@ -202,7 +218,7 @@ def collect_shop(get, seller_id, criteria):
     criteria = parse_criteria(criteria)
     if not re.fullmatch(r'[1-9][0-9]{0,19}', str(seller_id)):
         raise ValueError('Marketplace seller not configured')
-    def paged(path, query, products=False):
+    def paged(path, query):
         def fetch(cursor):
             offset = 0 if cursor is None else cursor
             raw = get(path, list(query) + [('limit', '50'), ('offset', str(offset))])
@@ -210,13 +226,11 @@ def collect_shop(get, seller_id, criteria):
             total = paging.get('total')
             if type(total) is not int or not 0 <= total <= 1000 or paging.get('limit') != 50 or paging.get('offset', offset) != offset or not isinstance(rows, list) or len(rows) > 50:
                 raise ValueError('Search paging unavailable or exceeds supported 1000-result window; narrow window/shop scope')
-            if products:
-                if str(raw.get('seller_id')) != str(seller_id):
-                    raise ValueError('Product search seller mismatch')
-                rows = [{'id': i} for i in rows]
             return dict(rows=rows, total=total, snapshot=str(total), next=offset + len(rows) if offset + len(rows) < total else None)
         return collect_pages(fetch)
-    product_path = '/marketplace/users/' + str(seller_id) + '/items/search'
+    def read_listings():
+        return collect_pages(lambda cursor: listing_page(get, seller_id, cursor or 0))
+
     def read_orders():
         order_query = [('seller.id', str(seller_id)), ('site', criteria['site_id']), ('sort', 'date_asc'), ('date_created.from', criteria['start']), ('date_created.to', criteria['end'])]
         groups = paged('/marketplace/orders/search', order_query)
@@ -245,7 +259,7 @@ def collect_shop(get, seller_id, criteria):
                 orders.append(dict(id=oid, seller_id=str(seller_id), site_id=criteria['site_id'], date_created=raw.get('date_created'), status=raw.get('status'), lines_complete=True, lines=lines))
         return orders
     with screening_check('listing_search', 'invalid_listing_search', 'Listing search evidence is incomplete or invalid'):
-        identities = paged(product_path, [], True)
+        identities = read_listings()
     def read_products():
         products = []
         for ref in identities:
@@ -271,7 +285,7 @@ def collect_shop(get, seller_id, criteria):
                 raise ScreeningCheckError('verify_orders', 'orders_changed', 'Order evidence changed between reads',
                                           {'first_count': len(orders), 'second_count': len(confirmed_orders)})
     with screening_check('verify_listings', 'invalid_listing_verification', 'Listing search could not be verified on the second pass'):
-        confirmed_identities = paged(product_path, [], True)
+        confirmed_identities = read_listings()
         if identities != confirmed_identities:
             raise ScreeningCheckError('verify_listings', 'listing_search_changed', 'Listing search changed between reads',
                                       {'first_count': len(identities), 'second_count': len(confirmed_identities)})

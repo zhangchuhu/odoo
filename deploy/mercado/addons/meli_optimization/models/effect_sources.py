@@ -63,6 +63,15 @@ def _pages(fetch):
     return seen
 
 
+def paid_order_query(seller, site, start, end):
+    def utc(value):
+        return value.astimezone(timezone.utc).isoformat(timespec='milliseconds').replace('+00:00', 'Z')
+
+    return [('seller.id', seller), ('site', site), ('order.status', 'paid'),
+             ('date_created.from', utc(start)), ('date_created.to', utc(end - timedelta(milliseconds=1))),
+             ('sort', 'date_asc'), ('limit', '50')]
+
+
 def listing_order_counts(shop, items, end):
     """Paid orders over the preceding 168 hours, counted once per (listing, order)."""
     start = end - timedelta(days=7)
@@ -76,12 +85,7 @@ def listing_order_counts(shop, items, end):
     wanted = set(items)
     counts = dict.fromkeys(wanted, 0)
 
-    def utc(value):
-        return value.astimezone(timezone.utc).isoformat(timespec='milliseconds').replace('+00:00', 'Z')
-
-    query = [('seller.id', seller), ('site', shop.site), ('order.status', 'paid'),
-             ('date_created.from', utc(start)), ('date_created.to', utc(end - timedelta(milliseconds=1))),
-             ('sort', 'date_asc'), ('limit', '50')]
+    query = paid_order_query(seller, shop.site, start, end)
 
     def fetch(offset):
         page = _get(shop, '/marketplace/orders/search', query + [('offset', str(offset))])

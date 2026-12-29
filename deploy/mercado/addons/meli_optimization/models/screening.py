@@ -155,27 +155,7 @@ class ScreeningWorkbench(models.Model):
             criteria=row.criteria, semantics=semantics,
             execute_tool='optimization_screen_execute', batch_id=row.batch_id.id or None)
 
-    def _screen_collect(self, shop, criteria, checkpoint=None):
-        if shop.account_type == 'local':
-            try:
-                client = shop._mx_client('screening')
-            except UserError as exc:
-                raise AccessError('本土店尚未同步有效凭据') from exc
-            if checkpoint is not None:
-                bind_mx(checkpoint, shop.company_id.id, shop.id, shop.seller_id, criteria)
-                read = client._read
-
-                def fetch(path, query):
-                    if path == '/users/me':
-                        checkpoint['stage'] = 'authorization'
-                    elif path.startswith('/orders/'):
-                        checkpoint['stage'] = 'order_search' if path == '/orders/search' else 'order_details'
-                    else:
-                        checkpoint['stage'] = 'listing_search' if path.endswith('/items/search') else 'product_details'
-                    return read(path, query)
-
-                client._read = ReplayReads(checkpoint, fetch).get
-            return collect_mx(client, criteria)
+    def _screen_reader(self, shop, checkpoint=None):
         with screening_check('authorization', 'shop_token_unavailable', 'The shop token could not be read'):
             token = self._screen_run_token(shop) if self.env.context.get('_screening_run') else shop._token()
         def get(path, query=()):
@@ -213,12 +193,20 @@ class ScreeningWorkbench(models.Model):
                 raise ScreeningCheckError(stage, 'platform_http_error', f'Platform returned HTTP {status}', details)
             with screening_check(stage, 'invalid_platform_response', 'Platform response could not be decoded'):
                 try:
+                    if path.endswith('/attributes'):
+                        try:
+                            return response.peek_json_array()
+                        finally:
+                            response.close()
                     return response.json()
                 except transport.BffError as exc:
                     raise ScreeningCheckError(stage, 'invalid_platform_response', 'Platform response could not be decoded',
                                               {'exception_type': type(exc).__name__}) from exc
         if checkpoint is not None:
             get = ReplayReads(checkpoint, get).get
+        return get
+
+    def _screen_verify_identity(self, shop, get):
         identity = get('/users/me')
         if str(identity.get('id')) != shop.seller_id:
             raise ScreeningCheckError('authorization', 'seller_mismatch', '授权令牌与店铺主 Seller 不匹配')
@@ -230,6 +218,30 @@ class ScreeningWorkbench(models.Model):
             and m.get('site_id') == shop.site and (not shop.logistic_type or m.get('logistic_type') == shop.logistic_type)]
         if len(matches) != 1:
             raise ScreeningCheckError('authorization', 'site_mapping_changed', '站点 Seller、站点或物流映射已改变')
+
+    def _screen_collect(self, shop, criteria, checkpoint=None):
+        if shop.account_type == 'local':
+            try:
+                client = shop._mx_client('screening')
+            except UserError as exc:
+                raise AccessError('本土店尚未同步有效凭据') from exc
+            if checkpoint is not None:
+                bind_mx(checkpoint, shop.company_id.id, shop.id, shop.seller_id, criteria)
+                read = client._read
+
+                def fetch(path, query):
+                    if path == '/users/me':
+                        checkpoint['stage'] = 'authorization'
+                    elif path.startswith('/orders/'):
+                        checkpoint['stage'] = 'order_search' if path == '/orders/search' else 'order_details'
+                    else:
+                        checkpoint['stage'] = 'listing_search' if path.endswith('/items/search') else 'product_details'
+                    return read(path, query)
+
+                client._read = ReplayReads(checkpoint, fetch).get
+            return collect_mx(client, criteria)
+        get = self._screen_reader(shop, checkpoint)
+        self._screen_verify_identity(shop, get)
         products,orders,source=collect_shop(get, shop.marketplace_seller_id, criteria)
         product_criteria=dict(criteria,require_all_skus_in_stock=False)
         with screening_check('apply_criteria', 'invalid_screening_evidence', 'Sales or inventory evidence could not be evaluated'):

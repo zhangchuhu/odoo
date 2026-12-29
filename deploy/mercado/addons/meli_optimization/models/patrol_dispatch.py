@@ -145,7 +145,8 @@ class PatrolDispatch(models.Model):
                 except (AccessError, ValidationError):
                     result = dict(code='authorization_or_identity')
                     if kind == 'run':
-                        row._set(dict(state='incomplete', finished_at=fields.Datetime.now(), diagnostics=result))
+                        row._set(dict(state='incomplete', finished_at=fields.Datetime.now(), diagnostics=result,
+                                      checkpoint=None, next_retry_at=False))
                     else:
                         # Never discard an in-flight publication or release its exclusion.
                         row._set(dict(reasons=[result['code']], next_retry_at=fields.Datetime.now() + LEASE))
