@@ -17,8 +17,37 @@ from ..models import image_publish, optimization
 from ..models.optimization import PREFIX, bounded
 
 
+class GarmentResultMixin:
+    def garment_response(self, task, plan, number):
+        candidate = self.pair(task.case_id, number)
+        aid, digest = str(candidate['artifact_id']), candidate['digest']
+        first, second = task.payload['source_artifact_ids']
+        target = task.payload['target_artifact_id']
+        usage = dict(generation_plan_id=str(plan.id), target_artifact_id=target, selected_reference_ids=[first],
+                     digests={first: plan.payload['source_manifest'][0]['digest']}, excluded={second: 'size_chart'},
+                     roles={first: 'same_color'}, anchor_artifact_id=None, target_color=plan.payload['target_color'])
+        names = ('garment_construction', 'color_material', 'garment_details', 'identity_pose', 'accessories',
+                 'scene_lighting_framing', 'text_layout')
+        checks = [dict(name=n, status='passed', evidence='visible', observed_color=plan.payload['target_color']) for n in names]
+        binding = dict(request_id='fixture', candidate_sha256=digest, plan_digest='a'*64,
+                       input_digest=bounded(dict(usage=usage, plan_digest=plan.digest)))
+        skill = dict(candidate='candidate_1', decision='accept', critical_defects=[], primary_defect=None,
+                     confidence=.9, scores=dict(garment_construction=90, color_material=90, garment_details=90,
+                                                target_preservation=90, text_layout=None))
+        report = dict(usage=usage, review_image_ids=[target, first, aid], skill_report=skill, checks=checks,
+                      quality_binding=binding, review_binding=dict(attempt_id='a'*32, review_seq=0, intent_id=None),
+                      viewed_digests=dict(target=plan.payload['target_digests'][target], first=usage['digests'][first],
+                                          candidate=digest))
+        response = dict(schema_version='1', request_id='fixture',
+                        evidence=[dict(id='e', source='fixture', observed_at='2026-11-15T00:00:00Z')],
+                        image=dict(image_id='candidate', order=0, role='front', artifact_id=aid, sha256=digest,
+                                   mime_type='image/png', width=24, height=24, source='fixture', evidence_ids=['e']),
+                        visual_qc=dict(status='passed', candidate_sha256=digest, report=report))
+        return response
+
+
 @tagged('post_install', '-at_install')
-class TestGarmentGeneration(GarmentSelectionCase):
+class TestGarmentGeneration(GarmentResultMixin, GarmentSelectionCase):
     def setUp(self):
         super().setUp()
         self.artifacts = self.env[PREFIX + 'artifact']
@@ -214,30 +243,7 @@ class TestGarmentGeneration(GarmentSelectionCase):
         plan = self.artifacts.browse(result['generation_plan_id'])
         claim = task.claim(['image.generate'])
         token, epoch = claim['lease_token'], claim['lease_epoch']
-        candidate = self.pair(self.case, 22)
-        aid, digest = str(candidate['artifact_id']), candidate['digest']
-        first, second = task.payload['source_artifact_ids']
-        target = task.payload['target_artifact_id']
-        usage = dict(generation_plan_id=str(plan.id), target_artifact_id=target, selected_reference_ids=[first],
-                     digests={first: plan.payload['source_manifest'][0]['digest']}, excluded={second: 'size_chart'},
-                     roles={first: 'same_color'}, anchor_artifact_id=None, target_color='black')
-        names = ('garment_construction', 'color_material', 'garment_details', 'identity_pose', 'accessories',
-                 'scene_lighting_framing', 'text_layout')
-        checks = [dict(name=n, status='passed', evidence='visible', observed_color='black') for n in names]
-        binding = dict(request_id='fixture', candidate_sha256=digest, plan_digest='a'*64,
-                       input_digest=bounded(dict(usage=usage, plan_digest=plan.digest)))
-        skill = dict(candidate='candidate_1', decision='accept', critical_defects=[], primary_defect=None,
-                     confidence=.9, scores=dict(garment_construction=90, color_material=90, garment_details=90,
-                                                target_preservation=90, text_layout=None))
-        report = dict(usage=usage, review_image_ids=[target, first, aid], skill_report=skill, checks=checks,
-                      quality_binding=binding, review_binding=dict(attempt_id='a'*32, review_seq=0, intent_id=None),
-                      viewed_digests=dict(target=plan.payload['target_digests'][target], first=usage['digests'][first],
-                                          candidate=digest))
-        response = dict(schema_version='1', request_id='fixture',
-                        evidence=[dict(id='e', source='fixture', observed_at='2026-11-15T00:00:00Z')],
-                        image=dict(image_id='candidate', order=0, role='front', artifact_id=aid, sha256=digest,
-                                   mime_type='image/png', width=24, height=24, source='fixture', evidence_ids=['e']),
-                        visual_qc=dict(status='passed', candidate_sha256=digest, report=report))
+        response = self.garment_response(task, plan, 22)
         return task, token, epoch, plan, response
 
     def test_original_chart_in_plan_is_ordered_optional_and_bound_to_evidence(self):

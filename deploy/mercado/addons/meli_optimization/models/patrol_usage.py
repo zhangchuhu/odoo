@@ -149,6 +149,16 @@ class PatrolPlanHistory(models.Model):
                 return []
         return clones.mapped('digest')
 
+    def _patrol_plan_tasks(self, plan):
+        """Include replacement tasks for the same frozen plan, in creation order."""
+        self.env[PREFIX + 'task'].flush_model(['company_id', 'case_id', 'task_type', 'payload'])
+        self.env.cr.execute("""
+            SELECT id FROM meli_optimization_task
+            WHERE company_id=%s AND case_id=%s AND task_type='image.generate'
+              AND payload->>'generation_plan_id'=%s ORDER BY id
+        """, [self.env.company.id, plan.case_id.id, str(plan.id)])
+        return self.env[PREFIX + 'task'].browse([r[0] for r in self.env.cr.fetchall()])
+
     def _patrol_record_plan(self, plan, usage_id: int | None = None) -> int:
         plan.ensure_one()
         plan = plan.sudo()
@@ -177,14 +187,8 @@ class PatrolPlanHistory(models.Model):
         unresolved = not (identity.get('variant_key') and group and digests and payload.get('case_id') == case.id)
         request = self.env[PREFIX + 'garment.request'].sudo().search([
             ('company_id', '=', company), ('plan_id', '=', plan.id), ('case_id', '=', case.id)], limit=1)
-        self.env[PREFIX + 'task'].flush_model(['company_id', 'case_id', 'task_type', 'payload'])
-        self.env.cr.execute("""
-            SELECT id FROM meli_optimization_task
-            WHERE company_id=%s AND case_id=%s AND task_type='image.generate'
-              AND payload->>'generation_plan_id'=%s ORDER BY id
-        """, [company, case.id, str(plan.id)])
         values = dict(plan_id=plan.id, used_at=plan.create_date, state='used',
-                      task_ids=[r[0] for r in self.env.cr.fetchall()], unresolved=unresolved)
+                      task_ids=self._patrol_plan_tasks(plan).ids, unresolved=unresolved)
         if usage_id is not None:
             usage = usages.browse(usage_id).exists()
             if not usage or usage.company_id != plan.company_id:

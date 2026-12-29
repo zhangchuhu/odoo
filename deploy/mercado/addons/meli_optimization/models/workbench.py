@@ -638,6 +638,23 @@ class OperationsWorkbench(models.Model):
         return dict(image_id='source-chart-' + ref, role='size_chart', source='garment_reference',
                     source_task_id=task.id, artifact_id=ref, sha256=artifact.digest, mime_type=artifact.mime_type)
 
+    def _default_source_charts(self, tasks):
+        # Callers without an explicit selection get each detected original once, in source order.
+        witnesses = {}
+        rendered = set()
+        for task in tasks:
+            report = ((task.result or {}).get('visual_qc') or {}).get('report') or {}
+            if report.get('renderer') == 'size-chart-v1':
+                rendered.add(str(report.get('reference_id')))
+            for ref, reason in (report.get('usage') or {}).get('excluded', {}).items():
+                if reason == 'size_chart':
+                    witnesses.setdefault(ref, task.id)
+        source_charts = []
+        for ref in tasks[0].payload.get('source_artifact_ids', []):
+            if ref in witnesses and ref not in rendered:
+                source_charts.append(dict(index=len(tasks) + len(source_charts), artifact_id=ref, task_id=witnesses[ref]))
+        return source_charts
+
     @api.model
     def workbench_image_plan_propose(self, case_id, plan_id, task_ids, source_charts=None):
         case = self._wb_case(case_id, True)
@@ -655,20 +672,7 @@ class OperationsWorkbench(models.Model):
                    'before_value': snapshot.payload.get('image_url'),
                    'scope': snapshot.payload.get('item_id'), 'execution_available': False}
         if source_charts is None:
-            # Callers without an explicit selection get each detected original once, in source order.
-            witnesses = {}
-            rendered = set()
-            for task in tasks:
-                report = ((task.result or {}).get('visual_qc') or {}).get('report') or {}
-                if report.get('renderer') == 'size-chart-v1':
-                    rendered.add(str(report.get('reference_id')))
-                for ref, reason in (report.get('usage') or {}).get('excluded', {}).items():
-                    if reason == 'size_chart':
-                        witnesses.setdefault(ref, task.id)
-            source_charts = []
-            for ref in tasks[0].payload.get('source_artifact_ids', []):
-                if ref in witnesses and ref not in rendered:
-                    source_charts.append(dict(index=len(tasks) + len(source_charts), artifact_id=ref, task_id=witnesses[ref]))
+            source_charts = self._default_source_charts(tasks)
         if not isinstance(source_charts, list):
             raise ValidationError('尺码表选择无效')
         last = -1

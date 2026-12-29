@@ -205,12 +205,15 @@ class PatrolAllocation(models.Model):
                 available.update(row[0] for row in cr.fetchall())
         return {a.id: a for a in artifacts if a.id in available}
 
-    def _patrol_catalog(self, codes):
+    def _patrol_catalog(self, codes, *, library_id=None):
         """Project candidate metadata first. Read no image bytes during allocation."""
         self._authorize('worker')
-        entries = self._visible_library_entries([
+        domain = [
             ('company_id', '=', self.env.company.id), ('collection_archived', '=', False),
-            ('case_id.collection_archived', '=', False), ('gallery_state', '!=', 'primary_only')])
+            ('case_id.collection_archived', '=', False), ('gallery_state', '!=', 'primary_only')]
+        if library_id is not None:
+            domain.append(('id', '=', library_id))
+        entries = self._visible_library_entries(domain)
         summaries = self._library_summaries(entries)
         candidates = {i: _object(s.get('research_candidate')) for i, s in summaries.items()}
         categories = {i: category_code(c.get('visual_category')) for i, c in candidates.items()}
@@ -373,5 +376,6 @@ class PatrolAllocation(models.Model):
             reference=decision['reference'], **{k: selected[k] for k in (
                 'source_platform', 'source_item_id', 'group_key', 'library_id', 'result_hash', 'indices', 'digests')}))
         line._set(dict(state='reserved', attempt=attempt, reasons=[], next_retry_at=False,
-                       decision=dict(decision, candidate_count=len(groups), allocation=selected)))
+                       decision=dict(decision, candidate_count=len(groups), allocation=selected,
+                                     expected_revision=case.revision)))
         return usage.id

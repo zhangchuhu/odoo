@@ -1,0 +1,174 @@
+from unittest.mock import patch
+
+from odoo import fields
+from odoo.tests import tagged
+
+from ..models import optimization
+from ..models.optimization import PREFIX
+from ..models.patrol_usage import USAGE
+from .test_garment_generation import GarmentResultMixin
+from .test_patrol_allocation import PatrolAllocationCase, lines
+from .test_patrol_schedule import ENABLED, key
+
+
+class PatrolGenerationCase(GarmentResultMixin, PatrolAllocationCase):
+    def setUp(self):
+        super().setUp()
+        self.enable_cos()
+        access = type(self.api)._garment_access
+
+        def local_access(ui, write=False):
+            # Check the production gate, but keep all fixture bytes in the test DB.
+            with patch.object(optimization, '_image_mode', return_value='cos_direct'):
+                access(ui, write)
+
+        self.enterContext(patch.object(type(self.api), '_garment_access', local_access))
+        self.tasks = self.env[PREFIX + 'task']
+
+    def reserve(self):
+        line = self.bound_line([55, 56])
+        self.assertIsNone(self.api._patrol_reserve(line))
+        task = self.tasks.browse(line.decision['category']['task_ids'])
+        task._set(dict(state='succeeded', result=dict(facts=[dict(name='服装类别', value='连衣裙')])))
+        usage = self.env[USAGE].browse(self.api._patrol_reserve(line))
+        self.assertEqual(usage.state, 'reserved')
+        return line, usage
+
+    def succeed(self, task, plan, number):
+        claim = task.claim(['image.generate'])
+        result = self.garment_response(task, plan, number)
+        task.complete(claim['lease_token'], claim['lease_epoch'], 'ok', result)
+
+
+@tagged('post_install', '-at_install')
+class TestPatrolGeneration(PatrolGenerationCase):
+    def test_crash_after_commit_and_rebind(self):
+        line, usage = self.reserve()
+        ref = usage.reference
+        first = self.ui._patrol_advance(*self.ui._patrol_claim('scan', fields.Datetime.now()))
+        self.assertEqual((line.state, usage.state), ('generating', 'used'))
+        self.assertEqual(usage.plan_id.id, first['generation_plan_id'])
+        line._set(dict(state='reserved'))  # Replay a stale checkpoint after a lost response.
+        self.env.invalidate_all()
+        self.collect([57])
+        with patch.object(type(self.ui), '_variant_preflight', side_effect=AssertionError):
+            replay = self.api._patrol_generate(line, usage)
+        self.assertEqual(first, replay)
+        self.assertEqual(len(set(first['task_ids'])), len(usage.indices))
+        self.assertEqual(self.tasks.search_count([('case_id', '=', line.case_id.id),
+                                                  ('task_type', '=', 'image.generate')]), len(usage.indices))
+        frozen = usage.plan_id.payload['source_manifest']
+        self.assertEqual([s['origins'][0]['version_id'] for s in frozen], [ref['version_id']] * 2)
+        tasks = self.tasks.browse(first['task_ids'])
+        for number, task in enumerate(tasks, 81):
+            self.succeed(task, usage.plan_id, number)
+        result = self.api._patrol_collect(line)
+        self.assertEqual(result['state'], 'review')
+        self.assertEqual([s['task_id'] for s in result['slots'] if s['kind'] == 'generated'], tasks.ids)
+        self.assertEqual([s['kind'] for s in result['slots']].count('source_chart'), 1)
+        self.api.workbench_garment_binding_unbind(ref['binding_id'], ref['binding_rev'], key())
+        self.assertEqual(self.api._patrol_collect(line)['state'], 'needs_review')
+        self.assertEqual(usage.state, 'used')
+
+    def test_partial_retry_unknown_and_bad_qc(self):
+        line, usage = self.reserve()
+        first = self.api._patrol_generate_step(line)
+        a, b, c, d = self.tasks.browse(first['task_ids'])
+        a._set(dict(state='failed'))
+        self.succeed(b, usage.plan_id, 65)
+        c._set(dict(state='skipped'))
+        d._set(dict(state='succeeded', result=dict(image={})))
+        replacement = self.api.browse(line.case_id.id)._create_image_tasks(line.snapshot_id, [a.payload])
+        self.assertEqual(self.api._patrol_collect(line)['state'], 'generating')
+        self.succeed(replacement.sudo(), usage.plan_id, 66)
+        request = self.env[PREFIX + 'external.request']._append(dict(
+            company_id=self.company.id, task_id=a.id, request_id='lost', state='unknown'))
+        self.assertEqual(self.api._patrol_collect(line)['state'], 'generating')
+        request._set(dict(retry_superseded=True))
+        result = self.api._patrol_collect(line)
+        self.assertEqual(result['state'], 'review')
+        self.assertEqual([s['task_id'] for s in result['slots'][:2]], [replacement.id, b.id])
+        self.assertEqual(result['failed'], [3])
+        self.assertEqual(result['skipped'], [2])
+        self.assertFalse(result['pending'])
+
+    def test_snapshot_and_all_failed(self):
+        line = self.ready(lines(self.api, self.shop))
+        line._set(dict(state='preparing'))
+        self.api._patrol_reference_step(line)
+        usage = self.env[USAGE].browse(self.api._patrol_reserve(line))
+        first = self.api._patrol_generate(line, usage)
+        self.assertEqual(usage.plan_id.payload['source_artifact_ids'], list(map(str, self.originals)))
+        self.tasks.browse(first['task_ids'])._set(dict(state='failed'))
+        result = self.api._patrol_collect(line)
+        self.assertEqual((result['state'], result['slots'], result['failed']), ('failed', [], usage.indices))
+        self.assertEqual(usage.state, 'used')
+
+    def test_disable_and_cross_site_before_dispatch(self):
+        line, usage = self.reserve()
+        self.env['ir.config_parameter'].set_param(ENABLED, '0')
+        self.api._patrol_generate_step(line)
+        self.assertEqual((line.state, usage.state), ('reserved', 'reserved'))
+        self.env['ir.config_parameter'].set_param(ENABLED, '1')
+        self.platform.return_value[2]['affected_sites'].append(dict(site_id='MLA'))
+        self.api._patrol_generate_step(line)
+        self.assertEqual((line.state, usage.state), ('needs_review', 'released'))
+        self.assertFalse(usage.plan_id)
+
+    def test_stale_reservation_cannot_generate_partial_gallery(self):
+        line, usage = self.reserve()
+        self.library._set(dict(payload=dict(self.library.payload, images=self.library.payload['images'][1:])))
+        self.api._patrol_generate_step(line)
+        self.assertEqual((line.state, usage.state), ('needs_review', 'released'))
+        self.assertFalse(usage.plan_id)
+
+    def test_lost_submission_rolls_back_then_reuses_uuid(self):
+        line, usage = self.reserve()
+        request_key = usage.request_key
+        submit = type(self.api)._submit_garment_plan
+
+        def lost(case, *args, **kwargs):
+            submit(case, *args, **kwargs)
+            raise TimeoutError
+
+        with patch.object(type(self.api), '_submit_garment_plan', lost):
+            self.api._patrol_generate_step(line)
+        self.assertEqual((line.state, usage.state), ('reserved', 'reserved'))
+        self.assertFalse(usage.plan_id)
+        requests = self.env[PREFIX + 'garment.request']
+        self.assertFalse(requests.search([('request_key', '=', request_key)]))
+        replay = self.api._patrol_generate_step(line)
+        self.assertEqual(requests.search([('request_key', '=', request_key)]).plan_id.id, replay['generation_plan_id'])
+        self.assertEqual(usage.task_ids, replay['task_ids'])
+
+    def test_changed_reference_before_submit_rechecks_classification(self):
+        line, usage = self.reserve()
+        self.collect([57, 58])
+        self.api._patrol_generate_step(line)
+        self.assertEqual((line.state, usage.state), ('preparing', 'released'))
+        self.api._patrol_reference_step(line)
+        self.assertNotEqual(line.decision['reference']['version_id'], usage.reference['version_id'])
+        self.assertIsNone(self.api._patrol_reserve(line))
+        new = self.tasks.browse(line.decision['category']['task_ids'])
+        self.assertEqual(new.state, 'queued')
+        new._set(dict(state='succeeded', result=dict(facts=[dict(name='服装类别', value='连衣裙')])))
+        second = self.env[USAGE].browse(self.api._patrol_reserve(line))
+        self.assertEqual(second.attempt, 2)
+        self.assertNotEqual(second.request_key, usage.request_key)
+        self.api._patrol_generate_step(line)
+        self.assertEqual(second.state, 'used')
+
+    def test_stock_change_before_dispatch(self):
+        line, usage = self.reserve()
+        self.platform.return_value[0]['variations'][0]['available_quantity'] = 0
+        self.api._patrol_generate_step(line)
+        self.assertEqual((line.state, usage.state), ('needs_review', 'released'))
+        self.assertFalse(usage.plan_id)
+
+    def test_binding_lost_before_submit_blocks_snapshot_fallback(self):
+        line, usage = self.reserve()
+        ref = usage.reference
+        self.api.workbench_garment_binding_unbind(ref['binding_id'], ref['binding_rev'], key())
+        self.api._patrol_generate_step(line)
+        self.assertEqual((line.state, usage.state), ('needs_review', 'released'))
+        self.assertFalse(usage.plan_id)

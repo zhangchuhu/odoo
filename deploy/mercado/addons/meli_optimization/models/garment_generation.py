@@ -248,18 +248,7 @@ class GarmentGeneration(models.Model):
                 resolved = ui._garment_resolve(selection)
                 if resolved['blockers']:
                     raise ValidationError('；'.join(resolved['blockers']))
-                plan = case._freeze_garment_plan(library, selection['indices'], resolved)
-                request = requests.sudo()._append(dict(
-                    company_id=case.company_id.id, case_id=case.id, actor_id=ui.env.uid,
-                    request_key=request_key, request_hash=digest, plan_id=plan.id))
-                payloads = [dict(schema_version='1', generation_plan_id=str(plan.id),
-                                 target_artifact_id=ref, source_artifact_ids=plan.payload['source_artifact_ids'])
-                            for ref in plan.payload['target_artifact_ids']]
-                tasks = case._create_image_tasks(ui._wb_snapshot(case), payloads)
-                response = dict(generation_plan_id=plan.id, task_ids=tasks.ids, target_count=len(tasks))
-                request._set(dict(response=response))
-                ui._patrol_record_plan(plan)
-                return response
+                return case._submit_garment_plan(library, selection['indices'], resolved, request_key, digest)
         except UniqueViolation as exc:
             if exc.diag.constraint_name != requests._unique_request.full_name(requests):
                 raise
@@ -267,6 +256,21 @@ class GarmentGeneration(models.Model):
             raise ConcurrencyError('生成请求已同时提交，请重试') from exc
         except OSError as exc:
             raise ValidationError('图片暂存失败，请重试') from exc
+
+    def _submit_garment_plan(self, library, indices, resolved, request_key, digest, *, usage_id=None):
+        """Atomically freeze the checked selection and enqueue exactly one task per target."""
+        plan = self._freeze_garment_plan(library, indices, resolved)
+        request = self.env[PREFIX + 'garment.request'].sudo()._append(dict(
+            company_id=self.company_id.id, case_id=self.id, actor_id=self.env.uid,
+            request_key=request_key, request_hash=digest, plan_id=plan.id))
+        payloads = [dict(schema_version='1', generation_plan_id=str(plan.id),
+                         target_artifact_id=ref, source_artifact_ids=plan.payload['source_artifact_ids'])
+                    for ref in plan.payload['target_artifact_ids']]
+        tasks = self._create_image_tasks(self._wb_snapshot(self), payloads)
+        response = dict(generation_plan_id=plan.id, task_ids=tasks.ids, target_count=len(tasks))
+        request._set(dict(response=response))
+        self._patrol_record_plan(plan, usage_id)
+        return response
 
     def _freeze_garment_plan(self, library, indices, resolved):
         self.ensure_one()

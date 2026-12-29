@@ -47,8 +47,7 @@ def lines(ui, shop, mode='manual', identifier=ITEM):
     return run.line_ids
 
 
-@tagged('post_install', '-at_install')
-class TestPatrolAllocation(GarmentSelectionCase):
+class PatrolAllocationCase(GarmentSelectionCase):
     def setUp(self):
         super().setUp()
         self.editor.write({'group_ids': [(4, self.env.ref(group).id) for group in (
@@ -80,6 +79,26 @@ class TestPatrolAllocation(GarmentSelectionCase):
         line._set(dict(snapshot_id=self.snap.id, state='ready', decision=dict(line.decision, reference=ref)))
         return line
 
+    def bound_line(self, numbers):
+        self.identity = dict(self.identity, color_name='Blue', color_key=f'id:{numbers[0]}')
+        version = self.collect(numbers)
+        gid = version.garment_id.id
+        line = lines(self.api, self.shop)
+        rows = [dict(shop_id=self.shop.id, item_id=ITEM, variant_key=line.variant_key)]
+        with patch.object(optimization, '_image_mode', return_value='cos_direct'):
+            preview = self.api.workbench_garment_binding_preview(gid, rows)
+            if conflict := preview['rows'][0].get('conflict'):
+                rows = [dict(rows[0], replace_id=conflict['id'], replace_rev=conflict['rev'])]
+                preview = self.api.workbench_garment_binding_preview(gid, rows)
+            self.api.workbench_garment_binding_apply(gid, rows, preview['digest'], key())
+        self.api._patrol_prepare(line)
+        self.api._patrol_reference_step(line)
+        self.assertEqual(line.decision['reference']['kind'], 'bound')
+        return line
+
+
+@tagged('post_install', '-at_install')
+class TestPatrolAllocation(PatrolAllocationCase):
     def test_balanced_reservation(self):
         line = self.ready(lines(self.api, self.shop))
         second = lines(self.api, self.shop)
@@ -126,23 +145,6 @@ class TestPatrolAllocation(GarmentSelectionCase):
         self.assertEqual(preview.state, 'check')
         self.assertEqual(preview.reasons, ['history_unknown'])
         self.assertEqual(preview.run_id.counts['exceptions'], 1)
-
-    def bound_line(self, numbers):
-        self.identity = dict(self.identity, color_name='Blue', color_key=f'id:{numbers[0]}')
-        version = self.collect(numbers)
-        gid = version.garment_id.id
-        line = lines(self.api, self.shop)
-        rows = [dict(shop_id=self.shop.id, item_id=ITEM, variant_key=line.variant_key)]
-        with patch.object(optimization, '_image_mode', return_value='cos_direct'):
-            preview = self.api.workbench_garment_binding_preview(gid, rows)
-            if conflict := preview['rows'][0].get('conflict'):
-                rows = [dict(rows[0], replace_id=conflict['id'], replace_rev=conflict['rev'])]
-                preview = self.api.workbench_garment_binding_preview(gid, rows)
-            self.api.workbench_garment_binding_apply(gid, rows, preview['digest'], key())
-        self.api._patrol_prepare(line)
-        self.api._patrol_reference_step(line)
-        self.assertEqual(line.decision['reference']['kind'], 'bound')
-        return line
 
     def test_rebinding_replaces_classification_evidence_on_unchanged_snapshot(self):
         self.enable_cos()
