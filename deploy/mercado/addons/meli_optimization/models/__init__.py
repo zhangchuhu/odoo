@@ -38,3 +38,4 @@ from . import screening_run, screening_dispatch
 from . import ranked_gallery
 from . import keyword_collection
 from . import shipping_plan
+from . import patrol_run, patrol_policy
