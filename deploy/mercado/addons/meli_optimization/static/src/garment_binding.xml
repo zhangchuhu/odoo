@@ -1,0 +1,88 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<templates xml:space="preserve">
+<t t-name="meli_optimization.GarmentBindingPanel">
+  <div class="mw-preview mw-binding">
+    <p t-if="state.error" role="alert" class="mw-binding-warning" t-esc="state.error"/>
+    <p t-if="state.notice" role="status" t-esc="state.notice"/>
+    <button t-if="!state.list" class="mw-button" t-on-click="load">重新读取</button>
+    <t t-else="">
+      <div class="mw-actions">
+        <img t-if="state.detail.lines.length" t-att-src="thumbnail(state.detail.lines[0])" alt="图库首图"/>
+        <strong>公司图库 #<t t-esc="props.garmentId"/> · <t t-esc="state.detail.color_name || '颜色未知'"/></strong>
+        <span>当前可见绑定 <t t-esc="state.list.total"/> 条</span>
+      </div>
+      <t t-if="state.canEdit">
+        <div t-if="state.stores.length" class="mw-library-filters">
+          <label>目标店铺
+            <select t-on-change="ev => this.switchShop(+ev.target.value)" t-att-disabled="state.busy and state.busy !== 'preview'">
+              <option value="0">请选择店铺</option>
+              <option t-foreach="state.stores" t-as="shop" t-key="shop.id" t-att-value="shop.id"
+                t-att-selected="shop.id === state.shopId">#<t t-esc="shop.id"/> · <t t-esc="shop.name"/></option>
+            </select>
+          </label>
+          <label>商品 ID（空格、逗号或换行分隔）
+            <textarea rows="2" placeholder="MLM1234567890" t-model="state.text" t-att-disabled="!state.shopId || state.busy"/>
+          </label>
+          <button class="mw-button" t-on-click="addBatch" t-att-disabled="state.busy || !state.shopId || !state.text.trim()">读取并加入预览</button>
+        </div>
+        <p t-else="" class="mw-note">暂无可用的墨西哥跨境店铺，请核对店铺授权。</p>
+        <p t-if="state.stores.length" class="mw-note">可切换店铺分批添加。每行选择一组颜色和花型，包含该组全部尺码。改绑时，请在新图库记录中添加原商品并确认改绑。</p>
+        <article t-foreach="state.rows" t-as="row" t-key="row.id">
+          <div class="mw-actions">
+            <label><input type="checkbox" t-att-disabled="state.busy" t-att-checked="row.selected"
+              t-on-change="() => this.toggle(row)"/> #<t t-esc="row.input.shop_id"/> · <t t-esc="shopName(row.input.shop_id)"/> · <strong t-esc="row.input.item_id"/></label>
+            <span t-esc="row.info.title"/>
+            <button class="mw-link" t-on-click="() => this.remove(row)" t-att-disabled="state.busy">移除</button>
+          </div>
+          <div class="mw-actions">
+            <button t-foreach="row.info.variants" t-as="v" t-key="v_index" class="mw-button"
+              t-att-aria-pressed="row.input.variant_key === v.variant_key ? 'true' : 'false'"
+              t-att-disabled="state.busy || v.reason || !v.variant_key" t-on-click="() => this.chooseVariant(row,v.variant_key)">
+              <img t-if="v.thumbnail" t-att-src="v.thumbnail" alt="商品缩略图" referrerpolicy="no-referrer"/>
+              <t t-esc="v.label"/> <small t-esc="v.sizes.join(' / ')"/>
+            </button>
+          </div>
+          <div t-if="row.selected and row.info.needs_anchor" class="mw-actions">
+            <span>请选择同色依据</span>
+            <button t-foreach="state.detail.lines" t-as="line" t-key="line.id" class="mw-button"
+              t-att-aria-pressed="row.input.anchor_line_id === line.id ? 'true' : 'false'"
+              t-att-disabled="state.busy" t-on-click="() => this.chooseAnchor(row,line.id)">
+              <img t-att-src="thumbnail(line)" t-att-alt="'图库图片 ' + line.position" loading="lazy"/>
+            </button>
+          </div>
+          <label t-if="row.selected and row.info.conflict">
+            <input type="checkbox" t-att-disabled="state.busy" t-on-change="ev => this.replace(row,ev.target.checked)"
+              t-att-checked="row.input.replace_id === row.info.conflict.id and row.input.replace_rev === row.info.conflict.rev"/>
+            确认从图库 #<t t-esc="row.info.conflict.garment_id"/> 改绑到当前记录
+          </label>
+          <p class="mw-binding-warning" t-if="row.info.reason" t-esc="row.info.reason"/>
+        </article>
+        <div t-if="state.rows.length" class="mw-actions">
+          <button class="mw-button" t-on-click="preview" t-att-disabled="state.busy || !selected.length">重新预览所选</button>
+          <button class="mw-button primary" t-att-disabled="!canSave" t-on-click="save">保存所选绑定（<t t-esc="selected.length"/>）</button>
+        </div>
+      </t>
+      <div class="mw-actions">
+        <strong>已绑定商品</strong>
+        <button class="mw-link" t-att-disabled="state.busy" t-on-click="() => this.goToPage(state.list.page)">刷新</button>
+      </div>
+      <p t-if="!state.list.total" class="mw-note">暂无可见绑定。</p>
+      <div t-foreach="state.list.rows" t-as="binding" t-key="binding.id" class="mw-actions mw-binding-item">
+        <span>#<t t-esc="binding.shop_id"/> · <t t-esc="binding.shop_name"/></span>
+        <strong t-esc="binding.item_id"/><span t-esc="binding.label"/>
+        <small><t t-esc="binding.actor"/> · <t t-esc="binding.bound_at"/> UTC</small>
+        <button t-if="state.canEdit" class="mw-link" t-att-disabled="state.busy" t-on-click="() => this.unbind(binding)">解绑</button>
+      </div>
+      <nav t-if="state.list.total > state.list.limit" class="mw-actions" aria-label="已绑定商品分页">
+        <button class="mw-button" t-att-disabled="state.busy || !state.list.page" t-on-click="() => this.goToPage(state.list.page-1)">上一页</button>
+        第 <t t-esc="state.list.page+1"/> 页
+        <button class="mw-button" t-att-disabled="state.busy || (state.list.page+1)*state.list.limit >= state.list.total" t-on-click="() => this.goToPage(state.list.page+1)">下一页</button>
+      </nav>
+    </t>
+    <div class="mw-actions">
+      <span role="status" t-if="state.busy" t-esc="state.busy === 'write' ? '正在保存…' : '正在读取…'"/>
+      <button class="mw-button" t-on-click="() => props.onClose()">关闭</button>
+    </div>
+  </div>
+</t>
+</templates>

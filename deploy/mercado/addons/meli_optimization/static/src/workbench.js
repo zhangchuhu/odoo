@@ -3,6 +3,7 @@ import { Component, onWillStart, useState, useEffect, onWillUnmount } from '@odo
 import { registry } from '@web/core/registry';
 import { useService } from '@web/core/utils/hooks';
 import { user } from '@web/core/user';
+import { GarmentBindingPanel, bindingStores } from './garment_binding';
 import { ScreeningRunPanel } from './screening_run';
 import { session } from '@web/session';
 import { makeLibraryList, searchGroupRows, rankingDetails, rankingProgressText, rankedTaskVisible, garmentUsage, garmentScope, garmentPrice, candidateRows, displayValue, moveSelection, productFactsView, libraryGalleryLabel, libraryMetadataOrigin, productSourceImages, groupResearchRetries, visibleCollectionTasks, groupImageTasks, imagePlanGroups, imageReviewWaiting, workbenchLocation, workbenchListPosition, collectionSubmission } from './workbench_helpers';
@@ -16,7 +17,7 @@ const SIZE_CHART_FIELDS = {
 
 export class OptimizationWorkbench extends Component {
     static template = 'meli_optimization.Workbench';
-    static get components() { return { ScreeningRunPanel }; }
+    static get components() { return { ScreeningRunPanel, GarmentBindingPanel }; }
     bulkActivity(busy,dirty) { this.state.bulkBusy=busy; this.state.bulkDirty=dirty; }
     showRuns(id=false) {
         if (this.state.bulkBusy) return;
@@ -156,7 +157,7 @@ export class OptimizationWorkbench extends Component {
             if (!this.state.modal) return;
             const dialog = document.querySelector('.mw-modal');
             const previous = document.activeElement;
-            const controls = () => [...dialog.querySelectorAll('button,input,select,a[href],summary')].filter(el => !el.disabled);
+            const controls = () => [...dialog.querySelectorAll('button,input,textarea,select,a[href],summary')].filter(el => !el.disabled);
             controls()[0]?.focus();
             const trap = (event) => {
                 if (event.key !== 'Tab') return;
@@ -1164,10 +1165,24 @@ export class OptimizationWorkbench extends Component {
         const message = error.data?.message || error.message || '公司图库加载失败，请重试';
         this.notification.add(message, {type:'danger'});
     }
+    get garmentBindingStores() {
+        return bindingStores(this.state.scope);
+    }
+    openGarmentBindings(id) {
+        this.state.garments.bindingId = id;
+        this.state.modal = 'garment-binding';
+    }
+    bindingsChanged() {
+        const list = this.state.garments.page;
+        return this.loadGarments(list.page,list.applied);
+    }
     async loadGarments(page, filters, scope='page') {
         const list = this.state.garments[scope];
         const current = this.garmentRequest(scope,'pageRequest');
         const applied = {...filters};
+        if (applied.bindingShopId) applied.bindingShopId = Number(applied.bindingShopId);
+        else delete applied.bindingShopId;
+        if (applied.bindingItemId) applied.bindingItemId = applied.bindingItemId.trim().toUpperCase();
         list.fetching = true;
         try {
             const result = await this.rpc('workbench_garments',[applied,page]);

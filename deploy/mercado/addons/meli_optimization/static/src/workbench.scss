@@ -415,3 +415,16 @@
   .mw-actions { margin: 0; align-items: center; flex-wrap: wrap; }
   summary { margin: 12px 0; color: #295ec1; cursor: pointer; }
 }
+.meli-workbench .mw-binding {
+  .mw-actions {flex-wrap:wrap;gap:12px;margin:12px 0;overflow-wrap:anywhere;}
+  .mw-library-filters {padding:16px;align-items:center;}
+  .mw-library-filters label:nth-child(2) {flex:2;}
+  textarea {font:inherit;padding:8px;border:1px solid #dce3ed;border-radius:4px;resize:vertical;}
+  article, .mw-binding-item {border-top:1px solid #e1e7ef;padding-top:12px;}
+  article .mw-link, .mw-binding-item small {margin-left:auto;}
+  img {width:58px;height:68px;object-fit:contain;}
+  .mw-button[aria-pressed] {display:flex;align-items:center;gap:8px;white-space:normal;padding:5px;}
+  .mw-button[aria-pressed=true] {box-shadow:0 0 0 2px var(--mw-blue);background:#f3f8fc;}
+  .mw-binding-warning {color:#a34210;margin:8px 0;}
+  > .mw-actions:last-child {justify-content:flex-end;}
+}
