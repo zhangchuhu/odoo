@@ -31,7 +31,7 @@ const beijing = new Intl.DateTimeFormat('zh-CN',{
 
 export class PatrolPanel extends Component {
     static template = 'meli_optimization.PatrolPanel';
-    static props = {shopId:Number, onReview:Function};
+    static props = {shopId:Number, onReview:Function, onOpenCase:{type:Function,optional:true}};
 
     setup() {
         this.orm = useService('orm');
@@ -160,7 +160,7 @@ export class PatrolPanel extends Component {
     }
     show(view,policyId=null,runId=null) {
         if (this.state.writing) return;
-        Object.assign(this.state,blankDetail(),{view,policyId,runId,notice:'',form:null});
+        Object.assign(this.state,blankDetail(),{view,policyId,runId,history:emptyPage(),notice:'',form:null});
         return this.request(current=>this.read(current,0));
     }
     edit(policy=null) {
@@ -195,6 +195,13 @@ export class PatrolPanel extends Component {
         Object.assign(this.state,blankDetail(),{view:'detail',form:null,runId:run_id,policyId:policy.id,
             notice:merged ? labels.scan_in_progress : '已提交后台巡检'});
         await this.read(current);
+    }
+    get canRetryInstant() {
+        const s = this.state;
+        return s.view === 'edit' && s.instant && s.saved?.state === 'active' && !s.writing;
+    }
+    retryInstant() {
+        if (this.canRetryInstant) return this.manage(this.state.saved,'run');
     }
     save(activate) {
         const s = this.state;

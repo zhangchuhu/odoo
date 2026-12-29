@@ -47,7 +47,7 @@
         </article>
       </div>
       <div t-elif="state.view === 'history'" class="pt-stack">
-        <div t-if="!state.history.total" class="mw-card mw-empty">暂无巡检历史</div>
+        <div t-if="!state.history.total and !state.error" class="mw-card mw-empty" t-esc="state.loading ? '正在读取巡检历史…' : '暂无巡检历史'"/>
         <article class="mw-card pt-bar" t-foreach="state.history.rows" t-as="entry" t-key="entry.id">
           <div>
             <h2>#<t t-esc="entry.id"/> · <t t-esc="entry.criteria.name"/> <span class="pt-tag" t-esc="label(entry.mode)"/></h2>
@@ -129,10 +129,12 @@
       </div>
       <t t-if="currentPage.total > currentPage.limit" t-call="meli_optimization.PatrolPager"/>
       <div t-if="f" class="pt-bar pt-footer">
-        <label t-if="state.status !== 'active' and state.jobs.enabled"><input type="checkbox" t-model="state.instant"/> 启用后立即巡检一次</label>
+        <span t-if="canRetryInstant" class="pt-warning">任务已启用，尚未确认本次立即巡检是否提交。</span>
+        <label t-elif="state.status !== 'active' and state.jobs.enabled"><input type="checkbox" t-model="state.instant"/> 启用后立即巡检一次</label>
         <span t-else="" t-esc="state.status === 'active' ? '保存后保持启用，下一轮应用新条件' : '仅保存配置'"/>
         <div class="mw-actions">
           <button class="mw-button" t-att-disabled="!valid" t-on-click="() => this.save(false)" t-esc="state.status === 'draft' ? '保存草稿' : '保存修改'"/>
+          <button t-if="canRetryInstant" class="mw-button primary" t-on-click="retryInstant">重试立即巡检</button>
           <button t-if="state.status !== 'active'" class="mw-button primary" t-att-disabled="!valid || !state.jobs.enabled" t-on-click="() => this.save(true)"><i class="fa fa-check"/> <t t-esc="f.id ? '保存并启用' : '创建并启用'"/></button>
         </div>
       </div>
@@ -228,6 +230,7 @@
             <t t-if="line.publication_id"> · 发布单 #<t t-esc="line.publication_id"/></t>
           </p>
           <p t-if="target.picture_ids?.length">在售图序 · <t t-esc="target.picture_ids.join('、')"/></p>
+          <button class="mw-button" t-if="line.state === 'occupied' and line.case_id and props.onOpenCase" t-on-click="() => props.onOpenCase(line.shop_id,line.case_id)">查看已有优化记录</button>
           <button class="mw-button primary" t-if="line.state === 'review' and line.mode !== 'preview'" t-on-click="() => props.onReview(line.id,line.case_id)">查看审批</button>
         </div>
       </details>

@@ -350,3 +350,65 @@ test('editing thresholds cancels an in-flight poll and refuses invalid preview i
     assert.equal(calls.length,before);
     destroy();
 });
+
+test('history discards the previous policy before a delayed or rejected query',async()=>{
+    const {p,destroy} = await patrol();
+    let fail;
+    p.orm.call = async (model,method,[page,runId,policy]) => {
+        assert.equal(method,'workbench_patrol_runs');
+        if (policy===31) return {rows:[{id:11,policy_id:31}],total:1,page};
+        return new Promise((_,reject)=>{fail=reject;});
+    };
+    await p.show('history',31);
+    assert.equal(p.state.history.rows[0].id,11);
+    const pending = p.show('history',32);
+    assert.equal(p.state.policyId,32);
+    assert.deepEqual(p.state.history.rows,[]);
+    fail(Error('timeout'));
+    await pending;
+    assert.equal(p.state.error,'timeout');
+    assert.equal(p.state.history.total,0);
+    assert.deepEqual(p.state.history.rows,[]);
+    destroy();
+});
+
+test('immediate run can retry a lost receipt directly after activation with its original UUID',async()=>{
+    const {p,calls,destroy} = await patrol();
+    p.state.instant = true;
+    const call = p.orm.call;
+    let failed;
+    p.orm.call = (...args) => {
+        if (args[1] === 'workbench_patrol_run' && !failed) {
+            failed = args[2];
+            throw Error('timeout');
+        }
+        return call(...args);
+    };
+    await p.save(true);
+    assert.equal(p.state.error,'timeout');
+    assert.equal(p.state.status,'active');
+    assert.ok(p.canRetryInstant);
+    await Promise.all([p.retryInstant(),p.retryInstant()]);
+    assert.equal(p.state.runId,45);
+    assert.ok(!p.canRetryInstant);
+    assert.deepEqual(calls.filter(([m])=>/_(save|resume|run)$/.test(m)).map(([m])=>m.split('_').pop()),['save','resume','run']);
+    assert.deepEqual(calls.find(([m])=>m==='workbench_patrol_run')[1],failed);
+    destroy();
+});
+
+test('occupied lines open the linked case only while the originating shop stays selected',async()=>{
+    const {OptimizationWorkbench} = await component('workbench');
+    const ui = Object.create(OptimizationWorkbench.prototype);
+    ui.state = {section:'patrol',selection:1584};
+    const opened = [];
+    ui.navigate = async section=>{ui.state.section=section;};
+    ui.open = async id=>opened.push([ui.state.selection,id]);
+    await ui.openPatrolCase(1585,2);
+    assert.equal(ui.state.section,'patrol');
+    await ui.openPatrolCase(1584,12);
+    assert.deepEqual(opened,[[1584,12]]);
+    ui.state.section='patrol';
+    ui.navigate = async section=>Object.assign(ui.state,{section,selection:1585});
+    await ui.openPatrolCase(1584,13);
+    assert.deepEqual(opened,[[1584,12]]);
+});

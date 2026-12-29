@@ -838,10 +838,13 @@ export class OptimizationWorkbench extends Component {
             this.state.detail=detail; this.state.tab=detail.collection ? 'tasks' : 'snapshot'; this.state.selections={}; this.state.preview=null;
         },null,true);
     }
-    async openPatrolReview(lineId, caseId) {
-        if (!caseId) return;
+    async openPatrolCase(shopId, caseId) {
+        if (!caseId || this.state.section !== 'patrol' || this.state.selection !== shopId) return;
         await this.navigate('cases');
-        if (this.state.section === 'cases') await this.open(caseId);
+        if (!this.disposed && this.state.section === 'cases' && this.state.selection === shopId) await this.open(caseId);
+    }
+    openPatrolReview(lineId, caseId) {
+        return this.openPatrolCase(this.state.selection, caseId);
     }
     async navigate(section) {
         if (this.state.bulkBusy || this.state.garments?.bindingWriting) return;

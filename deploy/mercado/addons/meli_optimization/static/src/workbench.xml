@@ -45,7 +45,7 @@
       <t t-if="state.section === 'garments' and state.garments.enabled" t-call="meli_optimization.GarmentPage"/>
       <t t-elif="state.section === 'tokens' and state.data?.can_manage_tokens" t-call="meli_optimization.TokenPage"/>
       <t t-elif="state.section === 'patrol'">
-        <PatrolPanel t-if="typeof state.selection === 'number' and state.data?.can_edit" t-key="state.selection" shopId="state.selection" onReview.bind="openPatrolReview"/>
+        <PatrolPanel t-if="typeof state.selection === 'number' and state.data?.can_edit" t-key="state.selection" shopId="state.selection" onOpenCase.bind="openPatrolCase" onReview.bind="openPatrolReview"/>
         <div t-elif="!state.loading" class="mw-card mw-empty">请在顶部选择已授权的墨西哥跨境店铺。</div>
       </t>
       <t t-elif="state.data">
