@@ -6,7 +6,9 @@ from odoo.addons.meli_platform_adapter import transport
 from odoo.exceptions import AccessError, ValidationError
 from odoo.tests import tagged
 
+from ..domain.screening import ScreeningCheckError
 from ..models.optimization import PREFIX, bounded
+from .test_patrol_allocation import lines
 from .test_patrol_generation import PatrolGenerationCase
 from .test_patrol_scan import page
 from .test_patrol_schedule import key
@@ -187,19 +189,105 @@ class TestPatrolReview(PatrolReviewCase):
         self.assertFalse(line.proposal_id)
         self.assertFalse(usage.confirmation_id)
 
-    def test_redo_checks_current_stock_orders_and_uses_new_group(self):
-        line, usage = self.generated()
-        stock = self.platform.return_value[0]['variations'][0]
-        stock['available_quantity'] = 1
-        with self.assertRaises(ValidationError):
-            self.api.workbench_patrol_redo(line.id, line.revision, key())
-        stock['available_quantity'] = 22
+    def advance_redo(self, line):
+        claim = self.ui._patrol_claim('scan', fields.Datetime.now())
+        self.assertEqual(claim[:2], ('line', line.id))
+        self.ui._patrol_advance(*claim)
+        self.env.invalidate_all()
+
+    def paid_group(self, item_id, oid):
         created = (fields.Datetime.now().replace(tzinfo=timezone.utc) - timedelta(hours=1)).isoformat()
-        self.reads['/marketplace/orders/search'] = page([dict(config=dict(items=[dict(id=line.item_id)]),
-            orders=[dict(id=i, status='paid', seller=dict(id=482), date_created=created) for i in (9, 10, 11)])])
-        with self.assertRaises(ValidationError):
-            self.api.workbench_patrol_redo(line.id, line.revision, key())
-        self.reads['/marketplace/orders/search'] = page([])
+        return dict(config=dict(items=[dict(id=item_id)]),
+                    orders=[dict(id=oid, status='paid', seller=dict(id=482), date_created=created)])
+
+    def test_redo_checks_latest_stock_after_order_pages(self):
+        line, usage = self.generated()
+        self.api.workbench_patrol_redo(line.id, line.revision, key())
+        self.advance_redo(line)
+        self.platform.return_value[0]['variations'][0]['available_quantity'] = 1
+        self.advance_redo(line)
+        self.assertEqual((line.state, line.reasons), ('missed', ['stock_gt']))
+        self.assertEqual(usage.state, 'used')
+
+    def test_redo_checks_new_paid_orders(self):
+        line, usage = self.generated()
+        self.reads['/marketplace/orders/search'] = page([self.paid_group(line.item_id, i) for i in (9, 10, 11)])
+        self.api.workbench_patrol_redo(line.id, line.revision, key())
+        self.advance_redo(line)
+        self.advance_redo(line)
+        self.assertEqual((line.state, line.reasons), ('missed', ['orders_lt']))
+        self.assertEqual(line.decision['redo']['orders'], 3)
+        self.assertEqual(line.orders, 0)
+        self.assertEqual(line.attempt, usage.attempt)
+
+    def test_redo_preserves_page_and_exclusion_across_rate_limit(self):
+        line, usage = self.generated()
+        reads = []
+        first = [self.paid_group(line.item_id if oid == 1 else 'MLM14', oid) for oid in range(1, 51)]
+
+        def read(path, query=()):
+            if path != '/marketplace/orders/search':
+                return self.reads[path]
+            args = dict(query)
+            reads.append((int(args['offset']), args['date_created.from'], args['date_created.to']))
+            if len(reads) == 2:
+                raise ScreeningCheckError('order_search', 'platform_http_error', 'slow',
+                                          dict(http_status=429, retry_after=75))
+            if args['offset'] == '0':
+                return page(first, 51)
+            return page([self.paid_group(line.item_id, 51)], 51, 50)
+
+        with patch.object(type(self.api), '_screen_reader', return_value=read), \
+                patch.object(fields.Datetime, 'now', return_value=fields.Datetime.now()) as clock:
+            args = (line.id, line.revision, key())
+            receipt = self.api.workbench_patrol_redo(*args)
+            self.assertFalse(reads)
+            self.advance_redo(line)
+            self.assertEqual(len(reads), 1)
+            self.assertEqual(line.redo_checkpoint['offset'], 50)
+            self.assertEqual(line.state, 'preparing')
+            self.assertFalse(line.decision['eligible'])
+            self.assertEqual(self.api._patrol_prepare(lines(self.api, self.shop))['code'], 'patrol_active')
+            with self.assertRaises(ValidationError):
+                self.api._patrol_reserve(line)
+            with self.assertRaises(ValidationError):
+                self.api._patrol_guard_manual(line.case_id)
+            self.advance_redo(line)
+            self.assertEqual(line.next_retry_at, clock.return_value + timedelta(seconds=75))
+            self.assertEqual(line.redo_checkpoint['offset'], 50)
+            self.assertEqual(self.api.workbench_patrol_redo(*args), receipt)
+            self.assertIsNone(self.ui._patrol_claim('scan', clock.return_value))
+            clock.return_value = line.next_retry_at
+            self.advance_redo(line)
+            self.assertEqual([r[0] for r in reads], [0, 50, 50])
+            self.assertEqual(len(set(r[1:] for r in reads)), 1)
+            self.assertFalse(line.decision['eligible'])
+            self.advance_redo(line)
+            self.assertFalse(line.redo_checkpoint)
+            self.assertTrue(line.decision['eligible'])
+            self.assertEqual(line.decision['redo']['orders'], 2)
+            self.assertEqual(line.attempt, usage.attempt)
+            self.assertEqual(line.state, 'preparing')
+
+    def test_redo_exhausted_retries_stop_before_allocation(self):
+        line, usage = self.generated()
+        self.api.workbench_patrol_redo(line.id, line.revision, key())
+        error = ScreeningCheckError('order_search', 'platform_http_error', 'slow', dict(http_status=503))
+        with patch.object(type(self.api), '_screen_reader', side_effect=error), \
+                patch.object(fields.Datetime, 'now', return_value=fields.Datetime.now()) as clock:
+            for delay in (5, 10):
+                self.advance_redo(line)
+                self.assertEqual(line.next_retry_at, clock.return_value + timedelta(seconds=delay))
+                clock.return_value = line.next_retry_at
+            self.advance_redo(line)
+        self.assertEqual(line.state, 'check')
+        self.assertFalse(line.redo_checkpoint)
+        self.assertFalse(line.decision['eligible'])
+        self.assertEqual(usage.state, 'used')
+        self.assertEqual(line.attempt, usage.attempt)
+
+    def test_redo_uses_new_group(self):
+        line, usage = self.generated()
         image = self.pair(self.library.case_id, 93)
         payload = dict(images=[dict(artifact_id=str(image['artifact_id']), mime_type='image/png', sha256=image['digest'])],
                        research_candidate=dict(platform='shein-us', item_id='93', visual_category='dress', sold_display='10'))
@@ -214,7 +302,10 @@ class TestPatrolReview(PatrolReviewCase):
         self.assertFalse(line.manifest)
         with self.assertRaises(ValidationError):
             self.api.workbench_patrol_review(line.id)
-        self.api._patrol_reference_step(line)
+        self.advance_redo(line)
+        self.advance_redo(line)
+        self.advance_redo(line)
+        self.assertEqual(line.state, 'ready')
         self.assertTrue(self.api._patrol_reserve(line))
         self.assertEqual(line.attempt, 2)
         self.assertEqual(self.api._patrol_current_usage(line).library_id, other)

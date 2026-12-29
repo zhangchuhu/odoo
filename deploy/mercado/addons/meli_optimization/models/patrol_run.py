@@ -99,6 +99,8 @@ class PatrolLine(models.Model):
     next_retry_at = fields.Datetime()
     lease_id = fields.Char()
     lease_until = fields.Datetime()
+    # Keep order page evidence private, outside the operator-visible decision.
+    redo_checkpoint = ExactJson()
     manifest_revision = fields.Integer()
     manifest = ExactJson()
     approved_at = fields.Datetime()

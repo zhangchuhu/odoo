@@ -1,4 +1,6 @@
 """Human review of one frozen generation attempt, independent of publication."""
+from copy import deepcopy
+from datetime import timedelta
 from functools import cache
 
 from odoo import api, fields, models
@@ -6,11 +8,12 @@ from odoo.exceptions import AccessError, ValidationError
 
 from ..domain.patrol_filter import evaluate
 from ..domain.patrol_target import verified_targets
+from ..domain.screening import ScreeningCheckError, timestamp
 from .garment_generation import _id
 from .optimization import PREFIX, bounded
 from .patrol_policy import _identity, _utc
 from .patrol_run import LINE
-from .patrol_scan import _order_page, _WEEK
+from .patrol_scan import _groups, _order_page, _WEEK
 from .workbench import _PATROL_APPROVAL
 
 
@@ -135,7 +138,6 @@ class PatrolReview(models.Model):
             raise ValidationError('审批单已变化，请刷新')
         line = line.with_env(ui.env).sudo()
         scope = ui._patrol_scope(line) if action in ('draft', 'approve') else None
-        redo = ui._patrol_redo_eligibility(line) if action == 'redo' else None
 
         # Read the marketplace before acquiring any product lock. Serialize with
         # changes to binding, SKU membership, task results and other reviewers.
@@ -174,10 +176,11 @@ class PatrolReview(models.Model):
             if action == 'skip':
                 vals.update(state='skipped')
             else:
-                decision = dict(line.decision, redo=redo)
-                for name in ('reference', 'allocation', 'category', 'generation', 'candidate_count', 'expected_revision'):
-                    decision.pop(name, None)
-                vals.update(state='preparing', decision=decision, manifest=None, manifest_revision=0)
+                # Keep the active variant exclusion until the worker verifies
+                # fresh evidence. The receipt never waits on marketplace IO.
+                decision = dict(line.decision, eligible=False, redo=dict(stage='queued'))
+                vals.update(state='preparing', decision=decision, manifest=None, manifest_revision=0,
+                            redo_checkpoint=dict(stage='queued', usage_id=usage.id))
         line._set(vals)
         response = dict(state=line.state, revision=line.revision, confirmation_id=line.confirmation_id.id,
                         digest=(line.manifest or {}).get('digest'), publish_enabled=ui._store_feature('patrol_publish_enabled'))
@@ -198,28 +201,86 @@ class PatrolReview(models.Model):
         usage._set(dict(confirmation_id=confirmation, decision=dict(event, accept_partial=accept_partial,
                         manifest=manifest, proposal_id=proposal['id'], proposal_digest=proposal['digest'])))
 
-    def _patrol_redo_eligibility(self, line):
-        """Keep the original scan evidence intact. Redo uses a new complete 168-hour window."""
-        shop = self._patrol_shop(line.shop_id.id, _identity(line.run_id))
-        groups = self._patrol_targets(shop.id, line.item_id)
-        self._patrol_check_target(line, self._wb_case(line.case_id.id, True), groups)
-        current = next(g for g in groups if not g['reason'] and g['target']['variant_key'] == line.variant_key)
-        end = _utc(fields.Datetime.now())
-        cp = dict(items=[line.item_id], stage='orders', offset=0, orders={}, splits=[],
-                  windows=[[(end - _WEEK).isoformat(), end.isoformat()]])
+    def _patrol_reference_step(self, line):
+        if not line.redo_checkpoint:
+            return super()._patrol_reference_step(line)
+        # Each advance runs under the existing preparing lease. The dispatcher
+        # fences the checkpoint by stage, token, deadline and line revision.
+        run = line.run_id
+        usage = self._patrol_current_usage(line)
+        self._patrol_check_attempt(line, usage)
+        if (line.state != 'preparing' or self.env.uid != run.actor_id.id or line.confirmation_id
+                or usage.state != 'used' or line.redo_checkpoint['usage_id'] != usage.id
+                or (usage.decision or {}).get('action') != 'redo'):
+            raise AccessError('巡检重做状态或执行人不匹配')
+        now = fields.Datetime.now()
+        if not self._store_feature('patrol_enabled'):
+            line._set(dict(next_retry_at=now + timedelta(minutes=5)))
+            return dict(blocked=True, code='patrol_disabled')
+        cp = deepcopy(line.redo_checkpoint)
+        if cp['stage'] == 'queued':
+            end = _utc(now)
+            cp.update(items=[line.item_id], stage='orders', offset=0, orders={}, splits=[],
+                      end=end.isoformat(), windows=[[(end - _WEEK).isoformat(), end.isoformat()]])
         try:
+            shop = self._patrol_shop(line.shop_id.id, _identity(run))
             read = self._screen_reader(shop)
-            self._screen_verify_identity(shop, read)
-            while cp['stage'] == 'orders':
-                _order_page(line.run_id, cp, read)
-        except (ValueError, TypeError, KeyError, AttributeError) as exc:
-            raise ValidationError('近期订单无法核验，请稍后重试') from exc
+            cached = cache(read)
+            self._screen_verify_identity(shop, cached)
+            if cp['stage'] == 'orders':
+                # _order_page can mutate its input before a transient failure.
+                # Persist only completed pages or bounded order-detail batches.
+                progress = deepcopy(cp)
+                _order_page(run, progress, read)
+                if progress['stage'] == 'verify_catalog':
+                    progress['stage'] = 'target'
+                decision = dict(line.decision, redo=dict(stage=progress['stage'], checked_at=cp['end']))
+                line._set(dict(redo_checkpoint=progress, decision=decision, reasons=[],
+                               retry_count=0, next_retry_at=False))
+                return dict(state=line.state)
+            if cp['stage'] != 'target' or cp['windows']:
+                raise ValueError
+            groups = _groups(run, line.item_id, cached)
+            return self._patrol_finish_redo(line, cp, groups)
+        except (ValidationError, ValueError, TypeError, KeyError, AttributeError) as exc:
+            code = 'redo_unverified'
+            if isinstance(exc, ScreeningCheckError):
+                code = exc.code
+                status = exc.details.get('http_status', 0)
+                if line.retry_count < 2 and (code == 'platform_request_failed' or status in (408, 429) or status >= 500):
+                    delay = max(5 * 2**line.retry_count, exc.details.get('retry_after', 0))
+                    line._set(dict(redo_checkpoint=cp, reasons=[code], retry_count=line.retry_count + 1,
+                                   next_retry_at=fields.Datetime.now() + timedelta(seconds=delay)))
+                    return dict(state=line.state, code=code)
+            decision = dict(line.decision, eligible=False, reasons=[code], redo=dict(stage='incomplete', code=code))
+            line._set(dict(state='check', reasons=[code], decision=decision, redo_checkpoint=None, next_retry_at=False))
+            return dict(state=line.state, code=code)
+
+    def _patrol_finish_redo(self, line, cp, groups):
+        target = line.decision['target']
+        matches = [g for g in groups if not g['reason'] and g['target']['variant_key'] == line.variant_key]
+        case = self._wb_case(line.case_id.id, True)
+        if (len(matches) != 1 or any(matches[0]['target'].get(k) != v for k, v in target.items() if k != 'thumbnail')
+                or case.revision != line.decision['expected_revision'] or case.shop_id != line.shop_id
+                or case.variant_identity != line.variant_identity or self._wb_snapshot(case) != line.snapshot_id
+                or case.collection or case.collection_archived):
+            raise ValidationError('目标或商品已变化')
+        qty = matches[0]['sku_qty']
         orders = cp['orders'].get(line.item_id, 0)
-        history = self._patrol_last_change(current['target'])
-        result = evaluate(current['sku_qty'], orders, history['verified_at'], end, line.run_id.criteria)
-        if history['unknown'] or not result['eligible']:
-            raise ValidationError('商品已不符合巡检条件')
-        return dict(result, orders=orders, sku_qty=current['sku_qty'], checked_at=end.isoformat())
+        history = self._patrol_last_change(target)
+        result = evaluate(qty, orders, history['verified_at'], timestamp(cp['end']), line.run_id.criteria)
+        if history['unknown']:
+            result.update(eligible=False, reasons=['history_unknown', *result['reasons']])
+        state = 'check' if history['unknown'] or result['stock'] is None else 'missed'
+        redo = dict(result, stage='complete', orders=orders, sku_qty=qty, checked_at=cp['end'])
+        decision = dict(line.decision, eligible=result['eligible'], reasons=result['reasons'], redo=redo)
+        if result['eligible']:
+            state = 'preparing'
+            for name in ('reference', 'allocation', 'category', 'generation', 'candidate_count', 'expected_revision'):
+                decision.pop(name, None)
+        line._set(dict(state=state, reasons=result['reasons'], decision=decision, redo_checkpoint=None,
+                       retry_count=0, next_retry_at=False))
+        return dict(state=line.state)
 
     @api.model
     def workbench_patrol_save_draft(self, line_id: int, slots: list[dict], rev: int, key: str) -> dict:
