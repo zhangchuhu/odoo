@@ -136,3 +136,19 @@ class PatrolFilterTest(unittest.TestCase):
         with self.assertRaises(ValueError) as error:
             self.patrol.paid_pairs(groups, self.fail, SCOPE)
         self.assertNotIn('sensitive', str(error.exception))
+
+    def test_pack_search_and_detail_must_agree_on_creation_instant(self):
+        groups = [group([order(42), order(43)], 'MLM11', 'MLM12')]
+        details = {'42': detail(42, 'MLM11'), '43': detail(43, 'MLM12')}
+        for created in (END, START + timedelta(milliseconds=1)):
+            with self.subTest(created=created):
+                scope = dict(SCOPE, seen={'41'})
+                details['43']['date_created'] = created.isoformat()
+                with self.assertRaises(self.patrol.OrderEvidenceError):
+                    self.patrol.paid_pairs(groups, details.__getitem__, scope)
+                self.assertEqual(scope['seen'], {'41'})
+        scope = dict(SCOPE, seen={'41'})
+        details['43']['date_created'] = '2026-12-18T09:00:00-06:00'
+        pairs = self.patrol.paid_pairs(groups, details.__getitem__, scope)
+        self.assertEqual(pairs, {('MLM11', '42'), ('MLM12', '43')})
+        self.assertEqual(scope['seen'], {'41', '42', '43'})

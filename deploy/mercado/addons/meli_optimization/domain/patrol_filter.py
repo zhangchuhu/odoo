@@ -49,8 +49,9 @@ def _listing_ids(rows, site):
     return result
 
 
-def _in_scope(order, scope, *, is_detail=False):
+def _in_scope(order, scope, *, reference=None):
     """Return None when a search reference needs a detail read for evidence."""
+    is_detail = reference is not None
     seller = order.get('seller')
     context = order.get('context', {})
     site = scope['site']
@@ -59,21 +60,24 @@ def _in_scope(order, scope, *, is_detail=False):
             or order.get('site_id', site) != site):
         raise OrderEvidenceError('order_scope_mismatch')
     legacy = scope.get('filtered_search')
-    status = order.get('status')
-    if 'status' in order and status != 'paid':
-        if legacy or status not in ('cancelled', 'invalid', 'payment_required', 'payment_in_process', 'partially_paid'):
-            raise OrderEvidenceError('order_scope_mismatch')
-        return False
+    created = None
     if 'date_created' in order:
         try:
             created = timestamp(order['date_created'])
         except ValueError:
             raise OrderEvidenceError('order_scope_mismatch') from None
-        if not scope['start'] <= created < scope['end']:
-            if legacy:
-                raise OrderEvidenceError('order_scope_mismatch')
-            return False
-    if 'status' not in order or 'date_created' not in order:
+        if is_detail and 'date_created' in reference and created != timestamp(reference['date_created']):
+            raise OrderEvidenceError('order_scope_mismatch')
+    status = order.get('status')
+    if 'status' in order and status != 'paid':
+        if legacy or status not in ('cancelled', 'invalid', 'payment_required', 'payment_in_process', 'partially_paid'):
+            raise OrderEvidenceError('order_scope_mismatch')
+        return False
+    if created is not None and not scope['start'] <= created < scope['end']:
+        if legacy:
+            raise OrderEvidenceError('order_scope_mismatch')
+        return False
+    if 'status' not in order or created is None:
         if is_detail:
             raise OrderEvidenceError('order_scope_mismatch')
         if not legacy:
@@ -118,7 +122,7 @@ def paid_pairs(groups: list, detail: Callable, scope: dict) -> set[tuple[str, st
                 data = detail(oid)
                 if not isinstance(data, dict) or str(data.get('id')) != oid:
                     raise OrderEvidenceError('order_scope_mismatch')
-                if not _in_scope(data, scope, is_detail=True):
+                if not _in_scope(data, scope, reference=order):
                     excluded = True
                     continue
                 lines = data.get('order_items')
