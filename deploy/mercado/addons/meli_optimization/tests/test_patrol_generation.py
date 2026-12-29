@@ -64,6 +64,69 @@ class TestPatrolGeneration(PatrolGenerationCase):
         self.assertFalse(self.env[PREFIX + 'garment.request'].search([('request_key', '=', usage.request_key)]))
         self.assertFalse(self.tasks.search([('case_id', '=', line.case_id.id), ('task_type', '=', 'image.generate')]))
 
+    def check_inactive_before_reservation(self, line, stage):
+        self.assertEqual(line.state, stage)
+        self.editor.active = False
+        self.platform.reset_mock()
+        for _ in range(2):
+            self.assertEqual(self.advance(line)['code'], 'authorization_or_identity')
+            self.assertEqual(line.state, stage)
+            self.assertTrue(line.next_retry_at)
+        self.advance(line)
+        self.assertEqual((line.state, line.reasons), ('check', ['authorization_or_identity']))
+        self.assertFalse(line.next_retry_at)
+        self.assertFalse(line.decision['eligible'])
+        self.assertEqual(line.run_id.actor_id, self.editor)
+        self.platform.assert_not_called()
+        self.assertFalse(self.env[USAGE].search([('line_id', '=', line.id)]))
+        self.assertFalse(self.tasks.search([('case_id', '=', line.case_id.id)]))
+        self.editor.active = True
+        self.api._patrol_guard_manual(line.case_id)
+        self.assertEqual(self.api._patrol_prepare(lines(self.api, self.shop))['case_id'], line.case_id.id)
+
+    def test_inactive_owner_preparing(self):
+        line = lines(self.api, self.shop)
+        self.api._patrol_prepare(line)
+        self.check_inactive_before_reservation(line, 'preparing')
+
+    def test_inactive_owner_ready(self):
+        self.check_inactive_before_reservation(self.bound_line([55, 56]), 'ready')
+
+    def test_inactive_owner_ready_waits_for_outstanding_facts(self):
+        line = self.bound_line([55, 56])
+        self.assertIsNone(self.api._patrol_reserve(line))
+        task = self.tasks.browse(line.decision['category']['task_ids'])
+        self.editor.active = False
+        for _ in range(3):
+            self.advance(line)
+        self.assertEqual((line.state, task.state), ('ready', 'queued'))
+        task._set(dict(state='failed'))
+        request = self.env[PREFIX + 'external.request']._append(dict(
+            company_id=self.company.id, task_id=task.id, request_id='uncertain', state='unknown'))
+        self.advance(line)
+        self.assertEqual(line.state, 'ready')
+        request._set(dict(state='failed'))
+        self.advance(line)
+        self.assertEqual(line.state, 'check')
+
+    def test_inactive_owner_stale_preparation_keeps_dispatch_fenced(self):
+        line, usage = self.reserve()
+        self.api._patrol_generate_step(line)
+        line._set(dict(state='preparing'))
+        self.editor.active = False
+        for _ in range(3):
+            self.advance(line)
+        self.assertEqual((line.state, usage.state), ('preparing', 'used'))
+        # Neither a stale attempt number nor terminal tasks prove that a
+        # previously dispatched attempt was resolved by an authorized actor.
+        line._set(dict(attempt=0))
+        self.tasks.browse(usage.task_ids)._set(dict(state='failed'))
+        self.advance(line)
+        self.assertEqual((line.state, usage.state), ('preparing', 'used'))
+        self.assertTrue(line.next_retry_at)
+        with self.assertRaises(ValidationError):
+            self.api._patrol_guard_manual(line.case_id)
+
     def test_inactive_owner_releases_only_unused_reservation(self):
         line, usage = self.reserve()
         self.editor.active = False

@@ -52,10 +52,11 @@ class PatrolGeneration(models.Model):
         if not _matches_attempt(line, usage):
             raise ValidationError('本次巡检预占不匹配')
 
-    def _patrol_retry_reserved(self, line, code):
+    def _patrol_retry_before_generation(self, line, code):
         # The dispatcher can retire an unused reservation even when it can no
         # longer impersonate the actor. Never submit or replay as that dispatcher.
-        if (line.state != 'reserved' or line.run_id.company_id != line.company_id
+        stage = line.state
+        if (stage not in ('preparing', 'ready', 'reserved') or line.run_id.company_id != line.company_id
                 or line.run_id.mode == 'preview' or line.run_id.state != 'complete'
                 or (not self.env.su and self.env.uid != line.run_id.actor_id.id)):
             raise AccessError('巡检预占或执行人不匹配')
@@ -70,18 +71,47 @@ class PatrolGeneration(models.Model):
         case = line.case_id
         if case:
             case._lock()
+        if (line.state != stage or not case or case.company_id != line.company_id
+                or case.shop_id != line.shop_id or line.confirmation_id or line.publication_id):
+            return _defer(line, code)
         # Submission persists the request, plan and tasks atomically. Refuse
         # release on any evidence, including a request without a response.
-        if (line.state != 'reserved' or not case or case.company_id != line.company_id
-                or case.shop_id != line.shop_id or not _matches_attempt(line, usage)
-                or usage.state != 'reserved' or usage.plan_id or usage.task_ids or usage.unresolved
-                or not usage.request_key or self.env[PREFIX + 'garment.request'].sudo().search_count([
-                    ('company_id', '=', line.company_id.id), ('request_key', '=', usage.request_key)])):
+        if usage and (usage.plan_id or usage.task_ids or usage.unresolved or not usage.request_key
+                      or self.env[PREFIX + 'garment.request'].sudo().search_count([
+                          ('company_id', '=', line.company_id.id), ('request_key', '=', usage.request_key)])):
             return _defer(line, code)
-        usage._set(dict(state='released'))
+        if stage == 'reserved':
+            if not _matches_attempt(line, usage) or usage.state != 'reserved':
+                return _defer(line, code)
+            usage._set(dict(state='released'))
+        elif not self._patrol_preparation_idle(line, usage):
+            return _defer(line, code)
         line._set(dict(state='check', reasons=[code], next_retry_at=False,
                        decision=dict(line.decision, eligible=False, reasons=[code])))
         return dict(state=line.state, code=code)
+
+    def _patrol_preparation_idle(self, line, usage):
+        # A version refresh can leave a released attempt. A redo or stale
+        # checkpoint can still own a dispatched plan. Keep ambiguous work fenced.
+        if (line.snapshot_id.case_id != line.case_id or line.case_id.variant_identity != line.variant_identity
+                or line.redo_checkpoint or bool(line.attempt) != bool(usage)
+                or (usage and (usage.state != 'released' or usage.case_id != line.case_id))
+                or self.env[USAGE].sudo().search_count([
+                    ('line_id', '=', line.id), '|', ('state', '=', 'reserved'),
+                    ('attempt', '>', line.attempt)], limit=1)):
+            return False
+        category = _object(line.decision.get('category'))
+        facts = category.get('task_ids') or []
+        tasks = self.env[PREFIX + 'task'].sudo()
+        domain = [('company_id', '=', line.company_id.id), ('case_id', '=', line.case_id.id)]
+        if category.get('pending') and (not facts or tasks.search_count(domain + [
+                ('id', 'in', facts), ('task_type', '=', 'product.facts')]) != len(facts)):
+            return False
+        return not tasks.search_count(domain + [
+            '|', ('id', 'in', facts), ('task_type', 'in', ('image.generate', 'image.qc')),
+            '|', ('state', 'in', ('queued', 'running', 'waiting')),
+            ('request_ids', 'any', [('retry_superseded', '=', False), ('state', 'in', ('unknown', 'dispatched'))]),
+        ], limit=1)
 
     def _patrol_generate_step(self, line):
         return self._patrol_generate(line, self._patrol_current_usage(line))
@@ -118,7 +148,7 @@ class PatrolGeneration(models.Model):
             # Do not lock while reading the marketplace.
             groups = self._patrol_targets(line.shop_id.id, line.item_id)
         except (AccessError, BffError, OSError, ValidationError):
-            return self._patrol_retry_reserved(line, 'target_unverified')
+            return self._patrol_retry_before_generation(line, 'target_unverified')
 
         self._binding_guard_stores([line.shop_id.id])
         self._variant_creation_lock(line.shop_id, line.item_id)
@@ -131,7 +161,7 @@ class PatrolGeneration(models.Model):
                 self._patrol_check_target(line, case, groups)
                 response = self._patrol_submit_reserved(line, usage, case, digest)
         except (_Pending, ImageUnavailable, OSError, AccessError):
-            return self._patrol_retry_reserved(line, 'generation_unavailable')
+            return self._patrol_retry_before_generation(line, 'generation_unavailable')
         except _VersionChanged:
             usage._set(dict(state='released'))
             decision = dict(line.decision)
@@ -141,7 +171,7 @@ class PatrolGeneration(models.Model):
             return dict(state=line.state, code='version_changed')
         except ValidationError as exc:
             if 'COS' in str(exc):
-                return self._patrol_retry_reserved(line, 'generation_unavailable')
+                return self._patrol_retry_before_generation(line, 'generation_unavailable')
             usage._set(dict(state='released'))
             line._set(dict(state='needs_review', reasons=['generation_changed'], next_retry_at=False,
                            decision=dict(line.decision, generation_error=str(exc))))

@@ -154,8 +154,8 @@ class PatrolDispatch(models.Model):
                     if kind == 'run':
                         row._set(dict(state='incomplete', finished_at=fields.Datetime.now(), diagnostics=result,
                                       checkpoint=None, next_retry_at=False))
-                    elif row.state == 'reserved':
-                        result = self._patrol_retry_reserved(row, result['code'])
+                    elif row.state in ('preparing', 'ready', 'reserved'):
+                        result = self._patrol_retry_before_generation(row, result['code'])
                     else:
                         if role == 'publish':
                             row._set(dict(state='unknown', recovery_hold=True))
