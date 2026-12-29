@@ -127,6 +127,54 @@ class TestPatrolAllocation(GarmentSelectionCase):
         self.assertEqual(preview.reasons, ['history_unknown'])
         self.assertEqual(preview.run_id.counts['exceptions'], 1)
 
+    def bound_line(self, numbers):
+        self.identity = dict(self.identity, color_name='Blue', color_key=f'id:{numbers[0]}')
+        version = self.collect(numbers)
+        gid = version.garment_id.id
+        line = lines(self.api, self.shop)
+        rows = [dict(shop_id=self.shop.id, item_id=ITEM, variant_key=line.variant_key)]
+        with patch.object(optimization, '_image_mode', return_value='cos_direct'):
+            preview = self.api.workbench_garment_binding_preview(gid, rows)
+            if conflict := preview['rows'][0].get('conflict'):
+                rows = [dict(rows[0], replace_id=conflict['id'], replace_rev=conflict['rev'])]
+                preview = self.api.workbench_garment_binding_preview(gid, rows)
+            self.api.workbench_garment_binding_apply(gid, rows, preview['digest'], key())
+        self.api._patrol_prepare(line)
+        self.api._patrol_reference_step(line)
+        self.assertEqual(line.decision['reference']['kind'], 'bound')
+        return line
+
+    def test_rebinding_replaces_classification_evidence_on_unchanged_snapshot(self):
+        self.enable_cos()
+        old = self.bound_line([61])
+        self.assertIsNone(self.api._patrol_reserve(old))
+        tasks = self.env[PREFIX + 'task']
+        dress = tasks.browse(old.decision['category']['task_ids'])
+        dress._set(dict(state='succeeded', result=dict(facts=[dict(name='服装类别', value='连衣裙')])))
+        old._set(dict(state='skipped'))
+        new = self.bound_line([62])
+        self.assertEqual(old.snapshot_id, new.snapshot_id)
+        self.assertNotEqual(old.decision['reference']['artifact_ids'], new.decision['reference']['artifact_ids'])
+        for state in ('succeeded', 'running', 'failed'):
+            with self.subTest(state=state):
+                dress._set(dict(state=state))
+                classification = self.api._patrol_category(new, new.snapshot_id, preview=True)
+                self.assertFalse(classification['code'])
+                self.assertFalse(classification.get('pending'))
+                self.assertFalse(classification['task_ids'])
+        dress._set(dict(state='succeeded'))
+        self.assertIsNone(self.api._patrol_reserve(new))
+        shirt = tasks.browse(new.decision['category']['task_ids'])
+        self.assertNotEqual(dress.id, shirt.id)
+        self.assertNotEqual(dress.payload['patrol_images'], shirt.payload['patrol_images'])
+        self.assertIsNone(self.api._patrol_reserve(new))
+        self.assertEqual(new.decision['category']['task_ids'], shirt.ids)
+        shirt._set(dict(state='succeeded', result=dict(facts=[dict(name='服装类别', value='衬衫')])))
+        group = self.extra_group(63, category='shirt')
+        self.assertTrue(self.api._patrol_reserve(new))
+        self.assertEqual(new.decision['allocation']['library_id'], group.id)
+        self.assertEqual(new.decision['category']['task_ids'], shirt.ids)
+
     def test_fresh_binding_supplies_only_verified_images_to_facts(self):
         with patch.object(sys, 'path', [str(Path(__file__).resolve().parents[3]), *sys.path]):
             from optimization_worker.handlers import prepare, DomainError
@@ -134,17 +182,7 @@ class TestPatrolAllocation(GarmentSelectionCase):
             from optimization_worker.facts_merge import merge_visual_facts
 
         self.enable_cos()
-        self.identity = dict(self.identity, color_name='Blue')
-        version = self.collect([55, 56])
-        gid = version.garment_id.id
-        line = lines(self.api, self.shop)
-        rows = [dict(shop_id=self.shop.id, item_id=ITEM, variant_key=line.variant_key)]
-        with patch.object(optimization, '_image_mode', return_value='cos_direct'):
-            preview = self.api.workbench_garment_binding_preview(gid, rows)
-            self.api.workbench_garment_binding_apply(gid, rows, preview['digest'], key())
-        self.api._patrol_prepare(line)
-        self.api._patrol_reference_step(line)
-        self.assertEqual(line.decision['reference']['kind'], 'bound')
+        line = self.bound_line([55, 56])
         snap = line.snapshot_id
         self.assertFalse(snap.payload.get('source_image_artifact_ids'))
         self.assertIsNone(self.api._patrol_reserve(line))

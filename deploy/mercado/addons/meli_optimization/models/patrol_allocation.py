@@ -110,6 +110,12 @@ class PatrolAllocation(models.Model):
         line._set(dict(state='classified', decision=decision, reasons=[], revision=rev + 1))
         return ui._patrol_receipt(line, key, digest, dict(state=line.state, revision=line.revision, code=code))
 
+    def _patrol_facts_images(self, ref):
+        originals = self.env[PREFIX + 'artifact'].browse(ref['artifact_ids'])
+        originals._authorize('worker')
+        return [dict(artifact_id=str(a.id), case_id=a.case_id.id, digest=digest)
+                for a, digest in zip(originals, ref['digests'], strict=True)]
+
     def _patrol_facts_task(self, line, snapshot):
         ref = line.decision['reference']
         if (ref.get('kind') == 'snapshot' and ref.get('artifact_ids')
@@ -120,9 +126,7 @@ class PatrolAllocation(models.Model):
         # choice without downloading bytes while holding the product lock.
         if not ref.get('artifact_ids') or ref != self._patrol_reference(line, preview=True):
             return None
-        originals = self.env[PREFIX + 'artifact'].browse(ref['artifact_ids'])
-        originals._authorize('worker')
-        images = [dict(artifact_id=str(a.id), case_id=a.case_id.id, digest=a.digest) for a in originals]
+        images = self._patrol_facts_images(ref)
         tasks = self.env[PREFIX + 'task'].with_context(
             {}, allowed_company_ids=[self.env.company.id], _patrol_facts_guard=_FACTS_GUARD)
         return tasks.create(dict(case_id=snapshot.case_id.id, snapshot_id=snapshot.id,
@@ -143,6 +147,15 @@ class PatrolAllocation(models.Model):
         tasks = self.env[PREFIX + 'task'].search([
             ('company_id', '=', self.env.company.id), ('case_id', '=', snapshot.case_id.id),
             ('snapshot_id', '=', snapshot.id), ('task_type', '=', 'product.facts')], order='id desc')
+        # The listing snapshot can outlive several bindings. Scope every task
+        # state to its actual inputs before considering results or pending work.
+        if any('patrol_images' in task.payload for task in tasks):
+            ref = line.decision['reference']
+            if not preview and ref != self._patrol_reference(line, preview=True):
+                return dict(code=None, source='reference_changed')
+            images = self._patrol_facts_images(ref)
+            tasks = tasks.filtered(lambda task: 'patrol_images' not in task.payload
+                                   or task.payload['patrol_images'] == images)
         source = 'snapshot' if codes else 'product.facts'
         for task in tasks.filtered(lambda t: t.state == 'succeeded'):
             facts = _object(task.result).get('facts') or []
