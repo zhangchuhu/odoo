@@ -38,7 +38,7 @@ def _slot(kind, task_id, image):
 class PatrolGeneration(models.Model):
     _inherit = PREFIX + 'case'
 
-    def _patrol_image_progress(self, lines, *, details=False):
+    def _patrol_image_progress(self, lines, *, details=False, stamp=None):
         """Read live attempts in one batch, without running QC or advancing a patrol."""
         if not lines:
             return {}
@@ -50,7 +50,7 @@ class PatrolGeneration(models.Model):
                                               'payload', 'state', 'status_detail', 'lease_expires_at'])
         self.env.cr.execute("""
             SELECT DISTINCT ON (l.id, pos.n) l.id, pos.n, t.id, t.state,
-                   t.status_detail->>'code', t.lease_expires_at
+                   t.status_detail->>'code', t.lease_expires_at, t.status_detail->>'review_report_hash'
               FROM meli_optimization_patrol_line l
               JOIN meli_optimization_patrol_usage u ON u.line_id=l.id AND u.attempt=l.attempt
                AND u.company_id=l.company_id AND u.case_id=l.case_id AND u.shop_id=l.shop_id
@@ -66,13 +66,13 @@ class PatrolGeneration(models.Model):
         """, [lines.ids, self.env.company.id])
         now = fields.Datetime.now()
         results, reviews = {}, []
-        for lid, number, tid, state, code, expires in self.env.cr.fetchall():
+        for lid, number, tid, state, code, expires, report_hash in self.env.cr.fetchall():
             row = results.setdefault(lid, dict(total=0, succeeded=0, failed=0, skipped=0, queued=0,
                                                running=0, review=0, waiting=0, reviews=[]))
             row['total'] += 1
             if state == 'running' and code == 'host_review_required':
                 key = 'review'
-                if details:
+                if details or stamp is not None:
                     reviews.append((lid, number, tid))
             elif state == 'running' and (not expires or expires <= now):
                 key = 'waiting'
@@ -81,15 +81,24 @@ class PatrolGeneration(models.Model):
             else:
                 key = 'failed'
             row[key] += 1
+            if stamp is not None:
+                # Include retries and lease expiry, but not routine heartbeat extensions.
+                stamp.append([lid, number, tid, key, report_hash, bool(expires and expires > now) if key == 'review' else None])
         for row in results.values():
             row['state'] = ('image_review' if row['review'] else 'generating' if row['running']
                             else 'image_queued' if row['queued'] else 'image_waiting' if row['waiting']
                             else 'image_finishing')
         if reviews:
             tasks = self.env[PREFIX + 'task'].browse([tid for _, _, tid in reviews])
-            tasks._authorize('editor')
+            if details:
+                tasks._authorize('editor')
+            tasks.fetch(['case_id'])
             latest = dict((case.id, sid) for case, sid in self.env[PREFIX + 'snapshot']._read_group(
                 [('case_id', 'in', tasks.case_id.ids)], ['case_id'], ['id:max']))
+            if stamp is not None:
+                stamp.append([[cid, latest[cid]] for cid in sorted(latest)])
+            if not details:
+                return results
             by_id = {task.id: task for task in tasks}
             for lid, number, tid in reviews:
                 task = by_id[tid]

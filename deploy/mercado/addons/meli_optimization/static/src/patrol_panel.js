@@ -1,5 +1,5 @@
 /** @odoo-module **/
-import { Component, onWillStart, onWillDestroy, useState } from '@odoo/owl';
+import { Component, onMounted, onWillDestroy, useState } from '@odoo/owl';
 import { useService } from '@web/core/utils/hooks';
 
 const defaults = {timezone:'Asia/Shanghai', local_time:'02:00', stock_gt:15, orders_lt:3, days_gt:14, size_mode:'any'};
@@ -44,9 +44,9 @@ export class PatrolPanel extends Component {
         this.shopId = this.props.shopId;
         this.sequence = 0;
         this.keys = new Map();
-        this.state = useState({view:'jobs',jobs:emptyPage(),history:emptyPage(),policyId:null,form:null,
+        this.state = useState({view:'jobs',initial:true,jobs:emptyPage(),history:emptyPage(),policyId:null,form:null,
             error:'',notice:'',writing:false,loading:false,...blankDetail()});
-        onWillStart(() => this.refresh());
+        onMounted(() => this.refresh().finally(() => { if (!this.destroyed) this.state.initial = false; }));
         onWillDestroy(() => {
             this.destroyed = true;
             this.cancel();
@@ -191,24 +191,41 @@ export class PatrolPanel extends Component {
                 const live = row => ['queued','scanning'].includes(row.last_state || row.state)
                     || progress.some(key=>row.downstream?.[key]);
                 const running = s.run ? live(s.run) : ['jobs','history'].includes(s.view) && this.currentPage.rows.some(live);
-                if (!s.error && running) this.timer = setTimeout(()=>this.refresh(),5000);
+                if (!s.error && running) this.timer = setTimeout(()=>this.poll(),5000);
             }
         }
     }
     refresh() {
         return this.request(current=>this.read(current));
     }
-    async read(current, page=this.currentPage.page) {
+    poll() {
+        if (!this.progressVersion) return this.refresh();
+        return this.request(current=>this.read(current,this.currentPage.page,true));
+    }
+    async read(current, page=this.currentPage.page, poll=false) {
         const s = this.state;
-        if (s.view === 'jobs') {
-            const jobs = await this.rpc('policies',[page]);
-            if (current()) s.jobs = jobs;
-        } else if (s.view === 'history') {
-            const history = await this.rpc('runs',[page,null,s.policyId]);
-            if (current()) s.history = history;
+        const view = s.runId ? 'detail' : s.view;
+        const filters = {shop_id:this.shopId};
+        if (s.filter) filters.state = s.filter;
+        if (s.itemId) filters.item_id = s.itemId;
+        const detail = s.runId ? {page,filters} : null;
+        let data;
+        if (poll) {
+            data = await this.rpc('progress',[view,this.progressVersion,view==='detail'?0:page,
+                s.runId,view==='history'?s.policyId:null,detail]);
+        } else if (view === 'jobs') {
+            data = await this.rpc('policies',[page]);
+        } else if (view === 'history') {
+            data = await this.rpc('runs',[page,null,s.policyId]);
         } else if (s.runId) {
-            const {rows:[run]} = await this.rpc('runs',[0,s.runId]);
-            if (!current()) return;
+            data = await this.rpc('runs',[0,s.runId,null,detail]);
+        }
+        if (!current() || !data || data.unchanged) return;
+        this.progressVersion = data.version;
+        if (view === 'jobs' || view === 'history') {
+            s[view] = data;
+        } else if (s.runId) {
+            const [run] = data.rows;
             if (run?.shop_id !== this.shopId || run.id !== s.runId) {
                 Object.assign(s,blankDetail());
                 throw Error('无法访问本轮记录，请核对店铺授权');
@@ -217,18 +234,11 @@ export class PatrolPanel extends Component {
             if (run.state !== 'complete') return;
             if (imageStates.includes(s.filter) && !run.downstream?.[s.filter]) {
                 s.filter='';
-                page=0;
             }
-            const filters = {shop_id:this.shopId};
-            if (s.filter) filters.state = s.filter;
-            if (s.itemId) filters.item_id = s.itemId;
-            const lines = await this.rpc('lines',[s.runId,page,filters]);
-            if (current()) {
-                s.lines = lines;
-                if (s.decision && !this.validDecision(s.decision)) {
-                    s.decision=null;
-                    s.notice='候选图或任务状态已变化，已关闭本次确认';
-                }
+            s.lines = data.lines;
+            if (s.decision && !this.validDecision(s.decision)) {
+                s.decision=null;
+                s.notice='候选图或任务状态已变化，已关闭本次确认';
             }
         }
     }

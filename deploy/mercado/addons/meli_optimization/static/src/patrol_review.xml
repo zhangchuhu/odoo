@@ -5,7 +5,7 @@
   <div class="mw-patrol mw-review" t-att-aria-busy="state.busy">
     <aside class="mw-card rv-queue">
       <form t-on-submit.prevent="() => this.load()">
-        <div class="pt-bar"><h2>审批队列</h2><small>共 <t t-esc="q.total"/> 组</small></div>
+        <div class="pt-bar"><h2>审批队列</h2><small t-if="state.loadingQueue">加载中…</small><small t-else="">共 <t t-esc="q.total"/> 组</small></div>
         <select aria-label="审批状态" t-model="state.filter" t-att-disabled="state.busy" t-on-change="() => this.load()">
           <option t-foreach="Object.keys(statuses)" t-as="status" t-key="status" t-att-value="status" t-esc="statuses[status]"/>
         </select>
@@ -33,7 +33,8 @@
     </aside>
     <section class="rv-detail">
       <div t-if="state.error" role="alert" class="mw-error" t-esc="state.error"/>
-      <div t-if="!d and !state.error" class="mw-card mw-empty" t-esc="state.busy ? '正在核对在售图及影响范围…' : '没有符合条件的审批记录'"/>
+      <div t-if="state.loadingQueue" role="status" class="mw-card mw-empty">正在加载审批队列…</div>
+      <div t-elif="!d and !state.error" class="mw-card mw-empty" t-esc="state.busy ? '正在核对在售图及影响范围…' : '没有符合条件的审批记录'"/>
       <t t-if="d">
         <div class="pt-bar">
           <h2><t t-esc="d.target?.title || d.item_id"/><span class="pt-tag" t-esc="d.target?.label || '普通刊登'"/></h2>

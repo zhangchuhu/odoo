@@ -1,3 +1,4 @@
+from datetime import timedelta
 from unittest.mock import patch
 
 from odoo import fields
@@ -233,6 +234,20 @@ class TestPatrolGeneration(PatrolGenerationCase):
         self.api.workbench_garment_binding_unbind(ref['binding_id'], ref['binding_rev'], key())
         self.assertEqual(self.api._patrol_collect(line)['state'], 'needs_review')
         self.assertEqual(usage.state, 'used')
+
+    def test_progress_detects_one_task_while_group_remains_generating(self):
+        line, usage = self.reserve()
+        first = self.api._patrol_generate_step(line)
+        a, b, c, d = self.tasks.browse(first['task_ids'])
+        a._set(dict(state='running', lease_expires_at=fields.Datetime.now() + timedelta(minutes=5)))
+        run_id = line.run_id.id
+        version = self.api.workbench_patrol_runs(run_id=run_id)['version']
+        a._set(dict(lease_expires_at=fields.Datetime.now() + timedelta(minutes=6)))
+        self.assertEqual(self.api.workbench_patrol_progress('detail', version, 0, run_id), {'unchanged': True})
+        b._set(dict(state='skipped'))
+        update = self.api.workbench_patrol_progress('detail', version, 0, run_id)
+        self.assertNotEqual(update['version'], version)
+        self.assertEqual(update['rows'][0]['downstream']['generating'], 1)
 
     def test_live_image_progress_and_scoped_review(self):
         line, usage = self.reserve()

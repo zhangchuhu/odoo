@@ -536,6 +536,42 @@ class TestPatrolScan(TransactionCase):
         self.assertEqual(len(self.ranges), 3 * 26)
         self.assertFalse(run.line_ids)
 
+    def test_scoped_reads_only_validate_selected_store(self):
+        other = self.env['meli.independent.store'].create(shop_vals(601))
+        ui = self.ui.with_context(optimization_scope_v2=True, meli_store_selection=self.shop.id)
+        checked = []
+        original = type(ui)._patrol_shop
+
+        def check(record, shop_id, *args):
+            checked.append(shop_id)
+            return original(record, shop_id, *args)
+
+        with patch.object(type(ui), '_patrol_shop', check):
+            ui.workbench_patrol_policies()
+            ui.workbench_patrol_runs()
+            data = ui.workbench_patrol_lines(filters={'state': 'review'})
+            self.assertEqual((data['total'], data['rows'], data['counts']), (0, [], {}))
+        self.assertEqual(checked, [self.shop.id] * 3)
+        self.assertFalse(ui.workbench_patrol_lines(filters={'shop_id': other.id})['rows'])
+
+    def test_progress_is_conditional_and_rechecks_identity(self):
+        ui = self.ui.with_context(optimization_scope_v2=True, meli_store_selection=self.shop.id)
+        jobs = ui.workbench_patrol_policies()
+        self.assertEqual(ui.workbench_patrol_progress('jobs', jobs['version']), {'unchanged': True})
+        self.ui.workbench_patrol_save(dict(name='Daily', shop_id=self.shop.id), 0, key())
+        self.assertEqual(ui.workbench_patrol_progress('jobs', jobs['version'])['total'], 1)
+        run = self.begin()
+        history = ui.workbench_patrol_runs()
+        self.assertEqual(ui.workbench_patrol_progress('history', history['version']), {'unchanged': True})
+        self.step(run)
+        self.assertNotEqual(ui.workbench_patrol_progress('history', history['version'])['version'], history['version'])
+        version = ui.workbench_patrol_runs(run_id=run.id)['version']
+        self.assertEqual(ui.workbench_patrol_progress('detail', version, 0, run.id), {'unchanged': True})
+        self.shop.write({'seller_id': '333'})
+        self.assertFalse(ui.workbench_patrol_progress('detail', version, 0, run.id)['rows'])
+        with self.assertRaises(ValidationError):
+            ui.workbench_patrol_progress('invalid', version)
+
     def test_store_scoped_panel_counts_and_site_sizes(self):
         other = self.env['meli.independent.store'].create(shop_vals(601))
         for shop in (self.shop, other):
@@ -559,7 +595,12 @@ class TestPatrolScan(TransactionCase):
             row, = ui.workbench_patrol_runs(run_id=run.id)['rows']
             self.assertEqual(row['counts']['matched_variants'], len(colors))
             self.assertEqual(sum(row['downstream'].values()), 2)
-            lines = ui.workbench_patrol_lines(run.id)['rows']
+            detail = {'page': 0, 'filters': {'shop_id': self.shop.id, 'item_id': 'MLM34'}}
+            combined = ui.workbench_patrol_runs(run_id=run.id, detail=detail)
+            self.assertEqual(combined['lines'], ui.workbench_patrol_lines(run.id))
+            self.assertEqual(ui.workbench_patrol_progress('detail', combined['version'], 0, run.id,
+                                                         detail=detail), {'unchanged': True})
+            lines = combined['lines']['rows']
             self.assertEqual(sorted(line['decision']['target']['label'] for line in lines
                                     if line['state'] != 'missed'), colors)
             self.assertEqual([line['orders'] for line in lines], [2, 2])

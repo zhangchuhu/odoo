@@ -11,7 +11,7 @@ async function component(file) {
         class Component {}
         const useState = state => state, useService = () => null;
         let start, destroy;
-        const onWillStart = fn => start = fn, onWillDestroy = fn => destroy = fn, onPatched = () => {};
+        const onMounted = fn => start = fn, onWillStart = fn => start = fn, onWillDestroy = fn => destroy = fn, onPatched = () => {};
         export const hooks = () => ({start,destroy});
     `;
     return import('data:text/javascript,' + encodeURIComponent(mock + src
@@ -218,10 +218,9 @@ async function patrol(available=true) {
             }
             case 'workbench_patrol_runs':
                 assert.equal(args[1],run.id);
-                return {...page,total:1,rows:[run]};
-            case 'workbench_patrol_lines':
-                assert.equal(args[2].shop_id,1584);
-                return {...page,rows:run.selected.map((label,id)=>({id,shop_id:1584,run_id:run.id,decision:{target:{label}}}))};
+                assert.equal(args[3].filters.shop_id,1584);
+                return {...page,total:1,rows:[run],lines:{...page,rows:(run.selected || []).map((label,id)=>
+                    ({id,shop_id:1584,run_id:run.id,decision:{target:{label}}}))}};
             case 'workbench_patrol_save': return {id:31,rev:1,state:'draft'};
             case 'workbench_patrol_resume': return {id:31,rev:2,state:'active'};
             case 'workbench_patrol_run':
@@ -316,7 +315,7 @@ test('history filters use the run and store, and only actionable live lines allo
     assert.equal(calls.length,before);
     p.state.query = ' mlm123 ';
     await p.filter('waiting_category');
-    assert.deepEqual(calls.at(-1)[1],[id,0,{shop_id:1584,item_id:'MLM123',state:'waiting_category'}]);
+    assert.deepEqual(calls.at(-1)[1],[0,id,null,{page:0,filters:{shop_id:1584,item_id:'MLM123',state:'waiting_category'}}]);
     const call = p.orm.call;
     let payload;
     p.orm.call = (...args) => {
@@ -704,4 +703,37 @@ test('patrol image review confirms a pinned candidate and never submits an outda
     assert.equal(calls[0].opts.context.meli_store_selection,1584);
     assert.equal(p.state.decision,null);
     destroy();
+});
+
+test('unchanged poll retains rows and avoids reloading details, changed poll updates them',async()=>{
+    const {p,destroy} = await patrol();
+    const called = [];
+    const run = {id:4,shop_id:1584,state:'complete',downstream:{generating:1}};
+    let version = 'a'.repeat(64);
+    p.rpc = async (action,args)=>{
+        called.push(action);
+        if (action==='progress') {
+            assert.deepEqual(args,['detail','a'.repeat(64),0,4,null,{page:0,filters:{shop_id:1584}}]);
+            if (args[1]===version) return {unchanged:true};
+        }
+        return {version,rows:[run],lines:{page:0,total:1,rows:[{id:21,revision:version}]}};
+    };
+    try {
+        await p.show('detail',null,4);
+        const lines = p.state.lines;
+        await p.poll();
+        assert.equal(p.state.lines,lines);
+        version = 'b'.repeat(64);
+        await p.poll();
+        assert.equal(p.state.error,'');
+        assert.deepEqual(called,['runs','progress','progress']);
+        assert.equal(p.state.lines.rows[0].revision,version);
+    } finally {destroy();}
+});
+
+test('patrol panels load after mount without gating the initial frame',async()=>{
+    for (const file of ['patrol_panel','patrol_review']) {
+        const src = await readFile(new URL('../addons/meli_optimization/static/src/'+file+'.js',import.meta.url),'utf8');
+        assert.ok(src.includes('onMounted(') && !src.includes('onWillStart('));
+    }
 });

@@ -1944,3 +1944,15 @@ test('shipping labels retain the selected ML code and quantity alongside the pag
         assert.deepEqual(items.map(i => [i.inventory_id, i.quantity]), [['MLB2', 4]]);
     }
 });
+
+test('patrol and approval panels reuse existing context but load it when missing',async()=>{
+    const ui = fixture(), calls = [];
+    ui.state.data = {company_id:1,can_edit:true};
+    ui.rpc = async method => {calls.push(method);return {company_id:1,can_edit:true};};
+    await ui.navigate('patrol');
+    await ui.navigate('review');
+    assert.deepEqual(calls,[]);
+    ui.state.data = null;
+    await ui.load();
+    assert.deepEqual(calls,['workbench_overview']);
+});

@@ -182,12 +182,17 @@ class PatrolWorkbench(models.Model):
             raise AccessError('巡检店铺身份已变化')
         return shop
 
-    def _patrol_visible_shops(self):
+    def _patrol_visible_shops(self, selected):
         self._authorize()
         stores = self.env['meli.independent.store']
         visible = {}
         if stores.has_access('read'):
-            for shop in stores.search([('company_id', '=', self.env.company.id), ('state', '=', 'connected')]):
+            domain = [('company_id', '=', self.env.company.id), ('state', '=', 'connected')]
+            if selected is not None:
+                if not selected or selected < 0:
+                    return visible
+                domain.append(('id', '=', selected))
+            for shop in stores.search(domain):
                 try:
                     visible[shop.id] = self._patrol_shop(shop.id)
                 except (AccessError, ValidationError):
@@ -196,24 +201,31 @@ class PatrolWorkbench(models.Model):
 
     @api.model
     def workbench_patrol_policies(self, page=0):
+        return self._patrol_policy_page(page)
+
+    def _patrol_policy_page(self, page, version=None):
         if not _id(page, 0):
             raise ValidationError('页码无效')
-        shops = self._patrol_visible_shops()
+        self._authorize()
         selected = self._wb_selection()
-        if selected is not None:
-            shops = {i: shop for i, shop in shops.items() if i == selected}
-        policies = self.env[POLICY].sudo().search([
+        shops = self._patrol_visible_shops(selected)
+        policies = self.env[POLICY].sudo().search_fetch([
             ('company_id', '=', self.env.company.id), ('shop_id', 'in', list(shops)),
-        ]).filtered(lambda p: p.identity == _identity(shops[p.shop_id.id]))
+        ], ['identity', 'shop_id', 'revision', 'state', 'write_date', 'last_run_id']).filtered(lambda p: p.identity == _identity(shops[p.shop_id.id]))
         page = min(page, max(0, (len(policies) - 1) // _PAGE))
         visible = policies[page * _PAGE:(page + 1) * _PAGE]
-        downstream = self._patrol_downstream(visible.last_run_id)
+        enabled = self._store_feature('patrol_enabled')
+        stamp = ['jobs', page, len(policies), enabled, selected, [[shop.id, shop.name] for shop in shops.values()],
+                 [[p.id, p.state, p.revision, str(p.write_date), p.last_run_id.id] for p in visible]]
+        downstream, current = self._patrol_downstream(visible.last_run_id, stamp)
+        if current == version:
+            return {'unchanged': True}
         rows = [dict(p._criteria(), id=p.id, rev=p.revision, state=p.state, shop_name=shops[p.shop_id.id].name,
                      owner_id=p.owner_id.id, next_run_at=fields.Datetime.to_string(p.next_run_at),
                      last_run_id=p.last_run_id.id, last_run_at=fields.Datetime.to_string(p.last_run_id.create_date),
                      last_state=p.last_run_id.state, counts=p.last_run_id.counts or {},
                      downstream=downstream.get(p.last_run_id.id, {}), diagnostic=p.diagnostic) for p in visible]
-        return dict(rows=rows, total=len(policies), page=page, limit=_PAGE, enabled=self._store_feature('patrol_enabled'),
+        return dict(rows=rows, total=len(policies), page=page, limit=_PAGE, enabled=enabled, version=current,
                     shop=dict(id=selected, name=shops[selected].name) if selected in shops else None)
 
     def _patrol_request(self, action, key, *inputs):

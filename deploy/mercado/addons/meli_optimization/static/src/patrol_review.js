@@ -1,5 +1,5 @@
 /** @odoo-module **/
-import { Component, onPatched, onWillStart, onWillDestroy, useState } from '@odoo/owl';
+import { Component, onPatched, onMounted, onWillDestroy, useState } from '@odoo/owl';
 import { useService } from '@web/core/utils/hooks';
 import { moveSelection } from './workbench_helpers';
 
@@ -33,8 +33,8 @@ export class PatrolReviewPanel extends Component {
         this.keys = new Map();
         this.state = useState({queue:{rows:[],total:0,page:0,limit:20},filter:'review',item:'',run:'',
             detail:null,slots:[],history:[],selected:null,original:0,reference:0,acceptPartial:false,
-            busy:false,error:'',zoom:null,reason:'',resolution:''});
-        onWillStart(()=>this.load(0,this.props.lineId));
+            busy:false,loadingQueue:true,error:'',zoom:null,reason:'',resolution:''});
+        onMounted(()=>this.load(0,this.props.lineId));
         onPatched(()=>{
             // Moving the focused tile in the DOM can clear keyboard focus.
             this.movedTile?.focus();
@@ -67,12 +67,18 @@ export class PatrolReviewPanel extends Component {
     load(page=0,lineId) {
         return this.request(async()=>{
             const s = this.state;
+            s.loadingQueue = true;
             s.detail = null;
             s.queue = {...s.queue,rows:[],total:0,page:0};
             const filters = {shop_id:this.shopId,state:s.filter};
             if (s.item.trim()) filters.item_id = s.item.trim().toUpperCase();
             this.query = {run:s.run ? Number(s.run) : null,filters};
-            const queue = await this.rpc('lines',[this.query.run,page,filters]);
+            let queue;
+            try {
+                queue = await this.rpc('lines',[this.query.run,page,filters]);
+            } finally {
+                if (this.current) s.loadingQueue = false;
+            }
             if (!this.current) return;
             s.queue = queue;
             const first = queue.rows[0];

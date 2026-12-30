@@ -437,45 +437,88 @@ class PatrolScan(models.Model):
         run._set(self._patrol_scan_local(run))
         return dict(state=run.state)
 
-    def _patrol_downstream(self, runs):
+    def _patrol_downstream(self, runs, stamp, *, detail=False):
+        # Poll only the authorized page. Avoid loading checkpoints, decisions and QC
+        # evidence just to determine whether the browser needs new data.
+        runs.fetch(['state', 'revision', 'write_date'])
+        stamp.append([[r.id, r.state, r.revision, str(r.write_date)] for r in runs])
         complete = runs.filtered(lambda run: run.state == 'complete')
         counts = {rid: {} for rid in complete.ids}
         if counts:
-            for run, state, number in self.env[LINE].sudo()._read_group(
+            for run, state, number, revisions in self.env[LINE].sudo()._read_group(
                     [('company_id', '=', self.env.company.id), ('run_id', 'in', complete.ids)],
-                    ['run_id', 'state'], ['__count']):
+                    ['run_id', 'state'], ['__count', 'revision:sum'], order='run_id, state'):
                 counts[run.id][state] = number
+                if detail:
+                    stamp.append([run.id, state, number, revisions])
             live_runs = [rid for rid, states in counts.items() if states.get('generating')]
             if live_runs:
                 for rid in live_runs:
                     del counts[rid]['generating']
-                lines = self.env[LINE].sudo().search([('company_id', '=', self.env.company.id),
-                    ('run_id', 'in', live_runs), ('state', '=', 'generating')])
-                progress = self._patrol_image_progress(lines)
+                lines = self.env[LINE].sudo().search_fetch([('company_id', '=', self.env.company.id),
+                    ('run_id', 'in', live_runs), ('state', '=', 'generating')], ['run_id'])
+                progress = self._patrol_image_progress(lines, stamp=stamp if detail else None)
                 for line in lines:
                     states = counts[line.run_id.id]
                     key = progress.get(line.id, {}).get('state', 'generating')
                     states[key] = states.get(key, 0) + 1
-        return counts
+        stamp.append([counts[rid] for rid in complete.ids])
+        return counts, canonical_hash(stamp)
 
-    def _patrol_results(self, page, run_id=None, filters=None, *, lines=False, policy_id=None):
-        if (not _id(page, 0) or (run_id is not None and not _id(run_id))
-                or (policy_id is not None and not _id(policy_id))
-                or not isinstance(filters, dict) or filters.keys() - {'shop_id', 'state', 'item_id'}
+    @api.model
+    def workbench_patrol_progress(self, view, version, page=0, run_id=None, policy_id=None, detail=None):
+        """Return only an unchanged marker on a hit. Never trust a version for authorization."""
+        if (not isinstance(version, str) or not re.fullmatch(r'[0-9a-f]{64}', version)
+                or view not in ('jobs', 'history', 'detail')
+                or (view == 'detail') != (run_id is not None)
+                or (view != 'history' and policy_id is not None)
+                or (view != 'detail' and detail is not None)):
+            raise ValidationError('巡检进度参数无效')
+        if view == 'jobs':
+            return self._patrol_policy_page(page, version)
+        return self._patrol_results(page, run_id, {}, policy_id=policy_id, version=version, detail=detail)
+
+    @staticmethod
+    def _patrol_validate_filters(filters):
+        if (not isinstance(filters, dict) or filters.keys() - {'shop_id', 'state', 'item_id'}
                 or ('shop_id' in filters and not _id(filters['shop_id']))
                 or any(not isinstance(filters[k], str) or not filters[k] or len(filters[k]) > 64
                        for k in ('state', 'item_id') if k in filters)):
             raise ValidationError('巡检查询条件无效')
-        shops = self._patrol_visible_shops()
-        selected = self._wb_selection()
+
+    def _patrol_results(self, page, run_id, filters, *, lines=False, policy_id=None, version=None, detail=None):
+        if (not _id(page, 0) or (run_id is not None and not _id(run_id))
+                or (policy_id is not None and not _id(policy_id))):
+            raise ValidationError('巡检查询条件无效')
+        self._patrol_validate_filters(filters)
+        if detail is not None:
+            if (not run_id or not isinstance(detail, dict) or detail.keys() != {'page', 'filters'}
+                    or not _id(detail['page'], 0)):
+                raise ValidationError('巡检明细条件无效')
+            self._patrol_validate_filters(detail['filters'])
+        self._authorize()
+        shops = self._patrol_visible_shops(self._wb_selection())
         domain = fields.Domain([('company_id', '=', self.env.company.id)])
         domain &= fields.Domain.OR([
             [('shop_id', '=', shop.id)] + [(k, '=', v) for k, v in _identity(shop).items()]
-            for shop in shops.values() if selected is None or selected == shop.id])
+            for shop in shops.values()])
         if run_id:
             domain &= fields.Domain('id', '=', run_id)
         if policy_id:
             domain &= fields.Domain('policy_id', '=', policy_id)
+        result = self._patrol_page(domain, shops, page, lines, filters, run_id, policy_id, version, detail)
+        # Reuse the same authorized domain and transaction for the header and visible page.
+        if detail is not None and result.get('rows') and result['rows'][0]['state'] == 'complete':
+            line_filters = dict(detail['filters'])
+            line_page = detail['page']
+            state = line_filters.get('state')
+            if state in _IMAGE_STATES and not result['rows'][0]['downstream'].get(state):
+                line_filters.pop('state')
+                line_page = 0
+            result['lines'] = self._patrol_page(domain, shops, line_page, True, line_filters)
+        return result
+
+    def _patrol_page(self, domain, shops, page, lines, filters, run_id=None, policy_id=None, version=None, detail=None):
         if lines:
             domain = fields.Domain('run_id', 'any', domain) & fields.Domain('company_id', '=', self.env.company.id)
             for name, value in filters.items():
@@ -490,9 +533,19 @@ class PatrolScan(models.Model):
             progress = self._patrol_image_progress(live)
             domain &= fields.Domain('id', 'in', [lid for lid in live.ids
                 if progress.get(lid, {}).get('state', 'generating') == filters['state']])
-        total = model.search_count(domain)
-        page = min(page, max(0, (total - 1) // _PAGE))
-        records = model.search(domain, offset=page * _PAGE, limit=_PAGE, order='id desc')
+        # A short first page is its own count, especially the empty approval queue.
+        total = model.search_count(domain) if page else None
+        if total is not None:
+            page = min(page, max(0, (total - 1) // _PAGE))
+        projection = (['run_id', 'state', 'item_id', 'parent_id', 'variant_key', 'members', 'site_members',
+                       'sku_qty', 'orders', 'last_verified_at', 'reasons', 'decision', 'case_id', 'snapshot_id',
+                       'attempt', 'revision', 'publication_id', 'confirmation_id'] if lines
+                      else ['state', 'revision', 'write_date'])
+        records = model.search_fetch(domain, projection, offset=page * _PAGE, limit=_PAGE, order='id desc')
+        if total is None:
+            total = len(records) if len(records) < _PAGE else model.search_count(domain)
+        if lines and not total:
+            return dict(rows=[], page=0, total=0, limit=_PAGE, counts={})
         rows = []
         if lines:
             image_progress = self._patrol_image_progress(records.filtered(
@@ -500,7 +553,10 @@ class PatrolScan(models.Model):
             usages = {(u.line_id.id, u.attempt): u for u in self.env[PREFIX + 'patrol.usage'].sudo().search([
                 ('company_id', '=', self.env.company.id), ('line_id', 'in', records.ids), ('origin', '=', 'patrol')])}
         else:
-            downstream = self._patrol_downstream(records)
+            stamp = ['runs', page, total, run_id, policy_id, detail, [[shop.id, shop.name] for shop in shops.values()]]
+            downstream, current = self._patrol_downstream(records, stamp, detail=bool(run_id))
+            if current == version:
+                return {'unchanged': True}
         for record in records:
             run = record.run_id if lines else record
             end = run.started_at
@@ -531,7 +587,11 @@ class PatrolScan(models.Model):
                            stage=checkpoint.get('stage'), offset=checkpoint.get('offset'),
                            listing_total=checkpoint.get('total'), next_retry_at=fields.Datetime.to_string(run.next_retry_at))
             rows.append(row)
-        if lines:
+        if total == len(rows):
+            counts = {}
+            for row in rows:
+                counts[row['state']] = counts.get(row['state'], 0) + 1
+        elif lines:
             complete = fields.Domain('run_id.state', '=', 'complete')
             counts = dict(model._read_group(domain & complete, ['state'], ['__count']))
             pending = total - sum(counts.values())
@@ -539,11 +599,14 @@ class PatrolScan(models.Model):
                 counts['pending'] = counts.get('pending', 0) + pending
         else:
             counts = dict(model._read_group(domain, ['state'], ['__count']))
-        return dict(rows=rows, page=page, total=total, limit=_PAGE, counts=counts)
+        result = dict(rows=rows, page=page, total=total, limit=_PAGE, counts=counts)
+        if not lines:
+            result['version'] = current
+        return result
 
     @api.model
-    def workbench_patrol_runs(self, page=0, run_id=None, policy_id=None):
-        return self._patrol_results(page, run_id, filters={}, policy_id=policy_id)
+    def workbench_patrol_runs(self, page=0, run_id=None, policy_id=None, detail=None):
+        return self._patrol_results(page, run_id, filters={}, policy_id=policy_id, detail=detail)
 
     @api.model
     def workbench_patrol_lines(self, run_id=None, page=0, filters=None):

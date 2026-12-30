@@ -17,7 +17,8 @@
     </div>
     <div t-if="state.error" class="mw-error" role="alert" t-esc="state.error"/>
     <p t-if="state.notice" class="pt-notice" role="status" t-esc="state.notice"/>
-    <p t-if="!available" class="mw-card mw-empty">请选择身份完整、授权有效的墨西哥跨境 Full 仓店铺。本土店铺仅支持只读筛选。</p>
+    <p t-if="state.initial" role="status" class="mw-card mw-empty">正在加载巡检任务…</p>
+    <p t-elif="!available" class="mw-card mw-empty">请选择身份完整、授权有效的墨西哥跨境 Full 仓店铺。本土店铺仅支持只读筛选。</p>
     <fieldset t-else="" t-att-disabled="state.writing">
       <p class="pt-warning" t-if="!state.jobs.enabled">自动巡检总开关已关闭。可预览和保存配置，定时调度和新生成已暂停。</p>
       <div t-if="state.view === 'jobs'" class="pt-stack">

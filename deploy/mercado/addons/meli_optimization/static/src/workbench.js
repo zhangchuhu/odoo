@@ -701,7 +701,7 @@ export class OptimizationWorkbench extends Component {
         try {
             if (section === 'garments') return this.refreshGarments();
             // These lists only need the existing company and permission context.
-            const independentList = section === 'collections' || section === 'library';
+            const independentList = ['collections', 'library', 'patrol', 'review'].includes(section);
             const main = this.state.libraryMain;
             const libraryRequest = section === 'library' ? ++main.requestId : null;
             const libraryScope = this.libraryScope();
