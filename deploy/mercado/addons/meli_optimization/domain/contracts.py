@@ -52,6 +52,8 @@ import math
 import re
 from datetime import datetime, timedelta
 
+from . import garment_length
+
 
 class DomainError(ValueError):
     """Stable machine-readable code and human-readable message."""
@@ -364,6 +366,10 @@ def validate_garment_usage(selection: dict, usage: dict, target_id: str) -> None
     code = 'invalid_result'
     keys = {'generation_plan_id', 'target_artifact_id', 'selected_reference_ids', 'digests',
             'excluded', 'roles', 'target_color', 'anchor_artifact_id'}
+    # Old immutable plans can still be reviewed with their original usage digest.
+    if (isinstance(usage, dict) and 'length_lock' in usage) or (
+            isinstance(selection, dict) and selection.get('length_policy') == 'source-v1'):
+        keys.add('length_lock')
     _require(isinstance(selection, dict) and selection.get('selection_version') == 2
              and isinstance(usage, dict) and set(usage) == keys, code, '缺少实际用图记录')
     sources = selection.get('source_artifact_ids')
@@ -385,6 +391,8 @@ def validate_garment_usage(selection: dict, usage: dict, target_id: str) -> None
              and len(selected) <= 9 and set(selected) <= set(sources)
              and usage['digests'] == {ref: manifest[ref] for ref in selected}
              and len(set(usage['digests'].values())) == len(selected), code, '实际用图、构图或目标颜色与计划不符')
+    if 'length_lock' in usage:
+        _require(garment_length.valid_lock(usage['length_lock'], selected), code, '服装长度依据必须来自实际选中的原图')
     excluded, roles = usage['excluded'], usage['roles']
     _require(isinstance(excluded, dict) and set(excluded) == set(sources) - set(selected)
              and all(_text(reason) for reason in excluded.values())
@@ -425,6 +433,13 @@ def validate_garment_report(selection, report, target, candidate, digest, reques
     _require(isinstance(comparison, dict) and (not comparison or (
         comparison.get('candidate') == skill.get('candidate')
         and isinstance(comparison.get('critical_defects'), list))), code, '优选报告与质检候选不符')
+    if 'length_lock' in usage:
+        length = garment_length.assess(usage['length_lock'], report)
+        construction = next(c for c in checks if c['name'] == 'garment_construction')
+        _require(report.get('length_status') == length and (
+            length == 'passed' or (status not in ('manual_accepted', 'passed')
+                                   and construction['status'] != 'passed')),
+            code, '服装长度与原图不符或未核实，请核对每件衣服的下摆和裤脚')
     wrong = (comparison.get('primary_defect') == 'wrong_color'
              or 'wrong_color' in comparison.get('critical_defects', [])
              or observed not in (None, '', 'unknown', usage['target_color'])

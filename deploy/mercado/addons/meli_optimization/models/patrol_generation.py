@@ -114,7 +114,8 @@ class PatrolGeneration(models.Model):
         item = dict(task_id=task.id, number=number, artifact_id=evidence.get('candidate_artifact_id'),
                     target_id=task.payload['target_artifact_id'], seq=evidence.get('review_seq'),
                     sha256=evidence.get('candidate_sha256'), hash=detail.get('review_report_hash'),
-                    wrong_color=wrong, reference_ids=_object(report.get('usage')).get('selected_reference_ids', []),
+                    wrong_color=wrong, length_status=report.get('length_status'),
+                    reference_ids=_object(report.get('usage')).get('selected_reference_ids', []),
                     checks=[dict(name=c['name'], status=c['status'], evidence=c.get('evidence', ''))
                             for c in report.get('checks', []) if c.get('status') != 'passed'])
         if latest.get(task.case_id.id) != task.snapshot_id.id:

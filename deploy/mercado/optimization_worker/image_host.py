@@ -93,6 +93,8 @@ def run_one(store, client, journal, runner=subprocess.run):
               f"Use at most {REFERENCE_LIMIT} references total, including the closest view, any anchor and all "
               "sources cited across adaptation regions and texts. Keep the same subset for the revised plan. "
               + color_rule +
+              "Follow HOST_SESSION.md length_lock and length_checks. Inspect each ORIGINAL garment hem, "
+              "never adopt target clothing length. Reject wrong_length for any piece or panel, including sets. "
               "When the action says adaptation_required, submit a complete adaptation report using the host-session adaptation command before the revised plan. "
               "For read_size_chart, inspect every bound source image and submit host-session size-chart with --file. "
               "Use the size chart schema documented in HOST_SESSION.md. Read measurements only from the current source garment chart. "

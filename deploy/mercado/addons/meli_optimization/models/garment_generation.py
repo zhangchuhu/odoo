@@ -292,7 +292,7 @@ class GarmentGeneration(models.Model):
                 anchor = str(local.id)
         clones = self._clone_library_targets(self, library, indices, garment=True)
         payload = self._library_plan_payload(self, library, indices, [r['artifact_id'] for r in manifest], clones)
-        payload.update(selection_version=2, actor_id=self.env.uid, source_manifest=manifest,
+        payload.update(selection_version=2, length_policy='source-v1', actor_id=self.env.uid, source_manifest=manifest,
                        target_digests={str(a.id): a.digest for a in clones},
                        target_color=resolved['target_color'], anchor_artifact_id=anchor)
         return artifacts.create(dict(case_id=self.id, payload=payload, digest=bounded(payload)))

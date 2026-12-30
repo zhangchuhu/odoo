@@ -57,6 +57,7 @@ class GarmentHost(unittest.TestCase):
                          observed_color='white' if s == '2' else 'black') for s in self.chosen]
         return dict(selected_reference_ids=refs + ['12'], target_color='black', source_evidence=evidence,
                     classification=angle, garment_instances=['dress'],
+                    length_lock={'dress': dict(source_id='1', hem='lower_calf')},
                     garment_facts=dict(required=['garment_type:dress','color:white'], forbidden=[]),
                     viewed_digests=self.store.next(request_id=target)['input_digests'])
 
@@ -120,8 +121,106 @@ class GarmentHost(unittest.TestCase):
         qc = self.store.next()
         self.assertEqual(qc['review_image_ids'], ['14','2','1','12',ref])
         return dict(viewed_digests=qc['input_digests'], quality_binding=qc['quality_binding'],
+                    length_checks={'dress': dict(hem='lower_calf', match=True, evidence='same exposed ankle and shin')},
                     review_binding=qc['review_binding'], skill_report=report('candidate_' + str(qc['quality_attempt'])),
                     checks=[dict(name=n, status='passed', evidence='visible', observed_color=color) for n in QC_CHECKS])
+
+    def test_length_overrides_target_and_retries_on_longer_dress(self):
+        usage, invocation = self.generate()
+        prompt = invocation['invocation']['prompt']
+        self.assertIn('dress: lower calf', prompt)
+        self.assertIn('Image 3', prompt)
+        self.assertEqual(usage['length_lock']['dress']['source_id'], '1')
+        qc = self.candidate(invocation, 'black')
+        qc['length_checks']['dress'].update(hem='floor', evidence='shoes covered')
+        self.store.qc('14', qc)
+        self.assertIsNone(self.store.result('14'))
+        self.assertEqual(self.store.inspect('14')['qc']['skill_report']['primary_defect'], 'wrong_length')
+        retry = self.store.dispatch('14', caps(), self.store.next()['input_digests'])
+        self.assertIn('lower calf', retry['invocation']['prompt'])
+        self.assertIn('length', retry['invocation']['prompt'].split('Correction:')[-1])
+        self.store.qc('14', self.candidate(retry, 'black', '16'))
+        self.assertEqual(self.store.result('14')['visual_qc']['status'], 'passed')
+
+    def test_missing_length_is_not_a_pass_or_manual_override(self):
+        from optimization_worker.host_session import _bind_report
+        _, invocation = self.generate()
+        qc = self.candidate(invocation, 'black')
+        del qc['length_checks']
+        self.store.qc('14', qc)
+        record = self.store.inspect('14')
+        self.assertEqual(record['state'], 'waiting')
+        self.assertEqual(record['qc']['length_status'], 'unknown')
+        with self.assertRaises(DomainError):
+            _bind_report(record, record['qc'], '15', self.items['15']['digest'], '14', 'manual_accepted')
+
+    def test_set_requires_both_pieces_and_real_selected_sources(self):
+        plan = self.start()
+        plan.update(garment_instances=['top', 'pants'], garment_facts=dict(required=['garment_type:set'], forbidden=[]))
+        for lock in ({'pants': dict(source_id='1', hem='ankle')},
+                     {'top': dict(source_id='14', hem='waist'), 'pants': dict(source_id='1', hem='ankle')}):
+            with self.assertRaisesRegex(ValueError, 'length'):
+                self.store.plan('14', dict(plan, length_lock=lock))
+
+    def test_missing_or_changed_length_blocks_dispatch(self):
+        for target in ('13', '14'):
+            plan = self.start(target)
+            if target == '13':
+                del plan['length_lock']
+            self.store.plan(target, plan)
+            self.store.adaptation(target, dict(viewed_digests=plan['viewed_digests'], texts=[], regions=[
+                dict(index=0, decision='direct', source_ids=['1'], detail='visible')]))
+            if target == '14':
+                plan['length_lock']['dress']['hem'] = 'floor'
+            with self.assertRaisesRegex(ValueError, 'length'):
+                self.store.plan(target, plan)
+            self.assertNotIn('invocation', self.store.inspect(target))
+
+    def test_set_cannot_collapse_to_only_one_piece(self):
+        plan = self.start()
+        plan.update(garment_instances=['pants'], garment_facts=dict(required=['garment_type:set'], forbidden=[]),
+                    length_lock={'pants': dict(source_id='1', hem='ankle')})
+        with self.assertRaisesRegex(ValueError, 'length'):
+            self.store.plan('14', plan)
+
+    def test_comparison_length_failure_blocks_manual_acceptance(self):
+        usage, _, comparison, reports = self._comparison_inputs()
+        reports[0]['scores']['garment_construction'] = 96
+        reports[1].update(decision='reject', critical_defects=['wrong_length'])
+        self.store.compare('14', dict(viewed_digests=comparison['input_digests'], usage=usage, reports=reports))
+        evidence = self.store.review_evidence('14')
+        self.assertEqual(evidence['report']['length_status'], 'failed')
+        decision = dict(evidence, intent_id='d'*32, action='manual_accept', report_hash=canonical_hash(evidence['report']))
+        with self.assertRaises(DomainError):
+            self.store.consume_image_decision('14', decision, 28)
+
+    def test_cannot_relabel_identical_wrong_length_image(self):
+        _, invocation = self.generate()
+        qc = self.candidate(invocation, 'black')
+        qc['length_checks']['dress']['match'] = False
+        self.store.qc('14', qc)
+        retry = self.store.dispatch('14', caps(), self.store.next()['input_digests'])
+        self.store.qc('14', self.candidate(retry, 'black'))
+        self.assertIsNone(self.store.result('14'))
+        self.assertEqual(self.store.inspect('14')['qc']['length_status'], 'failed')
+
+    def test_set_and_pants_length_mismatches(self):
+        from optimization_worker.domain import garment_length
+        for bottom in ('skirt', 'pants'):
+            lock = {'top': dict(source_id='1', hem='waist'), bottom: dict(source_id='2', hem='ankle')}
+            good = {key: dict(hem=row['hem'], match=True, evidence='matches on all panels')
+                    for key, row in lock.items()}
+            self.assertTrue(garment_length.valid_lock(lock, ['1','2']))
+            self.assertEqual(garment_length.assess(lock, dict(length_checks=good)), 'passed')
+            for piece, wrong in (('top', 'low_hip'), (bottom, 'mid_calf'), (bottom, 'floor')):
+                with self.subTest(piece=piece, wrong=wrong):
+                    checks = dict(good)
+                    del checks[piece]
+                    self.assertEqual(garment_length.assess(lock, dict(length_checks=checks)), 'unknown')
+                    checks[piece] = dict(good[piece], hem=wrong)
+                    self.assertEqual(garment_length.assess(lock, dict(length_checks=checks)), 'failed')
+                    checks[piece] = dict(good[piece], match=False)
+                    self.assertEqual(garment_length.assess(lock, dict(length_checks=checks)), 'failed')
 
     def test_white_back_black_target(self):
         usage, invocation = self.generate()
@@ -162,7 +261,7 @@ class GarmentHost(unittest.TestCase):
         action = self.store.next()
         quality = dict(schema_version='1', status='passed', image_artifact_id='15',
                        evidence=[dict(id='v', source='vision', observed_at='2026-12-01T00:00:00Z')],
-                       checks=[dict(c, evidence_ids=['v']) for c in updated['checks']],
+                       length_checks=updated['length_checks'], checks=[dict(c, evidence_ids=['v']) for c in updated['checks']],
                        quality_binding=action['quality_binding'], viewed_digests=action['input_digests'],
                        skill_report=report())
         with self.assertRaises(DomainError):

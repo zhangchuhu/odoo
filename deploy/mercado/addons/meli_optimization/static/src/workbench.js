@@ -2185,7 +2185,7 @@ export class OptimizationWorkbench extends Component {
     reviewCheckStatus(status) { return ({failed:'未通过',unknown:'无法确定',passed:'通过'})[status] || status; }
     openImageDecision(task, action) {
         if (!this.imageDecisionAvailable(task) || !['regenerate','manual_accept'].includes(action)) return;
-        if (action === 'manual_accept' && garmentUsage(task)?.wrongColor) return;
+        if (action === 'manual_accept' && garmentUsage(task)?.manualBlocked) return;
         this.state.imageDecision = {task, action, note:'', intent_id:crypto.randomUUID().replaceAll('-', '')};
         this.state.modal = 'image-decision';
     }

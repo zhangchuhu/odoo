@@ -22,6 +22,10 @@ def png(color='red'):
     return out.getvalue()
 
 
+def length_checks():
+    return {'dress': dict(hem='lower_calf', match=True, evidence='ankle exposed')}
+
+
 def caps():
     return {'runtime': 'codex', 'vision': 'view_image', 'browser': 'mcp__cua_repl',
             'generation': 'image_gen.imagegen', 'provenance': 'Actual exposed tool schema checked this session',
@@ -34,7 +38,7 @@ class HostSessionTests(unittest.TestCase):
         action=self.store.next()
         plan={'selected_reference_ids':['2'],'garment_facts':{'required':['garment_type:dress'],'forbidden':[]},
               'classification':'back','source_evidence':[{'source_id':'2','angle':'front','roles':['model'],'information_score':90}],
-              'garment_instances':['dress'],'viewed_digests':action['input_digests']}
+              'garment_instances':['dress'], 'length_lock':{'dress':{'source_id':'2','hem':'lower_calf'}},'viewed_digests':action['input_digests']}
         self.store.plan('request-1',plan)
         action=self.store.next()
         self.assertTrue(action['adaptation_required'])
@@ -60,7 +64,7 @@ class HostSessionTests(unittest.TestCase):
         self.assertEqual(action['action'], 'select_references')
         plan = {'selected_reference_ids': ['2'], 'target_color':'red', 'garment_facts': {'required':['garment_type:dress'], 'forbidden':[]},
                 'classification': 'front', 'source_evidence':[{'source_id':'2','angle':'front','roles':['model'],'information_score':90,'observed_color':'red'}],
-                'garment_instances':['dress'], 'viewed_digests': action['input_digests']}
+                'garment_instances':['dress'], 'length_lock':{'dress':{'source_id':'2','hem':'lower_calf'}}, 'viewed_digests': action['input_digests']}
         self.store.plan('request-1', plan)
         action = self.store.next()
         self.store.adaptation('request-1', {'viewed_digests':action['input_digests'], 'texts':[], 'regions':[
@@ -122,7 +126,7 @@ class HostSessionTests(unittest.TestCase):
         self.context['snapshot']['payload'] = {'title': 'Conjunto'}
         self.store.enqueue('request-1', 'image.generate', self.payload, self.context)
         action = self.store.next()
-        plan = {'selected_reference_ids':['2'], 'garment_facts':{'required':['garment_type:dress'],'forbidden':[]}, 'classification':'front', 'source_evidence':[{'source_id':'2','angle':'front','roles':['model'],'information_score':90}], 'garment_instances':['dress'], 'viewed_digests':action['input_digests']}
+        plan = {'selected_reference_ids':['2'], 'garment_facts':{'required':['garment_type:dress'],'forbidden':[]}, 'classification':'front', 'source_evidence':[{'source_id':'2','angle':'front','roles':['model'],'information_score':90}], 'garment_instances':['dress'], 'length_lock':{'dress':{'source_id':'2','hem':'lower_calf'}}, 'viewed_digests':action['input_digests']}
         self.store.plan('request-1', plan)
         action = self.store.next()
         self.store.adaptation('request-1', {'viewed_digests':action['input_digests'], 'texts':[], 'regions':[
@@ -337,7 +341,7 @@ class HostSessionTests(unittest.TestCase):
         self.assertEqual(qc['action'], 'review_candidate')
         with self.assertRaises(ValueError):
             self.store.qc('request-1', {'viewed_digests': qc['input_digests'], 'checks': [{'name': n, 'status': 'passed', 'evidence': 'synthetic'} for n in hs.QC_CHECKS]})
-        self.store.qc('request-1', {'viewed_digests': qc['input_digests'], 'quality_binding':qc['quality_binding'], 'review_binding':qc['review_binding'], 'skill_report': {'schema_version':1, 'candidate':'candidate_1', 'scores':{'garment_construction':90,'color_material':88,'garment_details':88,'target_preservation':90,'text_layout':None}, 'critical_defects':[], 'primary_defect':None, 'evidence':['visible garment'], 'confidence':0.85, 'decision':'accept', 'exact_text':None,'added_text':None,'missing_text':None,'instances_exact':None,'panel_count_exact':None,'panel_layout_exact':None}, 'checks': [
+        self.store.qc('request-1', {'viewed_digests': qc['input_digests'], 'quality_binding':qc['quality_binding'], 'review_binding':qc['review_binding'], 'length_checks': length_checks(), 'skill_report': {'schema_version':1, 'candidate':'candidate_1', 'scores':{'garment_construction':90,'color_material':88,'garment_details':88,'target_preservation':90,'text_layout':None}, 'critical_defects':[], 'primary_defect':None, 'evidence':['visible garment'], 'confidence':0.85, 'decision':'accept', 'exact_text':None,'added_text':None,'missing_text':None,'instances_exact':None,'panel_count_exact':None,'panel_layout_exact':None}, 'checks': [
             {'name': name, 'status': 'passed', 'evidence': 'Visible region inspected'} for name in hs.QC_CHECKS]})
         self.assertEqual(self.store.result('request-1')['image']['artifact_id'], '91')
         internal_qc = self.store.result('request-1')['visual_qc']
@@ -358,7 +362,7 @@ class HostSessionTests(unittest.TestCase):
                 return {'artifact_id':91, 'digest':hashlib.sha256(kwargs['data']).hexdigest()}
         self.store.image('request-1', path, Upload()); qc=self.store.next()
         skill=report();skill['confidence']=0.5
-        self.store.qc('request-1', {'viewed_digests':qc['input_digests'], 'quality_binding':qc['quality_binding'], 'review_binding':qc['review_binding'], 'skill_report':skill,
+        self.store.qc('request-1', {'viewed_digests':qc['input_digests'], 'quality_binding':qc['quality_binding'], 'review_binding':qc['review_binding'], 'length_checks': length_checks(), 'skill_report':skill,
             'checks':[{'name':n,'status':'passed','evidence':'visible'} for n in hs.QC_CHECKS]})
         self.assertEqual(self.store.inspect('request-1')['state'],'waiting')
         self.assertEqual(self.store.inspect('request-1')['uploads']['candidate']['artifact_id'],'91')
@@ -395,7 +399,7 @@ class HostSessionTests(unittest.TestCase):
         self.store.image('request-1', path, Upload(), invocation['attempt_id'], invocation['invocation_id'])
         qc = self.store.next(); skill = report(); skill['confidence'] = .5
         self.store.qc('request-1', {'viewed_digests':qc['input_digests'],'quality_binding':qc['quality_binding'],
-            'review_binding':qc['review_binding'],'skill_report':skill,
+            'review_binding':qc['review_binding'],'length_checks': length_checks(), 'skill_report':skill,
             'checks':[{'name':n,'status':'passed','evidence':'visible'} for n in hs.QC_CHECKS]})
         evidence = self.store.review_evidence('request-1')
         decision = {'action':'regenerate','request_id':'request-1','review_seq':evidence['review_seq'],
@@ -421,7 +425,7 @@ class HostSessionTests(unittest.TestCase):
                 return {'artifact_id': 91, 'digest':hashlib.sha256(kwargs['data']).hexdigest()}
         self.store.image('request-1', path, Upload()); qc = self.store.next()
         skill = report(); skill['scores']['garment_construction'] = 40; skill['primary_defect'] = 'wrong_collar'
-        evidence = {'viewed_digests':qc['input_digests'], 'quality_binding':qc['quality_binding'], 'review_binding':qc['review_binding'], 'skill_report':skill,
+        evidence = {'viewed_digests':qc['input_digests'], 'quality_binding':qc['quality_binding'], 'review_binding':qc['review_binding'], 'length_checks': length_checks(), 'skill_report':skill,
             'checks':[{'name':n,'status':'passed','evidence':'visible'} for n in hs.QC_CHECKS]}
         self.store.qc('request-1', evidence)
         self.assertEqual(self.store.inspect('request-1')['quality_cycle']['attempts'][0]['status'], 'review')
@@ -443,7 +447,7 @@ class HostSessionTests(unittest.TestCase):
         self.store.image('request-1', path, Upload())
         qc = self.store.next(); skill = report(); skill.update(decision='reject', critical_defects=['wrong_collar'], primary_defect='wrong_collar')
         self.store.qc('request-1', {'viewed_digests': qc['input_digests'], 'quality_binding': qc['quality_binding'], 'review_binding': qc['review_binding'],
-            'skill_report': skill, 'checks': [{'name': n, 'status': 'failed' if n == 'garment_construction' else 'passed', 'evidence':'visible'} for n in hs.QC_CHECKS]})
+            'length_checks': length_checks(), 'skill_report': skill, 'checks': [{'name': n, 'status': 'failed' if n == 'garment_construction' else 'passed', 'evidence':'visible'} for n in hs.QC_CHECKS]})
         action = self.store.next(); self.assertEqual(action['action'], 'generate')
         second = self.store.dispatch('request-1', caps(), action['input_digests'])
         self.assertEqual(second['attempt_number'], 2)
@@ -469,7 +473,7 @@ class HostSessionTests(unittest.TestCase):
         self.store.image('request-1', path, Upload()); qc=self.store.next()
         skill=report(); skill.update(decision='reject',critical_defects=['wrong_collar'],primary_defect=None)
         self.store.qc('request-1', {'viewed_digests':qc['input_digests'], 'quality_binding':qc['quality_binding'], 'review_binding':qc['review_binding'],
-            'skill_report':skill, 'checks':[{'name':n,'status':'failed','evidence':'visible'} for n in hs.QC_CHECKS]})
+            'length_checks': length_checks(), 'skill_report':skill, 'checks':[{'name':n,'status':'failed','evidence':'visible'} for n in hs.QC_CHECKS]})
         self.assertEqual(self.store.inspect('request-1')['state'],'waiting')
         self.assertEqual(len(self.store.inspect('request-1')['quality_cycle']['attempts']),1)
 
@@ -487,7 +491,7 @@ class HostSessionTests(unittest.TestCase):
                 store.image('request-1', path, inner)
                 qc=store.next(); skill=report(); skill.update(decision='reject', critical_defects=['wrong_collar'], primary_defect='wrong_collar')
                 store.qc('request-1', {'viewed_digests':qc['input_digests'], 'quality_binding':qc['quality_binding'], 'review_binding':qc['review_binding'],
-                    'skill_report':skill, 'checks':[{'name':n,'status':'failed','evidence':'visible'} for n in hs.QC_CHECKS]})
+                    'length_checks': length_checks(), 'skill_report':skill, 'checks':[{'name':n,'status':'failed','evidence':'visible'} for n in hs.QC_CHECKS]})
                 store.dispatch('request-1', caps(), store.next()['input_digests'])
                 return {'artifact_id':91, 'digest':digest}
         with self.assertRaises(ValueError): store.image('request-1', path, Racing())
@@ -513,7 +517,7 @@ class HostSessionTests(unittest.TestCase):
             self.store.image('request-1', path, Upload(), invocation['attempt_id'], invocation['invocation_id'])
             qc = self.store.next(); skill = report(f'candidate_{n}'); skill.update(decision='reject', critical_defects=['wrong_collar'], primary_defect='wrong_collar')
             self.store.qc('request-1', {'viewed_digests': qc['input_digests'], 'quality_binding': qc['quality_binding'], 'review_binding': qc['review_binding'],
-                'skill_report':skill, 'checks':[{'name':name,'status':'failed','evidence':'visible'} for name in hs.QC_CHECKS]})
+                'length_checks': length_checks(), 'skill_report':skill, 'checks':[{'name':name,'status':'failed','evidence':'visible'} for name in hs.QC_CHECKS]})
             action = self.store.next()
         self.assertEqual(action['action'], 'compare_candidates')
         self.assertFalse(self.store.dispatch('request-1', caps(), action['input_digests'])['should_invoke'])
@@ -544,7 +548,7 @@ class HostSessionTests(unittest.TestCase):
         self.assertEqual(review['quality_attempt'], int(chosen['alias'][-1]))
         skill = report(chosen['alias'])
         evidence = {'viewed_digests':review['input_digests'], 'quality_binding':review['quality_binding'], 'review_binding':review['review_binding'],
-            'skill_report':skill, 'checks':[{'name':name,'status':'passed','evidence':'visible'} for name in hs.QC_CHECKS]}
+            'length_checks': length_checks(), 'skill_report':skill, 'checks':[{'name':name,'status':'passed','evidence':'visible'} for name in hs.QC_CHECKS]}
         evidence['skill_report']['confidence'] = 0.4
         self.store.qc('request-1', evidence)
         self.assertEqual(self.store.inspect('request-1')['review_seq'], 2)

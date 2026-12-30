@@ -18,6 +18,7 @@ class DefectCode(str, Enum):
     OPEN_FRONT = "open_front"
     MISSING_SLEEVE = "missing_sleeve"
     WRONG_SKIRT_SHAPE = "wrong_skirt_shape"
+    WRONG_LENGTH = "wrong_length"
     WRONG_COLOR = "wrong_color"
     ORIGINAL_CLOTHING_REMAINS = "original_clothing_remains"
     IDENTITY_CHANGED = "identity_changed"
@@ -123,6 +124,7 @@ _DEFECT_PRIORITY = (
     DefectCode.WRONG_COLLAR,
     DefectCode.OPEN_FRONT,
     DefectCode.MISSING_SLEEVE,
+    DefectCode.WRONG_LENGTH,
     DefectCode.WRONG_SKIRT_SHAPE,
     DefectCode.ORIGINAL_CLOTHING_REMAINS,
     DefectCode.MISSING_INFOGRAPHIC_INSTANCE,
@@ -400,3 +402,23 @@ def enforce_garment_color(report, usage, *, prior_wrong=False):
         skill.update(decision='reject', primary_defect='wrong_color')
     elif observed != usage['target_color'] and color['status'] == 'passed':
         color['status'] = 'unknown'
+
+
+def enforce_garment_length(report, lock, *, prior_wrong=False):
+    from .domain import garment_length
+    skill = report.get('skill_report')
+    comparison = report.get('comparison_report', {})
+    if (not isinstance(skill, dict) or not isinstance(skill.get('critical_defects'), list)
+            or not isinstance(comparison, dict) or not isinstance(comparison.get('critical_defects', []), list)):
+        raise QualityError('Invalid garment length review')
+    construction = next(c for c in report['checks'] if c['name'] == 'garment_construction')
+    status = 'failed' if prior_wrong else garment_length.assess(lock, report)
+    report['length_status'] = status
+    if status == 'failed':
+        if 'wrong_length' not in skill['critical_defects']:
+            skill['critical_defects'].append('wrong_length')
+        skill.update(decision='reject', primary_defect='wrong_length')
+        construction['status'] = 'failed'
+    elif status == 'unknown' and construction['status'] == 'passed':
+        construction['status'] = 'unknown'
+    return status

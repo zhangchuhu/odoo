@@ -225,6 +225,11 @@ test('garment QC separates actual inputs in usage order from excluded frozen can
     const passed = helpers.garmentUsage({usage,result:{visual_qc:{report:{
         checks:[{name:'color_material',observed_color:'black',status:'passed'}]}}}});
     assert.equal(passed.wrongColor,false);
+    assert.equal(passed.manualBlocked,false);
+    for (const length_status of ['unknown','failed']) {
+        const review = helpers.garmentUsage({usage,result:{visual_qc:{report:{length_status}}}});
+        assert.equal(review.manualBlocked,true);
+    }
     assert.equal(passed.status,'passed');
     assert.equal(helpers.garmentUsage({}),null);
 });

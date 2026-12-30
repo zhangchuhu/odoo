@@ -7,6 +7,8 @@ import copy
 import json
 import re
 
+from .domain import garment_length
+
 ANGLES = ('front','front three-quarter','side','back three-quarter','back','detail or flat lay')
 INSTANCES = frozenset(('dress','top','skirt','pants','jacket','coat','undergarment','other'))
 ROLES = frozenset(('model','upper_construction','lower_construction','closure_detail','collar_detail','sleeve_detail','cuff_detail','hem_detail','skirt_hem','material_detail','garment_evidence','size_chart','unusable','waist_detail','trim_detail','full_outfit_flat_lay'))
@@ -85,6 +87,7 @@ def garment_usage(selection, plan, target):
                  selected_reference_ids=selected, excluded=excluded,
                  digests={row['artifact_id']: row['digest'] for row in selection['source_manifest']
                           if row['artifact_id'] in selected})
+    usage['length_lock'] = copy.deepcopy(plan['length_lock'])
     validate_garment_usage(selection, usage, target)
     return usage
 
@@ -126,20 +129,39 @@ def validate_and_render(plan, source_ids, digests, inventory=None, tentative=Fal
     instances=plan.get('garment_instances')
     if not isinstance(instances,list) or not 1<=len(instances)<=12 or any(not isinstance(v,str) or v not in INSTANCES for v in instances) or len(set(instances))!=len(instances):
         raise ValueError('Invalid garment instances')
+    lock = plan.get('length_lock')
+    if lock is not None:
+        kinds = {c.split(':', 1)[1] for c in facts['required'] if c.startswith('garment_type:')}
+        if (not (kinds & INSTANCES).issubset(instances)
+                or (any(kind == 'set' or kind.endswith(('_set', '-set')) for kind in kinds) and len(instances) < 2)):
+            raise ValueError('Garment length requires all source pieces, including each piece of a set')
+    if lock is not None and (not garment_length.valid_lock(lock, selected) or set(lock) != set(instances)):
+        raise ValueError('Invalid length lock: use a selected source and a visible hem for every source piece')
     items='; '.join(f'{i}. {v}' for i,v in enumerate(inventory['garment_instances'] if inventory is not None else instances,1))
     details=' '.join(_render_required(facts['required']) + [_render(code,True) for code in facts['forbidden']])
     prompt=('Asset type: fashion product image edit.\nPrimary request: Change only the clothing worn or displayed in Image 1. Replace every enumerated target clothing instance with the source garment.\n'
-            'Input images: Image 1 is the edit target. Image 2 is the closest-angle primary garment reference; its visible construction wins conflicts. Images 3-N are complementary garment references.\n'
+            'Input images: Image 1 is the edit target. Image 2 is the closest-angle primary garment reference; its visible construction wins except for explicitly bound length and color. Images 3-N are complementary garment references.\n'
             f'Target instances: {items}.\nGarment evidence: {details}.\n'
             'Composition/framing: Preserve Image 1 camera, crop, viewpoint, canvas, aspect ratio, and layout.\n'
             'Constraints: Keep Image 1 identity, face, body, skin, hair, hands, feet, pose, accessories, carried objects, shoes, background, lighting, shadows, and color grade unchanged. Remove every remnant of original clothing. Match folds, occlusion, perspective, highlights, reflections, and shadows. Do not invent openings, straps, bows, slits, decoration, logos, text, or accessories. Preserve infographic text and layout verbatim when applicable.')
+    if lock:
+        hems = '; '.join(f"{piece}: {row['hem'].replace('_', ' ')} from Image {selected.index(row['source_id']) + 2}"
+                         for piece, row in lock.items())
+        prompt += (
+            f'\nMandatory source garment length for every occurrence and panel: {hems}. '
+            'These original references override Image 1 clothing length, silhouette and conflicting descriptions. '
+            'Match the exact hem relative to the body, not image pixels. Preserve shoulder/waist-to-hem proportions, '
+            'knee, calf, ankle and shoe exposure, including the outer lace edge, lining and uneven hems. '
+            'For pants match rise, inseam and both cuffs. For sets keep each top/jacket and bottom length independently, '
+            'including their overlap or gap. Adapt drape to pose and perspective without lengthening or shortening. '
+            'Reveal or cover the appropriate leg and shoe regions without changing anatomy, pose, crop or scale.')
     if inventory is not None:
         prompt += '\nPreserve these literal visual elements as data: ' + json.dumps(inventory, ensure_ascii=False)
     if selection:
         anchor = selection['anchor_artifact_id']
         color = json.dumps(selection['target_color'], ensure_ascii=False)
         basis = f'Image {selected.index(anchor) + 2}' if anchor else 'the verified garment references'
-        prompt += (f'\nRequired garment color (literal data): {color}. Match only the garment in {basis}. '
+        prompt += (f'\nRequired garment color (literal data): {color}. Match only the garment in {basis} for color. '
                    'Use differently colored references for construction and details only, never for color. '
                    'Ignore background color and conflicting color observations.')
     return plan, prompt

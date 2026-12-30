@@ -178,6 +178,27 @@ means the repository virtual environment with the PYTHONPATH above.
    every source), `garment_facts` (`required` and `forbidden` bounded codes),
    `garment_instances`, target-angle `classification`, and `viewed_digests` (the
    complete `input_digests` returned by next). The host builds the edit prompt.
+   For every garment edit, include a top-level `length_lock`. List the actual SOURCE
+   pieces in `garment_instances`, independently of target clothing and panel count.
+   A dress is `dress`, a skirt is `skirt`, trousers/shorts are `pants`. Split sets
+   into individual tops, jackets and bottoms. Include `garment_type:set` in
+   required facts for sets. Never collapse a set into `other`.
+   Example for a two-piece set (substitute actual IDs and observed positions):
+   `"length_lock":{"top":{"source_id":"7","hem":"waist"},"pants":{"source_id":"8","hem":"above_ankle"}}`.
+   Supply exactly one entry per source piece. Cite selected original references only.
+   Inspect all originals and prioritize a clear full-body standing product snapshot
+   with visible endpoints. Use the same strongest evidence across angles. The
+   best-seller target provides pose and composition only, never clothing length.
+   Preserve the source length even if marketplace search ignored it. Do not add
+   competing length instructions in garment facts, adaptation or corrections.
+   Lower hem codes are `upper_thigh`, `mid_thigh`, `lower_thigh`, `above_knee`, `knee`,
+   `below_knee`, `upper_calf`, `mid_calf`, `lower_calf`, `above_ankle`, `ankle`,
+   `below_ankle`, `instep`, `floor`, `train`. Upper garments may also use `under_bust`,
+   `above_waist`, `waist`, `high_hip`, `mid_hip`, `low_hip`. Include the length
+   sources within the reference limit. Keep the lock unchanged in the revised plan.
+   If original evidence is missing or conflicting, omit the lock in the tentative
+   plan and mark the affected region unsupported in adaptation. Never invent a
+   hem or extend the crop. Size charts still follow the separate chart workflow.
    Legacy plans do not gate on color metadata. When `context.selection.selection_version`
    is 2, use the frozen `target_color` and include it in the plan. Inspect each
    actual garment. Give each source an `observed_color` and unused sources an
@@ -246,6 +267,21 @@ means the repository virtual environment with the PYTHONPATH above.
    `viewed_digests`, `quality_binding`, and `review_binding` from that action, plus `checks`, exactly one per returned
    `required_checks`. Each check has `name`, `status` (`passed`, `failed`, `unknown`)
    and concrete visible-region `evidence`. Every check must pass to complete.
+   For any action with `length_lock`, independently inspect the cited originals
+   and the actual candidate. Include a top-level `length_checks` object in QC,
+   e.g. `"length_checks":{"dress":{"hem":"lower_calf","match":true,"evidence":"In both images the lace ends at the lower calf with the ankle and part of the shin visible."}}`.
+   Record the OBSERVED candidate hem, never copy expected values. Give specific
+   source vs candidate evidence for every locked piece and every panel showing it.
+   Compare shoulder/waist-to-hem proportions against anatomical landmarks,
+   accounting for pose, perspective, cropped framing and heels. Include lining,
+   outer lace, uneven hems, both trouser cuffs, rise, inseam and the gap/overlap
+   between each set piece. For flat lays compare relative garment proportions.
+   Even within one hem band, any shortening or lengthening on any panel means
+   `match:false`, failed `garment_construction` and critical defect `wrong_length`.
+   A visible ankle replaced by a shoe-covering hem always fails. If evidence is
+   obscured, cropped or ambiguous, use `hem:"unknown"`, `match:null` and unknown
+   construction status. Never infer a pass. Apply the same rejection rule to
+   every comparison skill report and repeat length_checks on best and standalone QC.
    For v2 candidate, best and standalone reviews, inspect `review_image_ids`
    in order. Compare the candidate garment itself to `usage.target_color` and
    the designated color anchor, ignoring colors of structure-only sources.

@@ -165,7 +165,8 @@ class TestGarmentHistory(FlowCase, GarmentSelectionCase):
         sources = task.payload['source_artifact_ids']
         target = task.payload['target_artifact_id']
         digests = {row['artifact_id']: row['digest'] for row in plan.payload['source_manifest']}
-        usage = dict(generation_plan_id=str(plan.id), target_artifact_id=target, selected_reference_ids=sources,
+        usage = dict(length_lock={'dress': dict(source_id=sources[0], hem='lower_calf')},
+                     generation_plan_id=str(plan.id), target_artifact_id=target, selected_reference_ids=sources,
                      digests=digests, excluded={}, roles=dict.fromkeys(sources, 'same_color'),
                      anchor_artifact_id=None, target_color='black')
         names = ('garment_construction', 'color_material', 'garment_details', 'identity_pose', 'accessories',
@@ -176,7 +177,9 @@ class TestGarmentHistory(FlowCase, GarmentSelectionCase):
         skill = dict(candidate='candidate_1', decision='accept', critical_defects=[], primary_defect=None,
                      confidence=.9, scores=dict(garment_construction=90, color_material=90, garment_details=90,
                                                 target_preservation=90, text_layout=None))
-        report = dict(usage=usage, review_image_ids=[target, *sources, aid], skill_report=skill, checks=checks,
+        report = dict(length_status='passed',
+                      length_checks={'dress': dict(hem='lower_calf', match=True, evidence='ankles visible')},
+                      usage=usage, review_image_ids=[target, *sources, aid], skill_report=skill, checks=checks,
                       quality_binding=binding, review_binding=dict(attempt_id='a'*32, review_seq=0, intent_id=None),
                       viewed_digests=dict(digests, target=plan.payload['target_digests'][target], candidate=digest))
         return dict(schema_version='1', request_id='flow',

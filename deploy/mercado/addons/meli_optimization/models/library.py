@@ -923,6 +923,9 @@ class GalleryTaskAutomation(models.Model):
                 ('task_id', '=', self.id), ('kind', '=', 'image_review_evidence')])
             for event in events:
                 prior = event.payload
+                if (prior['candidate_sha256'] == digest and prior['report'].get('length_status') == 'failed'
+                        and report.get('length_status') != 'failed'):
+                    raise ValidationError('这张候选图已确认长度不符，请重新生成')
                 if (prior['candidate_sha256'] == digest
                         and 'wrong_color' in prior['report']['skill_report']['critical_defects']
                         and 'wrong_color' not in report['skill_report']['critical_defects']):

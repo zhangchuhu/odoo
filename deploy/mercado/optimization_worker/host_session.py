@@ -22,7 +22,7 @@ import uuid
 from PIL import Image
 
 from .color_guard import ColorUncertain
-from .domain import chart_source_ids, validate_garment_usage, validate_garment_report, canonical_hash, is_size_chart, validate_result, verify_size_chart_draft
+from .domain import DomainError, chart_source_ids, validate_garment_usage, validate_garment_report, canonical_hash, is_size_chart, validate_result, verify_size_chart_draft
 
 NATIVE_IMAGE_LIMIT = 5  # Includes the edit target.
 REFERENCE_LIMIT = NATIVE_IMAGE_LIMIT - 1
@@ -40,6 +40,7 @@ CORRECTIONS = {
     'open_front': 'Match the reference front closure and openings.',
     'missing_sleeve': 'Restore the reference sleeves and their construction.',
     'wrong_skirt_shape': 'Match the reference skirt silhouette.',
+    'wrong_length': 'Restore each original garment length to the specified source hem landmarks. Ignore target clothing length.',
     'wrong_color': 'Match the reference garment color.',
     'original_clothing_remains': 'Remove every visible remnant of the original clothing.',
     'identity_changed': 'Preserve the target person identity and face.',
@@ -71,7 +72,8 @@ def _check_usage(record):
     validate_garment_usage(selection, usage, target)
     paths = [record['images'][ref] for ref in [target, *usage['selected_reference_ids']]]
     cycle = record.get('quality_cycle')
-    if (record['plan'].get('usage') != usage or paths != record['ordered_image_paths']
+    if (record['plan'].get('usage') != usage or record['plan'].get('length_lock') != usage.get('length_lock')
+            or paths != record['ordered_image_paths']
             or paths != record['invocation']['referenced_image_paths']
             or (record.get('generation_retry') and record['generation_retry'].get('usage') != usage)
             or (cycle and (cycle['plan_digest'] != canonical_hash(record['plan'])
@@ -82,13 +84,18 @@ def _check_usage(record):
 
 
 def _bind_report(record, report, candidate, digest, request_id, status=None):
+    from .outfit_quality import enforce_garment_color, enforce_garment_length
+    report = copy.deepcopy(report)
+    lock = (record.get('usage') or record.get('plan') or {}).get('length_lock')
+    if lock:
+        length = enforce_garment_length(report, lock, prior_wrong=digest in record.get('wrong_length_findings', []))
+        if length != 'passed' and status in ('manual_accepted', 'passed'):
+            raise DomainError('invalid_result', '服装长度与原图不符或未核实')
     if not record['context'].get('selection'):
         return report
-    from .outfit_quality import enforce_garment_color
     _check_usage(record)
     usage = record['usage']
     target = usage['target_artifact_id']
-    report = copy.deepcopy(report)
     report.setdefault('usage', usage)
     report.setdefault('review_image_ids', [target, *usage['selected_reference_ids'], candidate])
     if report['usage'] != usage:
@@ -545,6 +552,9 @@ class SessionStore:
             action = {'request_id': r['request_id'], 'task_type': r['task_type'], 'payload': r['payload'],
                       'context': r['context'], 'image_paths': images, 'input_digests': self._digests(paths),
                       'state': r['state']}
+            lock = (r.get('usage') or r.get('plan') or {}).get('length_lock')
+            if lock:
+                action['length_lock'] = lock
             if r.get('usage'):
                 _check_usage(r)
                 action['usage'] = r['usage']
@@ -717,6 +727,7 @@ class SessionStore:
                 assessment['decision'] = 'skip'
                 assessment['unsupported'].append({'index': -1, 'region':'商品文字', 'detail':'目标商品文字无法根据参考图可靠替换'})
             required = _adaptation_sources(report)
+            required.update(row['source_id'] for row in (r['plan'].get('length_lock') or {}).values())
             anchor = (r['context'].get('selection') or {}).get('anchor_artifact_id')
             if anchor:
                 required.add(anchor)
@@ -786,6 +797,10 @@ class SessionStore:
                 r.update(plan=plan, state='skipped', reason='reference_insufficient')
                 self._put(db, r)
                 return
+            lock = validated.get('length_lock')
+            if not lock or (r['plan'].get('length_lock') and r['plan']['length_lock'] != lock):
+                raise ValueError('A stable source length lock is required for every piece before generation')
+            required.update(row['source_id'] for row in lock.values())
             refs = validated['selected_reference_ids']
             if len(refs) > REFERENCE_LIMIT:
                 # Fit older ranked plans before freezing paths, prompt numbering and QC usage.
@@ -1436,10 +1451,10 @@ class SessionStore:
         with self._db() as db:
             r = self._get(db, request_id)
             if r['state'] == 'resolved':
-                if r.get('usage') and r.get('qc'):
+                if r.get('qc'):
                     # The caller may replay the original report before server-added fields.
                     report = dict(report)
-                    for field in ('usage', 'review_image_ids', 'comparison_report'):
+                    for field in ('usage', 'review_image_ids', 'comparison_report', 'length_status'):
                         if field in r['qc']:
                             report.setdefault(field, r['qc'][field])
                 if r.get('qc') == report:
@@ -1468,9 +1483,10 @@ class SessionStore:
             binding = {'request_id': request_id, 'input_digest': _input_digest(r),
                        'plan_digest': canonical_hash(r['plan']), 'candidate_sha256': digest}
             validate_binding(binding, report.get('quality_binding'))
-            if r.get('usage'):
-                report = _bind_report(r, report, r['uploads'][key]['artifact_id'], digest, request_id)
-                checks = report['checks']
+            report = _bind_report(r, report, r['uploads'][key].get('artifact_id'), digest, request_id)
+            checks = report['checks']
+            if report.get('length_status') == 'failed' and digest not in r.get('wrong_length_findings', []):
+                r.setdefault('wrong_length_findings', []).append(digest)
             actual_digest = hashlib.sha256(Path(r['candidate_path']).read_bytes()).hexdigest()
             quality = evaluate(report.get('skill_report'), f'candidate_{number}', digest, actual_digest, number, infographic=r.get('confirmed_inventory') is not None)
             # Keep the complete report with its own attempt. The latest report
@@ -1486,7 +1502,7 @@ class SessionStore:
             if r.get('usage') and quality == 'early_qc_pass' and report['skill_report'].get('primary_defect'):
                 quality = 'review'
             r['qc'] = report
-            if (quality == 'reject' and not any(c['status'] == 'unknown' for c in checks)
+            if (quality == 'reject' and report.get('length_status') != 'unknown' and not any(c['status'] == 'unknown' for c in checks)
                     and r.get('quality_cycle') and (number == 3 or report['skill_report'].get('primary_defect') in CORRECTIONS)):
                 from .outfit_attempts import review
                 r, decision = review(r, number, report['skill_report'], digest, infographic=r.get('confirmed_inventory') is not None)
@@ -1541,6 +1557,11 @@ class SessionStore:
             if not str(selected_upload.get('artifact_id', '')).isdigit() or int(selected_upload['artifact_id']) <= 0:
                 raise ValueError('Selected candidate needs a verified artifact receipt')
             selected_attempt = r['quality_cycle']['attempts'][number - 1]
+            for row in selection['reports']:
+                if row['primary_defect'] == 'wrong_length' or 'wrong_length' in row['critical_defects']:
+                    digest = selection['candidate_digests'][row['candidate']]
+                    if digest not in r.get('wrong_length_findings', []):
+                        r.setdefault('wrong_length_findings', []).append(digest)
             if r.get('usage'):
                 # Different attempts may have identical bytes. Index every verified
                 # mismatch before binding the winner, regardless of report order.

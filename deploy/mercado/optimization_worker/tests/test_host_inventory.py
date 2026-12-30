@@ -1,5 +1,5 @@
 import copy
-from test_host_session import HostSessionTests, caps
+from test_host_session import HostSessionTests, caps, length_checks
 
 
 class InventoryTests(HostSessionTests):
@@ -73,7 +73,7 @@ class InventoryTests(HostSessionTests):
         qc=self.store.next()
         self.assertEqual(qc['inventory']['visible_text'], ['Long sleeve top'])
         self.assertEqual(qc['adaptation_report']['texts'][0]['replacement'], 'Long sleeve top')
-        report={'viewed_digests':qc['input_digests'],'quality_binding':qc['quality_binding'],'review_binding':qc['review_binding'],
+        report={'length_checks':length_checks(), 'viewed_digests':qc['input_digests'],'quality_binding':qc['quality_binding'],'review_binding':qc['review_binding'],
                 'checks':[{'name':n,'status':'passed','evidence':'fixture'} for n in qc['required_checks']],
                 'skill_report':{'schema_version':1,'candidate':'candidate_1','scores':{'garment_construction':90,'color_material':88,'garment_details':88,'target_preservation':90,'text_layout':95},'critical_defects':[],'primary_defect':None,'evidence':['fixture'],'confidence':0.85,'decision':'accept','exact_text':True,'added_text':[],'missing_text':[],'instances_exact':True,'panel_count_exact':True,'panel_layout_exact':True}}
         self.store.qc('inv',report)
@@ -102,7 +102,7 @@ class InventoryTests(HostSessionTests):
         action = self.store.next()
         plan = {'selected_reference_ids':['2'], 'target_color':'red', 'garment_facts':{'required':['garment_type:dress'],'forbidden':[]},
                 'classification':'infographic', 'source_evidence':[{'source_id':'2','angle':'front','roles':['model'],'information_score':90,'observed_color':'red'}],
-                'garment_instances':['dress'], 'viewed_digests':action['input_digests']}
+                'garment_instances':['dress'], 'length_lock':{'dress':{'source_id':'2','hem':'lower_calf'}}, 'viewed_digests':action['input_digests']}
         if covered: plan['source_evidence'][0]['roles'].append('instance:dress detail')
         self.store.plan('inv', plan)
         return plan
@@ -161,7 +161,7 @@ class InventoryTests(HostSessionTests):
             r.update(state='qc_pending',candidate_path=path,uploads={'candidate':{'sha256':r['generation_digests'][path],'path':path}})
             self.store._put(db,r)
         a=self.store.next(); self.assertEqual(a['inventory']['visible_text'],['SALE!'])
-        report={'viewed_digests':a['input_digests'], 'quality_binding':a['quality_binding'], 'review_binding':a['review_binding'],
+        report={'length_checks':length_checks(), 'viewed_digests':a['input_digests'], 'quality_binding':a['quality_binding'], 'review_binding':a['review_binding'],
                 'checks':[{'name':n,'status':'passed','evidence':'synthetic fixture'} for n in a['required_checks']],
                 'skill_report':{'schema_version':1,'candidate':'candidate_1','scores':{'garment_construction':90,'color_material':88,'garment_details':88,'target_preservation':90,'text_layout':None},'critical_defects':[],'primary_defect':None,'evidence':['synthetic fixture'],'confidence':0.85,'decision':'accept','exact_text':None,'added_text':None,'missing_text':None,'instances_exact':None,'panel_count_exact':None,'panel_layout_exact':None}}
         with self.assertRaises(ValueError): self.store.qc('inv',report)
@@ -175,7 +175,7 @@ class InventoryTests(HostSessionTests):
             r['quality_cycle']['attempts'][-1].update(status='review_pending',digest=digest)
             r.update(state='qc_pending',candidate_path=path,uploads={'candidate':{'sha256':digest,'path':path,'artifact_id':'123'}}); self.store._put(db,r)
         a=self.store.next()
-        report={'viewed_digests':a['input_digests'],'quality_binding':a['quality_binding'],'review_binding':a['review_binding'],
+        report={'length_checks':length_checks(), 'viewed_digests':a['input_digests'],'quality_binding':a['quality_binding'],'review_binding':a['review_binding'],
                 'checks':[{'name':n,'status':'passed','evidence':'synthetic fixture'} for n in a['required_checks']],
                 'skill_report':{'schema_version':1,'candidate':'candidate_1','scores':{'garment_construction':90,'color_material':88,'garment_details':88,'target_preservation':90,'text_layout':95},'critical_defects':[],'primary_defect':None,'evidence':['synthetic fixture'],'confidence':0.85,'decision':'accept','exact_text':True,'added_text':[],'missing_text':[],'instances_exact':True,'panel_count_exact':True,'panel_layout_exact':True}}
         self.store.qc('inv',report); self.assertIsNotNone(self.store.result('inv'))

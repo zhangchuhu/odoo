@@ -16,6 +16,9 @@ __all__ = ['PLURAL_WORDS', 'validate_candidate',
     'chart_source_ids', 'is_size_chart', 'verify_size_chart_draft',
 ]
 
+from . import garment_length
+__all__.append('garment_length')
+
 from . import visual_ranking
 __all__.append('visual_ranking')
 
