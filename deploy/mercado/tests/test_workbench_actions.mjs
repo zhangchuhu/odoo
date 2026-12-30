@@ -37,6 +37,16 @@ test('image detail keeps unmapped tasks and hides tasks shown in plan cards', ()
     assert.deepEqual(ui.unmappedResultTasks.map(t=>t.id),[2,3]);
     ui.state.tab='research';assert.deepEqual(ui.unmappedResultTasks.map(t=>t.id),[1,2,3]);
 });
+test('saved review stays actionable after host expiry only on its own snapshot', () => {
+    const ui=fixture();
+    const task={id:253,task_type:'image.generate',state:'running',lease_expired:true,lease_epoch:4,snapshot_id:1,
+        status_detail:{code:'host_review_required',review_evidence_event_id:1,review_evidence:{candidate_artifact_id:42,review_seq:1,candidate_sha256:'a'.repeat(64),report:{}},review_report_hash:'b'.repeat(64)}};
+    assert.equal(ui.imageDecisionAvailable(task),true);
+    assert.equal(ui.taskStatusLabel(task),'待处理');
+    assert.equal(ui.expiredImageAvailable(task),false);
+    assert.equal(ui.imageDecisionAvailable({...task,snapshot_id:2}),false);
+    assert.equal(ui.imageDecisionAvailable({...task,status_detail:{code:'host_review_required'}}),false);
+});
 test('expired image regeneration is bound to the current task lease and snapshot', async () => {
     const ui=fixture(), calls=[]; ui.navigationVersion=1;ui.disposed=false;
     ui.rpc=async(method,args)=>{calls.push([method,args]);return {state:'queued'}};ui.load=async()=>{};

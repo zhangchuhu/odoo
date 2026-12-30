@@ -120,10 +120,10 @@ class PatrolGeneration(models.Model):
                             for c in report.get('checks', []) if c.get('status') != 'passed'])
         if latest.get(task.case_id.id) != task.snapshot_id.id:
             item['blocked'] = '商品快照已变化，请核对商品'
-        elif not task.lease_expires_at or task.lease_expires_at <= now:
-            item['blocked'] = '任务租约已过期，请核对原任务'
-        elif not (item['artifact_id'] and item['seq'] and item['sha256'] and item['hash']):
-            item['blocked'] = '正在等待候选图与质检报告'
+        elif not (task.lease_expires_at and detail.get('review_evidence_event_id') and report
+                  and item['artifact_id'] and item['seq'] and item['sha256'] and item['hash']):
+            item['blocked'] = ('正在等待候选图与质检报告' if task.lease_expires_at and task.lease_expires_at > now
+                               else '原任务未完整保存候选图和质检报告，请核对原任务')
         item['can_decide'] = not item.get('blocked')
         return item
 

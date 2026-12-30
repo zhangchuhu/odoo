@@ -2161,7 +2161,9 @@ export class OptimizationWorkbench extends Component {
     }
     async control(task, operation) { return this.perform(async () => {await this.rpc('workbench_control',[this.state.detail.id,task.id,operation]); await this.load();}, '任务状态已更新'); }
     expiredImageAvailable(task) {
-        return task?.task_type === 'image.generate' && task.state === 'running' && task.lease_expired && Number.isSafeInteger(task.lease_epoch) && task.lease_epoch > 0 && task.snapshot_id === this.state.detail?.snapshot?.id;
+        return task?.task_type === 'image.generate' && task.state === 'running' && task.lease_expired &&
+            !(imageReviewWaiting(task) && task.status_detail?.review_evidence) &&
+            Number.isSafeInteger(task.lease_epoch) && task.lease_epoch > 0 && task.snapshot_id === this.state.detail?.snapshot?.id;
     }
     openExpiredImage(task) {
         if (!this.expiredImageAvailable(task)) return;
@@ -2179,7 +2181,10 @@ export class OptimizationWorkbench extends Component {
     }
     imageDecisionAvailable(task) {
         const detail = task?.status_detail;
-        return imageReviewWaiting(task) && !task.lease_expired && task.snapshot_id === this.state.detail?.snapshot?.id && !!detail?.review_evidence && !!detail?.review_report_hash;
+        const evidence = detail?.review_evidence;
+        return imageReviewWaiting(task) && task.snapshot_id === this.state.detail?.snapshot?.id &&
+            !!(detail?.review_evidence_event_id && evidence?.candidate_artifact_id && evidence.review_seq && evidence.candidate_sha256 &&
+                evidence.report && detail.review_report_hash);
     }
     reviewCheckLabel(name) { return ({garment_construction:'服装结构',color_material:'颜色与材质',garment_details:'服装细节',identity_pose:'人物与姿势',accessories:'配饰',scene_lighting_framing:'场景、光线与构图',text_layout:'文字与排版'})[name] || name; }
     reviewCheckStatus(status) { return ({failed:'未通过',unknown:'无法确定',passed:'通过'})[status] || status; }
@@ -2446,7 +2451,7 @@ export class OptimizationWorkbench extends Component {
         if (this.imageQueued(task)) return this.imageHost.tone === 'succeeded' ? '正常排队' : this.imageHost.label;
         if (this.collectionImportFailed(task)) return '入库失败／待重试';
         if (task.status_detail?.code === 'size_chart_review_required') return '尺码表待核对';
-        if (task.state === 'running' && task.lease_expired) return '租约已过期';
+        if (task.state === 'running' && task.lease_expired && !this.imageDecisionAvailable(task)) return '租约已过期';
         if (imageReviewWaiting(task)) return '待处理';
         if (task.task_type === 'image.generate' && task.state === 'succeeded' && task.result?.visual_qc?.status === 'manual_accepted') return '已完成 · 人工确认使用';
         if (task.task_type === 'research.bestseller') {

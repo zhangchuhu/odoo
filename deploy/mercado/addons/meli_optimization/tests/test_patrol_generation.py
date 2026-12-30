@@ -283,13 +283,6 @@ class TestPatrolGeneration(PatrolGenerationCase):
         self.assertTrue(candidate['can_decide'])
         self.assertNotIn('request_id', str(candidate))
         self.assertEqual(candidate['checks'][0]['evidence'], '纽扣位置不一致')
-        expiry = c.lease_expires_at
-        c._set(dict(lease_expires_at=fields.Datetime.now()))
-        self.assertFalse(progress('image_review')['reviews'][0]['can_decide'])
-        with self.assertRaises(ValidationError):
-            self.api.workbench_image_review_decide(line.case_id.id, candidate['task_id'], 'manual_accept',
-                candidate['seq'], candidate['sha256'], candidate['hash'], '', 'c'*32)
-        c._set(dict(lease_expires_at=expiry))
         self.api.workbench_image_review_decide(line.case_id.id, candidate['task_id'], 'regenerate',
             candidate['seq'], candidate['sha256'], candidate['hash'], '', 'e'*32)
         self.assertEqual(progress('generating')['review'], 0)
@@ -297,6 +290,39 @@ class TestPatrolGeneration(PatrolGenerationCase):
         self.api.browse(line.case_id.id)._create_image_tasks(line.snapshot_id, [d.payload])
         self.assertEqual(progress('generating')['queued'], 1)
         self.assertEqual(progress('generating')['total'], 4)
+
+    def test_overnight_review_finishes_group_without_changing_other_images(self):
+        line, usage = self.reserve()
+        first = self.api._patrol_generate_step(line)
+        tasks = self.tasks.browse(first['task_ids'])
+        for number, sibling in enumerate(tasks[1:], 81):
+            self.succeed(sibling, usage.plan_id, number)
+        siblings = tasks[1:].mapped('result')
+        task = tasks[0]
+        claim = task.claim(['image.generate'])
+        token, epoch = claim['lease_token'], claim['lease_epoch']
+        candidate = self.garment_response(task, usage.plan_id, 84)
+        image, report = candidate['image'], candidate['visual_qc']['report']
+        report['skill_report'].update(decision='reject', primary_defect='garment_details')
+        report['checks'][2].update(status='failed', evidence='extra pocket')
+        task.checkpoint(token, epoch, 'intent', dict(request_id='fixture', state='unknown'))
+        task.host_progress(token, epoch, 'fixture', 'review_required', review_seq=1)
+        task.host_review_evidence(token, epoch, dict(request_id='fixture', review_seq=1,
+            candidate_artifact_id=int(image['artifact_id']), candidate_sha256=image['sha256'],
+            candidate_attempt_id='a'*32, candidate_attempt_number=1, report=report))
+        task._set(dict(lease_expires_at=fields.Datetime.now() - timedelta(days=1)))
+        self.env.invalidate_all()
+        self.assertFalse(task.claim(['image.generate']))
+        row, = self.api.workbench_patrol_lines(line.run_id.id, filters={'state':'image_review'})['rows']
+        item, = row['image_progress']['reviews']
+        self.assertTrue(item['can_decide'])
+        receipt = self.api.workbench_image_review_decide(line.case_id.id, item['task_id'], 'manual_accept',
+            item['seq'], item['sha256'], item['hash'], '', 'c'*32)
+        self.assertEqual(receipt['state'], 'succeeded')
+        result = self.api._patrol_collect(line)
+        self.assertEqual(result['state'], 'review')
+        self.assertEqual([s['task_id'] for s in result['slots'] if s['kind'] == 'generated'], tasks.ids)
+        self.assertEqual(tasks[1:].mapped('result'), siblings)
 
     def test_partial_retry_unknown_and_bad_qc(self):
         line, usage = self.reserve()

@@ -1,5 +1,6 @@
 import base64
 from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Barrier
@@ -7,7 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 import uuid
 
-from odoo import api, sql_db, SUPERUSER_ID
+from odoo import api, fields, sql_db, SUPERUSER_ID
 from odoo.exceptions import AccessError, ConcurrencyError, ValidationError
 from odoo.tests import tagged
 from odoo.tools import mute_logger
@@ -292,6 +293,79 @@ class TestGarmentGeneration(GarmentResultMixin, GarmentSelectionCase):
               patch.object(image_publish, 'collect_preflight', return_value=target)):
             preview = self.editor_ui.workbench_image_publish_preview(self.case.id, moved['id'], moved['digest'])
         self.assertEqual(preview['desired_value'], [chart, generated])
+
+    def _overnight_review(self):
+        task, token, epoch, plan, response = self._garment_review_fixture()
+        image = response['image']
+        report = response['visual_qc']['report']
+        report['skill_report'].update(decision='reject', primary_defect='garment_details')
+        report['checks'][2].update(status='failed', evidence='extra pocket')
+        task.checkpoint(token, epoch, 'intent', dict(request_id='fixture', state='unknown'))
+        candidate = dict(candidate_artifact_id=int(image['artifact_id']), candidate_sha256=image['sha256'],
+                         candidate_attempt_id='a'*32, candidate_attempt_number=1)
+        task.host_progress(token, epoch, 'fixture', 'review_required', review_seq=1,
+                           review_kind='best_of_budget', **candidate)
+        task.host_review_evidence(token, epoch, dict(request_id='fixture', review_seq=1, report=report, **candidate))
+        task._set(dict(lease_expires_at=fields.Datetime.now() - timedelta(days=1)))
+        self.env.invalidate_all()
+        return task, token, epoch, plan, image, report
+
+    def test_overnight_accept_saved_candidate_without_host(self):
+        task, token, epoch, plan, image, report = self._overnight_review()
+        decide = self.editor_ui.workbench_image_review_decide
+        args = (self.case.id, task.id, 'manual_accept', 1, image['sha256'], bounded(report), '', 'f'*32)
+        with self.assertRaises(ValidationError):
+            decide(*args[:4], '0'*64, *args[5:])
+        receipt = decide(*args)
+        self.assertEqual(decide(*args), receipt)
+        self.assertEqual(task.state, 'succeeded')
+        self.assertFalse(task.lease_token)
+        self.assertEqual(task.request_ids.state, 'succeeded')
+        with self.assertRaises(ValidationError):
+            task.heartbeat(token, epoch)
+        self.assertEqual(task.result['image']['artifact_id'], image['artifact_id'])
+        self.assertEqual(task.result['image']['sha256'], image['sha256'])
+        self.assertEqual(task.result['visual_qc'], dict(status='manual_accepted',
+            decision_event_id=receipt['event_id'], candidate_sha256=image['sha256'], report=report))
+        self.editor_ui.workbench_image_plan_propose(self.case.id, plan.id, task.ids)
+
+    def test_overnight_regenerate_requeues_original_slot_once(self):
+        task, token, epoch, plan, image, report = self._overnight_review()
+        decide = self.editor_ui.workbench_image_review_decide
+        args = (self.case.id, task.id, 'regenerate', 1, image['sha256'], bounded(report), '', 'd'*32)
+        receipt = decide(*args)
+        self.assertEqual(task.state, 'queued')
+        self.assertFalse(task.status_detail)
+        self.assertTrue(task.request_ids.retry_superseded)
+        claim = task.claim(['image.generate'])
+        self.assertEqual(claim['lease_epoch'], epoch + 1)
+        with self.assertRaises(ValidationError):
+            task.heartbeat(token, epoch)
+        self.assertEqual(decide(*args), receipt)
+        self.assertEqual(task.state, 'running')
+        with self.assertRaises(ValidationError):
+            decide(*args[:-1], 'c'*32)
+
+    def test_overnight_review_requires_original_evidence_request_and_snapshot(self):
+        task, token, epoch, plan, image, report = self._overnight_review()
+        decide = self.editor_ui.workbench_image_review_decide
+        args = (self.case.id, task.id, 'manual_accept', 1, image['sha256'], bounded(report), '', 'e'*32)
+        with self.assertRaises(ValidationError):
+            self.editor_ui.workbench_regenerate_expired_image(self.case.id, task.id, epoch)
+        original = task.status_detail
+        task._set(dict(status_detail=dict(original, review_evidence_event_id=False)))
+        with self.assertRaises(ValidationError):
+            decide(*args)
+        task._set(dict(status_detail=original))
+        task.request_ids._set(dict(retry_superseded=True))
+        with self.assertRaises(ValidationError):
+            decide(*args)
+        task.request_ids._set(dict(retry_superseded=False))
+        self.snapshot(title='updated')
+        with self.assertRaises(ValidationError):
+            decide(*args)
+        self.assertEqual(task.state, 'running')
+        self.assertFalse(task.result)
 
     def test_length_mismatch_can_be_accepted_only_with_recorded_decision(self):
         task, token, epoch, plan, response = self._garment_review_fixture()

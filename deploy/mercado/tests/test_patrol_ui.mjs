@@ -711,6 +711,12 @@ test('patrol image review confirms a pinned candidate and never submits an outda
     assert.match(calls[0].args[7],/^[a-f0-9]{32}$/);
     assert.equal(calls[0].opts.context.meli_store_selection,1584);
     assert.equal(p.state.decision,null);
+    for (const [action,state,label] of [['manual_accept','succeeded','已确认使用原候选图'],['regenerate','queued','已重新排队生成']]) {
+        p.orm.call=async()=>({state});
+        p.openDecision(line,next,action);
+        await p.submitDecision();
+        assert.equal(p.state.notice,'任务 #1056 '+label);
+    }
     destroy();
 });
 
