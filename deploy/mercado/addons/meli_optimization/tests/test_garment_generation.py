@@ -293,6 +293,31 @@ class TestGarmentGeneration(GarmentResultMixin, GarmentSelectionCase):
             preview = self.editor_ui.workbench_image_publish_preview(self.case.id, moved['id'], moved['digest'])
         self.assertEqual(preview['desired_value'], [chart, generated])
 
+    def test_length_mismatch_can_be_accepted_only_with_recorded_decision(self):
+        task, token, epoch, plan, response = self._garment_review_fixture()
+        image = response['image']
+        qc = response['visual_qc']
+        report = qc['report']
+        report.update(length_status='failed',
+                      length_checks={'dress': dict(hem='floor', match=False, evidence='covers shoes')})
+        report['skill_report'].update(decision='reject', critical_defects=['wrong_length'], primary_defect='wrong_length')
+        next(c for c in report['checks'] if c['name'] == 'garment_construction')['status'] = 'failed'
+        with self.assertRaises(ValidationError):
+            task._check_garment_result(response)
+        task.checkpoint(token, epoch, 'intent', dict(request_id='fixture', state='unknown'))
+        task.host_progress(token, epoch, 'fixture', 'review_required', review_seq=1)
+        task.host_review_evidence(token, epoch, dict(request_id='fixture', review_seq=1,
+            candidate_artifact_id=int(image['artifact_id']), candidate_sha256=image['sha256'],
+            candidate_attempt_id='a'*32, candidate_attempt_number=1, report=report))
+        receipt = self.editor_ui.workbench_image_review_decide(self.case.id, task.id, 'manual_accept', 1,
+                                                               image['sha256'], bounded(report), '', 'd'*32)
+        qc.update(status='manual_accepted', decision_event_id=receipt['event_id'])
+        task.host_progress(token, epoch, 'fixture', 'resumed', 'd'*32, 1)
+        task.checkpoint(token, epoch, 'finished', dict(request_id='fixture', state='succeeded'))
+        task.complete(token, epoch, 'complete', response)
+        self.assertEqual(task.result['visual_qc']['report']['length_status'], 'failed')
+        self.editor_ui.workbench_image_plan_propose(self.case.id, plan.id, task.ids)
+
     def test_wrong_color_cannot_be_cleared_by_resuming_review(self):
         task, token, epoch, plan, response = self._garment_review_fixture()
         image = response['image']

@@ -142,8 +142,7 @@ class GarmentHost(unittest.TestCase):
         self.store.qc('14', self.candidate(retry, 'black', '16'))
         self.assertEqual(self.store.result('14')['visual_qc']['status'], 'passed')
 
-    def test_missing_length_is_not_a_pass_or_manual_override(self):
-        from optimization_worker.host_session import _bind_report
+    def test_missing_length_needs_manual_acceptance(self):
         _, invocation = self.generate()
         qc = self.candidate(invocation, 'black')
         del qc['length_checks']
@@ -151,8 +150,7 @@ class GarmentHost(unittest.TestCase):
         record = self.store.inspect('14')
         self.assertEqual(record['state'], 'waiting')
         self.assertEqual(record['qc']['length_status'], 'unknown')
-        with self.assertRaises(DomainError):
-            _bind_report(record, record['qc'], '15', self.items['15']['digest'], '14', 'manual_accepted')
+        self._accept_length_review(self.store.review_evidence('14'))
 
     def test_set_requires_both_pieces_and_real_selected_sources(self):
         plan = self.start()
@@ -183,16 +181,24 @@ class GarmentHost(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'length'):
             self.store.plan('14', plan)
 
-    def test_comparison_length_failure_blocks_manual_acceptance(self):
+    def test_comparison_length_failure_needs_manual_acceptance(self):
         usage, _, comparison, reports = self._comparison_inputs()
         reports[0]['scores']['garment_construction'] = 96
         reports[1].update(decision='reject', critical_defects=['wrong_length'])
         self.store.compare('14', dict(viewed_digests=comparison['input_digests'], usage=usage, reports=reports))
         evidence = self.store.review_evidence('14')
         self.assertEqual(evidence['report']['length_status'], 'failed')
+        self._accept_length_review(evidence)
+
+    def _accept_length_review(self, evidence):
+        self.assertIsNone(self.store.result('14'))
         decision = dict(evidence, intent_id='d'*32, action='manual_accept', report_hash=canonical_hash(evidence['report']))
-        with self.assertRaises(DomainError):
-            self.store.consume_image_decision('14', decision, 28)
+        self.store.consume_image_decision('14', decision, 28)
+        self.store.acknowledge_review_resume('14', decision['intent_id'])
+        qc = self.store.result('14')['visual_qc']
+        self.assertEqual(qc['status'], 'manual_accepted')
+        self.assertEqual(qc['report'], evidence['report'])
+        self.assertEqual(qc['decision_event_id'], 28)
 
     def test_cannot_relabel_identical_wrong_length_image(self):
         _, invocation = self.generate()

@@ -693,10 +693,13 @@ test('patrol image review confirms a pinned candidate and never submits an outda
     assert.equal(calls.length,0);
     assert.equal(p.state.decision,null);
     for (const length_status of ['failed', 'unknown']) {
-        const blocked = {...item,wrong_color:false,length_status};
-        line.image_progress.reviews=[blocked];
-        p.openDecision(line,blocked,'manual_accept');
-        assert.equal(p.state.decision,null);
+        const review = {...item,wrong_color:false,length_status};
+        line.image_progress.reviews=[review];
+        p.openDecision(line,review,'manual_accept');
+        assert.equal(p.state.decision.action,'manual_accept');
+        assert.equal(p.validDecision(p.state.decision),true);
+        assert.equal(calls.length,0);
+        p.state.decision=null;
     }
     const next={...item,wrong_color:false,length_status:'passed'};
     line.image_progress.reviews=[next];

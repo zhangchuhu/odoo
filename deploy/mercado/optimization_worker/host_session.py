@@ -89,7 +89,7 @@ def _bind_report(record, report, candidate, digest, request_id, status=None):
     lock = (record.get('usage') or record.get('plan') or {}).get('length_lock')
     if lock:
         length = enforce_garment_length(report, lock, prior_wrong=digest in record.get('wrong_length_findings', []))
-        if length != 'passed' and status in ('manual_accepted', 'passed'):
+        if length != 'passed' and status == 'passed':
             raise DomainError('invalid_result', '服装长度与原图不符或未核实')
     if not record['context'].get('selection'):
         return report

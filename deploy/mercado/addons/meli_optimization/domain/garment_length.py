@@ -1,4 +1,4 @@
-"""Shared observation vocabulary and non-overridable garment length checks."""
+"""Shared observation vocabulary and garment length checks for automatic approval."""
 
 LOWER = ('upper_thigh', 'mid_thigh', 'lower_thigh', 'above_knee', 'knee', 'below_knee',
          'upper_calf', 'mid_calf', 'lower_calf', 'above_ankle', 'ankle', 'below_ankle',

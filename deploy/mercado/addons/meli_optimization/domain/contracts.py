@@ -437,7 +437,7 @@ def validate_garment_report(selection, report, target, candidate, digest, reques
         length = garment_length.assess(usage['length_lock'], report)
         construction = next(c for c in checks if c['name'] == 'garment_construction')
         _require(report.get('length_status') == length and (
-            length == 'passed' or (status not in ('manual_accepted', 'passed')
+            length == 'passed' or (status != 'passed'
                                    and construction['status'] != 'passed')),
             code, '服装长度与原图不符或未核实，请核对每件衣服的下摆和裤脚')
     wrong = (comparison.get('primary_defect') == 'wrong_color'

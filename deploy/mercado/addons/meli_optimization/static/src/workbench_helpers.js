@@ -257,7 +257,6 @@ export function garmentUsage(task) {
         excluded:Object.entries(usage.excluded).map(([id,reason]) =>
             ({id,reason:Object.hasOwn(reasons,reason) ? reasons[reason] : reason})),
         lengthStatus:report?.length_status,
-        manualBlocked:wrongColor || ['unknown', 'failed'].includes(report?.length_status),
         target:usage.target_color, observed:color?.observed_color, status:color?.status || 'unknown', wrongColor,
     };
 }
