@@ -38,6 +38,85 @@ def _slot(kind, task_id, image):
 class PatrolGeneration(models.Model):
     _inherit = PREFIX + 'case'
 
+    def _patrol_image_progress(self, lines, *, details=False):
+        """Read live attempts in one batch, without running QC or advancing a patrol."""
+        if not lines:
+            return {}
+        # The caller has scoped lines to visible runs. Project only state and IDs
+        # here, loading review evidence through the editor's ORM on the visible page.
+        lines.flush_recordset(['case_id', 'snapshot_id', 'attempt', 'shop_id', 'state'])
+        self.env[USAGE].flush_model(['line_id', 'plan_id', 'attempt', 'origin', 'state', 'task_ids'])
+        self.env[PREFIX + 'task'].flush_model(['company_id', 'case_id', 'snapshot_id', 'task_type',
+                                              'payload', 'state', 'status_detail', 'lease_expires_at'])
+        self.env.cr.execute("""
+            SELECT DISTINCT ON (l.id, pos.n) l.id, pos.n, t.id, t.state,
+                   t.status_detail->>'code', t.lease_expires_at
+              FROM meli_optimization_patrol_line l
+              JOIN meli_optimization_patrol_usage u ON u.line_id=l.id AND u.attempt=l.attempt
+               AND u.company_id=l.company_id AND u.case_id=l.case_id AND u.shop_id=l.shop_id
+               AND u.origin='patrol' AND u.state='used'
+              CROSS JOIN LATERAL jsonb_array_elements_text(u.task_ids) WITH ORDINALITY pos(id,n)
+              JOIN meli_optimization_task original ON original.id=pos.id::integer
+              JOIN meli_optimization_task t ON t.case_id=l.case_id AND t.company_id=l.company_id
+               AND t.snapshot_id=l.snapshot_id AND t.task_type='image.generate'
+               AND t.payload->>'generation_plan_id'=u.plan_id::text
+               AND t.payload->>'target_artifact_id'=original.payload->>'target_artifact_id'
+             WHERE l.id=ANY(%s) AND l.company_id=%s AND l.state='generating'
+             ORDER BY l.id, pos.n, t.id DESC
+        """, [lines.ids, self.env.company.id])
+        now = fields.Datetime.now()
+        results, reviews = {}, []
+        for lid, number, tid, state, code, expires in self.env.cr.fetchall():
+            row = results.setdefault(lid, dict(total=0, succeeded=0, failed=0, skipped=0, queued=0,
+                                               running=0, review=0, waiting=0, reviews=[]))
+            row['total'] += 1
+            if state == 'running' and code == 'host_review_required':
+                key = 'review'
+                if details:
+                    reviews.append((lid, number, tid))
+            elif state == 'running' and (not expires or expires <= now):
+                key = 'waiting'
+            elif state in ('queued', 'running', 'skipped', 'succeeded', 'waiting'):
+                key = state
+            else:
+                key = 'failed'
+            row[key] += 1
+        for row in results.values():
+            row['state'] = ('image_review' if row['review'] else 'generating' if row['running']
+                            else 'image_queued' if row['queued'] else 'image_waiting' if row['waiting']
+                            else 'image_finishing')
+        if reviews:
+            tasks = self.env[PREFIX + 'task'].browse([tid for _, _, tid in reviews])
+            tasks._authorize('editor')
+            latest = dict((case.id, sid) for case, sid in self.env[PREFIX + 'snapshot']._read_group(
+                [('case_id', 'in', tasks.case_id.ids)], ['case_id'], ['id:max']))
+            by_id = {task.id: task for task in tasks}
+            for lid, number, tid in reviews:
+                task = by_id[tid]
+                results[lid]['reviews'].append(self._patrol_image_review(task, number, latest, now))
+        return results
+
+    def _patrol_image_review(self, task, number, latest, now):
+        detail = task.status_detail or {}
+        evidence = _object(detail.get('review_evidence'))
+        report = _object(evidence.get('report'))
+        wrong = any(r.get('primary_defect') == 'wrong_color' or 'wrong_color' in (r.get('critical_defects') or [])
+                    for r in (_object(report.get('skill_report')), _object(report.get('comparison_report'))))
+        item = dict(task_id=task.id, number=number, artifact_id=evidence.get('candidate_artifact_id'),
+                    target_id=task.payload['target_artifact_id'], seq=evidence.get('review_seq'),
+                    sha256=evidence.get('candidate_sha256'), hash=detail.get('review_report_hash'),
+                    wrong_color=wrong, reference_ids=_object(report.get('usage')).get('selected_reference_ids', []),
+                    checks=[dict(name=c['name'], status=c['status'], evidence=c.get('evidence', ''))
+                            for c in report.get('checks', []) if c.get('status') != 'passed'])
+        if latest.get(task.case_id.id) != task.snapshot_id.id:
+            item['blocked'] = '商品快照已变化，请核对商品'
+        elif not task.lease_expires_at or task.lease_expires_at <= now:
+            item['blocked'] = '任务租约已过期，请核对原任务'
+        elif not (item['artifact_id'] and item['seq'] and item['sha256'] and item['hash']):
+            item['blocked'] = '正在等待候选图与质检报告'
+        item['can_decide'] = not item.get('blocked')
+        return item
+
     def _patrol_current_usage(self, line):
         return self.env[USAGE].sudo().search([
             ('company_id', '=', self.env.company.id), ('line_id', '=', line.id), ('attempt', '=', line.attempt)])

@@ -674,3 +674,34 @@ test('scan progress distinguishes completed groups from detail reads and recover
     assert.equal(panel.scanStatus({...run,state:'complete'}), '扫描完成');
     assert.match(panel.label('db_conflict_exhausted'), /冲突/);
 });
+
+test('patrol image review confirms a pinned candidate and never submits an outdated one',async()=>{
+    const {p,destroy}=await patrol();
+    const calls=[];
+    p.read=async()=>{};
+    p.orm.call=async(model,method,args,opts)=>calls.push({method,args,opts});
+    const line={id:30,case_id:279,shop_id:1584,state:'generating',image_progress:{reviews:[]}};
+    const item={task_id:1056,seq:2,sha256:'a'.repeat(64),hash:'b'.repeat(64),artifact_id:123,can_decide:true,wrong_color:true};
+    line.image_progress.reviews=[item];
+    p.state.lines.rows=[line];
+    p.openDecision(line,item,'manual_accept');
+    assert.equal(p.state.decision,null);
+    p.openDecision(line,item,'regenerate');
+    assert.equal(calls.length,0);
+    const original=p.state.decision;
+    line.image_progress.reviews=[{...item,seq:3}];
+    await p.submitDecision();
+    assert.equal(calls.length,0);
+    assert.equal(p.state.decision,null);
+    const next={...item,wrong_color:false};
+    line.image_progress.reviews=[next];
+    p.openDecision(line,next,'manual_accept');
+    assert.notEqual(p.state.decision.intent,original.intent);
+    await p.submitDecision();
+    assert.equal(calls[0].method,'workbench_image_review_decide');
+    assert.deepEqual(calls[0].args.slice(0,6),[279,1056,'manual_accept',2,item.sha256,item.hash]);
+    assert.match(calls[0].args[7],/^[a-f0-9]{32}$/);
+    assert.equal(calls[0].opts.context.meli_store_selection,1584);
+    assert.equal(p.state.decision,null);
+    destroy();
+});

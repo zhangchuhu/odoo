@@ -156,7 +156,7 @@
       <t t-if="readProgress(run)"> · <t t-esc="readProgress(run)"/></t>
     </span>
     <p t-if="run.progress and run.progress.last_progress_at">
-      最近进度（北京时间）<t t-esc="time(run.progress.last_progress_at)"/>
+      扫描进度更新时间（北京时间）<t t-esc="time(run.progress.last_progress_at)"/>
       <t t-if="run.progress.order_restarts"> · 订单数据变化 <t t-esc="run.progress.order_restarts"/> 次</t>
     </p>
     <p t-if="run.diagnostics.code or run.next_retry_at" class="pt-warning">
@@ -171,7 +171,9 @@
   </div>
   <t t-if="run.state === 'complete'">
     <form class="pt-bar pt-filters" t-on-submit.prevent="() => this.filter(state.filter)">
-      <strong t-esc="run.mode === 'preview' ? '筛选结果' : '下游进度'"/>
+      <div><strong t-esc="run.mode === 'preview' ? '筛选结果' : '下游进度'"/>
+        <small t-if="hasImages(run)"> · 每 5 秒更新 · 展开商品可处理待复核图片</small>
+      </div>
       <div class="mw-actions">
         <input type="search" aria-label="筛选巡检商品 ID" placeholder="商品 ID" t-model="state.query" maxlength="64"/>
         <button class="mw-button">查询</button>
@@ -188,6 +190,7 @@
       <div class="pt-grid pt-legend"><span>商品 / 变体</span><span>库存</span><span>7 天订单</span><span>断码情况</span><span>处理状态</span></div>
       <details t-foreach="state.lines.rows" t-as="line" t-key="line.id">
         <t t-set="d" t-value="line.decision"/>
+        <t t-set="images" t-value="imageProgress(line)"/>
         <t t-set="target" t-value="d.target || {}"/>
         <summary class="pt-grid">
           <span class="pt-item">
@@ -196,9 +199,57 @@
           </span>
           <b t-esc="d.stock ?? '未知'"/><b t-esc="line.orders ?? '未知'"/>
           <span t-att-class="d.broken ? 'pt-warning' : d.broken === false ? 'pt-good' : ''" t-esc="sizeText(d)"/>
-          <span><t t-esc="lineLabel(line.state)"/> <i class="fa fa-angle-down"/></span>
+          <span class="pt-image-status">
+            <span t-att-class="images?.review ? 'pt-warning' : ''">
+              <t t-esc="lineLabel(images?.state || line.state)"/> <i class="fa fa-angle-down"/>
+            </span>
+            <t t-if="images?.total">
+              <strong>成功 <t t-esc="images.succeeded"/> / <t t-esc="images.total"/> 张</strong>
+              <progress t-att-value="images.succeeded" t-att-max="images.total" aria-label="成功生成图片"/>
+              <small t-esc="imageCounts(images)"/>
+            </t>
+          </span>
         </summary>
         <div class="pt-evidence">
+          <article class="pt-qc" t-foreach="images?.reviews || []" t-as="item" t-key="item.task_id">
+            <h2>第 <t t-esc="item.number"/> 张 · 待人工复核 <small>任务 #<t t-esc="item.task_id"/></small></h2>
+            <div class="pt-qc-body">
+              <div class="pt-qc-images">
+                <a t-if="item.artifact_id" t-att-href="imageUrl(item.artifact_id,'original')" target="_blank" rel="noopener">
+                  <img t-att-src="imageUrl(item.artifact_id)" alt="待复核候选图" loading="lazy"/>候选图 ↗
+                </a>
+                <a t-att-href="imageUrl(item.target_id,'original')" target="_blank" rel="noopener">
+                  <img t-att-src="imageUrl(item.target_id)" alt="目标构图" loading="lazy"/>目标构图 ↗
+                </a>
+                <a t-foreach="item.reference_ids" t-as="refId" t-key="refId" t-att-href="imageUrl(refId,'original')" target="_blank" rel="noopener">
+                  <img t-att-src="imageUrl(refId,300)" alt="服装参考图" loading="lazy"/>服装参考 <t t-esc="refId_index+1"/> ↗
+                </a>
+              </div>
+              <div>
+                <p t-foreach="item.checks" t-as="check" t-key="check.name">
+                  <strong t-esc="checks[check.name] || check.name"/> · <t t-esc="check.status === 'failed' ? '未通过' : '无法确认'"/>
+                  <br/><t t-esc="check.evidence"/>
+                </p>
+                <p t-if="item.wrong_color" class="pt-warning">颜色不符，需重新生成</p>
+                <p t-if="item.blocked" class="pt-warning" t-esc="item.blocked"/>
+                <t t-if="item.can_decide">
+                  <div t-if="state.decision?.item.task_id === item.task_id" class="pt-qc-confirm">
+                    <p t-if="state.decision.action === 'manual_accept'">确认使用这张未通过质检的图片？原质检报告会保留，整组仍需审批。</p>
+                    <p t-else="">确认仅重新生成这张图片并再次质检？已有候选图和报告将保留。</p>
+                    <input aria-label="复核备注" placeholder="备注（可选）" maxlength="1000" t-model="state.decision.note"/>
+                    <div class="mw-actions">
+                      <button type="button" class="mw-button" t-on-click="() => state.decision = null">取消</button>
+                      <button type="button" class="mw-button primary" t-on-click="submitDecision" t-esc="state.decision.action === 'manual_accept' ? '确认使用未通过质检的图片' : '确认重新生成'"/>
+                    </div>
+                  </div>
+                  <div t-else="" class="mw-actions">
+                    <button type="button" class="mw-button" t-on-click="() => this.openDecision(line,item,'regenerate')">重新生成</button>
+                    <button type="button" class="mw-button" t-att-disabled="item.wrong_color" t-on-click="() => this.openDecision(line,item,'manual_accept')">人工确认使用</button>
+                  </div>
+                </t>
+              </div>
+            </div>
+          </article>
           <strong>各尺码可售库存</strong>
           <div class="mw-actions">
             <span t-foreach="Object.keys(line.sku_qty || {})" t-as="sku" t-key="sku" t-att-class="line.sku_qty[sku] === 0 ? 'pt-warning' : 'pt-tag'">

@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -138,13 +139,12 @@ def claim_loop(worker, stop, retry_poll=None, *, ready, health=None):
             print(json.dumps(image_error_event('claim_or_heartbeat', exc), ensure_ascii=False), flush=True)
         stop.wait(5)
 
-def start_claimant(worker, stop, retry_poll, probe):
-    ready = ImageReadiness(probe)
+def start_claimant(worker, stop, retry_poll, ready, *, report_health):
+    """Begin lease renewal even while the shared image probe is running."""
     thread = threading.Thread(target=claim_loop, args=(worker, stop, retry_poll),
-                              kwargs={'ready': ready.is_set, 'health': ready}, daemon=True)
+                              kwargs={'ready': ready.is_set, 'health': ready if report_health else None}, daemon=True)
     thread.start()
-    ready.tick()
-    return ready, thread
+    return thread
 
 def probe_image_host():
     if not codex_ready():
@@ -227,6 +227,47 @@ def claim_if_ready(worker, capability_probe):
     return worker.once()
 
 
+IMAGE_CONCURRENCY = 3
+
+
+class ImageLane:
+    """One claimant, journal and host per lane. Lane zero resumes pre-upgrade work."""
+    def __init__(self, private, index):
+        suffix = f'-{index + 1}' if index else ''
+        self.journal = str(private / f'image-worker{suffix}.sqlite')
+        self.host = str(private / f'image-host{suffix}.sqlite')
+        self.backoff = HostBackoff()
+        self.future = None
+
+    def start(self, client, stop, ready, retry_poll=None):
+        from .image_host import recover_interrupted
+        self.store = SessionStore(self.host, client.identity)
+        recover_interrupted(self.store)
+        worker = build_worker(client, self.journal, self.host)
+        self.thread = start_claimant(worker, stop, retry_poll, ready, report_health=retry_poll is not None)
+
+
+def pump_images(lanes, pool, ready, run, client):
+    # Drain completions first so a capability failure gates all new dispatches.
+    for lane in lanes:
+        if lane.future is not None and lane.future.done():
+            try:
+                outcome = lane.future.result()
+            except Exception as exc:
+                from .image_host import recover_interrupted
+                print(json.dumps(image_error_event('image_host', exc)), flush=True)
+                # Fence an ambiguous invocation only after this lane's host has exited.
+                recover_interrupted(lane.store)
+                outcome = 'no_progress'
+            lane.future = None
+            ready.observe(outcome)
+            lane.backoff.record(outcome)
+    if ready.is_set():
+        for lane in lanes:
+            if lane.future is None and lane.backoff.ready():
+                lane.future = pool.submit(run, lane.store, client, lane.journal)
+
+
 def main():
     root = Path(__file__).resolve().parents[3]
     private = root / '.local/optimization-codex-worker'
@@ -242,25 +283,26 @@ def main():
         retry_poll = UnknownRetryPoll(lambda: client.retry_unknown_tasks(('image.generate',)))
         os.environ.setdefault('OPTIMIZATION_CODEX_HOME', str(Path.home() / '.local/state/optimization-codex-host/auth'))
         os.environ.setdefault('OPTIMIZATION_CODEX_PROXY', 'http://127.0.0.1:7897')
-        journal = str(private / 'image-worker.sqlite')
-        host = str(private / 'image-host.sqlite')
-        from .image_host import safe_run_one, recover_interrupted
-        store = SessionStore(host, client.identity)
-        recover_interrupted(store)
-        worker = build_worker(client, journal, host)
-        # Resume existing leases immediately; the image capability probe can take
-        # several minutes and must only gate *new* claims, not renewals.
-        ready, thread = start_claimant(worker, stop, retry_poll, probe_image_host)
-        backoff = HostBackoff()
-        while not stop.wait(5):
-            if not thread.is_alive():
-                raise RuntimeError('Image queue claimant stopped')
-            ready.tick()
-            if not stop.is_set() and ready.is_set() and backoff.ready():
-                outcome = safe_run_one(store, client, journal)
-                ready.observe(outcome)
-                backoff.record(outcome)
-        thread.join(timeout=35)
+        from .image_host import safe_run_one
+        ready = ImageReadiness(probe_image_host)
+        lanes = [ImageLane(private, i) for i in range(IMAGE_CONCURRENCY)]
+        # Lease renewal continues during long generation calls and the shared capability probe.
+        try:
+            for i, lane in enumerate(lanes):
+                lane.start(client, stop, ready, retry_poll if i == 0 else None)
+            with ThreadPoolExecutor(max_workers=len(lanes), thread_name_prefix='image-host') as pool:
+                while not stop.is_set():
+                    if not all(lane.thread.is_alive() for lane in lanes):
+                        raise RuntimeError('Image queue claimant stopped')
+                    ready.tick()
+                    if not stop.is_set():
+                        pump_images(lanes, pool, ready, safe_run_one, client)
+                    stop.wait(5)
+        finally:
+            stop.set()
+            for lane in lanes:
+                if getattr(lane, 'thread', None) and lane.thread.is_alive():
+                    lane.thread.join(timeout=35)
 
 
 

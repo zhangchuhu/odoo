@@ -13,6 +13,7 @@ const labels = {
     verify:'复核商品', evaluate:'筛选图片变体', pending:'待扫描完成', missed:'未命中', check:'待核对',
     eligible:'待处理', occupied:'已在处理', preparing:'准备资料', ready:'待分配', reserved:'已预占图组',
     waiting_category:'待分类', classified:'已纠正分类', waiting_library:'待补库', needs_review:'待核对资料',
+    image_queued:'排队中', image_review:'待人工复核', image_waiting:'等待恢复', image_finishing:'汇总中',
     generating:'生成中', review:'待审批', approved:'已批准待发布', publishing:'发布中', published:'已发布',
     unknown:'结果待核对', failed:'失败', skipped:'已跳过', scan_in_progress:'本次触发已合并到正在进行的扫描',
     authorization_or_identity:'请检查店铺授权和执行人权限', stock_gt:'库存未超过下限', orders_lt:'已达订单上限',
@@ -26,9 +27,10 @@ const labels = {
     publication_active:'已有在途发布', invalid_evidence:'数据校验失败', platform_request_failed:'平台读取失败',
 };
 const exceptions = ['check','needs_review','unknown','failed','waiting_category','waiting_library'];
-const progress = ['eligible','preparing','ready','reserved','generating','approved','publishing'];
+const imageStates = ['image_review','generating','image_queued','image_waiting','image_finishing'];
+const progress = ['eligible','preparing','ready','reserved',...imageStates,'approved','publishing'];
 const emptyPage = () => ({page:0,limit:20,total:0,rows:[],counts:{}});
-const blankDetail = () => ({run:null,runId:null,lines:emptyPage(),filter:'',query:'',itemId:'',categories:{}});
+const blankDetail = () => ({run:null,runId:null,decision:null,lines:emptyPage(),filter:'',query:'',itemId:'',categories:{}});
 const beijing = new Intl.DateTimeFormat('zh-CN',{
     timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',
 });
@@ -82,6 +84,55 @@ export class PatrolPanel extends Component {
         }
         if (run.stage === 'evaluate' || run.offset == null) return '';
         return '已读取 '+run.offset+(run.listing_total != null ? ' / '+run.listing_total : '');
+    }
+    checks = {garment_construction:'服装结构',color_material:'颜色与材质',garment_details:'服装细节',
+        identity_pose:'人物与姿势',accessories:'配饰',scene_lighting_framing:'场景、光线与构图',text_layout:'文字与排版'};
+    imageUrl(id, size=800) {
+        return /^[1-9][0-9]*$/.test(String(id)) ? '/optimization/media/'+id+'/'+size : '';
+    }
+    hasImages(run) { return imageStates.some(key=>run.downstream?.[key]); }
+    imageProgress(line) {
+        if (line.image_progress) return line.image_progress;
+        const g=line.decision?.generation;
+        if (!g || g.pending?.length || line.state==='generating') return null;
+        const succeeded=g.slots?.filter(item=>item.kind==='generated').length || 0;
+        const skipped=g.skipped?.length || 0, failed=g.failed?.length || 0;
+        return {succeeded,skipped,failed,total:succeeded+skipped+failed,reviews:[]};
+    }
+    imageCounts(p) {
+        return [['running','生成中'],['queued','排队'],['review','待复核'],['waiting','等待恢复'],
+            ['skipped','跳过'],['failed','失败']].filter(([key])=>p[key])
+            .map(([key,text])=>text+' '+p[key]).join(' · ');
+    }
+    openDecision(line, item, action) {
+        if (this.state.writing || line.shop_id!==this.shopId || !item.can_decide ||
+            !['regenerate','manual_accept'].includes(action) || (item.wrong_color && action==='manual_accept')) return;
+        this.state.decision = {lineId:line.id,caseId:line.case_id,item,action,note:'',intent:crypto.randomUUID().replaceAll('-','')};
+    }
+    validDecision(d) {
+        const line=this.state.lines.rows.find(l=>l.id===d.lineId && l.case_id===d.caseId && l.shop_id===this.shopId);
+        return line?.state==='generating' && line.image_progress?.reviews?.some(r=>r.can_decide &&
+            (d.action!=='manual_accept' || !r.wrong_color) &&
+            ['task_id','seq','sha256','hash','artifact_id'].every(key=>r[key]===d.item[key]));
+    }
+    submitDecision() {
+        const s=this.state, d=s.decision;
+        if (!d || s.writing) return;
+        if (!this.validDecision(d)) {
+            s.decision=null;
+            s.error='候选图或任务已变化，请刷新后重新核对';
+            return;
+        }
+        return this.request(async current=>{
+            const item=d.item;
+            await this.orm.call('meli.optimization.case','workbench_image_review_decide',
+                [d.caseId,item.task_id,d.action,item.seq,item.sha256,item.hash,d.note,d.intent],
+                {context:{optimization_scope_v2:true,meli_store_selection:this.shopId}});
+            if (!current()) return;
+            s.decision=null;
+            s.notice='任务 #'+item.task_id+' 已记录处理决定，等待图片服务处理';
+            await this.read(current);
+        },true);
     }
     lineLabel(state) { return state === 'preview' ? '可生成' : this.label(state); }
     time(value) { return value ? beijing.format(new Date(value.replace(' ','T')+'Z')) : '—'; }
@@ -164,11 +215,21 @@ export class PatrolPanel extends Component {
             }
             s.run = run;
             if (run.state !== 'complete') return;
+            if (imageStates.includes(s.filter) && !run.downstream?.[s.filter]) {
+                s.filter='';
+                page=0;
+            }
             const filters = {shop_id:this.shopId};
             if (s.filter) filters.state = s.filter;
             if (s.itemId) filters.item_id = s.itemId;
             const lines = await this.rpc('lines',[s.runId,page,filters]);
-            if (current()) s.lines = lines;
+            if (current()) {
+                s.lines = lines;
+                if (s.decision && !this.validDecision(s.decision)) {
+                    s.decision=null;
+                    s.notice='候选图或任务状态已变化，已关闭本次确认';
+                }
+            }
         }
     }
     page(delta) {
@@ -177,7 +238,7 @@ export class PatrolPanel extends Component {
     filter(state) {
         const s = this.state;
         if (s.writing) return;
-        Object.assign(s,{filter:state,itemId:s.query.trim().toUpperCase(),lines:emptyPage()});
+        Object.assign(s,{decision:null,filter:state,itemId:s.query.trim().toUpperCase(),lines:emptyPage()});
         return this.refresh();
     }
     show(view,policyId=null,runId=null) {

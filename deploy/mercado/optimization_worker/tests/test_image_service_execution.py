@@ -26,7 +26,7 @@ class ImageServiceExecutionTests(unittest.TestCase):
         worker.once.assert_called_once_with(allow_claim=False)
 
     def test_existing_leases_are_processed_during_slow_capability_probe(self):
-        from optimization_worker.image_service import start_claimant
+        from optimization_worker.image_service import ImageReadiness, start_claimant
         stop = threading.Event()
         processed = threading.Event()
         worker = Mock()
@@ -36,7 +36,9 @@ class ImageServiceExecutionTests(unittest.TestCase):
             self.assertEqual(worker.once.call_args.kwargs, {'allow_claim': False})
             return True
         try:
-            ready, thread = start_claimant(worker, stop, None, probe)
+            ready = ImageReadiness(probe)
+            thread = start_claimant(worker, stop, None, ready, report_health=True)
+            ready.tick()
             self.assertTrue(ready.is_set())
         finally:
             stop.set()
@@ -129,3 +131,60 @@ class ImageRecoveryTests(unittest.TestCase):
         gate.report(sent.append)
         gate.report(sent.append)
         self.assertEqual(sent, ['checking', 'checking', 'ready'])
+
+class ParallelImageTests(unittest.TestCase):
+    def test_three_independent_hosts_keep_original_journal_and_do_not_overlap(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from pathlib import Path
+        from optimization_worker.image_service import ImageLane, pump_images
+        ready = Mock()
+        ready.is_set.return_value = True
+        barrier = threading.Barrier(4, timeout=5)
+        release = threading.Event()
+        paths = []
+        def run(store, client, journal):
+            paths.append((store, journal))
+            barrier.wait()
+            release.wait(5)
+            return 'progress'
+        lanes = [ImageLane(Path('/tmp/images'), i) for i in range(3)]
+        for lane in lanes:
+            lane.store = lane.host
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            try:
+                pump_images(lanes, pool, ready, run, None)
+                barrier.wait()
+                futures = [lane.future for lane in lanes]
+                pump_images(lanes, pool, ready, run, None)
+                self.assertEqual(futures, [lane.future for lane in lanes])
+                self.assertEqual(len({h for h,j in paths}), 3)
+                self.assertEqual(len({j for h,j in paths}), 3)
+                self.assertIn(('/tmp/images/image-host.sqlite','/tmp/images/image-worker.sqlite'), paths)
+            finally:
+                release.set()
+        ready.is_set.return_value = False
+        pump_images(lanes, pool, ready, run, None)
+        self.assertEqual(ready.observe.call_count, 3)
+        self.assertTrue(all(lane.future is None for lane in lanes))
+
+    def test_failed_lane_defers_only_its_own_host(self):
+        from concurrent.futures import Future
+        from pathlib import Path
+        from optimization_worker.image_service import IMAGE_CONCURRENCY, ImageLane, pump_images
+        self.assertEqual(IMAGE_CONCURRENCY, 3)
+        lanes = [ImageLane(Path('/tmp/images'), i) for i in range(IMAGE_CONCURRENCY)]
+        for lane in lanes:
+            lane.store = Mock()
+            lane.future = Future()
+        lanes[0].future.set_exception(ValueError('error'))
+        lanes[1].future.set_result('progress')
+        inflight = lanes[2].future
+        pool, ready = Mock(), Mock()
+        ready.is_set.return_value = True
+        pump_images(lanes, pool, ready, 'run', 'client')
+        self.assertFalse(lanes[0].backoff.ready())
+        lanes[0].store.mark_interrupted_text.assert_called_once_with({'image.generate'})
+        pool.submit.assert_called_once_with('run', lanes[1].store, 'client', lanes[1].journal)
+        self.assertIs(inflight, lanes[2].future)
+        for lane in lanes[1:]:
+            lane.store.mark_interrupted_text.assert_not_called()

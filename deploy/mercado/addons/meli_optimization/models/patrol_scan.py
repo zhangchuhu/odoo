@@ -25,6 +25,7 @@ from .screening import screen_reader, verify_screen_identity
 
 _MS = timedelta(milliseconds=1)
 _WEEK = timedelta(days=7)
+_IMAGE_STATES = ('image_queued', 'generating', 'image_review', 'image_waiting', 'image_finishing')
 
 
 def _catalog(run, cp, get):
@@ -444,6 +445,17 @@ class PatrolScan(models.Model):
                     [('company_id', '=', self.env.company.id), ('run_id', 'in', complete.ids)],
                     ['run_id', 'state'], ['__count']):
                 counts[run.id][state] = number
+            live_runs = [rid for rid, states in counts.items() if states.get('generating')]
+            if live_runs:
+                for rid in live_runs:
+                    del counts[rid]['generating']
+                lines = self.env[LINE].sudo().search([('company_id', '=', self.env.company.id),
+                    ('run_id', 'in', live_runs), ('state', '=', 'generating')])
+                progress = self._patrol_image_progress(lines)
+                for line in lines:
+                    states = counts[line.run_id.id]
+                    key = progress.get(line.id, {}).get('state', 'generating')
+                    states[key] = states.get(key, 0) + 1
         return counts
 
     def _patrol_results(self, page, run_id=None, filters=None, *, lines=False, policy_id=None):
@@ -467,17 +479,24 @@ class PatrolScan(models.Model):
         if lines:
             domain = fields.Domain('run_id', 'any', domain) & fields.Domain('company_id', '=', self.env.company.id)
             for name, value in filters.items():
-                term = fields.Domain(name, '=', value)
+                term = fields.Domain(name, '=', 'generating' if name == 'state' and value in _IMAGE_STATES else value)
                 if name == 'state':
                     complete = fields.Domain('run_id.state', '=', 'complete')
                     term = (term | ~complete) if value == 'pending' else (term & complete)
                 domain &= term
         model = self.env[LINE if lines else RUN].sudo()
+        if lines and filters.get('state') in _IMAGE_STATES:
+            live = model.search(domain)
+            progress = self._patrol_image_progress(live)
+            domain &= fields.Domain('id', 'in', [lid for lid in live.ids
+                if progress.get(lid, {}).get('state', 'generating') == filters['state']])
         total = model.search_count(domain)
         page = min(page, max(0, (total - 1) // _PAGE))
         records = model.search(domain, offset=page * _PAGE, limit=_PAGE, order='id desc')
         rows = []
         if lines:
+            image_progress = self._patrol_image_progress(records.filtered(
+                lambda l: l.state == 'generating' and l.run_id.state == 'complete'), details=True)
             usages = {(u.line_id.id, u.attempt): u for u in self.env[PREFIX + 'patrol.usage'].sudo().search([
                 ('company_id', '=', self.env.company.id), ('line_id', 'in', records.ids), ('origin', '=', 'patrol')])}
         else:
@@ -498,6 +517,8 @@ class PatrolScan(models.Model):
                     row.update(state='pending', decision={}, reasons=[], orders=None)
                 else:
                     usage = usages.get((record.id, record.attempt))
+                    if record.id in image_progress:
+                        row['image_progress'] = image_progress[record.id]
                     row.update(publication_id=record.publication_id.id, confirmation_id=record.confirmation_id.id,
                                plan_id=usage.plan_id.id if usage else None,
                                task_ids=(usage.task_ids or []) if usage else [])
