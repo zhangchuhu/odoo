@@ -104,6 +104,20 @@ export class PatrolPanel extends Component {
             ['skipped','跳过'],['failed','失败']].filter(([key])=>p[key])
             .map(([key,text])=>text+' '+p[key]).join(' · ');
     }
+    recoverImage(line, item) {
+        if (this.state.writing || line.shop_id !== this.shopId || line.state !== 'generating') return;
+        const live = this.state.lines.rows.find(row => row.id === line.id && row.shop_id === this.shopId);
+        if (live?.state !== 'generating' || !live.image_progress?.interruptions?.some(i =>
+            i.can_recover && i.task_id === item.task_id && i.epoch === item.epoch)) return;
+        return this.request(async current => {
+            await this.orm.call('meli.optimization.case', 'workbench_patrol_recover_image',
+                [line.id, item.task_id, item.epoch],
+                {context:{optimization_scope_v2:true, meli_store_selection:this.shopId}});
+            if (!current()) return;
+            this.state.notice = '任务 #' + item.task_id + ' 已优先安排恢复，等待原图片服务接手。';
+            await this.read(current);
+        }, true);
+    }
     openDecision(line, item, action) {
         if (this.state.writing || line.shop_id!==this.shopId || !item.can_decide ||
             !['regenerate','manual_accept'].includes(action)) return;

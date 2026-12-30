@@ -147,7 +147,24 @@ class OptimizationAPI(http.Controller):
     def create_artifact(self, case_id):
         def run():
             data = body(MAX_BINARY * 2)
-            record('case', case_id)._authorize('worker')
+            case = record('case', case_id)
+            case._authorize('worker')
+            if data.get('recover_upload') is True:
+                # After an interrupted upload reuse only this worker's identical
+                # binary on this case. No reuse across cases or MIME types.
+                import base64
+                import hashlib
+                if (not isinstance(data.get('data'), str) or not data['data']
+                        or data.get('mime_type') not in ('image/png', 'image/jpeg', 'image/webp')
+                        or hashlib.sha256(base64.b64decode(data['data'], validate=True)).hexdigest() != data.get('digest')):
+                    raise ValueError('Invalid recovered upload')
+                case._lock()
+                saved = request.env[PREFIX + 'artifact'].search([
+                    ('case_id', '=', case.id), ('company_id', '=', case.company_id.id),
+                    ('create_uid', '=', request.env.uid), ('digest', '=', data['digest']),
+                    ('mime_type', '=', data['mime_type'])], limit=1)
+                if saved:
+                    return reply({'artifact_id': saved.id, 'digest': saved.digest})
             vals = {k: data[k] for k in ('digest', 'payload', 'data', 'mime_type') if k in data}
             vals['case_id'] = case_id
             artifact = request.env[PREFIX + 'artifact'].create(vals)
@@ -231,6 +248,10 @@ class OptimizationAPI(http.Controller):
                 raise ValueError('Task unavailable')
             return reply(task.resume_after_verified_captcha(data['request_id'], data['lease_epoch']))
         return operation(run)
+
+    @http.route('/internal/meli-optimization/image-recovery', type='http', auth='meli_optimization', methods=['GET'], csrf=False)
+    def image_recovery(self):
+        return operation(lambda: reply({'task_ids': request.env[PREFIX+'task'].image_recovery_queue()}))
 
     @http.route('/internal/meli-optimization/retry-unknown-tasks', type='http', auth='meli_optimization', methods=['POST'], csrf=False)
     def retry_unknown_tasks(self):

@@ -341,7 +341,8 @@ inspection establishes truth. Partial results describe omissions explicitly.
 
 Recovery: `error --request-id ID --outcome unknown --invocation-id INVOCATION_ID` preserves an ambiguous native
 outcome. `next` returns awaiting_result and dispatch returns should_invoke=false.
-Wait for/import the original output. No automatic unknown paid retry is allowed.
+The interactive bridge must wait for or import the original output. The
+dedicated image service reconciles interrupted tasks as described below.
 After any transport retry or subsequent quality candidate, image imports and error
 reports require the currently active invocation ID; stale IDs and omitted IDs
 cannot settle that invocation. Omission is compatible only for the first invocation
@@ -392,13 +393,39 @@ the same imported candidate. Standalone image.qc submissions must also include
 `viewed_digests` for all supplied originals. Explicit moderation/terminal failures
 cannot resume into another edit through this command.
 
+### Dedicated image service recovery
+
+Deploy Odoo and the image service together. Keep each lane's original Worker
+journal, host database, and private files in place across restarts. The service
+checks interrupted calls on startup. A ready lane with no runnable task checks
+Odoo for expired image leases before claiming new work, at most once every 20
+seconds. Expanding a patrol row shows the task ID, reason and lease deadline.
+**恢复任务** requests priority on the owning lane. It does not issue a new edit,
+grant approval or publish a listing.
+
+- The original Worker must prove the task, snapshot, request, lease and input
+  binding. A lost recovery reply uses the same saved intent on the next attempt.
+- A locally saved output resumes upload or quality checks. An interrupted upload
+  can reuse an identical artifact in the same case by the same Worker. Human
+  reviews keep their own decision flow. Succeeded slots stay closed.
+- A planning checkpoint resumes planning. For an interrupted dispatch without
+  a recoverable output, the normal retry poll can requeue that slot after one
+  minute. An upstream edit that never returned any bytes may incur a second
+  charge. Do not clear journals to force a retry.
+- If the original journal is missing or the binding no longer matches, the
+  service cannot reclaim that lease. Check the original host and its
+  `image_recovery_blocked` diagnostics. A damaged local image detected at
+  startup pauses that slot with `image_checkpoint_invalid`.
+
 Queue retirement and terminal tool outcomes:
 
 - `next` reconciles mailbox rows with authoritative Worker history and verifies
   current leases. Cancelled/expired/lease-lost rows retire from active selection;
   their original state, request, candidates, upload receipts and unknown outcome
   remain intact. Rows enqueued concurrently after the reconciliation snapshot
-  are excluded from that retirement pass. Retired rows can never redispatch.
+  are excluded from that retirement pass. Retired rows cannot dispatch.
+  Only an authorized recovery of the original lease may reactivate an
+  interrupted image checkpoint.
 - `error --request-id ID --outcome failed` and `moderation_blocked` are confirmed
   terminal outcomes. Worker checkpoints failed and fails that task with the
   explicit outcome code, then continues the queue. These never invoke another

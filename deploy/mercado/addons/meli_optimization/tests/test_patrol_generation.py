@@ -479,3 +479,84 @@ class TestPatrolGeneration(PatrolGenerationCase):
         self.api.workbench_garment_binding_unbind(binding.id, binding.revision, key())
         self.tasks.browse(usage.task_ids)._set(dict(state='failed'))
         self.assertEqual(self.api._patrol_collect(line)['state'], 'failed')
+
+    def test_interrupted_images_only_requeue_missing_output(self):
+        line, usage = self.reserve()
+        a, b, c, d = self.tasks.browse(self.api._patrol_generate_step(line)['task_ids'])
+        self.succeed(a, usage.plan_id, 82)
+        for task, code in [(b, 'image_result_unknown'), (c, 'image_checkpoint_invalid')]:
+            claim = task.claim(['image.generate'])
+            token, epoch = claim['lease_token'], claim['lease_epoch']
+            task.checkpoint(token, epoch, 'intent', dict(request_id=code, state='unknown'))
+            task._set({'lease_expires_at': fields.Datetime.now() - timedelta(seconds=1)})
+            proof = task.recover_lease(code, token, epoch, 'e'*32)
+            task.wait(proof['lease_token'], proof['lease_epoch'], 'wait', dict(code=code, message='interrupted'))
+        with patch.object(fields.Datetime, 'now', return_value=fields.Datetime.now() + timedelta(minutes=2)):
+            self.tasks.retry_unknown_tasks_batch(['image.generate'])
+        self.assertEqual(a.state, 'succeeded')
+        self.assertEqual(b.state, 'queued')
+        self.assertEqual(c.state, 'waiting')
+        self.assertEqual(d.state, 'queued')
+
+    def test_recover_expired_image_request_once(self):
+        line, usage = self.reserve()
+        a, b, c, d = self.tasks.browse(self.api._patrol_generate_step(line)['task_ids'])
+        self.succeed(a, usage.plan_id, 82)
+        claim = b.claim(['image.generate'])
+        token, epoch = claim['lease_token'], claim['lease_epoch']
+        b.checkpoint(token, epoch, 'intent', dict(request_id='original', state='unknown'))
+        recover = self.api.workbench_patrol_recover_image
+        with self.assertRaises(ValidationError):
+            recover(line.id, a.id, epoch)
+        with self.assertRaises(ValidationError):
+            recover(line.id, b.id, epoch)
+        b._set({'lease_expires_at': fields.Datetime.now() - timedelta(seconds=1)})
+        def progress():
+            return self.api._patrol_image_progress(line, details=True)[line.id]
+        self.assertEqual(progress()['interruptions'][0]['number'], 2)
+        self.assertIn(b.id, self.tasks.image_recovery_queue())
+        with self.assertRaises(ValidationError):
+            recover(line.id, b.id, epoch + 1)
+        self.assertEqual(recover(line.id,b.id,epoch),recover(line.id,b.id,epoch))
+        self.assertTrue(progress()['interruptions'][0]['requested'])
+        with self.assertRaises(ValidationError):
+            b.recover_lease('other', token, epoch, 'a'*32)
+        proof = b.recover_lease('original', token, epoch, 'a'*32)
+        self.assertEqual(b.recover_lease('original', token, epoch, 'a'*32), proof)
+        self.assertEqual(proof['lease_epoch'], epoch + 1)
+        self.assertNotIn(b.id, self.tasks.image_recovery_queue())
+        self.assertEqual(progress()['interruptions'], [])
+        self.assertEqual(b.request_ids.mapped('request_id'), ['original'])
+        self.assertFalse(b.request_ids.retry_superseded)
+        self.assertEqual(a.state, 'succeeded')
+        self.assertEqual(c.state, 'queued')
+        with self.assertRaises(ValidationError):
+            b.heartbeat(token, epoch)
+        b._set(dict(status_detail={'code':'host_review_required'},lease_expires_at=fields.Datetime.now()-timedelta(seconds=1)))
+        self.assertNotIn(b.id, self.tasks.image_recovery_queue())
+        with self.assertRaises(ValidationError):
+            b.recover_lease('original', proof['lease_token'], epoch+1, 'b'*32)
+
+    def test_image_result_checkpoint_requires_original_worker_and_skips_fresh_claim(self):
+        line, usage = self.reserve()
+        first = self.api._patrol_generate_step(line)
+        task = self.tasks.browse(first['task_ids'][0])
+        worker = self.env['res.users'].create(dict(name='Image worker', login='checkpoint-worker',
+            group_ids=[(6, 0, [self.env.ref('meli_optimization.group_worker').id])]))
+        owned = task.with_user(worker)
+        claim = owned.claim(['image.generate'])
+        token, epoch = claim['lease_token'], claim['lease_epoch']
+        owned.checkpoint(token, epoch, 'start', dict(request_id='saved', state='unknown'))
+        owned.checkpoint(token, epoch, 'result', dict(request_id='saved', state='succeeded'))
+        task._set({'lease_expires_at': fields.Datetime.now() - timedelta(seconds=1)})
+        self.assertFalse(owned.claim(['image.generate']))
+        self.assertIn(task.id, self.tasks.with_user(worker).image_recovery_queue())
+        self.assertNotIn(task.id, self.tasks.image_recovery_queue())
+        with self.assertRaises(ValidationError):
+            task.recover_lease('saved', token, epoch, '1'*32)
+        proof = owned.recover_lease('saved', token, epoch, '2'*32)
+        owned.complete(proof['lease_token'], proof['lease_epoch'], 'done', self.garment_response(task, usage.plan_id, 81))
+        self.assertEqual(task.state, 'succeeded')
+        self.assertNotIn(task.id, self.tasks.with_user(worker).image_recovery_queue())
+        with self.assertRaises(ValidationError):
+            owned.recover_lease('saved', token, epoch, '2'*32)

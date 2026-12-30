@@ -115,8 +115,6 @@ class Worker:
             for provider in {id(p): p for p in self.providers.values()}.values():
                 if getattr(provider, 'durable_session', False):
                     provider.synchronize(active)
-            if not active and allow_claim and self.resume_waiting and self.resume_waiting(journal):
-                active = journal.active()
             runnable = active
             if self.park is not None and self.task_id is None:
                 parked = [r for r in active if self.park(r)]
@@ -124,6 +122,12 @@ class Worker:
                     self._run_with_peers(journal, item)
                 active = journal.active()
                 runnable = [r for r in active if not self.park(r)]
+            # Parked human reviews must not starve an interrupted image.
+            if not runnable and allow_claim and len(active) < 20 and self.resume_waiting and self.resume_waiting(journal):
+                active = journal.active()
+                runnable = [r for r in active if not self.park or not self.park(r)]
+                if not runnable:
+                    return 'host_pending'
             if runnable:
                 record = runnable[0]
                 if record.get('recovery_pending'):

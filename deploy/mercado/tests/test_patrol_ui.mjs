@@ -754,3 +754,25 @@ test('patrol panels load after mount without gating the initial frame',async()=>
         assert.ok(src.includes('onMounted(') && !src.includes('onWillStart('));
     }
 });
+
+test('patrol recovery pins one interrupted image to the current shop and epoch', async()=>{
+    const {p,destroy}=await patrol();
+    const calls=[];
+    p.read=async()=>{};
+    p.orm.call=async(model,method,args,opts)=>calls.push({method,args,opts});
+    const item={task_id:1086,epoch:1,number:5,can_recover:true};
+    const line={id:30,shop_id:1584,state:'generating',image_progress:{interruptions:[item]}};
+    p.state.lines.rows=[line];
+    await p.recoverImage(line,{...item,epoch:2});
+    await p.recoverImage({...line,shop_id:1585},item);
+    await p.recoverImage(line,{...item,task_id:1082});
+    assert.equal(calls.length,0);
+    await p.recoverImage(line,item);
+    assert.deepEqual(calls,[{method:'workbench_patrol_recover_image',args:[30,1086,1],
+        opts:{context:{optimization_scope_v2:true,meli_store_selection:1584}}}]);
+    assert.match(p.state.notice,/恢复/);
+    const xml=await readFile(new URL('../addons/meli_optimization/static/src/patrol_panel.xml',import.meta.url),'utf8');
+    assert.match(xml,/恢复任务/);
+    assert.match(xml,/item.reason/);
+    destroy();
+});

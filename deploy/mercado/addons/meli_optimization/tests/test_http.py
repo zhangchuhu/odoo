@@ -24,6 +24,9 @@ class OptimizationHTTPCase(HttpCase):
         ordinary = self.env['res.users'].create({'name': 'Target ordinary', 'login': 'target-ordinary',
             'group_ids': [(6, 0, [self.env.ref('base.group_user').id])]})
         ordinary_key = self.env['res.users.apikeys'].with_user(ordinary).sudo()._generate('rpc', 'target ordinary', fields.Datetime.now() + timedelta(hours=1))
+        recovery = '/internal/meli-optimization/image-recovery'
+        self.assertEqual(self.url_open(recovery, headers=headers).json()['data'], {'task_ids': []})
+        self.assertEqual(self.url_open(recovery, headers={'Authorization': 'Bearer ' + ordinary_key}).status_code, 403)
         denied = self.url_open(target_url, json={'capabilities': ['product.facts']}, headers={'Authorization': 'Bearer ' + ordinary_key})
         self.assertEqual(denied.status_code, 403)
         reconcile_url = '/api/meli/optimization/tasks/%s/reconcile-interrupted-research' % second.id
@@ -174,6 +177,14 @@ class OptimizationHTTPCase(HttpCase):
             worker = Worker(Client(self.base_url(), key), Path(tmp) / 'journal.sqlite', capabilities=('product.facts',))
             self.assertEqual(worker.once(), 'succeeded')
             self.assertEqual(worker.once(), 'idle')
+            self.assertEqual(worker.client.image_recovery_queue(), [])
+            import io
+            from PIL import Image
+            buf = io.BytesIO()
+            Image.new('RGB', (16, 16), 'blue').save(buf, 'PNG')
+            image = dict(data=buf.getvalue(), mime_type='image/png')
+            first = worker.client.create_artifact(case.id, **image)
+            self.assertEqual(worker.client.create_artifact(case.id, recover_upload=True, **image), first)
             uploaded = worker.client.create_artifact(case.id, payload={'facts': 'fixture observation'})
             archived = worker.client.artifact(uploaded['artifact_id'])
             self.assertEqual(archived['case_id'], case.id)
