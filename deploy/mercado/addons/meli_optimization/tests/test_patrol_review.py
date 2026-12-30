@@ -8,6 +8,7 @@ from odoo.tests import tagged
 
 from ..domain.screening import ScreeningCheckError
 from ..models.optimization import PREFIX, bounded
+from ..models.patrol_usage import USAGE
 from .test_patrol_allocation import lines
 from .test_patrol_generation import PatrolGenerationCase
 from .test_patrol_scan import page
@@ -131,12 +132,65 @@ class TestPatrolReview(PatrolReviewCase):
                 self.assertFalse(line.manifest)
                 self.assertFalse(usage.confirmation_id)
 
-    def test_preapproval_check_has_no_confirmation_in_queue(self):
-        line, usage = self.generated()
-        line._set(dict(state='needs_review', reasons=['binding_changed']))
-        row, = self.api.workbench_patrol_lines(filters={'state': 'needs_review'})['rows']
+    def test_binding_change_keeps_original_images_in_approval_queue(self):
+        line, usage = self.reserve()
+        self.api._patrol_generate_step(line)
+        for number, task in enumerate(self.tasks.browse(usage.task_ids), 81):
+            self.succeed(task, usage.plan_id, number)
+        ref = usage.reference
+        self.api.workbench_garment_binding_unbind(ref['binding_id'], ref['binding_rev'], key())
+        self.assertEqual(self.api._patrol_collect(line)['state'], 'review')
+        row, = self.api.workbench_patrol_lines(filters={'state': 'review'})['rows']
         self.assertFalse(row['confirmation_id'])
         self.assertEqual(row['reasons'], ['binding_changed'])
+        detail = self.api.workbench_patrol_review(line.id)
+        self.assertTrue(detail['binding_change'])
+        self.assertTrue(detail['can_approve'])
+        self.assertEqual(detail['reference'], ref)
+        self.assertEqual(detail['reference_artifact_ids'], usage.plan_id.payload['source_artifact_ids'])
+        approved = self.api.workbench_patrol_approve(line.id, detail['digest'], False, line.revision, key())
+        self.assertEqual(approved['state'], 'approved')
+        self.assertFalse(line.publication_id)
+
+    def test_first_binding_after_snapshot_generation_keeps_frozen_reference(self):
+        line = self.ready(lines(self.api, self.shop))
+        line._set(dict(state='preparing'))
+        self.api._patrol_reference_step(line)
+        usage = self.env[USAGE].browse(self.api._patrol_reserve(line))
+        self.api._patrol_generate_step(line)
+        for number, task in enumerate(self.tasks.browse(usage.task_ids), 81):
+            self.succeed(task, usage.plan_id, number)
+        self.identity = dict(self.identity, color_name='Blue', color_key='id:65')
+        version = self.collect([65])
+        gid = version.garment_id.id
+        rows = [dict(shop_id=line.shop_id.id, item_id=line.item_id, variant_key=line.variant_key)]
+        preview = self.api.workbench_garment_binding_preview(gid, rows)
+        receipt = self.api.workbench_garment_binding_apply(gid, rows, preview['digest'], key())
+        self.assertEqual(self.api._patrol_collect(line)['state'], 'review')
+        detail = self.api.workbench_patrol_review(line.id)
+        self.assertEqual(detail['reference']['kind'], 'snapshot')
+        self.assertEqual(detail['binding_change']['binding_id'], receipt['binding_ids'][0])
+        self.assertEqual(detail['reference_artifact_ids'], list(map(str, self.originals)))
+        draft = self.api.workbench_patrol_save_draft(line.id, detail['slots'], detail['digest'], line.revision, key())
+        approved = self.api.workbench_patrol_approve(line.id, draft['digest'], False, draft['revision'], key())
+        self.assertEqual(approved['state'], 'approved')
+        self.assertFalse(line.publication_id)
+
+    def test_new_snapshot_allows_review_without_changing_the_publication_target(self):
+        line, usage = self.generated()
+        old = line.snapshot_id
+        payload = dict(old.payload, title='Different listing facts')
+        self.env[PREFIX + 'snapshot']._append(dict(case_id=line.case_id.id, company_id=line.company_id.id,
+                                                 payload=payload, digest=bounded(payload)))
+        self.assertEqual(self.api._patrol_collect(line)['state'], 'review')
+        detail = self.api.workbench_patrol_review(line.id)
+        self.assertEqual(detail['snapshot_id'], old.id)
+        self.assertTrue(detail['snapshot_changed'])
+        self.assertTrue(detail['slots'])
+        self.assertFalse(detail['can_approve'])
+        with self.assertRaises(ValidationError):
+            self.api.workbench_patrol_approve(line.id, detail['digest'], False, line.revision, key())
+        self.assertFalse(line.proposal_id)
 
     def test_old_workbench_cannot_confirm_or_dispatch(self):
         line, usage = self.generated()

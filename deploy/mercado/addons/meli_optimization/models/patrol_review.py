@@ -53,23 +53,28 @@ class PatrolReview(models.Model):
             raise AccessError('商品或店铺归属不匹配')
         return line
 
-    def _patrol_scope(self, line):
+    def _patrol_scope(self, line, *, preview=False):
         """Return a publication target before any proposal exists. Verify site SKUs on the same reads."""
         shop = self._patrol_shop(line.shop_id.id, _identity(line.run_id))
         case = self._wb_case(line.case_id.id, True)
         snapshot = self._wb_snapshot(case)
+        # Only a read-only preview may use a superseded generation snapshot.
+        changed = snapshot != line.snapshot_id
         if (case.company_id != self.env.company or line.company_id != self.env.company
                 or case.shop_id != shop or case.variant_identity != line.variant_identity
-                or case.variant_members != line.members or not snapshot or snapshot != line.snapshot_id
+                or case.variant_members != line.members or not snapshot or not line.snapshot_id
                 or snapshot.payload.get('item_id') != line.item_id
-                or case.revision != line.decision['expected_revision'] or case.collection or case.collection_archived):
+                or line.snapshot_id.payload.get('item_id') != line.item_id
+                or case.collection or case.collection_archived
+                or (changed and not preview)
+                or (not changed and case.revision != line.decision['expected_revision'])):
             raise ValidationError('商品或快照已变化，请重新核对')
 
         @cache
         def get(path):
             return self._image_publish_read(shop, path)
 
-        scope = self._image_publish_scope(case, snapshot, shop, line.members[0] if line.members else None, get=get)
+        scope = self._image_publish_scope(case, line.snapshot_id, shop, line.members[0] if line.members else None, get=get)
         info = dict(_identity(shop), company_id=shop.company_id.id, shop_id=shop.id, account_type=shop.account_type)
         groups = verified_targets(info, get('/marketplace/items/' + line.item_id),
                                   get('/marketplace/items/' + scope['parent_id']), scope)
@@ -83,7 +88,7 @@ class PatrolReview(models.Model):
     def _patrol_manifest(self, line, usage, scope, rev, *, editing=False):
         result = self._patrol_collect(line)
         if result['state'] != 'review':
-            raise ValidationError('任务、快照或图库绑定已变化，请重新核对')
+            raise ValidationError('暂无可审批的生成结果，请刷新后重试')
         available = result['slots']
         tasks = self.env[PREFIX + 'task'].browse([s['task_id'] for s in available if s['kind'] == 'generated'])
         charts = [t.id for t in tasks if t.result['image'].get('role') == 'size_chart']
@@ -93,6 +98,12 @@ class PatrolReview(models.Model):
                         plan_id=usage.plan_id.id, plan_digest=usage.plan_id.digest, scope=scope,
                         default_slots=available, chart_task_ids=charts, failed=result['failed'], skipped=result['skipped'],
                         result_hashes=[bounded(t.result) for t in tasks])
+        # Include warnings in the approval digest. A subsequent change requires
+        # a new preview, while existing unchanged approvals keep their digest.
+        if 'binding_change' in result:
+            manifest['binding_change'] = result['binding_change']
+        if result.get('snapshot_changed'):
+            manifest['snapshot_changed'] = True
         return self._patrol_order_manifest(line, manifest, slots, editing=editing)
 
     def _patrol_order_manifest(self, line, manifest, slots, *, editing):
@@ -118,7 +129,7 @@ class PatrolReview(models.Model):
         self._patrol_check_attempt(line, usage)
         manifest = line.manifest
         if line.state == 'review':
-            manifest = self._patrol_manifest(line, usage, self._patrol_scope(line), line.revision)
+            manifest = self._patrol_manifest(line, usage, self._patrol_scope(line, preview=True), line.revision)
         plan = usage.plan_id.payload
         reference = usage.reference
         changed = bool(reference['garment_id'] and self.env[PREFIX + 'garment'].browse(
@@ -128,7 +139,8 @@ class PatrolReview(models.Model):
                     reference_artifact_ids=plan['source_artifact_ids'], version_changed=changed,
                     allocation=line.decision['allocation'], target_artifact_ids=plan['target_artifact_ids'],
                     confirmation_id=line.confirmation_id.id, proposal_id=line.proposal_id.id,
-                    can_approve=line.state == 'review' and self.env.user.has_group('meli_bff.group_writer'),
+                    can_approve=(line.state == 'review' and not manifest.get('snapshot_changed')
+                                 and self.env.user.has_group('meli_bff.group_writer')),
                     publish_enabled=self._store_feature('patrol_publish_enabled'))
 
     def _patrol_review_action(self, action, line_id, rev, key, **inputs):

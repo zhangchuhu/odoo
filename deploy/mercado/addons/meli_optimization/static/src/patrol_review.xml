@@ -107,7 +107,9 @@
             <t t-if="d.reference.reason"> · <t t-esc="d.reference.reason"/></t>
             · 爆款图库 #<t t-esc="d.allocation.library_id"/> · <t t-esc="d.allocation.source_platform"/> <t t-esc="d.allocation.source_item_id"/>
           </p>
-          <div t-if="d.version_changed" class="pt-warning">公司图库已有新版本，本轮沿用生成时的参考图。</div>
+          <div t-if="d.binding_change" class="pt-warning">图库绑定已变化。本轮沿用生成时的服装参考图，请对照待发布图片审批。</div>
+          <div t-if="d.snapshot_changed" class="pt-warning">商品快照已更新。这里展示的是原快照生成的图片，请驳回重做或跳过本轮。</div>
+          <div t-if="d.version_changed and !d.binding_change" class="pt-warning">公司图库已有新版本，本轮沿用生成时的参考图。</div>
           <div class="mw-card rv-strip">
             <div class="pt-bar">
               <h2>图片顺序 <small><t t-if="editable">拖动或用 ← → 键排序</t></small></h2>
@@ -145,7 +147,7 @@
             </div>
           </div>
           <t t-if="d.state === 'review'">
-            <div t-if="!d.can_approve" class="pt-warning">需要店铺写入权限才能调整和批准。</div>
+            <div t-if="!d.can_approve and !d.snapshot_changed" class="pt-warning">需要店铺写入权限才能调整和批准。</div>
             <div t-elif="!valid(state.slots)" class="pt-warning">请将商品图设为主图，尺码表不能作为主图。</div>
             <div t-elif="state.slots.length > limit" class="pt-warning">图片超出限制，请移除 <t t-esc="state.slots.length-limit"/> 张。</div>
             <div t-elif="d.limit_code === 'existing_picture_limit'" class="pt-warning">在售图超出平台限制，请先核对。</div>

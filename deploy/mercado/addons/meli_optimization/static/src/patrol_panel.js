@@ -12,7 +12,7 @@ const labels = {
     catalog:'读取在售清单', observe:'采集商品', orders:'读取已付款订单', verify_catalog:'复核在售清单',
     verify:'复核商品', evaluate:'筛选图片变体', pending:'待扫描完成', missed:'未命中', check:'待核对',
     eligible:'待处理', occupied:'已在处理', preparing:'准备资料', ready:'待分配', reserved:'已预占图组',
-    waiting_category:'待分类', classified:'已纠正分类', waiting_library:'待补库', needs_review:'待核对资料',
+    waiting_category:'待分类', classified:'已纠正分类', waiting_library:'待补库', needs_review:'需人工处理',
     image_queued:'排队中', image_review:'待人工复核', image_waiting:'等待恢复', image_finishing:'汇总中',
     generating:'生成中', review:'待审批', approved:'已批准待发布', publishing:'发布中', published:'已发布',
     unknown:'结果待核对', failed:'失败', skipped:'已跳过', scan_in_progress:'本次触发已合并到正在进行的扫描',

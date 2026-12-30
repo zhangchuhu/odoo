@@ -22,11 +22,12 @@ class GarmentResultMixin:
     def garment_response(self, task, plan, number):
         candidate = self.pair(task.case_id, number)
         aid, digest = str(candidate['artifact_id']), candidate['digest']
-        first, second = task.payload['source_artifact_ids']
+        first, *charts = task.payload['source_artifact_ids']
         target = task.payload['target_artifact_id']
         usage = dict(length_lock={'dress': dict(source_id=first, hem='lower_calf')},
                      generation_plan_id=str(plan.id), target_artifact_id=target, selected_reference_ids=[first],
-                     digests={first: plan.payload['source_manifest'][0]['digest']}, excluded={second: 'size_chart'},
+                     digests={first: plan.payload['source_manifest'][0]['digest']},
+                     excluded={chart: 'size_chart' for chart in charts},
                      roles={first: 'same_color'}, anchor_artifact_id=None, target_color=plan.payload['target_color'])
         names = ('garment_construction', 'color_material', 'garment_details', 'identity_pose', 'accessories',
                  'scene_lighting_framing', 'text_layout')

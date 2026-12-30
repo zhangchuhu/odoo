@@ -102,7 +102,7 @@ export class PatrolReviewPanel extends Component {
         try {
             d = await this.rpc('review',[id]);
         } catch (error) {
-            // A changed snapshot or binding blocks approval, but redo and skip
+            // When live verification fails, redo and skip
             // only need the scoped queue identity. The server checks its revision.
             if (this.current && scoped && row.state === 'review' && row.mode !== 'preview'
                     && Number.isInteger(row.revision) && row.revision > 0) {

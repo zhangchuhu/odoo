@@ -65,13 +65,14 @@ class TestPatrolBrowser(PatrolReviewCase, HttpCase):
         line, usage = self._generate()
         self.api.workbench_garment_binding_unbind(usage.reference['binding_id'], usage.reference['binding_rev'], key())
         self._review_browser("""
-                await wait(() => document.querySelector('.mw-review [role=alert]')?.innerText.includes('图库绑定已变化'));
-                const detail = document.querySelector('.mw-review .rv-detail');
-                if (!detail.innerText.includes('MLM811902') || detail.innerText.includes('通过并发布到'))
-                    throw Error('Stale evidence must still identify the item without exposing approval');
-                await click('重试预览');
-                await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-                await wait(() => document.querySelector('.mw-review [role=alert]')?.innerText.includes('图库绑定已变化'));
+                const detail = await wait(() => document.querySelector('.mw-review .rv-detail'));
+                await wait(() => detail.innerText.includes('图库绑定已变化'));
+                const approve = () => all('.mw-review button').find(b => b.innerText.includes('通过并发布到 Patrol shop'));
+                if (!detail.innerText.includes('MLM811902') || !detail.innerText.includes('服装参考')
+                    || detail.querySelectorAll('[data-slot]').length !== 4 || !approve()?.disabled)
+                    throw Error('Expected the original images and a partial-result confirmation');
+                detail.querySelector('input[type=checkbox]').click();
+                await wait(() => !approve().disabled);
                 await click('跳过本轮');
                 await wait(() => detail.innerText.includes('已跳过本轮'));
         """)

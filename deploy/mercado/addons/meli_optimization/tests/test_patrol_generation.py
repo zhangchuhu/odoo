@@ -232,7 +232,7 @@ class TestPatrolGeneration(PatrolGenerationCase):
         self.assertEqual([s['task_id'] for s in result['slots'] if s['kind'] == 'generated'], tasks.ids)
         self.assertEqual([s['kind'] for s in result['slots']].count('source_chart'), 1)
         self.api.workbench_garment_binding_unbind(ref['binding_id'], ref['binding_rev'], key())
-        self.assertEqual(self.api._patrol_collect(line)['state'], 'needs_review')
+        self.assertEqual(self.api._patrol_collect(line)['state'], 'review')
         self.assertEqual(usage.state, 'used')
 
     def test_progress_detects_one_task_while_group_remains_generating(self):
@@ -458,14 +458,14 @@ class TestPatrolGeneration(PatrolGenerationCase):
         self.assertFalse(usage.reference['binding_id'])
         return line, usage, binding
 
-    def test_same_source_fallback_pauses_after_rebinding(self):
+    def test_same_source_fallback_remains_reviewable_after_rebinding(self):
         line, usage, binding = self.fallback(True)
         first = self.api._patrol_generate_step(line)
         for number, task in enumerate(self.tasks.browse(first['task_ids']), 81):
             self.succeed(task, usage.plan_id, number)
         self.assertEqual(self.api._patrol_collect(line)['state'], 'review')
         self.bind_gallery(line, 64, binding)
-        self.assertEqual(self.api._patrol_collect(line)['state'], 'needs_review')
+        self.assertEqual(self.api._patrol_collect(line)['state'], 'review')
         self.assertEqual(usage.reference['target_binding_id'], binding.id)
         self.assertEqual(usage.reference['target_binding_rev'], 1)
         self.assertEqual(usage.state, 'used')
@@ -478,4 +478,4 @@ class TestPatrolGeneration(PatrolGenerationCase):
         self.assertEqual(usage.reference['target_binding_rev'], binding.revision)
         self.api.workbench_garment_binding_unbind(binding.id, binding.revision, key())
         self.tasks.browse(usage.task_ids)._set(dict(state='failed'))
-        self.assertEqual(self.api._patrol_collect(line)['state'], 'needs_review')
+        self.assertEqual(self.api._patrol_collect(line)['state'], 'failed')

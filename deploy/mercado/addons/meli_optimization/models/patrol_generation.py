@@ -285,12 +285,14 @@ class PatrolGeneration(models.Model):
         if state:
             raise ValidationError('商品已不符合巡检条件')
 
-    def _patrol_binding_changed(self, line, ref):
+    def _patrol_binding_change(self, line, ref):
         lookup = self._patrol_binding(line.decision['target'])
         binding = lookup['binding']
         current = (binding.id, binding.revision) if binding else (None, None)
         observed = (ref.get('target_binding_id', ref['binding_id']), ref.get('target_binding_rev', ref['binding_rev']))
-        return bool(lookup['reason'] or ref['garment_id'] in lookup['excluded_garment_ids'] or current != observed)
+        if lookup['reason'] or ref['garment_id'] in lookup['excluded_garment_ids'] or current != observed:
+            return dict(binding_id=current[0], revision=current[1], reason=lookup['reason'])
+        return None
 
     def _patrol_submit_reserved(self, line, usage, case, digest):
         library = self.env[PREFIX + 'library'].browse(usage.library_id.id)
@@ -302,7 +304,7 @@ class PatrolGeneration(models.Model):
             garment._lock()
         if binding_id := ref.get('target_binding_id', ref['binding_id']):
             self._bindings().browse(binding_id)._lock()
-        if self._patrol_binding_changed(line, ref):
+        if self._patrol_binding_change(line, ref):
             raise ValidationError('图库绑定已变化')
         if ref['garment_id'] and garment.current_version_id.id != ref['version_id']:
             raise _VersionChanged('图库版本已变化')
@@ -378,13 +380,17 @@ class PatrolGeneration(models.Model):
                 image = case._source_chart_image(plan.id, line.snapshot_id, row['task_id'], row['artifact_id'])
                 slots.append(_slot('source_chart', row['task_id'], image))
         state = 'generating' if pending else 'review' if slots else 'failed'
-        reasons = []
-        if not pending:
-            if self._patrol_binding_changed(line, usage.reference):
-                state, reasons = 'needs_review', ['binding_changed']
-            elif self._wb_snapshot(case) != line.snapshot_id:
-                state, reasons = 'needs_review', ['snapshot_changed']
         result = dict(slots=slots, failed=failed, skipped=skipped, pending=pending, state=state)
+        reasons = []
+        # Keep the plan's original inputs. Surface changes to the reviewer without
+        # overriding a pending task, an empty result or an otherwise usable set.
+        if state == 'review':
+            if change := self._patrol_binding_change(line, usage.reference):
+                reasons.append('binding_changed')
+                result['binding_change'] = change
+            if self._wb_snapshot(case) != line.snapshot_id:
+                reasons.append('snapshot_changed')
+                result['snapshot_changed'] = True
         # Approval reuses this method as a read-only validity check under its own lock.
         if line.state == 'generating':
             line._set(dict(state=state, reasons=reasons, decision=dict(line.decision, generation=result),
