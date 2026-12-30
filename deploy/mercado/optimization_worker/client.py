@@ -155,6 +155,12 @@ class Client:
             body['browser_verified']=True
         return self.request('POST', '/internal/meli-optimization/continue-registered-research', body)
 
+    def image_recovery_queue(self):
+        result = self.request('GET', '/internal/meli-optimization/image-recovery')
+        if not isinstance(result, dict) or not isinstance(result.get('task_ids'), list):
+            raise APIError(0)
+        return result['task_ids']
+
     def retry_unknown_tasks(self, task_types):
         allowed = {'product.facts', 'research.keywords', 'image.generate'}
         if not task_types or any(item not in allowed for item in task_types):
@@ -168,11 +174,15 @@ class Client:
         try:
             return self.request('POST', path, body)
         except APIError as exc:
-            if exc.status == 404 and self.research_ledger_enabled:
+            image = claim.get('task_type') == 'image.generate'
+            if exc.status == 404 and (image or self.research_ledger_enabled):
                 # Odoo serves a routing 404 for *all* endpoints while the database
                 # is disconnected after sleep. Never treat this as a renewal.
                 try:
-                    self.has_claimable_research()
+                    if image:
+                        self.image_recovery_queue()
+                    else:
+                        self.has_claimable_research()
                 except APIError as probe:
                     if probe.status == 404 or probe.transient:
                         raise APIError(0) from None
@@ -234,13 +244,15 @@ class Client:
                 raise ValueError('Referenced snapshot or artifact is unavailable') from None
             raise
 
-    def create_artifact(self, case_id, *, payload=None, data=None, mime_type=None):
+    def create_artifact(self, case_id, *, payload=None, data=None, mime_type=None, recover_upload=False):
         if (payload is None) == (data is None):
             raise ValueError('Supply exactly one artifact value')
         body = {'payload': payload, 'digest': canonical_hash(payload)} if data is None else {
             'data': base64.b64encode(data).decode(), 'digest': hashlib.sha256(data).hexdigest()}
         if mime_type:
             body['mime_type'] = mime_type
+        if recover_upload:
+            body['recover_upload'] = True
         return self.request('POST', '/api/meli/optimization/cases/%s/artifacts' % _id(case_id), body)
 
     def create_research_artifact(self, claim, request_id, intent_id, *, data, mime_type):

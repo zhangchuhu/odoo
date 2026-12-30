@@ -212,6 +212,16 @@
           </span>
         </summary>
         <div class="pt-evidence">
+          <article class="pt-qc" t-foreach="images?.interruptions || []" t-as="item" t-key="item.task_id">
+            <div class="pt-bar">
+              <h2>第 <t t-esc="item.number"/> 张 · 等待恢复 <small>任务 #<t t-esc="item.task_id"/></small></h2>
+              <button type="button" t-if="item.can_recover" class="mw-button" t-att-disabled="state.writing"
+                      t-on-click="() => this.recoverImage(line, item)">恢复任务</button>
+              <span t-elif="item.requested" role="status">已请求优先恢复</span>
+            </div>
+            <p class="pt-warning"><t t-esc="item.reason"/><t t-if="item.expired_at"> 续约截止（北京时间）<t t-esc="time(item.expired_at)"/></t></p>
+            <small t-if="item.can_recover or item.requested">请保留原电脑上的任务记录和图片。图片服务上线后会自动检查断点。有候选图时继续质检，未出图时重新排队。已成功的图片保持不变。</small>
+          </article>
           <article class="pt-qc" t-foreach="images?.reviews || []" t-as="item" t-key="item.task_id">
             <h2>第 <t t-esc="item.number"/> 张 · 待人工复核 <small>任务 #<t t-esc="item.task_id"/></small></h2>
             <div class="pt-qc-body">

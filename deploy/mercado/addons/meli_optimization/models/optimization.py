@@ -607,6 +607,10 @@ class Task(models.Model):
                 continue
             if task._unresolved_requests():
                 continue
+            # A result checkpoint may have committed just before the final receipt.
+            # Only the original image journal can finish it without another edit.
+            if task.task_type == 'image.generate' and task.state == 'running' and task._saved_image_result():
+                continue
             if task.state == 'queued':
                 task._transition('running')
             task._set({'state': 'running', 'lease_token': str(uuid.uuid4()), 'lease_epoch': task.lease_epoch + 1, 'lease_expires_at': now + timedelta(seconds=120), 'worker_uid': self.env.uid, 'status_detail': None})
@@ -634,6 +638,29 @@ class Task(models.Model):
         if self.worker_uid.id != self.env.uid:
             raise AccessError('Lease belongs to another worker')
 
+    def _saved_image_result(self):
+        return self.request_ids.filtered(lambda r: r.state == 'succeeded' and not r.retry_superseded)
+
+    @api.model
+    def image_recovery_queue(self):
+        """Only disclose IDs to the original worker. The journal must prove ownership."""
+        self._authorize('worker')
+        tasks = self.search_fetch([
+            ('company_id', 'in', self.env.companies.ids), ('worker_uid', '=', self.env.uid),
+            ('state', '=', 'running'), ('task_type', '=', 'image.generate'),
+            ('lease_expires_at', '<=', fields.Datetime.now()), ('case_id.collection_archived', '=', False),
+            ('request_ids', 'any', [('retry_superseded', '=', False),
+                                    ('state', 'in', ('unknown', 'dispatched', 'succeeded'))]),
+        ], ['status_detail'], order='id')
+        priority, regular = [], []
+        for task in tasks:
+            code = (task.status_detail or {}).get('code')
+            if code == 'image_recovery_requested':
+                priority.append(task.id)
+            elif not code:
+                regular.append(task.id)
+        return priority + regular
+
     def recover_lease(self, request_id, token, epoch, recovery_intent_id):
         """Rotate an expired eligible lease while retaining its original request."""
         self.ensure_one()
@@ -652,7 +679,13 @@ class Task(models.Model):
             raise ValidationError('请先点击一键开始采集')
         if self.scoped_research:
             raise ValidationError('Scoped research lease recovery requires independently verified reconciliation')
-        if self.task_type not in ('research.bestseller', 'research.keywords', 'product.facts') or self.case_id.collection_archived:
+        image = self.task_type == 'image.generate'
+        if image and (self.state != 'running' or self.result
+                      or (self.status_detail or {}).get('code') not in (None, 'image_recovery_requested')
+                      or self.snapshot_id != self.case_id._wb_snapshot(self.case_id)
+                      or self.id in self._historical_retry_sources(self.company_id.ids)):
+            raise ValidationError('图片任务或商品快照已变化，请刷新')
+        if not (image or self.task_type in ('research.bestseller', 'research.keywords', 'product.facts')) or self.case_id.collection_archived:
             raise ValidationError('Only active supported tasks can be recovered')
         digest = bounded({'request_id': request_id, 'token': token, 'epoch': epoch,
                           'recovery_intent_id': recovery_intent_id})
@@ -665,6 +698,8 @@ class Task(models.Model):
         now = fields.Datetime.now()
         requests = self.env[PREFIX + 'external.request'].search([
             ('task_id', '=', self.id), ('state', 'in', ['unknown', 'dispatched']), ('retry_superseded', '=', False)])
+        if image:
+            requests |= self._saved_image_result()
         if prior:
             lineage = events.search([('task_id', '=', self.id), ('digest', '=', digest),
                                      ('kind', 'in', ['lease_recover', 'lease_recover_refresh'])])
@@ -700,7 +735,7 @@ class Task(models.Model):
                 and self.lease_expires_at and self.lease_expires_at <= now
                 and len(requests) == 1 and requests.request_id == request_id)
         if not waiting_fence and not running_fence:
-            raise ValidationError('Expired or verified waiting research lease and request required')
+            raise ValidationError('Expired or verified waiting lease and original request required')
         self._set({'state': 'running', 'worker_uid': self.env.uid, 'status_detail': None,
                    'lease_token': str(uuid.uuid4()), 'lease_epoch': epoch + 1,
                    'lease_expires_at': now + timedelta(seconds=120)})
@@ -1296,9 +1331,10 @@ class Task(models.Model):
             if len(results) >= limit: break
             if not task._collection_start_authorized():
                 continue
-            if (task.task_type == 'image.generate' and (task.status_detail or {}).get('code') == 'image_result_unknown'
-                    and task.write_date > retry_cutoff):
-                continue
+            if task.task_type == 'image.generate':
+                code = (task.status_detail or {}).get('code')
+                if code == 'image_checkpoint_invalid' or (code == 'image_result_unknown' and task.write_date > retry_cutoff):
+                    continue
             try:
                 with self.env.cr.savepoint():
                     receipt = task.retry_unknown_task()

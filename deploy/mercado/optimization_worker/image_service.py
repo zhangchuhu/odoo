@@ -31,6 +31,9 @@ def image_diagnostic(stage, code, claim, exc):
                 'lease_renewed': '任务租约续期成功', 'lease_rejected': '任务租约已失效或被拒绝',
                 'lease_renewal_error': '任务租约续期请求失败',
                 'image_capability_unavailable': '图片宿主能力不可用，等待恢复',
+                'image_checkpoint_invalid': '原图片文件或记录校验失败，已暂停自动重试',
+                'image_recovered': '已恢复原图片任务',
+                'image_recovery_blocked': '图片断点校验或续接失败，已保留原记录',
                 'image_result_unknown': '图片生成结果未确认，原任务将重新排队'}
     print(json.dumps({'at': datetime.now(timezone.utc).isoformat(), 'stage': stage, 'code': code,
         'request_id': claim.get('request_id') if claim else None,
@@ -68,11 +71,29 @@ def review_parked(store, record):
         return False
 
 
-def build_worker(client, journal, host):
+def build_worker(client, journal, host, *, lane_lock=None):
+    from .image_recovery import resume_image
+    lane_lock = lane_lock or threading.Lock()
+    next_scan = 0
+
+    def resume(journal):
+        nonlocal next_scan
+        if time.monotonic() < next_scan or not lane_lock.acquire(blocking=False):
+            return False
+        try:
+            next_scan = time.monotonic() + 20
+            return resume_image(client, journal, store, image_diagnostic)
+        except Exception as exc:
+            # Do not block normal claims on an unavailable recovery endpoint.
+            print(json.dumps(image_error_event('image_recovery', exc)), flush=True)
+            return False
+        finally:
+            lane_lock.release()
+
     store = SessionStore(host, client.identity)
     return Worker(client, journal, providers={'image.generate': SessionProvider(store)},
                   capabilities=('image.generate',), park=lambda record: review_parked(store, record),
-                  maintain_active_leases=True, diagnostic=image_diagnostic)
+                  maintain_active_leases=True, diagnostic=image_diagnostic, resume_waiting=resume)
 
 
 class ImageReadiness:
@@ -243,7 +264,8 @@ class ImageLane:
         from .image_host import recover_interrupted
         self.store = SessionStore(self.host, client.identity)
         recover_interrupted(self.store)
-        worker = build_worker(client, self.journal, self.host)
+        self.store.action_lock = threading.Lock()
+        worker = build_worker(client, self.journal, self.host, lane_lock=self.store.action_lock)
         self.thread = start_claimant(worker, stop, retry_poll, ready, report_health=retry_poll is not None)
 
 

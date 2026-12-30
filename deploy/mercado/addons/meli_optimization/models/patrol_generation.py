@@ -2,7 +2,7 @@
 from collections import defaultdict
 from datetime import timedelta
 
-from odoo import fields, models
+from odoo import api, fields, models
 from odoo.exceptions import AccessError, ValidationError
 from odoo.addons.meli_platform_adapter.transport import BffError
 
@@ -38,6 +38,30 @@ def _slot(kind, task_id, image):
 class PatrolGeneration(models.Model):
     _inherit = PREFIX + 'case'
 
+    @api.model
+    def workbench_patrol_recover_image(self, line_id, task_id, epoch):
+        """Prioritize one checkpoint on its original host, without releasing its request."""
+        if type(task_id) is not int or type(epoch) is not int or epoch < 1:
+            raise ValidationError('图片任务编号或版本无效')
+        line = self._patrol_review_line(line_id)
+        line._lock()
+        self._patrol_check_attempt(line, self._patrol_current_usage(line))
+        case = self._wb_case(line.case_id.id, True)
+        case._lock()
+        task = self.env[PREFIX + 'task'].search([('id', '=', task_id), ('case_id', '=', case.id)])
+        if not task or self._wb_snapshot(case) != line.snapshot_id:
+            raise ValidationError('商品快照或任务已变化')
+        task._authorize('editor')
+        task._lock()
+        progress = self._patrol_image_progress(line, details=True).get(line.id, {})
+        item = next((item for item in progress.get('interruptions', [])
+                     if item['task_id'] == task_id and item['epoch'] == epoch), None)
+        if not item or not (item['can_recover'] or item['requested']):
+            raise ValidationError('任务已恢复或不属于当前图片组，请刷新')
+        if not item['requested']:
+            task._set({'status_detail': {'code': 'image_recovery_requested', 'actor_id': self.env.uid}})
+        return {'task_id': task.id, 'state': 'requested'}
+
     def _patrol_image_progress(self, lines, *, details=False, stamp=None):
         """Read live attempts in one batch, without running QC or advancing a patrol."""
         if not lines:
@@ -47,10 +71,10 @@ class PatrolGeneration(models.Model):
         lines.flush_recordset(['case_id', 'snapshot_id', 'attempt', 'shop_id', 'state'])
         self.env[USAGE].flush_model(['line_id', 'plan_id', 'attempt', 'origin', 'state', 'task_ids'])
         self.env[PREFIX + 'task'].flush_model(['company_id', 'case_id', 'snapshot_id', 'task_type',
-                                              'payload', 'state', 'status_detail', 'lease_expires_at'])
+                                              'payload', 'state', 'status_detail', 'lease_expires_at', 'lease_epoch'])
         self.env.cr.execute("""
             SELECT DISTINCT ON (l.id, pos.n) l.id, pos.n, t.id, t.state,
-                   t.status_detail->>'code', t.lease_expires_at, t.status_detail->>'review_report_hash'
+                   t.status_detail->>'code', t.lease_expires_at, t.status_detail->>'review_report_hash', t.lease_epoch
               FROM meli_optimization_patrol_line l
               JOIN meli_optimization_patrol_usage u ON u.line_id=l.id AND u.attempt=l.attempt
                AND u.company_id=l.company_id AND u.case_id=l.case_id AND u.shop_id=l.shop_id
@@ -66,9 +90,9 @@ class PatrolGeneration(models.Model):
         """, [lines.ids, self.env.company.id])
         now = fields.Datetime.now()
         results, reviews = {}, []
-        for lid, number, tid, state, code, expires, report_hash in self.env.cr.fetchall():
+        for lid, number, tid, state, code, expires, report_hash, epoch in self.env.cr.fetchall():
             row = results.setdefault(lid, dict(total=0, succeeded=0, failed=0, skipped=0, queued=0,
-                                               running=0, review=0, waiting=0, reviews=[]))
+                                               running=0, review=0, waiting=0, reviews=[], interruptions=[]))
             row['total'] += 1
             if state == 'running' and code == 'host_review_required':
                 key = 'review'
@@ -80,10 +104,20 @@ class PatrolGeneration(models.Model):
                 key = state
             else:
                 key = 'failed'
+            if key == 'waiting' and details:
+                requested = code == 'image_recovery_requested'
+                reason = ('图片服务未及时续约，正在等待原服务查找生成进度。' if state == 'running'
+                          else '原图片文件或记录校验失败，已暂停自动重试，请核对原任务。' if code == 'image_checkpoint_invalid'
+                          else '生成结果未返回，等待重新排队。' if code == 'image_result_unknown'
+                          else '图片服务暂不可用，等待恢复。' if code == 'image_capability_unavailable'
+                          else '任务已暂停，请在商品任务队列中核对。')
+                row['interruptions'].append(dict(number=number, task_id=tid, epoch=epoch,
+                    reason=reason, requested=requested, expired_at=fields.Datetime.to_string(expires) if expires else None,
+                    can_recover=bool(state == 'running' and not code and epoch and expires)))
             row[key] += 1
             if stamp is not None:
                 # Include retries and lease expiry, but not routine heartbeat extensions.
-                stamp.append([lid, number, tid, key, report_hash, bool(expires and expires > now) if key == 'review' else None])
+                stamp.append([lid, number, tid, key, (code, epoch) if key == 'waiting' else report_hash, bool(expires and expires > now) if key == 'review' else None])
         for row in results.values():
             row['state'] = ('image_review' if row['review'] else 'generating' if row['running']
                             else 'image_queued' if row['queued'] else 'image_waiting' if row['waiting']

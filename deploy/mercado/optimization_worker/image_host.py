@@ -138,7 +138,10 @@ def run_one(store, client, journal, runner=subprocess.run):
         return 'unknown'
     after = store.inspect(request)
     if after['state'] in ('dispatched', 'upload_unknown') and store.mark_unfinished_image_call(request):
-        diagnostic('codex_finish', 'image_result_unknown', request, action['action'], exit_code=0,
+        state = store.inspect(request)['state']
+        if state == 'image_result_ready':
+            return 'progress'
+        diagnostic('codex_finish', 'image_checkpoint_invalid' if state == 'waiting' else 'image_result_unknown', request, action['action'], exit_code=0,
                    duration=time.monotonic()-started, message='宿主已退出，未保存本次调用的回执', task_id=task_id)
         return 'unknown'
     changed = after != before
@@ -147,7 +150,9 @@ def run_one(store, client, journal, runner=subprocess.run):
 
 def safe_run_one(store, client, journal):
     from .client import APIError
+    from contextlib import nullcontext
     try:
-        return run_one(store, client, journal)
+        with getattr(store, 'action_lock', nullcontext()):
+            return run_one(store, client, journal)
     except APIError:
         return 'api_unavailable'

@@ -159,6 +159,7 @@ class SessionBlocked(Exception):
     """A known interruption which the operator can resolve in the original task."""
 
     MESSAGES = {
+        'image_checkpoint_invalid': '原图片文件或记录校验失败，已暂停自动重试，请核对原任务。',
         'window_registration_failed': '采集窗口登记失败，请检查扩展连接后恢复原任务',
         'captcha_required': '采集页面要求安全验证。请完成验证后恢复原任务。',
         'login_required': '采集页面要求登录。请在专用窗口登录后恢复原任务。',
@@ -449,12 +450,19 @@ class SessionStore:
         with self._db() as db:
             records = [json.loads(row[0]) for row in db.execute('SELECT record FROM requests')]
             for record in records:
-                if (record['task_type'] in kinds and not record.get('retired')
-                        and (record['state'] == 'dispatched'
-                             or record['task_type'] == 'image.generate' and record['state'] == 'upload_unknown')):
-                    record['state'] = 'unknown'
-                    record['reason'] = 'host_interrupted'
-                    self._put(db, record)
+                if record['task_type'] not in kinds or record.get('retired'):
+                    continue
+                if record['task_type'] == 'image.generate':
+                    from .image_recovery import interrupted_image
+                    saved = record.get('late_results') or record.get('late_result_path') or record.get('image_result_path')
+                    if record['state'] not in ('dispatched', 'upload_unknown') and not (record['state'] == 'unknown' and saved):
+                        continue
+                    record = interrupted_image(self, record)
+                elif record['state'] == 'dispatched':
+                    record.update(state='unknown', reason='host_interrupted')
+                else:
+                    continue
+                self._put(db, record)
 
     def mark_unfinished_image_call(self, request_id):
         """Call after the exclusive host action exits, including an upload failure."""
@@ -463,7 +471,10 @@ class SessionStore:
             if (r.get('retired') or r['task_type'] != 'image.generate'
                     or r['state'] not in ('dispatched', 'upload_unknown')):
                 return False
-            r.update(state='unknown', reason='image_call_missing_receipt')
+            from .image_recovery import interrupted_image
+            r = interrupted_image(self, r)
+            if r['state'] == 'unknown':
+                r['reason'] = 'image_call_missing_receipt'
             self._put(db, r)
             return True
 
@@ -1020,6 +1031,10 @@ class SessionStore:
                 raise ValueError('Settled outcome immutable')
             if r['task_type'] == 'image.generate':
                 _verify_invocation(r, invocation_id)
+            if outcome == 'unknown' and r['task_type'] == 'image.generate' and r['state'] == 'image_result_ready':
+                r.update(state='waiting', reason='image_checkpoint_invalid')
+                self._put(db, r)
+                return
             if outcome == 'unknown' and r['state'] == 'dispatched' and r.get('quality_cycle'):
                 if r.get('generation_retry') and r['generation_retry']['status'] == 'running':
                     from .outfit_retry import report
@@ -1304,7 +1319,9 @@ class SessionStore:
             r['state'] = 'upload_unknown'
             self._put(db, r)
             case_id = r['context']['snapshot']['case_id']
-        receipt = client.create_artifact(case_id, data=raw, mime_type=mime)
+            recovery = key in r.get('interrupted_uploads', {})
+        receipt = client.create_artifact(case_id, data=raw, mime_type=mime,
+                                         **({'recover_upload': True} if recovery else {}))
         if receipt['digest'] != digest:
             raise ValueError('Upload receipt digest mismatch')
         with self._db() as db:
@@ -1669,13 +1686,17 @@ def synchronize_live(client, store, journal_path):
     observed_ids = store.request_ids()
     active = []
     progress = []
-    for record in worker_records(journal_path):
+    for record in worker_records(journal_path, active_only=True):
         if record.get('done'):
             continue
         try:
             response = client.heartbeat(record['claim'])
         except APIError as exc:
             if exc.status not in (403, 404, 409):
+                raise
+            # Only the claimant retires a live image journal. A transient
+            # routing failure here must not orphan its session.
+            if record['claim'].get('task_type') == 'image.generate':
                 raise
         else:
             active.append(record)

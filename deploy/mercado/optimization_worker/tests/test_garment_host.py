@@ -497,3 +497,21 @@ class GarmentHost(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.store.qc('14', dict(clean, comparison_report=reports[1]))
         self.assertIn(self.items['15']['digest'], self.store.inspect('14')['wrong_color_findings'])
+
+    def test_interrupted_second_edit_replays_its_late_result_into_qc(self):
+        from optimization_worker.host_session import replay_saved_image
+        usage, first = self.generate()
+        qc = self.candidate(first, 'black')
+        qc['length_checks']['dress'].update(hem='floor', evidence='shoes covered')
+        self.store.qc('14', qc)
+        second = self.store.dispatch('14', caps(), self.store.next()['input_digests'])
+        image = self.root/'late.png'
+        image.write_bytes(base64.b64decode(self.items['16']['data']))
+        self.store.archive_image('14', image, second['attempt_id'])
+        self.store.mark_interrupted_text({'image.generate'})
+        with patch('optimization_worker.host_session.fence'):
+            self.assertEqual(replay_saved_image(self.store, self, 'journal', '14'), 'qc_pending')
+        saved = self.store.inspect('14')
+        self.assertEqual(saved['uploads']['candidate_2']['artifact_id'], '16')
+        self.assertEqual(saved['uploads']['candidate']['artifact_id'], '15')
+        self.assertEqual(len(saved['quality_cycle']['attempts']), 2)
