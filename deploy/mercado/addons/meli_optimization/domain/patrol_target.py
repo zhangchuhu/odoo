@@ -59,7 +59,7 @@ def _group_target(base, group, parent, item, scope, unique_pictures):
     return dict(target=target, sku_qty={str(v['id']): _quantity(v) for v in rows}, reason='')
 
 
-def verified_targets(shop_info: dict, item: dict, parent: dict, scope: dict) -> list[dict]:
+def verified_targets(shop_info: dict, item: dict, parent: dict, scope: dict, *, for_source_binding=False) -> list[dict]:
     """Use the two listings read by collect_preflight, never client-supplied IDs."""
     base = {key: shop_info[key] for key in ('company_id', 'shop_id', 'site', 'seller_id',
                                             'marketplace_seller_id', 'logistic_type')}
@@ -78,7 +78,7 @@ def verified_targets(shop_info: dict, item: dict, parent: dict, scope: dict) -> 
     affected = dict(site_id=base['site'], item_id=item['id'], logistic_type=base['logistic_type'])
     if not base['logistic_type'] or scope.get('affected_sites') != [affected]:
         return [_blocked(base, 'cross_site')]
-    if item.get('status') != 'active':
+    if item.get('status') != 'active' and not (for_source_binding and item.get('status') == 'paused'):
         return [_blocked(base, 'inactive')]
     try:
         groups = traditional_groups(parent)

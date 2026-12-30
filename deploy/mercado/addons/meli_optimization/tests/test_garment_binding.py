@@ -10,7 +10,7 @@ from odoo.tools import mute_logger
 
 from .garment_common import GarmentCase
 from .test_garment_selection import GarmentSelectionCase
-from ..models import optimization
+from ..models import garment_source, optimization
 from ..models.optimization import PREFIX
 
 
@@ -57,6 +57,60 @@ class TestGarmentBinding(GarmentSelectionCase):
         preview = self.api.workbench_garment_binding_preview(gid, rows)
         self.assertTrue(preview['can_apply'], preview)
         return self.api.workbench_garment_binding_apply(gid, rows, preview['digest'], key())
+
+    def source(self):
+        garment = self.version.garment_id
+        job = garment.last_collect_id
+        item = 'MLM11'
+        pictures = ['123-CBT456_082026', '124-CBT456_082026']
+        metadata = dict(shop_id=self.shops[0].id, picture_ids=pictures, variation_ids=['41', '42'],
+                        review_variant=dict(listing=item))
+        garment._set(dict(platform='mercado-libre-mx', item_key=item, metadata=metadata, color_name='Azul'))
+        job.write(dict(destination='garment', garment_id=garment.id, state='done',
+                       target=dict(platform=garment.platform, listing=item), submitted_by=self.editor.id,
+                       observed_metadata=metadata, images=[
+                           dict(artifact_id=str(line.artifact_id.id),
+                                source='https://http2.mlstatic.com/D_' + pid + '-F.jpg')
+                           for line, pid in zip(self.version.line_ids, pictures, strict=True)]))
+        verified = target(self.shops[0], item)
+        verified['picture_ids'] = pictures
+        site = dict(variations=[dict(id=i, attribute_combinations=[dict(id='COLOR', value_name='Azul')])
+                                for i in verified['site_members']])
+        self.enterContext(patch.object(type(self.ui), '_variant_preflight', return_value=(site, {}, {})))
+        self.enterContext(patch.object(garment_source, 'verified_targets', return_value=[
+            dict(reason='', target=verified)]))
+        return verified
+
+    def test_auto_source_localized_color_receipt_and_unbind(self):
+        verified = self.source()
+        bind = garment_source.bind_source
+        self.assertEqual(bind(self.api, self.gid), 'ready')
+        self.assertFalse(self.api.workbench_garment_binding_list(self.gid)['total'])
+        self.assertEqual(bind(self.api, self.gid, apply=True), 'bound')
+        self.assertEqual(bind(self.api, self.gid, apply=True), 'existing_or_unbound')
+        row = self.api._patrol_binding(verified)['binding']
+        self.assertEqual(row.anchor_digest, self.version.line_ids[0].digest)
+        self.assertEqual(row.actor_id.id, self.editor.id)
+        self.assertEqual(self.api.workbench_garments({'bindingItemId': 'MLM11'})['total'], 1)
+        self.api.workbench_garment_binding_unbind(row.id, 1, key())
+        self.assertEqual(bind(self.api, self.gid, apply=True), 'existing_or_unbound')
+        self.assertFalse(self.api.workbench_garment_binding_list(self.gid)['total'])
+
+    def test_auto_source_refuses_wrong_shop_photos_and_skus(self):
+        verified = self.source()
+        for field, value in [('shop_id', self.shops[1].id), ('picture_ids', ['other']),
+                             ('site_members', ['41']), ('item_id', 'MLM12')]:
+            with self.subTest(field=field), patch.dict(verified, {field: value}):
+                self.assertEqual(garment_source.bind_source(self.api, self.gid, apply=True), 'variant_unverified')
+        self.assertFalse(self.api.workbench_garment_binding_list(self.gid)['total'])
+
+    def test_auto_source_no_implicit_replacement(self):
+        self.source()
+        self.identity = dict(self.identity, item_key='other')
+        other = self.collect([5]).garment_id
+        self.bind(self.rows[:1], other.id)
+        self.assertEqual(garment_source.bind_source(self.api, self.gid, apply=True), 'binding_history')
+        self.assertEqual(self.api.workbench_garment_binding_list(other.id)['total'], 1)
 
     def test_two_shops_three_targets(self):
         def listing():

@@ -48,6 +48,24 @@ class PatrolTargetTest(unittest.TestCase):
         module = importlib.import_module('optimization_unit.domain.patrol_target')
         return module.verified_targets(self.shop, self.item, self.parent, self.scope)
 
+    def test_paused_source_only_and_cdn_identity(self):
+        module = importlib.import_module('optimization_unit.domain.patrol_target')
+        self.item['status'] = 'paused'
+        self.assertEqual(self.rows()[0]['reason'], 'inactive')
+        def source():
+            return module.verified_targets(self.shop, self.item, self.parent, self.scope, for_source_binding=True)
+        self.assertEqual(source()[0]['target']['site_members'], ['21', '22'])
+        self.item['status'] = 'closed'
+        self.assertEqual(source()[0]['reason'], 'inactive')
+        self.item.update(status='paused', seller_id=999)
+        self.assertEqual(source()[0]['reason'], 'ownership_unverified')
+        gallery = importlib.import_module('optimization_unit.domain.gallery_evidence_v2')
+        def photo(prefix):
+            return gallery.gallery_image_identity(
+                'https://http2.mlstatic.com/D_' + prefix + '983133-CBT114785265792_082026-F.jpg',
+                'mercado-libre-mx')
+        self.assertEqual(photo(''), photo('NQ_NP_2X_'))
+
     def test_signature_does_not_merge_patterns(self):
         solid, other = self.rows()
         self.assertEqual((solid['reason'], other['reason']), ('', ''))
