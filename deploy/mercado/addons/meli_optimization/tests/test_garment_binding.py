@@ -112,6 +112,29 @@ class TestGarmentBinding(GarmentSelectionCase):
         self.assertEqual(garment_source.bind_source(self.api, self.gid, apply=True), 'binding_history')
         self.assertEqual(self.api.workbench_garment_binding_list(other.id)['total'], 1)
 
+    def test_auto_source_excluded_images_cannot_become_anchors(self):
+        verified = self.source()
+        with patch.object(garment_source, '_trusted_rows', return_value=([], set())):
+            self.assertEqual(garment_source.bind_source(self.api, self.gid, apply=True), 'bound')
+        row = self.api._patrol_binding(verified)['binding']
+        self.assertFalse(row.anchor_digest)
+        self.assertEqual(row.response['trusted_count'], 0)
+        with patch('odoo.addons.meli_optimization.models.patrol_reference._trusted_rows',
+                   return_value=([], set())):
+            self.assertIsNone(self.api._patrol_garment_reference(
+                self.version.garment_id.with_user(self.editor), row, 'blue', True, ''))
+
+    def test_identical_galleries_bind_only_newer_record(self):
+        self.source()
+        self.identity = dict(self.identity, color_key='other')
+        original = self.version
+        self.version = self.collect([3, 4])
+        self.source()
+        self.assertEqual(garment_source.bind_source(self.api, original.garment_id.id, apply=True),
+                         'duplicate_source')
+        self.assertEqual(garment_source.bind_source(self.api, self.version.garment_id.id, apply=True),
+                         'bound')
+
     def test_two_shops_three_targets(self):
         def listing():
             return self.api.workbench_garment_binding_list(self.gid)['rows']

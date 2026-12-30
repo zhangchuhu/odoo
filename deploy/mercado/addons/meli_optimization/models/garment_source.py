@@ -114,13 +114,26 @@ def bind_source(ui, garment_id, *, apply=False):
         ('company_id', '=', g.company_id.id), ('platform', '=', PLATFORM), ('item_key', '=', item_id),
         ('id', '!=', g.id), ('upload_case_id.collection_archived', '=', False)])
     for peer in peers:
-        peer_ids = set(_picture_ids(peer).values()) - {None}
-        if peer_ids and peer_ids.issubset(target['picture_ids']):
+        peer_ids = _picture_ids(peer)
+        if not peer_ids or not set(peer_ids.values()).issubset(target['picture_ids']):
+            continue
+        # Only break a tie between byte-identical collections. Never replace
+        # a chosen binding, even if an identical collection arrives later.
+        lines = peer.current_version_id.line_ids
+        if (peer.id > g.id or color_name(peer.color_name) != color_name(g.color_name)
+                or [peer_ids.get(str(line.artifact_id.id)) for line in lines] != pictures
+                or lines.mapped('digest') != version.line_ids.mapped('digest')):
             return 'duplicate_source'
     trusted, charts = _trusted_rows(ui.env, images, ids)
     anchor = next((r['digest'] for r in trusted if r['digest'] not in charts
                    and ids[r['artifact_id']] == target['picture_ids'][0]), None)
-    if not anchor:
+    localized = color_name(g.color_name) != color_name(target['color'])
+    # Source ownership and photo eligibility are separate. If the entire
+    # verified set is excluded, do not designate any image as colour evidence.
+    # Patrol rechecks _trusted_rows and falls back to the listing snapshot.
+    if not trusted and (not meta.get('variation_ids') or pictures != target['picture_ids']):
+        return 'no_verified_cover'
+    if trusted and localized and not anchor:
         return 'no_verified_cover'
     if not apply:
         return 'ready'
@@ -132,9 +145,9 @@ def bind_source(ui, garment_id, *, apply=False):
     # No implicit replacement. A concurrent manual binding wins via the
     # partial unique index; the caller rolls back and uses a fresh cursor.
     values = {key: target[key] for key in _BIND_FIELDS}
-    receipt = dict(origin='source', job_id=job.id, version_id=version.id)
+    receipt = dict(origin='source', job_id=job.id, version_id=version.id, trusted_count=len(trusted))
     row = bindings._append(dict(values, garment_id=g.id, actor_id=ui.env.uid,
-        anchor_digest=anchor if color_name(g.color_name) != color_name(target['color']) else False,
+        anchor_digest=(anchor or False) if localized else False,
         request_key=str(uuid4()), request_hash=canonical_hash([receipt, values, anchor])))
     row._set(dict(response=dict(receipt, binding_ids=row.ids)))
     return 'bound'
