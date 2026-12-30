@@ -125,12 +125,14 @@ export class PatrolPanel extends Component {
         }
         return this.request(async current=>{
             const item=d.item;
-            await this.orm.call('meli.optimization.case','workbench_image_review_decide',
+            const receipt = await this.orm.call('meli.optimization.case','workbench_image_review_decide',
                 [d.caseId,item.task_id,d.action,item.seq,item.sha256,item.hash,d.note,d.intent],
                 {context:{optimization_scope_v2:true,meli_store_selection:this.shopId}});
             if (!current()) return;
             s.decision=null;
-            s.notice='任务 #'+item.task_id+' 已记录处理决定，等待图片服务处理';
+            const message = receipt?.state === 'succeeded' ? '已确认使用原候选图' :
+                receipt?.state === 'queued' ? '已重新排队生成' : '已记录处理决定，等待图片服务处理';
+            s.notice='任务 #'+item.task_id+' '+message;
             await this.read(current);
         },true);
     }

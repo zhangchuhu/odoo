@@ -16,7 +16,7 @@ from urllib.parse import urlsplit
 from odoo import api, fields, models
 from odoo.exceptions import AccessError, ValidationError
 from .optimization import PREFIX, ExactJson, bounded, MAX_BINARY
-from ..domain import canonical_hash, validate_gallery, validate_result, card_v3_tier_valid
+from ..domain import DomainError, canonical_hash, validate_gallery, validate_result, card_v3_tier_valid
 from ..domain.operator_progress import merge_progress
 from ..domain.historical_rating import historical_rating
 from ..domain.media_store import public_urls
@@ -85,6 +85,7 @@ def verified_image(raw, mime_type, dimensions=None):
         image.verify()
         with Image.open(io.BytesIO(raw)) as decoded:
             decoded.load()
+            return decoded.size
     except (ValueError, OSError, SyntaxError, UnidentifiedImageError, Image.DecompressionBombError) as exc:
         raise ValidationError('图片内容、尺寸或媒体类型无法验证') from exc
 
@@ -971,6 +972,50 @@ class GalleryTaskAutomation(models.Model):
                 or p.get('report_hash') != canonical_hash(qc.get('report')) or p.get('request_id') != result.get('request_id')):
             raise ValidationError('人工确认记录与图片或任务不匹配')
 
+    def _verified_review_image(self, aid, digest):
+        self.ensure_one()
+        artifact = self.env[PREFIX + 'artifact'].browse(aid).exists()
+        if (not artifact or self._is_garment_input(artifact) or artifact.case_id != self.case_id
+                or artifact.company_id != self.company_id or artifact.digest != digest
+                or artifact.mime_type not in ('image/png', 'image/jpeg', 'image/webp')):
+            raise ValidationError('候选图片归属或摘要无效')
+        raw = base64.b64decode(artifact.with_context(bin_size=False, bin_size_data=False).data or b'', validate=True)
+        size = verified_image(raw, artifact.mime_type)
+        if hashlib.sha256(raw).hexdigest() != digest:
+            raise ValidationError('候选图片摘要无效')
+        return artifact, size
+
+    def _finish_saved_review(self, saved, request, decision):
+        """Resolve a persisted candidate as the editor, without reviving the old worker."""
+        self.ensure_one()
+        if decision.payload['action'] == 'regenerate':
+            self._transition('waiting')
+            self.retry_unknown_task()
+            return
+
+        evidence = saved.payload
+        digest = evidence['candidate_sha256']
+        artifact, (width, height) = self._verified_review_image(evidence['candidate_artifact_id'], digest)
+        source = 'codex-session:' + request.request_id
+        result = dict(
+            schema_version='1', request_id=request.request_id,
+            evidence=[dict(id='host', source=source, observed_at=saved.create_date.isoformat() + 'Z')],
+            image=dict(image_id='candidate', order=0, role='generated', artifact_id=str(artifact.id),
+                       source=source, evidence_ids=['host'], mime_type=artifact.mime_type,
+                       width=width, height=height, sha256=digest),
+            visual_qc=dict(status='manual_accepted', candidate_sha256=digest,
+                           report=evidence['report'], decision_event_id=decision.id))
+        bounded(result)
+        try:
+            validate_result(self.task_type, result)
+        except DomainError as exc:
+            raise ValidationError(str(exc)) from exc
+        self._validate_manual_review_decision(result)
+        request._set({'state': 'succeeded'})
+        self._transition('succeeded')
+        self._set({'result': result, 'status_detail': None})
+        self._attempt_derived()
+
     def host_review_evidence(self, token, epoch, evidence):
         """Attach a worker-reported QC report to its exact waiting candidate."""
         self._authorize('worker')
@@ -987,13 +1032,7 @@ class GalleryTaskAutomation(models.Model):
             raise ValidationError('候选尝试标识无效')
         if current.get('review_kind') == 'best_of_budget' and any(current.get(k) != evidence[k] for k in ('candidate_artifact_id','candidate_sha256','candidate_attempt_id','candidate_attempt_number')):
             raise ValidationError('候选与所选最佳图片不匹配')
-        artifact = self.env[PREFIX + 'artifact'].browse(aid).exists()
-        if not artifact or self._is_garment_input(artifact) or artifact.case_id != self.case_id or artifact.company_id != self.company_id or not artifact.data or artifact.mime_type not in ('image/png','image/jpeg','image/webp') or artifact.digest != digest:
-            raise ValidationError('候选图片归属或摘要无效')
-        raw = base64.b64decode(artifact.data, validate=True)
-        verified_image(raw, artifact.mime_type)
-        if hashlib.sha256(raw).hexdigest() != digest:
-            raise ValidationError('候选图片摘要无效')
+        self._verified_review_image(aid, digest)
         names = {'garment_construction','color_material','garment_details','identity_pose','accessories','scene_lighting_framing','text_layout'}
         checks = report.get('checks') if isinstance(report, dict) else None
         binding = report.get('quality_binding') if isinstance(report, dict) else None
@@ -1075,13 +1114,9 @@ class GalleryTaskAutomation(models.Model):
             if review_kind == 'best_of_budget':
                 if not isinstance(candidate_attempt_id, str) or not re.fullmatch(r'[0-9a-f]{32}', candidate_attempt_id) or type(candidate_attempt_number) is not int or candidate_attempt_number not in (1,2,3):
                     raise ValidationError('缺少候选尝试标识')
-                artifact = self.env[PREFIX + 'artifact'].browse(int(candidate_artifact_id)).exists() if type(candidate_artifact_id) is int else self.env[PREFIX + 'artifact']
-                if not artifact or self._is_garment_input(artifact) or artifact.case_id != self.case_id or artifact.company_id != self.company_id or not artifact.data or artifact.mime_type not in ('image/png','image/jpeg','image/webp') or artifact.digest != candidate_sha256:
-                    raise ValidationError('候选图片归属或摘要无效')
-                raw = base64.b64decode(artifact.data, validate=True)
-                verified_image(raw, artifact.mime_type)
-                if hashlib.sha256(raw).hexdigest() != artifact.digest:
-                    raise ValidationError('候选图片摘要无效')
+                if type(candidate_artifact_id) is not int or candidate_artifact_id <= 0:
+                    raise ValidationError('候选图片标识无效')
+                self._verified_review_image(candidate_artifact_id, candidate_sha256)
             if review_seq == current_seq and current.get('code') in ('host_review_required','host_resume_requested','host_review_resumed'):
                 if review_kind == 'best_of_budget' and (current.get('candidate_artifact_id') != candidate_artifact_id or current.get('candidate_sha256') != candidate_sha256 or current.get('candidate_attempt_id') != candidate_attempt_id or current.get('candidate_attempt_number') != candidate_attempt_number):
                     raise ValidationError('同一复核轮次候选不能变更')
@@ -1230,6 +1265,9 @@ class CollectionWorkbench(models.Model):
                 or task.lease_expires_at > fields.Datetime.now()
                 or task.snapshot_id != self._wb_snapshot(case) or case.collection_archived):
             raise ValidationError('任务、快照或租约状态已变化，请刷新')
+        detail = task.status_detail or {}
+        if detail.get('code') == 'host_review_required' and detail.get('review_evidence'):
+            raise ValidationError('请核对已保存的候选图后再决定是否重新生成')
         task._set({'state':'waiting', 'lease_token':False, 'lease_expires_at':False, 'worker_uid':False})
         if task._unresolved_requests():
             receipt = task.retry_unknown_task()
@@ -1267,12 +1305,22 @@ class CollectionWorkbench(models.Model):
         current = task.status_detail or {}
         evidence = current.get('review_evidence')
         if (task.task_type != 'image.generate' or task.state != 'running' or not task.lease_expires_at
-                or task.lease_expires_at <= fields.Datetime.now() or task.snapshot_id != self._wb_snapshot(case)
+                or case.collection_archived or task.snapshot_id != self._wb_snapshot(case)
                 or current.get('code') != 'host_review_required' or not isinstance(evidence,dict)
+                or current.get('review_seq') != review_seq or current.get('request_id') != evidence.get('request_id')
+                or current.get('review_report_hash') != report_hash
                 or evidence.get('review_seq') != review_seq or evidence.get('candidate_sha256') != candidate_sha256
                 or canonical_hash(evidence.get('report')) != report_hash):
             raise ValidationError('候选或任务状态已变化，请刷新')
         request = self.env[PREFIX + 'external.request'].search([('task_id','=',task.id),('request_id','=',evidence['request_id']),('state','=','unknown'),('retry_superseded','=',False)],limit=1)
+        expired = task.lease_expires_at <= fields.Datetime.now()
+        if expired:
+            saved = events.search([('id', '=', current.get('review_evidence_event_id')),
+                                   ('task_id', '=', task.id), ('company_id', '=', task.company_id.id),
+                                   ('kind', '=', 'image_review_evidence')], limit=1)
+            if (not saved or saved.digest != canonical_hash(evidence) or saved.payload != evidence
+                    or task._unresolved_requests() != 1):
+                raise ValidationError('原始候选图、质检报告或请求已变化，请核对原任务')
         ref = str(task.payload.get('generation_plan_id') or '')
         plan = self.env[PREFIX + 'artifact'].browse(int(ref)).exists() if ref.isdigit() else self.env[PREFIX + 'artifact']
         p = plan.payload if plan else None
@@ -1293,13 +1341,18 @@ class CollectionWorkbench(models.Model):
                    'candidate_attempt_id':evidence['candidate_attempt_id'],'candidate_attempt_number':evidence['candidate_attempt_number'],
                    'report_hash':report_hash,'note':note,
                    'actor_id':self.env.uid,'decided_at':fields.Datetime.to_string(fields.Datetime.now())}
-        event = events._append({'task_id':task.id,'company_id':task.company_id.id,'submission_key':key,
-             'digest':canonical_hash(payload),'kind':'image_review_decision','payload':payload,
-             'receipt':{'intent_id':intent_id},'worker_uid':self.env.uid})
-        receipt = {'intent_id':intent_id,'event_id':event.id}
-        event._set({'receipt':receipt})
-        task._set({'status_detail':dict(current,code='image_decision_requested',decision=payload,decision_event_id=event.id,
-                                      message='已记录人工处理决定，等待宿主处理。')})
+        with self.env.cr.savepoint():
+            event = events._append({'task_id': task.id, 'company_id': task.company_id.id, 'submission_key': key,
+                'digest': canonical_hash(payload), 'kind': 'image_review_decision', 'payload': payload,
+                'receipt': {'intent_id': intent_id}, 'worker_uid': self.env.uid})
+            receipt = {'intent_id': intent_id, 'event_id': event.id}
+            if expired:
+                task._finish_saved_review(saved, request, event)
+                receipt['state'] = task.state
+            else:
+                task._set({'status_detail': dict(current, code='image_decision_requested', decision=payload,
+                    decision_event_id=event.id, message='已记录人工处理决定，等待宿主处理。')})
+            event._set({'receipt': receipt})
         return receipt
 
     @api.model
