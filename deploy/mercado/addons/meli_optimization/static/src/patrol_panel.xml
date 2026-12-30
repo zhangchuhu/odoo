@@ -151,17 +151,22 @@
 </t>
 <t t-name="meli_optimization.PatrolResults">
   <div class="pt-progress">
-    <strong>#<t t-esc="run.id"/> · <t t-esc="label(run.mode)"/> · <t t-esc="label(run.state)"/></strong>
+    <strong>#<t t-esc="run.id"/> · <t t-esc="label(run.mode)"/> · <t t-esc="scanStatus(run)"/></strong>
     <span t-if="run.stage"> · <t t-esc="label(run.stage)"/>
-      <t t-if="run.offset != null"> · 已读取 <t t-esc="run.offset"/><t t-if="run.stage !== 'orders' and run.listing_total != null"> / <t t-esc="run.listing_total"/></t></t>
+      <t t-if="readProgress(run)"> · <t t-esc="readProgress(run)"/></t>
     </span>
-    <p t-if="run.diagnostics.code" class="pt-warning">
-      <t t-esc="label(run.diagnostics.stage)"/> · <t t-esc="label(run.diagnostics.code)"/>
+    <p t-if="run.progress and run.progress.last_progress_at">
+      最近进度（北京时间）<t t-esc="time(run.progress.last_progress_at)"/>
+      <t t-if="run.progress.order_restarts"> · 订单数据变化 <t t-esc="run.progress.order_restarts"/> 次</t>
+    </p>
+    <p t-if="run.diagnostics.code or run.next_retry_at" class="pt-warning">
+      <t t-if="run.progress and run.progress.db_deferrals and run.next_retry_at">数据库写入冲突，已保留进度 · 第 <t t-esc="run.progress.db_deferrals"/> 次延后</t>
+      <t t-elif="run.diagnostics.code"><t t-if="run.diagnostics.stage"><t t-esc="label(run.diagnostics.stage)"/> · </t><t t-esc="label(run.diagnostics.code)"/></t>
       <t t-if="run.next_retry_at"> · 将于 <t t-esc="time(run.next_retry_at)"/> 重试</t>
     </p>
-    <p t-if="run.state === 'incomplete'" class="pt-warning">本轮数据不完整，未进入生成。请检查授权和读取范围。</p>
+    <p t-if="run.state === 'incomplete'" class="pt-warning">本轮数据不完整，未进入生成。</p>
     <p t-if="run.started_at">订单时间窗（北京时间）<t t-esc="time(run.window_start)"/> 至 <t t-esc="time(run.started_at)"/>，不含结束时刻。</p>
-    <p t-if="['queued','scanning'].includes(run.state)" role="status">后台扫描中，每 5 秒更新。关闭页面不影响扫描。</p>
+    <p t-if="['queued','scanning'].includes(run.state)" role="status">进度每 5 秒更新，关闭页面不影响扫描。</p>
     <p t-elif="run.state === 'complete'">扫描完成于 <t t-esc="time(run.finished_at)"/> · 共 <t t-esc="run.counts.variants"/> 组</p>
   </div>
   <t t-if="run.state === 'complete'">

@@ -659,3 +659,18 @@ test('recovery requires a reason, respects read-only access and refreshes the re
     assert.deepEqual(calls.at(-1),['review',7]);
     assert.equal(p.state.reason,'');
 });
+
+test('scan progress distinguishes completed groups from detail reads and recovery', async () => {
+    const {PatrolPanel} = await component('patrol_panel');
+    const panel = new PatrolPanel();
+    const run = {state:'scanning',stage:'orders',offset:0,progress:{groups_done:0,groups_total:109,
+        page_details_done:5,order_restarts:1,db_deferrals:1}};
+    assert.equal(panel.readProgress(run), '搜索组已完成 0 / 109 · 本页已核对 5 笔详情');
+    assert.equal(panel.scanStatus(run), '正在恢复扫描');
+    assert.equal(panel.scanStatus({...run,next_retry_at:'2026-12-30 02:01:00'}), '等待重试');
+    assert.equal(panel.readProgress({...run,progress:{}}), '搜索组统计中');
+    assert.equal(panel.readProgress({...run,stage:'observe',offset:3,listing_total:45}), '已读取 3 / 45');
+    assert.equal(panel.readProgress({...run,stage:'evaluate'}), '');
+    assert.equal(panel.scanStatus({...run,state:'complete'}), '扫描完成');
+    assert.match(panel.label('db_conflict_exhausted'), /冲突/);
+});

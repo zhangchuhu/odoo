@@ -6,6 +6,9 @@ const defaults = {timezone:'Asia/Shanghai', local_time:'02:00', stock_gt:15, ord
 const labels = {
     draft:'草稿', active:'已启用', paused:'已暂停', manual:'手动', scheduled:'定时', preview:'预览',
     queued:'等待扫描', scanning:'扫描中', incomplete:'数据不完整', complete:'扫描完成',
+    db_conflict_exhausted:'数据库多次写入冲突，扫描已停止', order_search_changed:'订单查询结果持续变化',
+    pagination_incomplete:'订单分页不完整', order_scope_mismatch:'订单归属、状态或时间不符',
+    invalid_order_identities:'订单标识无效或重复', platform_http_error:'平台请求异常',
     catalog:'读取在售清单', observe:'采集商品', orders:'读取已付款订单', verify_catalog:'复核在售清单',
     verify:'复核商品', evaluate:'筛选图片变体', pending:'待扫描完成', missed:'未命中', check:'待核对',
     eligible:'待处理', occupied:'已在处理', preparing:'准备资料', ready:'待分配', reserved:'已预占图组',
@@ -62,6 +65,24 @@ export class PatrolPanel extends Component {
         coat:'大衣', sweater:'毛衣', cardigan:'开衫', pants:'长裤', shorts:'短裤', skirt:'半身裙', shoes:'鞋',
     };
     label(code) { return labels[code] || code; }
+    scanStatus(run) {
+        if (!['queued','scanning'].includes(run.state)) return this.label(run.state);
+        if (run.next_retry_at) return '等待重试';
+        if (run.progress?.db_deferrals || (run.stage === 'orders' && run.progress?.order_restarts)) {
+            return '正在恢复扫描';
+        }
+        return this.label(run.state);
+    }
+    readProgress(run) {
+        if (run.stage === 'orders') {
+            const p = run.progress || {};
+            const groups = p.groups_total == null ? '搜索组统计中' :
+                '搜索组已完成 '+p.groups_done+' / '+p.groups_total;
+            return groups+(p.page_details_done ? ' · 本页已核对 '+p.page_details_done+' 笔详情' : '');
+        }
+        if (run.stage === 'evaluate' || run.offset == null) return '';
+        return '已读取 '+run.offset+(run.listing_total != null ? ' / '+run.listing_total : '');
+    }
     lineLabel(state) { return state === 'preview' ? '可生成' : this.label(state); }
     time(value) { return value ? beijing.format(new Date(value.replace(' ','T')+'Z')) : '—'; }
     exceptions(row) { return exceptions.reduce((sum,key)=>sum+(row.downstream?.[key] || 0),0); }
