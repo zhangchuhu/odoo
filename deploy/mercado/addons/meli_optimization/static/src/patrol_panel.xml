@@ -231,13 +231,13 @@
                   <strong t-esc="checks[check.name] || check.name"/> · <t t-esc="check.status === 'failed' ? '未通过' : '无法确认'"/>
                   <br/><t t-esc="check.evidence"/>
                 </p>
-                <p t-if="item.length_status === 'failed'" class="pt-warning">服装长度与原图不符，请对照原图确认是否使用</p>
-                <p t-if="item.length_status === 'unknown'" class="pt-warning">无法核实服装长度，请复核原图与候选图</p>
-                <p t-if="item.wrong_color" class="pt-warning">颜色不符，需重新生成</p>
+                <p t-if="item.length_status === 'failed'" class="pt-warning">AI 判断服装长度与原图不符，请对照原图确认是否使用</p>
+                <p t-if="item.length_status === 'unknown'" class="pt-warning">AI 无法核实服装长度，人工确认后可使用</p>
+                <p t-if="item.wrong_color" class="pt-warning">AI 判断颜色不符，请对照原图确认是否使用</p>
                 <p t-if="item.blocked" class="pt-warning" t-esc="item.blocked"/>
                 <t t-if="item.can_decide">
                   <div t-if="state.decision?.item.task_id === item.task_id" class="pt-qc-confirm">
-                    <p t-if="state.decision.action === 'manual_accept'">确认使用这张未通过质检的图片？原质检报告会保留，整组仍需审批。</p>
+                    <p t-if="state.decision.action === 'manual_accept'">确认后将使用这张图片并保留原质检报告。整组仍需审批。</p>
                     <p t-else="">确认仅重新生成这张图片并再次质检？已有候选图和报告将保留。</p>
                     <input aria-label="复核备注" placeholder="备注（可选）" maxlength="1000" t-model="state.decision.note"/>
                     <div class="mw-actions">
@@ -247,7 +247,7 @@
                   </div>
                   <div t-else="" class="mw-actions">
                     <button type="button" class="mw-button" t-on-click="() => this.openDecision(line,item,'regenerate')">重新生成</button>
-                    <button type="button" class="mw-button" t-att-disabled="item.wrong_color" t-on-click="() => this.openDecision(line,item,'manual_accept')">人工确认使用</button>
+                    <button type="button" class="mw-button" t-on-click="() => this.openDecision(line,item,'manual_accept')">人工确认使用</button>
                   </div>
                 </t>
               </div>
