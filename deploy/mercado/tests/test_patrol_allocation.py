@@ -58,3 +58,26 @@ class TestPatrolAllocation(unittest.TestCase):
                             ('shorts set', 'womens_shorts_set'), ('PANTS_SET', 'womens_pants_set'),
                             ('set', None), ('dress with long sleeves', None)]:
             self.assertEqual(allocation.category_code(label), code)
+
+    def test_legacy_visual_category_normalization(self):
+        for code, labels in {
+            'womens_pants_set': ['无袖马甲式上衣与阔腿裤两件套', '女式西装马甲搭配长裤的两件套',
+                                  '女士两件套，短款衬衫式上衣搭配高腰长裤', '女士西装马甲与长裤两件套'],
+            'womens_shorts_set': ['上衣和短裤两件套'],
+            'womens_skirt_set': ['短款上衣与半身裙两件套', '女式套装，包括长袖上衣、吊带内搭和半身裙'],
+            'dress': ['衬衫式连衣裙'], 'skirt': ['半身长裙'],
+            None: ['不确定是否为连衣裙', '短裤或长裤套装', '上衣搭配长裤', '半身裙搭配衬衫',
+                   '套装', '连衣裙和外套', '上衣与长裤套装，短裙可选', '上衣与长裤套装（疑似）', '女式上衣（Blusa）、裤子（Pantalón）'],
+        }.items():
+            for label in labels:
+                with self.subTest(label=label):
+                    actual = allocation.category_code(label)
+                    self.assertEqual(actual, code)
+
+    def test_size_chart_does_not_guess_set_from_one_measurement(self):
+        fields = [('服装类别', '女式上衣（Blusa）、裤子（Pantalón）'), ('长度', '裤长：CH 102厘米、M 103厘米')]
+        self.assertEqual(allocation.category_evidence(fields), ([], [None]))
+        self.assertEqual(allocation.category_evidence(fields + [('title', 'Conjunto de pantalones cortos')]), ([], [None]))
+        for length in ['裤长：CH 46厘米', '上衣衣长：CH 102厘米', '裤长无法确认，腰围 100厘米']:
+            self.assertEqual(allocation.category_evidence([
+                fields[0], ('title', 'Conjunto de chaleco y pantalones'), ('长度', length)]), ([], [None]))

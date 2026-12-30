@@ -247,7 +247,8 @@ class OptimizationHTTPCase(HttpCase):
         def runner(args, **kw):
             props=json.loads(Path(args[args.index('--output-schema')+1]).read_text())['properties']
             if 'observations' in props:
-                body={'observations':[{'name':'服装类别','value':'vestido largo','evidence_ids':[f'image:{image.id}']}],'uncertainties':[]}
+                body = dict(category_code='dress', uncertainties=[], observations=[
+                    dict(name='服装类别', value='长款连衣裙', evidence_ids=[f'image:{image.id}'])])
             elif 'category' in props:
                 body={'category':'dress','prefixes':['vestido'],'terms':['vestido largo']}
             elif 'ids' in props:
@@ -282,6 +283,11 @@ class OptimizationHTTPCase(HttpCase):
         tasks = self.env['meli.optimization.task'].search([('case_id','=',case.id)])
         self.assertEqual({t.task_type for t in tasks}, {'product.facts', 'research.keywords', 'title.generate'})
         self.assertTrue(all(t.state == 'succeeded' for t in tasks))
+        facts = tasks.filtered(lambda t: t.task_type == 'product.facts').result['facts']
+        values = {fact['name']: fact['value'] for fact in facts}
+        self.assertEqual(values['category_code'], 'dress')
+        self.assertEqual(values['category_name'], '连衣裙')
+        self.assertEqual(values['服装类别'], '长款连衣裙')
         title = tasks.filtered(lambda t: t.task_type == 'title.generate')
         self.assertEqual(len(title.result['candidates']), 10)
         kw_artifact = self.env['meli.optimization.artifact'].browse(int(title.payload['keywords_artifact_id']))

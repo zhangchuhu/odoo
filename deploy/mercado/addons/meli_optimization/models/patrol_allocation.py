@@ -7,7 +7,7 @@ from odoo import api, fields, models
 from odoo.exceptions import AccessError, ValidationError
 
 from ..domain import media_store
-from ..domain.patrol_allocation import CATEGORY_CODES, category_code, rank_groups
+from ..domain.patrol_allocation import CATEGORY_CODES, category_code, category_evidence, rank_groups
 from ..domain.visual_ranking import metric_bounds
 from . import optimization
 from .garment_generation import _check_image, _id
@@ -46,11 +46,6 @@ def _finish(line, state, reason, **details):
     decision = dict(line.decision, **details)
     decision.update(eligible=False, reasons=[reason], allocation=None)
     line._set(dict(state=state, reasons=[reason], next_retry_at=False, decision=decision))
-
-
-def _evidence_values(values):
-    names = ('category_code', 'visual_category_code', 'visual_category', 'category', '服装类别', '类别')
-    return [category_code(value) for name, value in values if name in names and value]
 
 
 class PatrolAllocation(models.Model):
@@ -102,13 +97,33 @@ class PatrolAllocation(models.Model):
         if (case.shop_id != shop or case.variant_identity != line.variant_identity
                 or ui._wb_snapshot(case) != line.snapshot_id):
             raise ValidationError('商品快照已变化，请重新巡检')
-        correction = dict(code=code, source='manual', snapshot_id=line.snapshot_id.id, actor_id=ui.env.uid,
-                          at=fields.Datetime.to_string(fields.Datetime.now()), line_id=line.id, revision=rev + 1)
-        decision = dict(line.decision, category=correction, reasons=[],
+        ui._patrol_save_category(line, dict(code=code, source='manual'))
+        return ui._patrol_receipt(line, key, digest, dict(state=line.state, revision=line.revision, code=code))
+
+    def _patrol_save_category(self, line, evidence):
+        correction = dict(evidence, snapshot_id=line.snapshot_id.id, actor_id=self.env.uid,
+                          at=fields.Datetime.to_string(fields.Datetime.now()), line_id=line.id,
+                          revision=line.revision + 1)
+        decision = dict(line.decision, category=correction, reasons=[], eligible=False,
                         corrections=[*line.decision.get('corrections', []), correction])
         # Waiting released the variant. Do not bypass a fresh eligibility scan.
-        line._set(dict(state='classified', decision=decision, reasons=[], revision=rev + 1))
-        return ui._patrol_receipt(line, key, digest, dict(state=line.state, revision=line.revision, code=code))
+        line._set(dict(state='classified', decision=decision, reasons=[], revision=line.revision + 1))
+
+    def _patrol_refresh_category(self, line):
+        """Reclassify a historical line using only the same verified inputs."""
+        line = self._patrol_review_line(line.id)
+        self._variant_creation_lock(line.shop_id, line.item_id)
+        line._lock()
+        if (line.state != 'waiting_category' or line.run_id.actor_id.id != self.env.uid
+                or line.case_id.variant_identity != line.variant_identity
+                or self._wb_snapshot(line.case_id) != line.snapshot_id
+                or self._patrol_reference(line, preview=True) != line.decision.get('reference')):
+            raise ValidationError('巡检明细或参考图已变化，请重新巡检')
+        evidence = self._patrol_category(line, line.snapshot_id, preview=True)
+        if not evidence['code'] or evidence['source'] == 'manual':
+            raise ValidationError('无法自动确认唯一类别')
+        self._patrol_save_category(line, evidence)
+        return evidence['code']
 
     def _patrol_facts_images(self, ref):
         originals = self.env[PREFIX + 'artifact'].browse(ref['artifact_ids'])
@@ -138,12 +153,18 @@ class PatrolAllocation(models.Model):
             return dict(code=None, source='missing')
         corrected = self.env[LINE].sudo().search([
             ('company_id', '=', self.env.company.id), ('shop_id', '=', line.shop_id.id),
-            ('snapshot_id', '=', snapshot.id), ('state', '=', 'classified')], order='write_date desc, id desc', limit=1)
+            ('snapshot_id', '=', snapshot.id), ('state', '=', 'classified')], order='write_date desc, id desc')
+        # Only a human correction overrides newer facts or a changed gallery binding.
+        corrected = next((row for row in corrected if row.decision['category']['source'] == 'manual'), None)
         if corrected:
             return corrected.decision['category']
         payload = _object(snapshot.payload)
-        codes = _evidence_values(payload.items())
-        codes.extend(_evidence_values(_object(payload.get('visual_profile')).items()))
+        explicit, descriptions = category_evidence(payload.items())
+        profile_codes, profile_descriptions = category_evidence(_object(payload.get('visual_profile')).items())
+        explicit.extend(profile_codes)
+        descriptions.extend(profile_descriptions)
+        snapshot_codes = bool(explicit)
+        snapshot_labels = bool(descriptions)
         tasks = self.env[PREFIX + 'task'].search([
             ('company_id', '=', self.env.company.id), ('case_id', '=', snapshot.case_id.id),
             ('snapshot_id', '=', snapshot.id), ('task_type', '=', 'product.facts')], order='id desc')
@@ -156,10 +177,14 @@ class PatrolAllocation(models.Model):
             images = self._patrol_facts_images(ref)
             tasks = tasks.filtered(lambda task: 'patrol_images' not in task.payload
                                    or task.payload['patrol_images'] == images)
-        source = 'snapshot' if codes else 'product.facts'
         for task in tasks.filtered(lambda t: t.state == 'succeeded'):
             facts = _object(task.result).get('facts') or []
-            codes.extend(_evidence_values((f.get('name'), f.get('value')) for f in facts if isinstance(f, dict)))
+            task_codes, task_descriptions = category_evidence(
+                (f.get('name'), f.get('value')) for f in facts if isinstance(f, dict))
+            explicit.extend(task_codes)
+            descriptions.extend(task_descriptions)
+        codes = explicit or descriptions
+        source = 'snapshot' if snapshot_codes or (not explicit and snapshot_labels) else 'product.facts'
         evidence = dict(snapshot_id=snapshot.id, task_ids=tasks.ids, code=None, source=source)
         if codes:
             if len(set(codes)) == 1 and codes[0]:
