@@ -1,4 +1,5 @@
 """Claim one checkpoint. Hooks persist their own business changes, never commit."""
+from contextlib import nullcontext
 from datetime import datetime, timedelta
 from uuid import uuid4
 
@@ -180,22 +181,23 @@ class PatrolDispatch(models.Model):
                         _dispatch_scope=_scan_scope(run))
         return snapshot, get
 
-    def _patrol_lock_scan(self, claim, revision):
+    def _patrol_lock_scan(self, claim):
         if not self.env.su or claim[0] != 'run':
             raise AccessError('仅限巡检扫描')
         self.env[RUN].browse(claim[1])._lock()
         run, deadline = self._patrol_lease(*claim)
-        if run.state not in STAGES['run'] or run.revision != revision:
+        if run.state not in STAGES['run']:
             raise LeaseLost
         return run, deadline
 
-    def _patrol_scan_apply(self, claim, snapshot, result):
+    def _patrol_scan_apply(self, claim, snapshot, result, *, heartbeat=None):
         """The only write fence for a detached platform read, including retries."""
         try:
             with self.env.cr.savepoint():
-                run, deadline = self._patrol_lock_scan(claim, snapshot['revision'])
+                run, deadline = self._patrol_lock_scan(claim)
                 stage = (run.checkpoint or {}).get('stage')
-                if run.state != snapshot['state'] or stage != snapshot['stage']:
+                if (run.revision != snapshot['revision'] or run.state != snapshot['state']
+                        or stage != snapshot['stage']):
                     raise LeaseLost
                 try:
                     if snapshot['_dispatch_scope'] != _scan_scope(run):
@@ -209,7 +211,14 @@ class PatrolDispatch(models.Model):
                 else:
                     row = run.with_env(ui.env).sudo()
                     if run.state == 'queued' or stage == 'evaluate':
-                        values = ui._patrol_scan_local(row)
+                        # The locked run fences takeovers. REPEATABLE READ cannot
+                        # see later lease commits, so join before checking the pulse.
+                        with heartbeat or nullcontext() as pulse:
+                            values = ui._patrol_scan_local(row)
+                        renewed = pulse() if pulse else None
+                        if renewed is False:
+                            raise LeaseLost
+                        deadline = renewed or deadline
                     else:
                         values = ui._patrol_scan_values(row, result)
                     # A successful local step may not otherwise touch diagnostics.
@@ -222,7 +231,11 @@ class PatrolDispatch(models.Model):
     def _patrol_defer_scan(self, claim, revision):
         """Recover in a fresh transaction. A committed result or takeover wins."""
         try:
-            run, deadline = self._patrol_lock_scan(claim, revision)
+            # Preparation can fail before it returns a snapshot. In that
+            # case _patrol_lease still matches the slot revision and token.
+            run, deadline = self._patrol_lock_scan(claim)
+            if revision is not None and run.revision != revision:
+                raise LeaseLost
             diagnostics = dict(run.diagnostics or {})
             count = diagnostics.get('db_deferrals', 0) + 1
             diagnostics.update(db_deferrals=count, stage=(run.checkpoint or {}).get('stage'))

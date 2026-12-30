@@ -44,7 +44,8 @@ class TestPatrolScan(TransactionCase):
                                   context={'no_reset_password': True})
         cls.job = cls.env[PREFIX + 'case']
         cls.ui = cls.job.with_user(cls.actor)
-        cls.shop = cls.env['meli.independent.store'].create(shop_vals(391))
+        cls.shop = cls.env['meli.independent.store'].create(
+            dict(shop_vals(391), expires_at=fields.Datetime.now() + timedelta(days=1)))
 
     def setUp(self):
         super().setUp()
@@ -69,7 +70,6 @@ class TestPatrolScan(TransactionCase):
         self.detail_ids = []
         self.orders = lambda index: page([])
         self.throttled = False
-        self.enterContext(patch.object(type(self.job), '_screen_run_token', return_value='synthetic'))
         self.enterContext(patch.object(transport, 'send', side_effect=self.send))
 
     def send(self, method, path, *, token, query=(), **kw):
@@ -113,6 +113,14 @@ class TestPatrolScan(TransactionCase):
                 return run
             self.step(run)
         self.fail('scan did not stop')
+
+    def test_expiring_credential_stops_before_read(self):
+        run = self.begin()
+        self.shop.write(dict(expires_at=fields.Datetime.now() + timedelta(seconds=30)))
+        with patch.object(transport, 'send', side_effect=AssertionError):
+            self.finish(run)
+        self.assertEqual(run.state, 'incomplete')
+        self.assertEqual(run.diagnostics['code'], 'authorization_or_identity')
 
     def test_inline_advance_cannot_make_platform_requests(self):
         run = self.begin()
@@ -245,6 +253,23 @@ class TestPatrolScan(TransactionCase):
             self.assertEqual((cp['groups_done'], cp.get('groups_total')), (0, None))
             for key in ('seen', 'splits', 'orders', 'offset', 'details', 'window_total'):
                 self.assertFalse(cp.get(key), key)
+
+    def test_redo_preserves_its_own_end_on_upgrade_and_drift(self):
+        run, cp = self._order_window()
+        end = run.started_at + timedelta(days=9)
+        cp.update(end=end.isoformat())
+        cp.pop('version')
+        get = Mock(side_effect=[page([paid_group([1], ['MLM1'])], 2),
+                                page([paid_group([2], ['MLM2'])], 3, 1),
+                                page([paid_group([3], ['MLM1'])])])
+        for _ in range(3):
+            _order_page(run, cp, get)
+        self.assertEqual(cp['order_restarts'], 1)
+        self.assertEqual(cp['orders'], {'MLM1': 1})
+        for request in get.call_args_list:
+            params = dict(request.args[1])
+            self.assertEqual(timestamp(params['date_created.from']), end - timedelta(days=7))
+            self.assertEqual(timestamp(params['date_created.to']), end - timedelta(milliseconds=1))
 
     def test_legacy_order_checkpoint_restarts_once(self):
         run, cp = self._order_window()

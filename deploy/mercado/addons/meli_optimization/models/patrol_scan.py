@@ -20,7 +20,7 @@ from .garment_generation import _id
 from .optimization import PREFIX
 from .patrol_policy import _identity, _PAGE, _utc
 from .patrol_run import LINE, RUN
-from .screening import verify_screen_identity
+from .screening import screen_reader, verify_screen_identity
 
 
 _MS = timedelta(milliseconds=1)
@@ -134,12 +134,14 @@ def restart_orders(cp: dict, end: datetime) -> dict:
 
 
 def _order_page(run, cp, get):
+    # Redo uses a fresh window, potentially days after the original patrol.
+    end = timestamp(cp['end']) if 'end' in cp else run.started_at
     if cp.get('version') != 2:
-        restart_orders(cp, run.started_at)
+        restart_orders(cp, end)
     try:
         _read_order_page(run, cp, get)
     except _OrderDrift:
-        restart_orders(cp, run.started_at)
+        restart_orders(cp, end)
         cp['order_restarts'] += 1
         if cp['order_restarts'] >= 3:
             raise OrderEvidenceError('order_search_changed') from None
@@ -372,10 +374,17 @@ class PatrolScan(models.Model):
         line._set(dict(state=state, decision=result, reasons=reasons, orders=orders,
                        last_verified_at=verified.replace(tzinfo=None) if verified else False))
 
+    def _patrol_scan_reader(self, shop):
+        # Use the same snapshot as _patrol_shop, without locking the token sync row.
+        auth = shop.sudo()
+        if (not auth.access_token or not auth.expires_at
+                or auth.expires_at <= fields.Datetime.now() + timedelta(minutes=2)):
+            raise ValidationError('当前没有可用令牌')
+        return screen_reader(auth.access_token, shop.seller_id)
+
     def _patrol_scan_snapshot(self, run):
         shop = self._patrol_shop(run.shop_id.id, _identity(run))
-        # The batch reader checks the existing credential without an OAuth refresh.
-        read = self.with_context(_screening_run=True)._screen_reader(shop)
+        read = self._patrol_scan_reader(shop)
         return dict(id=run.id, info=_listing_scope(run), started_at=run.started_at,
                     checkpoint=deepcopy(run.checkpoint)), read
 

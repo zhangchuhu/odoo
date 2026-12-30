@@ -13,7 +13,7 @@ from .garment_generation import _id
 from .optimization import PREFIX, bounded
 from .patrol_policy import _identity, _utc
 from .patrol_run import LINE
-from .patrol_scan import _groups, _order_page, _WEEK
+from .patrol_scan import _groups, _order_page, restart_orders
 from .workbench import _PATROL_APPROVAL
 
 
@@ -230,8 +230,8 @@ class PatrolReview(models.Model):
         cp = deepcopy(line.redo_checkpoint)
         if cp['stage'] == 'queued':
             end = _utc(now)
-            cp.update(items=[line.item_id], stage='orders', offset=0, orders={}, splits=[],
-                      end=end.isoformat(), windows=[[(end - _WEEK).isoformat(), end.isoformat()]])
+            cp.update(items=[line.item_id], end=end.isoformat())
+            restart_orders(cp, end)
         try:
             shop = self._patrol_shop(line.shop_id.id, _identity(run))
             read = self._screen_reader(shop)

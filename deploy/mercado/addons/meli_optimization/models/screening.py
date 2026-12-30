@@ -69,6 +69,7 @@ def screen_reader(token, seller_id, checkpoint=None):
         get = ReplayReads(checkpoint, get).get
     return get
 
+
 def verify_screen_identity(shop, get):
     identity = get('/users/me')
     if str(identity.get('id')) != shop.seller_id:
@@ -81,6 +82,7 @@ def verify_screen_identity(shop, get):
         and m.get('site_id') == shop.site and (not shop.logistic_type or m.get('logistic_type') == shop.logistic_type)]
     if len(matches) != 1:
         raise ScreeningCheckError('authorization', 'site_mapping_changed', '站点 Seller、站点或物流映射已改变')
+
 
 def result_line(item_id, variant, stock, disposition, case_id=False, *, historical_position=None):
     members = sorted(variant['variant_ids']) if variant else []

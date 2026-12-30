@@ -24,6 +24,7 @@ class TestPatrolE2E(PatrolPublishCase):
         self.products = {}
         self.platform.side_effect = lambda shop, item: self.products[shop.id, item]
         self.enterContext(patch.object(type(self.api), '_screen_reader', side_effect=self.read_catalog))
+        self.enterContext(patch.object(type(self.api), '_patrol_scan_reader', side_effect=self.read_catalog))
 
     def read_catalog(self, shop):
         seller = int(shop.seller_id)

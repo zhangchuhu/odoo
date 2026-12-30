@@ -131,6 +131,9 @@ def probe(env, directory):
                 stack.enter_context(patch.object(type(ui), '_patrol_scan_apply', racing_apply))
             else:
                 stack.enter_context(patch.object(transport, 'send', waiting_get))
+            if scenario == 'token':
+                # Acquire before prepare, not just while the platform responds.
+                cr.execute('SELECT id FROM meli_independent_store WHERE id=%s FOR UPDATE', [shop.id])
             pool = stack.enter_context(ThreadPoolExecutor(max_workers=1))
             future = pool.submit(step)
             future.add_done_callback(lambda _: paused.set())
@@ -140,12 +143,12 @@ def probe(env, directory):
                     future.result()
                     check.fail('Worker skipped race')
                 cr.execute("SET LOCAL lock_timeout = '3s'")
+                if scenario == 'token':
+                    shop.token_checked_at = fields.Datetime.now()
+                    cr.commit()  # renew the main connection snapshot after claim
                 check.assertTrue(run.lease_id)
                 deadline = run.lease_until
-                if scenario == 'token':
-                    cr.execute('SELECT id FROM meli_independent_store WHERE id=%s FOR UPDATE', [shop.id])
-                    shop.token_checked_at = fields.Datetime.now()
-                elif scenario == 'conflict':
+                if scenario == 'conflict':
                     cr.execute('UPDATE meli_optimization_patrol_run SET write_date=now() WHERE id=%s', [run.id])
                 elif scenario == 'takeover':
                     old = run.lease_id

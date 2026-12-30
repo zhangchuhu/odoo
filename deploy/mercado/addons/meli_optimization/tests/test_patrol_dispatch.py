@@ -1,3 +1,4 @@
+from contextlib import contextmanager, nullcontext
 from datetime import timedelta
 from unittest.mock import patch
 
@@ -121,6 +122,41 @@ class TestPatrolDispatch(TransactionCase):
         self.assertFalse(run.diagnostics or run.lease_id)
         self.assertEqual(self.job._patrol_defer_scan(replacement, snapshot['revision'])['code'], 'lease_lost')
         self.assertFalse(run.next_retry_at or run.diagnostics)
+
+    def test_prepare_recovery_rechecks_slot_revision_and_token(self):
+        run, claim, _ = self.prepare_scan()
+        revision = run.revision
+        run._set(dict(revision=revision + 1))
+        self.assertEqual(self.job._patrol_defer_scan(claim, None)['code'], 'lease_lost')
+        run._set(dict(lease_until=self.now))
+        replacement = self.job._patrol_claim('scan', self.now)
+        self.assertEqual(self.job._patrol_defer_scan(claim, None)['code'], 'lease_lost')
+        self.assertEqual(run.lease_id, replacement[-1])
+        self.assertFalse(run.next_retry_at or run.diagnostics)
+        self.job._patrol_defer_scan(replacement, None)
+        self.assertEqual(run.revision, revision + 2)
+        self.assertEqual(run.diagnostics['db_deferrals'], 1)
+        self.assertFalse(run.lease_id)
+
+    def test_evaluate_lost_or_expired_pulse_rolls_back_lines(self):
+        run = self.preview()
+        run._set(dict(state='scanning', started_at=self.now, checkpoint=dict(stage='evaluate')))
+        claim = self.job._patrol_claim('scan', self.now)
+        snapshot, _ = self.job._patrol_scan_prepare(claim)
+
+        def simulate(ui, row, lines):
+            row.env[LINE]._append(dict(run_id=row.id, item_id='MLM1', variant_key='default'))
+            clock.return_value += timedelta(seconds=elapsed)
+            return {}
+
+        for elapsed, renewal in ((60, False), (400, self.now + timedelta(seconds=400))):
+            with self.subTest(elapsed=elapsed), patch.object(fields.Datetime, 'now', return_value=self.now) as clock, \
+                    patch.object(type(self.job), '_patrol_simulate', simulate):
+                outcome = self.job._patrol_scan_apply(claim, snapshot, {}, heartbeat=nullcontext(lambda: renewal))
+                self.assertEqual(outcome['code'], 'lease_lost')
+                self.assertFalse(run.line_ids)
+                self.assertEqual(run.revision, snapshot['revision'])
+                self.assertEqual(run.lease_id, claim[-1])
 
     def test_unknown_stage_never_reads_platform(self):
         run = self.preview()
@@ -262,7 +298,7 @@ class TestPatrolDispatch(TransactionCase):
 
 @tagged('post_install', '-at_install')
 class TestPatrolDispatchRace(TransactionCase):
-    def test_independent_renewal_does_not_invalidate_advancing_snapshot(self):
+    def race_fixture(self):
         if self.env.cr.dbname != 'odoo_opt_test':
             self.skipTest('Requires disposable cluster')
         now = fields.Datetime.now()
@@ -289,11 +325,51 @@ class TestPatrolDispatchRace(TransactionCase):
                 scheduler(cr).env['res.users'].browse(actor.id).unlink()
 
         self.addCleanup(cleanup)
+        return db, scheduler, now, run_id, actor.id
+
+    def test_evaluate_uses_committed_renewal_after_initial_deadline(self):
+        db, scheduler, now, run_id, _ = self.race_fixture()
+        with db.cursor() as cr:
+            scheduler(cr).env[RUN].browse(run_id)._set(dict(
+                state='scanning', started_at=now, checkpoint=dict(stage='evaluate')))
+
+        @contextmanager
+        def heartbeat():
+            nonlocal pulse_cr
+            with db.cursor() as pulse_cr:
+                yield lambda: deadline
+            # Publish the new deadline only after the heartbeat commit.
+            deadline = renewed
+
+        def simulate(ui, row, lines):
+            nonlocal renewed
+            clock.return_value += timedelta(seconds=210)
+            renewed = scheduler(pulse_cr)._patrol_renew(*claim)
+            self.assertTrue(renewed)
+            clock.return_value += timedelta(seconds=110)
+            return {}
+
+        renewed = pulse_cr = None
+        with patch.object(type(self.env[PREFIX + 'case']), '_patrol_simulate', simulate), \
+                patch.object(fields.Datetime, 'now', return_value=now) as clock:
+            with db.cursor() as cr:
+                claim = scheduler(cr)._patrol_claim('scan', now)
+                snapshot, _ = scheduler(cr)._patrol_scan_prepare(claim)
+            with db.cursor() as cr:
+                result = scheduler(cr)._patrol_scan_apply(claim, snapshot, {}, heartbeat=heartbeat())
+                self.assertEqual(result['state'], 'complete')
+            with db.cursor() as cr:
+                saved = scheduler(cr).env[RUN].browse(run_id)
+                self.assertEqual(saved.state, 'complete')
+                self.assertFalse(saved.lease_id)
+
+    def test_independent_renewal_does_not_invalidate_advancing_snapshot(self):
+        db, scheduler, now, run_id, actor_id = self.race_fixture()
         deadline = None
 
         def slow(ui, row):
             nonlocal deadline
-            self.assertEqual(ui.env.uid, actor.id)
+            self.assertEqual(ui.env.uid, actor_id)
             clock.return_value += timedelta(seconds=210)
             with db.cursor() as heartbeat:
                 deadline = scheduler(heartbeat)._patrol_renew(*claim)

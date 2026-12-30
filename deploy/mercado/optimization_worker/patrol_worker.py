@@ -13,14 +13,15 @@ from threading import Event, Thread
 import time
 
 from psycopg2 import InterfaceError, OperationalError
-from psycopg2.errors import DeadlockDetected, SerializationFailure
+from psycopg2.errors import DeadlockDetected, LockNotAvailable, SerializationFailure
 
 from . import db_target
 
 ROOT = Path(__file__).resolve().parents[3]
 HEARTBEAT = 60
 IDLE = 5
-CONFLICTS = (SerializationFailure, DeadlockDetected)
+SAVE_CONFLICTS = (SerializationFailure, DeadlockDetected)
+CONFLICTS = SAVE_CONFLICTS + (LockNotAvailable,)
 SAVE_DELAYS = (.5, 1, 2, 4, 8)
 SAVE_MARGIN = timedelta(seconds=30)
 _logger = logging.getLogger(__name__)
@@ -89,6 +90,10 @@ class Worker:
             stop.set()
             thread.join()
         if errors:
+            if claim[0] == 'run' and isinstance(errors[0], SAVE_CONFLICTS):
+                # A pulse rollback is not a conflict in the scan write. Do
+                # not replay an entire evaluation after a failed heartbeat.
+                raise OperationalError('Patrol heartbeat conflict') from errors[0]
             raise errors[0]
 
     def _advance(self, claim, role):
@@ -112,15 +117,22 @@ class Worker:
                 return action(env['meli.optimization.case'])
 
     def _advance_scan(self, claim):
-        prepared = self._before_read(lambda ui: ui._patrol_scan_prepare(claim))
+        try:
+            prepared = self._before_read(lambda ui: ui._patrol_scan_prepare(claim))
+        except (OperationalError, InterfaceError):
+            # No snapshot. The lease slot still holds the claimed revision.
+            return self._defer_scan(claim, None)
         if not prepared:
             return
         snapshot, get = prepared
         result = {}
         if get is not None:
             from odoo.addons.meli_optimization.models.patrol_scan import read_scan_step
-            with self._heartbeat(claim, 'scan') as deadline:
-                result = read_scan_step(snapshot, get)
+            try:
+                with self._heartbeat(claim, 'scan') as deadline:
+                    result = read_scan_step(snapshot, get)
+            except (OperationalError, InterfaceError):
+                return self._defer_scan(claim, snapshot['revision'])
             if deadline() is False:
                 return
             if deadline():
@@ -130,8 +142,11 @@ class Worker:
     def _save_scan_result(self, claim, snapshot, result):
         deadline = snapshot['lease_until']
         now = self.odoo.fields.Datetime.now
+        evaluating = snapshot['stage'] == 'evaluate'
+        # A long evaluation must still own the lease at its first pulse.
+        margin = SAVE_MARGIN + timedelta(seconds=HEARTBEAT) if evaluating else SAVE_MARGIN
         try:
-            if deadline - now() < SAVE_MARGIN:
+            if deadline - now() < margin:
                 with self._transaction() as env:
                     deadline = env['meli.optimization.case']._patrol_renew(*claim)
                 if not deadline:
@@ -140,22 +155,26 @@ class Worker:
                 try:
                     with self._transaction() as env:
                         ui = env['meli.optimization.case']
-                        ui._patrol_scan_apply(claim, deepcopy(snapshot), deepcopy(result))
+                        options = dict(heartbeat=self._heartbeat(claim, 'scan')) if evaluating else {}
+                        ui._patrol_scan_apply(claim, deepcopy(snapshot), deepcopy(result), **options)
                     return
-                except CONFLICTS:
+                except SAVE_CONFLICTS:
                     if attempt == len(SAVE_DELAYS):
                         break
                     delay = SAVE_DELAYS[attempt] + uniform(0, .25)
-                    if deadline - now() < SAVE_MARGIN + timedelta(seconds=delay):
+                    if deadline - now() < margin + timedelta(seconds=delay):
                         break
                     time.sleep(delay)
         except (OperationalError, InterfaceError):
             # Commit outcome unknown. Never replay. The recovery transaction
             # checks the original revision and lease before changing anything.
             pass
+        self._defer_scan(claim, snapshot['revision'])
+
+    def _defer_scan(self, claim, revision):
         try:
             with self._transaction() as env:
-                env['meli.optimization.case']._patrol_defer_scan(claim, snapshot['revision'])
+                env['meli.optimization.case']._patrol_defer_scan(claim, revision)
         except (OperationalError, InterfaceError):
             _logger.warning('Patrol scan recovery failed for run %s, awaiting lease expiry', claim[1])
 

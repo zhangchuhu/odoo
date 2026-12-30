@@ -7,6 +7,8 @@ from threading import Event
 import unittest
 from unittest.mock import MagicMock, patch
 
+from psycopg2.errors import LockNotAvailable
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from optimization_worker import patrol_worker as worker
 
@@ -210,6 +212,16 @@ class TestPatrolWorker(unittest.TestCase):
         self.ui._patrol_scan_apply.assert_not_called()
         self.ui._patrol_defer_scan.assert_not_called()
 
+    def test_evaluate_revalidates_lease_before_first_pulse_would_be_late(self):
+        self.scan()
+        self.snapshot.update(stage='evaluate', lease_until=self.now + timedelta(seconds=45))
+        self.ui._patrol_scan_prepare.return_value = self.snapshot, None
+        self.ui._patrol_renew.return_value = False
+        self.runner.step('scan')
+        self.ui._patrol_renew.assert_called_once_with(*self.claim)
+        self.ui._patrol_scan_apply.assert_not_called()
+        self.ui._patrol_defer_scan.assert_not_called()
+
     def test_claim_and_prepare_conflicts_retry_before_network(self):
         self.scan()
         self.ui._patrol_claim.side_effect = [worker.SerializationFailure(), self.claim]
@@ -217,6 +229,79 @@ class TestPatrolWorker(unittest.TestCase):
         self.runner.step('scan')
         self.scan_module.read_scan_step.assert_called_once()
         self.ui._patrol_scan_apply.assert_called_once()
+
+    def test_repeated_prepare_conflict_defers_only_current_lease(self):
+        self.scan()
+        for conflict in (worker.SerializationFailure, LockNotAvailable):
+            with self.subTest(conflict=conflict):
+                self.ui.reset_mock()
+                self.ui._patrol_scan_prepare.side_effect = conflict()
+                self.runner.step('scan')
+                self.assertEqual(self.ui._patrol_scan_prepare.call_count, 2)
+                self.ui._patrol_defer_scan.assert_called_once_with(self.claim, None)
+                self.scan_module.read_scan_step.assert_not_called()
+
+    def test_failed_scan_pulse_commit_defers_known_revision(self):
+        for stage in ('orders', 'evaluate'):
+            with self.subTest(stage=stage):
+                self.scan()
+                self.ui.reset_mock()
+                self.snapshot['stage'] = stage
+                renewed = Event()
+
+                def renew(*_):
+                    cursor = self.db.check_cursor.call_args.args[0]
+                    cursor.__exit__.side_effect = worker.SerializationFailure()
+                    renewed.set()
+                    return self.now + timedelta(seconds=360)
+
+                def evaluate(*_, heartbeat):
+                    with heartbeat:
+                        self.assertTrue(renewed.wait(2))
+
+                self.ui._patrol_renew.side_effect = renew
+                if stage == 'evaluate':
+                    self.ui._patrol_scan_prepare.return_value = self.snapshot, None
+                    self.ui._patrol_scan_apply.side_effect = evaluate
+                else:
+                    self.scan_module.read_scan_step.side_effect = lambda *_: self.assertTrue(renewed.wait(2))
+                with patch.object(worker, 'HEARTBEAT', .01), patch.object(worker.time, 'sleep') as sleep:
+                    self.runner.step('scan')
+                sleep.assert_not_called()
+                if stage == 'evaluate':
+                    self.ui._patrol_scan_apply.assert_called_once()
+                else:
+                    self.scan_module.read_scan_step.assert_called_once()
+                    self.ui._patrol_scan_apply.assert_not_called()
+                self.ui._patrol_defer_scan.assert_called_once_with(self.claim, 7)
+
+    def test_local_evaluate_runs_with_independent_heartbeat(self):
+        self.scan()
+        self.snapshot['stage'] = 'evaluate'
+        self.ui._patrol_scan_prepare.return_value = self.snapshot, None
+        renewed = Event()
+        cursors = []
+
+        def renew(*_):
+            cursors.append(self.db.check_cursor.call_args.args[0])
+            renewed.set()
+            return self.now + timedelta(seconds=360)
+
+        def evaluate(claim, snapshot, result, heartbeat=None):
+            self.assertIsNotNone(heartbeat)
+            main = self.db.check_cursor.call_args.args[0]
+            with heartbeat as pulse:
+                self.assertTrue(renewed.wait(2))
+            self.assertNotIn(main, cursors)
+            self.assertTrue(cursors[-1].__exit__.called)
+            self.assertEqual(pulse(), self.now + timedelta(seconds=360))
+
+        self.ui._patrol_renew.side_effect = renew
+        self.ui._patrol_scan_apply.side_effect = evaluate
+        with patch.object(worker, 'HEARTBEAT', .01):
+            self.runner.step('scan')
+        self.ui._patrol_scan_apply.assert_called_once()
+        self.scan_module.read_scan_step.assert_not_called()
 
     def test_fail_closed(self):
         self.db.probe.side_effect = ValueError('endpoint')
