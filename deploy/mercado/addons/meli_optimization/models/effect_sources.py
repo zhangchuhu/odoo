@@ -9,7 +9,7 @@ from odoo.addons.meli_bff import service
 from odoo.addons.meli_platform_adapter import transport
 
 from ..domain.effects import aggregate_orders, exact_visit_total
-from ..domain.patrol_filter import OrderEvidenceError, paid_pairs
+from ..domain.patrol_filter import OrderEvidenceError, filtered_paid_pairs
 from ..domain.screening import SITE_ZONES, timestamp, mx_order_metrics
 
 
@@ -99,9 +99,9 @@ def listing_order_counts(shop, items, end):
     def detail(oid):
         return _get(shop, '/marketplace/orders/' + oid)
 
-    scope = dict(site=shop.site, seller_id=seller, start=start, end=end, wanted=wanted, filtered_search=True)
+    scope = dict(site=shop.site, seller_id=seller, start=start, end=end, wanted=wanted)
     try:
-        pairs = paid_pairs(_pages(fetch), detail, scope)
+        pairs = filtered_paid_pairs(_pages(fetch), detail, scope)
     except OrderEvidenceError as exc:
         raise SourceIssue(str(exc)) from exc
     for item, _oid in pairs:

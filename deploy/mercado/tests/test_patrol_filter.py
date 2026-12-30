@@ -152,3 +152,32 @@ class PatrolFilterTest(unittest.TestCase):
         pairs = self.patrol.paid_pairs(groups, details.__getitem__, scope)
         self.assertEqual(pairs, {('MLM11', '42'), ('MLM12', '43')})
         self.assertEqual(scope['seen'], {'41', '42', '43'})
+
+    def test_missing_search_fields_and_conflicts(self):
+        def ref(oid):
+            return dict(id=oid, seller={'id': 9})
+
+        rows = [
+            group([ref(1)], 'MLM11'), group([ref(2)], 'MLM11', 'MLM12'),
+            group([ref(3), ref(4)], 'MLM12'), group([ref(5), ref(6)], 'MLM13', 'MLM14'),
+        ]
+        scope = dict(SCOPE, seen=set(), wanted={'MLM11', 'MLM12'})
+        pairs = self.patrol.filtered_paid_pairs(rows, self.fail, scope)
+        self.assertEqual(pairs, {('MLM11', '1'), ('MLM11', '2'), ('MLM12', '2'), ('MLM12', '3'), ('MLM12', '4')})
+        with self.assertRaises(self.patrol.OrderEvidenceError):
+            self.patrol.filtered_paid_pairs([group([ref(6)], 'MLM12')], self.fail, scope)
+        self.assertNotIn('filtered_search', scope)
+
+        good = detail(7, 'MLM11')
+        good['order_items'][0]['quantity'] = 5
+        missing = [dict(orders=[ref(7)])]
+        for key in ('date_created', 'status', 'context', 'seller', 'order_items'):
+            bad = {k: v for k, v in good.items() if k != key}
+            with self.subTest(key=key), self.assertRaises(self.patrol.OrderEvidenceError):
+                self.patrol.filtered_paid_pairs(missing, {'7': bad}.__getitem__, scope)
+        self.assertEqual(self.patrol.filtered_paid_pairs(missing, {'7': good}.__getitem__, scope), {('MLM11', '7')})
+        for bad in (order(8, status='cancelled'), order(8, END), order(8, START - timedelta(milliseconds=1)),
+                    dict(ref(8), status=None), dict(ref(8), date_created=None), dict(ref(8), seller={'id': 8}),
+                    dict(ref(8), context={'site': 'MLB'}), dict(ref(8), site_id='MLB')):
+            with self.subTest(bad=bad), self.assertRaises(self.patrol.OrderEvidenceError):
+                self.patrol.filtered_paid_pairs([group([bad], 'MLM11')], self.fail, scope)

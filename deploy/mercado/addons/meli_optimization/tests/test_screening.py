@@ -4,6 +4,33 @@ from odoo.tests import TransactionCase, tagged
 from odoo.exceptions import AccessError, ValidationError
 
 
+def paid_group(ids, items, seller=9):
+    return dict(config={'items': [dict(id=item) for item in items]},
+                orders=[dict(id=i, seller={'id': seller}, items=None) for i in ids])
+
+
+def seven_day_orders(case):
+    def fetch(path, query=()):
+        if path == '/marketplace/orders/search':
+            params = dict(query)
+            offset = int(params.pop('offset'))
+            case.assertEqual(params, {
+                'seller.id': '9', 'site': 'MLM', 'order.status': 'paid', 'sort': 'date_asc', 'limit': '50',
+                'date_created.from': '2026-12-18T15:00:00.000Z', 'date_created.to': '2026-12-25T14:59:59.999Z',
+            })
+            pages = {0: [paid_group([11], ['MLM1', 'MLM1', 'MLM2']), paid_group([12, 13], ['MLM3', 'MLM4'])],
+                     2: [paid_group([14, 15], ['MLM1', 'MLM2'])]}
+            return dict(paging=dict(limit=50, offset=offset, total=3), results=pages[offset])
+        case.assertIn(path, ['/marketplace/orders/14', '/marketplace/orders/15'])
+        oid = path.split('/')[-1]
+        item = {'14': 'MLM1', '15': 'MLM2'}[oid]
+        return dict(id=oid, context=dict(site='MLM'), seller=dict(id=9), status='paid',
+                    date_created='2026-12-18T09:00:00-06:00',
+                    order_items=[dict(item=dict(id=item), quantity=5)] * 2)
+
+    return datetime(2026, 12, 25, 15, tzinfo=timezone.utc), fetch
+
+
 @tagged('post_install', '-at_install')
 class ScreeningCase(TransactionCase):
     def test_local_screening_read_only_results_and_dispatch(self):
@@ -194,29 +221,13 @@ class ScreeningCase(TransactionCase):
 
     def test_seven_day_search_resolves_only_ambiguous_target_orders(self):
         from ..models.effect_sources import listing_order_counts, SourceIssue
-        end = datetime(2026, 12, 25, 15, 0, tzinfo=timezone.utc)
-        def group(ids, items):
-            return dict(config={'items': [dict(id=item) for item in items]},
-                        orders=[dict(id=i, seller={'id': 9}, items=None) for i in ids])
-        def fetch(shop, path, query=()):
-            if path.endswith('/search'):
-                params = dict(query)
-                self.assertEqual(params['date_created.from'], '2026-12-18T15:00:00.000Z')
-                self.assertEqual(params['date_created.to'], '2026-12-25T14:59:59.999Z')
-                offset = int(params['offset'])
-                pages = {0: [group([11], ['MLM1', 'MLM1', 'MLM2']), group([12, 13], ['MLM3', 'MLM4'])],
-                         2: [group([14, 15], ['MLM1', 'MLM2'])]}
-                return dict(paging=dict(limit=50, offset=offset, total=3), results=pages[offset])
-            oid = path.split('/')[-1]
-            item = {'14': 'MLM1', '15': 'MLM2'}[oid]
-            return dict(id=oid, context=dict(site='MLM'), seller=dict(id=9), status='paid',
-                        date_created='2026-12-18T09:00:00-06:00',
-                        order_items=[dict(item=dict(id=item), quantity=5)] * 2)
-        with patch('odoo.addons.meli_optimization.models.effect_sources._get', side_effect=fetch) as get:
+        end, fetch = seven_day_orders(self)
+        with patch('odoo.addons.meli_optimization.models.effect_sources._get',
+                   side_effect=lambda shop, *args: fetch(*args)) as get:
             counts = listing_order_counts(self.shop, ['MLM1', 'MLM2', 'MLM5'], end)
             self.assertEqual(counts, {'MLM1': 2, 'MLM2': 2, 'MLM5': 0})
             self.assertEqual(get.call_count, 4)
-        for rows in ([group([11], ['MLB1'])], [group([11, 11], ['MLM1'])],
+        for rows in ([paid_group([11], ['MLB1'])], [paid_group([11, 11], ['MLM1'])],
                      [dict(config=dict(items=[dict(id='MLM1')]), orders=[dict(id=11, seller=dict(id=8))])]):
             with patch('odoo.addons.meli_optimization.models.effect_sources._get',
                        return_value=dict(paging=dict(limit=50, total=1), results=rows)):
