@@ -63,3 +63,10 @@ Worker or Editor: `POST /api/meli/optimization/cases/12/artifacts` with exactly 
 From repository root: `.venv/bin/python deploy/mercado/tests/run_optimization_odoo.py` runs ORM tests in a freshly initialized private Unix-socket PostgreSQL 16 cluster. `--http` additionally runs real HttpCase tests on owned loopback port 55440. The runner unsets inherited PG settings, uses `/dev/null` config, blocks non-test network connections in the Odoo child, and stops its owned cluster in `finally`. It never uses the existing Mercado database or `.local/odoo.conf`. Port conflicts fail rather than attach to an existing server. `.venv/bin/python deploy/mercado/tests/run_unit.py` runs the full pure suite.
 
 Queue search filters company, capability, lease expiry, succeeded dependencies and unresolved requests before selecting up to 100 eligible candidates per claim; each locked candidate is rechecked. Permanently blocked older tasks do not starve later ready work. Concurrently locked candidates are skipped; callers may poll again. There is no reconciliation or cancel/resume UI or automatic task graph builder in this version. The minimal backend views show tasks; creation and operation use the narrow APIs. Do not enable live execution based on a confirmation or task capability string alone.
+
+## Inbound product labels
+
+Install the printing and Word export dependencies in the Odoo environment from
+the repository root with `uv pip install --python .venv/bin/python -r deploy/mercado/requirements-labels.txt`.
+These packages are loaded only when processing labels. Other Odoo services,
+including token synchronization, can start without them.

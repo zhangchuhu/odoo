@@ -1917,3 +1917,30 @@ test('garment charts use frozen order, survive reloads and preview as originals,
     ui.state.imagePlanSelections[8] = ['101','102'];
     assert.deepEqual(ui.imagePlanSelection(plan), [1,2,'chart:11']);
 });
+
+test('shipping labels retain the selected ML code and quantity alongside the paged gallery', async () => {
+    const ui = fixture();
+    ui.state.shippingPlan = {id: 14, process_id: '12345', rows: [
+        {id: 1, inventory_id: 'MLA1', quantity: 1},
+        {id: 2, inventory_id: 'MLB2', quantity: 3},
+    ]};
+    ui.toggleShippingSelect(2, true);
+    ui.openShippingLabels();
+    assert.equal(ui.state.modal, 'shipping-labels');
+    assert.equal(ui.state.shippingLabelForm.inbound_id, '12345');
+    ui.updateShippingLabelQty('MLB2', 4);
+    ui.setLibraryPage(ui.state.libraryMain, {rows: [], total: 51, offset: 20, limit: 20});
+    assert.equal(ui.state.libraryMain.page, 1);
+    const requests = [];
+    ui.rpc = async (method, args) => { requests.push([method, args]); };
+    await ui.printShippingLabels();
+    await ui.downloadShippingLabelsWord();
+    assert.deepEqual(requests.map(([method]) => method), [
+        'workbench_shipping_plan_labels', 'workbench_shipping_plan_labels_word',
+    ]);
+    for (const [, [id, items, inbound]] of requests) {
+        assert.equal(id, 14);
+        assert.equal(inbound, '12345');
+        assert.deepEqual(items.map(i => [i.inventory_id, i.quantity]), [['MLB2', 4]]);
+    }
+});

@@ -4,9 +4,11 @@ The developer-platform endpoint (``/marketplace/fbm/inbounds``) only covers the
 BTC/B2C inbound flow. CBT Local Fulfillment / FULL ships through the
 seller-center web flow instead, so this module reproduces that frontend flow:
 
-1. GET  /content                                    -> suggested inbound window
-2. POST /plan-validation                            -> create the shipping plan
-3. POST /plans/{planId}/preview/confirm-placements  -> confirm (make it live)
+1.  GET /content                                    -> suggested inbound window
+2.  POST /plan-validation                           -> validate (redirectUrl or popup)
+2.5 POST /plan-create                               -> popup path: pass createPlanBody
+3.  POST /plans/{planId}/preview/confirm-placements -> confirm (make it live)
+5.  GET  /plans/{planId}/inbounds                   -> real inbound id
 
 Login cookies live in the ``meli_cookies`` Supabase table and the CSRF token is
 derived from the ``_csrf`` cookie field. See ``meli-shipment-plan-api.md``.
@@ -174,6 +176,21 @@ def create_plan(cookie, csrf_token, units, estimated_date_id, session=None):
     return data
 
 
+def plan_create(cookie, csrf_token, create_body, session=None):
+    """Step 2.5 (popup path): create the plan by passing ``createPlanBody`` verbatim."""
+    session = session or _new_session()
+    response = _request(session, 'POST',
+                        BASE_URL + '/stock-management/shipment-planning/api/main/plan-create',
+                        _headers(cookie, csrf_token), json_body=create_body)
+    try:
+        data = response.json()
+    except ValueError:
+        raise ShipmentPushError('美客多创建发货计划响应格式错误') from None
+    if not isinstance(data, dict):
+        raise ShipmentPushError('美客多创建发货计划响应格式错误')
+    return data
+
+
 def _extract_plan_id(create_result):
     redirect_url = create_result.get('redirectUrl') if isinstance(create_result, dict) else None
     match = re.search(r'/plans/(\d+)/', str(redirect_url or ''))
@@ -192,18 +209,70 @@ def confirm_placements(cookie, csrf_token, plan_id, session=None):
     return plan_id
 
 
-def push_shipment_plan(supabase_url, service_role_key, seller_id, units, session=None):
-    """One-shot: read the login cookie and run date -> create -> confirm.
+def get_inbounds(cookie, csrf_token, plan_id, session=None):
+    """Step 5: read the real inbound id (and warehouse) for a confirmed plan."""
+    session = session or _new_session()
+    referer = '%s/shipping/plans/%s/inbounds' % (BASE_URL, plan_id)
+    response = _request(session, 'GET',
+                        BASE_URL + '/api/shipping/plans/%s/inbounds' % plan_id,
+                        _headers(cookie, csrf_token, referer))
+    try:
+        data = response.json()
+    except ValueError:
+        raise ShipmentPushError('美客多入库信息响应格式错误') from None
+    if isinstance(data, list) and data and isinstance(data[0], dict):
+        inbound_id = data[0].get('inbound_id')
+        if inbound_id is not None:
+            return str(inbound_id)
+    raise ShipmentPushError('美客多未返回入库单号（inbound_id）')
 
-    The seller center shows the inbound id, which is the next sequential id
-    after the created plan id.
+
+def download_inbound_labels(cookie, csrf_token, inbound_id, inventory_ids, session=None):
+    """Download the inbound product-label PDF for ``inventory_ids``.
+
+    Reuses the same seller-center frontend flow as the plan push: the login
+    cookie and CSRF token are the only credentials.  Returns the raw PDF bytes.
+    """
+    session = session or _new_session()
+    url = '%s/api/shipping/inbounds/%s/labeling/inventories' % (BASE_URL, inbound_id)
+    referer = '%s/shipping/inbounds/%s/labeling' % (BASE_URL, inbound_id)
+    payload = {
+        'print_options': {
+            'printer_type': 'pdf',
+            'label_size': '6_x_4',
+            'label_type': 'required',
+            'columns': 1,
+            'source': 'front',
+            'restock': False,
+        },
+        'inventory_ids': [str(i) for i in (inventory_ids or []) if str(i).strip()],
+    }
+    response = _request(session, 'POST', url, _headers(cookie, csrf_token, referer),
+                        json_body=payload)
+    return response.content
+
+
+def push_shipment_plan(supabase_url, service_role_key, seller_id, units, session=None):
+    """One-shot: read the login cookie and run date -> create -> confirm -> inbound.
+
+    ``plan-validation`` may return a ``createPlanBody`` (star-products popup)
+    instead of a ``redirectUrl``; in that case pass the body verbatim to
+    ``plan-create``. The real inbound id is read from the ``inbounds`` API
+    instead of guessing ``plan_id + 1``.
     """
     cookie = get_cookie_from_supabase(supabase_url, service_role_key, seller_id, session=session)
     csrf_token = get_csrf_token_from_cookie(cookie)
     session = session or _new_session()
     estimated_date_id = get_suggested_date(cookie, csrf_token, session=session)
     create_result = create_plan(cookie, csrf_token, units, estimated_date_id, session=session)
-    plan_id = _extract_plan_id(create_result)
+    if 'redirectUrl' in create_result:
+        plan_id = _extract_plan_id(create_result)
+    else:
+        create_body = create_result.get('createPlanBody')
+        if not isinstance(create_body, dict):
+            raise ShipmentPushError('美客多创建发货计划返回异常（缺少 createPlanBody）')
+        create_result = plan_create(cookie, csrf_token, create_body, session=session)
+        plan_id = _extract_plan_id(create_result)
     confirm_placements(cookie, csrf_token, plan_id, session=session)
-    inbound_id = str(int(plan_id) + 1)
+    inbound_id = get_inbounds(cookie, csrf_token, plan_id, session=session)
     return {'plan_id': plan_id, 'inbound_id': inbound_id, 'estimated_date_id': estimated_date_id}
