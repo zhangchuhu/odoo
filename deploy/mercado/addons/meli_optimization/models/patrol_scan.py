@@ -11,7 +11,7 @@ from odoo.exceptions import UserError, ValidationError
 from ..domain import canonical_hash
 from ..domain.image_publish import collect_preflight
 from ..domain.patrol_filter import (
-    compact_order_detail, compact_order_page, evaluate, filtered_paid_pairs, OrderEvidenceError,
+    compact_order_detail, compact_order_page, evaluate, filtered_paid_pairs, interval_elapsed, OrderEvidenceError,
 )
 from ..domain.patrol_target import verified_targets
 from ..domain.screening import listing_page, ScreeningCheckError, timestamp
@@ -277,6 +277,8 @@ def read_scan_step(snapshot, get):
 
 def _last_progress_time(progress):
     # Either field can describe an intermediate step of a multi-step publication.
+    if not isinstance(progress, dict):
+        return None
     times = []
     for key in ('reconciled_at', 'last_completed_at'):
         value = progress.get(key)
@@ -289,24 +291,55 @@ def _last_progress_time(progress):
 
 
 def _published_scope(target, publication):
-    """Ignore siblings. Ambiguous overlap cannot prove either a change or its absence."""
+    """Only explicit SKU matches count. A listing-wide update belongs to the default group only."""
     preview = publication.preview
-    scope = preview['target']
-    if (preview.get('shop_id') != target['shop_id'] or preview.get('seller_id') != target['seller_id']
-            or scope.get('model') != 'traditional' or scope.get('item_id') != target['item_id']
-            or scope.get('parent_id') != target['parent_id']):
-        raise ValueError
+    if not isinstance(preview, dict):
+        return False
+    scope = preview.get('target')
+    if (not isinstance(scope, dict) or preview.get('shop_id') != target['shop_id']
+            or preview.get('seller_id') != target['seller_id'] or scope.get('model') != 'traditional'
+            or scope.get('item_id') != target['item_id'] or scope.get('parent_id') != target['parent_id']):
+        return False
     selected = scope.get('selected_variant_id')
     group = scope.get('selected_group_variant_ids')
     if not selected and not group:
-        if scope.get('variants'):
-            raise ValueError
-        return True
+        return not target['members'] and not scope.get('variants')
     members = group if group is not None else [selected]
     if (not isinstance(members, list) or not all(isinstance(m, str) and m.isdecimal() for m in members)
-            or selected not in members or not target['members']):
-        raise ValueError
+            or selected not in members):
+        return False
     return bool(set(members).intersection(target['members']))
+
+
+def _basic_screen(qty, orders, end, criteria, issues=()):
+    """An explicit filter miss takes precedence even when another input is unknown."""
+    result = evaluate(qty, orders, None, end, criteria)
+    misses = [r for r in result['reasons'] if r in ('stock_gt', 'orders_lt', 'size_mode')]
+    if misses:
+        result.update(reasons=misses, history_skipped=True)
+        return result, 'missed'
+    if issues or not result['eligible']:
+        result.update(eligible=False, reasons=[*issues, *result['reasons']], history_skipped=True)
+        return result, 'check'
+    return result, None
+
+
+def _apply_interval(result, history, end, criteria):
+    verified = history['verified_at']
+    if history['unknown']:
+        result.update(eligible=False, reasons=['history_unknown'])
+        return result, verified, 'check'
+    if not interval_elapsed(verified, end, criteria['days_gt']):
+        result.update(eligible=False, reasons=['days_gt'])
+        return result, verified, 'missed'
+    return result, verified, None
+
+
+def _mark_missed(line, qty, result, verified=None):
+    decision = dict(line.decision, **result, read_at=fields.Datetime.to_string(fields.Datetime.now()))
+    line._set(dict(state='missed', sku_qty=qty, decision=decision, reasons=result['reasons'], next_retry_at=False,
+                   last_verified_at=verified.replace(tzinfo=None) if verified else False))
+    return dict(state='missed', code=result['reasons'][0])
 
 
 class PatrolScan(models.Model):
@@ -319,60 +352,45 @@ class PatrolScan(models.Model):
             raise ValidationError('巡检公司不匹配')
         publications = self.env[PREFIX + 'image.publication'].sudo()
         publications.flush_model(['company_id', 'case_id', 'state', 'preview'])
-        self.flush_model(['shop_id', 'variant_item_id'])
-        self.env[PREFIX + 'snapshot'].flush_model(['case_id', 'payload'])
+        self.flush_model(['shop_id'])
         self.env.cr.execute("""
             SELECT p.id FROM meli_optimization_image_publication p
             JOIN meli_optimization_case c ON c.id = p.case_id
             WHERE p.company_id = %s AND c.shop_id = %s AND p.state = 'published'
-              AND (c.variant_item_id = %s OR p.preview->'target'->>'item_id' = %s
-                   OR EXISTS (SELECT FROM meli_optimization_snapshot s WHERE s.case_id = c.id
-                              AND s.payload->>'item_id' = %s
-                              AND (p.preview->>'snapshot_id' IS NULL OR s.id::text = p.preview->>'snapshot_id')))
-        """, [company, shop, item, item, item])
+              AND p.preview->'target'->>'item_id' = %s
+        """, [company, shop, item])
         rows = publications.browse([row[0] for row in self.env.cr.fetchall()])
         observations = self.env[PREFIX + 'effect.observation'].sudo().search([
             ('company_id', '=', company), ('shop_id', '=', shop), ('item_id', '=', item),
             ('publication_id', 'in', rows.ids)])
         effects = {o.publication_id.id: o for o in observations}
-        latest, pictures, unknown = None, None, False
+        latest, unknown = None, False
         for row in rows:
-            try:
-                if not _published_scope(target, row):
-                    continue
-                obs = effects.get(row.id)
-                progress = row.progress or {}
-                verified = obs.verified_at if obs else _last_progress_time(progress)
-                if not verified:
-                    raise ValueError
-                after = (obs.evidence.get('after') if obs else None) or progress.get('uploaded')
-                if latest == verified and after != pictures:
-                    unknown = True
-                if not latest or verified > latest:
-                    latest, pictures = verified, after
-            except (KeyError, TypeError, ValueError, AttributeError):
+            if not _published_scope(target, row):
+                continue
+            obs = effects.get(row.id)
+            verified = obs.verified_at if obs else _last_progress_time(row.progress or {})
+            if not verified:
+                # A known success with a missing timestamp cannot prove the interval.
                 unknown = True
-        if pictures and pictures != target.get('picture_ids'):
-            unknown = True
+            elif not latest or verified > latest:
+                latest = verified
         return dict(verified_at=_utc(latest) if latest else None, unknown=unknown)
 
+    def _patrol_screen(self, target, qty, orders, end, criteria, *, issues=()):
+        result, state = _basic_screen(qty, orders, end, criteria, issues)
+        if state:
+            return result, None, state
+        return _apply_interval(result, self._patrol_last_change(target), end, criteria)
+
     def _patrol_decide(self, run, line, orders):
-        target = line.decision['target']
-        reasons = list(line.reasons)
-        history = dict(verified_at=None, unknown=False) if reasons else self._patrol_last_change(target)
-        verified = history['verified_at']
-        result = evaluate(line.sku_qty, orders, verified, _utc(run.started_at), run.criteria)
-        if history['unknown']:
-            reasons.append('history_unknown')
-        reasons.extend(result['reasons'])
-        review = history['unknown'] or result['stock'] is None or bool(line.reasons)
-        state = 'check' if review else 'missed'
-        if not reasons:
+        result, verified, state = self._patrol_screen(
+            line.decision['target'], line.sku_qty, orders, _utc(run.started_at), run.criteria, issues=line.reasons)
+        if not state:
             state = 'preview' if run.mode == 'preview' else 'matched'
-        result.update(line.decision, orders=orders, eligible=not reasons, reasons=reasons,
-                      history_unknown=history['unknown'],
-                      reference=None, allocation='not_evaluated')
-        line._set(dict(state=state, decision=result, reasons=reasons, orders=orders,
+        decision = dict(line.decision, **result, orders=orders, history_unknown='history_unknown' in result['reasons'],
+                        reference=None, allocation='not_evaluated')
+        line._set(dict(state=state, decision=decision, reasons=result['reasons'], orders=orders,
                        last_verified_at=verified.replace(tzinfo=None) if verified else False))
 
     def _patrol_scan_reader(self, shop):

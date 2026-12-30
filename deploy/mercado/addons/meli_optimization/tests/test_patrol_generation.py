@@ -390,7 +390,10 @@ class TestPatrolGeneration(PatrolGenerationCase):
         line, usage = self.reserve()
         self.platform.return_value[0]['variations'][0]['available_quantity'] = 0
         self.api._patrol_generate_step(line)
-        self.assertEqual((line.state, usage.state), ('needs_review', 'released'))
+        self.assertEqual((line.state, usage.state), ('missed', 'released'))
+        self.assertEqual(line.reasons, ['stock_gt'])
+        self.assertEqual(line.decision['stock'], 0)
+        self.assertFalse(line.decision['eligible'])
         self.assertFalse(usage.plan_id)
 
     def test_binding_lost_before_submit_blocks_snapshot_fallback(self):

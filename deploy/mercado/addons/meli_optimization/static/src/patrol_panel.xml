@@ -94,7 +94,7 @@
               <small>当前变体任一 SKU 库存为 0 即为断码</small>
             </div>
             <p class="pt-warning" t-if="!valid">请检查名称、时间和整数阈值。库存和天数至少为 0，订单上限至少为 1。</p>
-            <p><i class="fa fa-info-circle"/> 同色同花型合并尺码库存，近 168 小时已付款订单按商品 ID 去重统计。从未换图的变体直接满足间隔条件。在途变体自动跳过。</p>
+            <p><i class="fa fa-info-circle"/> 同色同花型合并尺码库存，近 168 小时已付款订单按商品 ID 去重统计。换图间隔按当前变体最近一次成功发布图片的时间计算。没有可归属的成功记录时，默认满足间隔条件。在途变体自动跳过。</p>
           </section>
           <section class="mw-card">
             <h2><i class="fa fa-magic"/>复刻与发布</h2>
@@ -259,7 +259,7 @@
               <t t-esc="d.sku_sizes?.[sku] || 'SKU'"/> · <t t-esc="sku"/> · <b t-esc="line.sku_qty[sku] ?? '未知'"/> 件
             </span>
           </div>
-          <p>库存读取 <t t-esc="time(d.read_at)"/> · 上次核验换图 <t t-esc="d.history_unknown ? '待核对' : line.last_verified_at ? time(line.last_verified_at) : '无记录'"/></p>
+          <p>库存读取 <t t-esc="time(d.read_at)"/> · 上次成功换图 <t t-esc="d.history_skipped ? '未检查' : d.history_unknown ? '待核对' : line.last_verified_at ? time(line.last_verified_at) : '无记录'"/></p>
           <p t-if="line.reasons?.length" class="pt-warning" t-esc="line.reasons.map(code => this.label(code)).join(' · ')"/>
           <p t-else="">同时满足四项筛选条件</p>
           <t t-set="ref" t-value="d.reference"/>

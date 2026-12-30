@@ -6,7 +6,6 @@ from functools import cache
 from odoo import api, fields, models
 from odoo.exceptions import AccessError, ValidationError
 
-from ..domain.patrol_filter import evaluate
 from ..domain.patrol_target import verified_targets
 from ..domain.screening import ScreeningCheckError, timestamp
 from .garment_generation import _id
@@ -277,11 +276,7 @@ class PatrolReview(models.Model):
             raise ValidationError('目标或商品已变化')
         qty = matches[0]['sku_qty']
         orders = cp['orders'].get(line.item_id, 0)
-        history = self._patrol_last_change(target)
-        result = evaluate(qty, orders, history['verified_at'], timestamp(cp['end']), line.run_id.criteria)
-        if history['unknown']:
-            result.update(eligible=False, reasons=['history_unknown', *result['reasons']])
-        state = 'check' if history['unknown'] or result['stock'] is None else 'missed'
+        result, _, state = self._patrol_screen(target, qty, orders, timestamp(cp['end']), line.run_id.criteria)
         redo = dict(result, stage='complete', orders=orders, sku_qty=qty, checked_at=cp['end'])
         decision = dict(line.decision, eligible=result['eligible'], reasons=result['reasons'], redo=redo)
         if result['eligible']:

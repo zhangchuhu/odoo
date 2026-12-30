@@ -405,7 +405,8 @@ class TestPatrolScan(TransactionCase):
         change = self.ui._patrol_last_change
         self.assertEqual(change(target), dict(verified_at=now.replace(tzinfo=timezone.utc), unknown=False))
         self.assertEqual(change(dict(target, members=['2'])), dict(verified_at=None, unknown=False))
-        self.assertTrue(change(dict(target, picture_ids=['external']))['unknown'])
+        self.assertEqual(change(dict(target, picture_ids=['external'])),
+                         dict(verified_at=now.replace(tzinfo=timezone.utc), unknown=False))
         publication._set(dict(progress={}))
         self.assertTrue(change(target)['unknown'])
         verified = now - timedelta(days=1)
@@ -415,11 +416,28 @@ class TestPatrolScan(TransactionCase):
             timezone_name='UTC', effective_on=verified.date(), evidence=dict(after=['blue']), change_kind='mixed'))
         self.assertEqual(change(target), dict(verified_at=verified.replace(tzinfo=timezone.utc), unknown=False))
         publication._set(dict(preview=dict(preview, target=dict(model='traditional', item_id='MLM34', parent_id='CBT12'))))
-        self.assertEqual(change(dict(target, members=['2']))['verified_at'], verified.replace(tzinfo=timezone.utc))
+        self.assertEqual(change(dict(target, members=['2'])), dict(verified_at=None, unknown=False))
+        self.assertEqual(change(dict(target, members=[]))['verified_at'], verified.replace(tzinfo=timezone.utc))
         publication._set(dict(preview=dict(preview, target={})))
-        self.assertTrue(change(target)['unknown'])
+        self.assertEqual(change(target), dict(verified_at=None, unknown=False))
         publication._set(dict(state='failed'))
         self.assertEqual(change(target), dict(verified_at=None, unknown=False))
+
+    def test_latest_success_excludes_unassigned_siblings_and_failed_attempts(self):
+        publication, target, _, now = self.publication_example()
+        scope = publication.preview['target']
+        for index, (age, state, selected) in enumerate([
+                (6, 'published', '1'), (2, 'published', '1'), (1, 'published', '2'),
+                (0, 'published', None), (0, 'failed', '1')]):
+            preview = dict(publication.preview, target=dict(scope, selected_variant_id=selected,
+                           selected_group_variant_ids=[selected] if selected else []))
+            self.env[PREFIX + 'image.publication']._append(dict(
+                case_id=publication.case_id.id, proposal_id=publication.proposal_id.id, actor_id=self.actor.id,
+                preview_digest='history-%d' % index, preview=preview, state=state,
+                progress=dict(last_completed_at=str(now - timedelta(days=age)), uploaded=['old'])))
+        publication._set(dict(state='failed'))
+        self.assertEqual(self.ui._patrol_last_change(target),
+                         dict(verified_at=(now - timedelta(days=2)).replace(tzinfo=timezone.utc), unknown=False))
 
     def test_detail_resume_and_revocation_discard_transient_evidence(self):
         def orders(index):
