@@ -6,11 +6,11 @@ from odoo import fields, models
 from odoo.exceptions import AccessError, ValidationError
 from odoo.addons.meli_platform_adapter.transport import BffError
 
-from ..domain.patrol_filter import evaluate
 from .garment_generation import _targets
 from .optimization import ImageUnavailable, PREFIX, bounded
 from .patrol_policy import _identity, _utc
 from .patrol_reference import _Pending
+from .patrol_scan import _mark_missed
 from .patrol_usage import USAGE, _object
 
 
@@ -246,7 +246,10 @@ class PatrolGeneration(models.Model):
         try:
             # No external dispatch. A failed savepoint leaves no request, plan or queued task.
             with self.env.cr.savepoint():
-                self._patrol_check_target(line, case, groups)
+                missed = self._patrol_check_target(line, case, groups)
+                if missed:
+                    usage._set(dict(state='released'))
+                    return missed
                 response = self._patrol_submit_reserved(line, usage, case, digest)
         except (_Pending, ImageUnavailable, OSError, AccessError):
             return self._patrol_retry_before_generation(line, 'generation_unavailable')
@@ -274,9 +277,11 @@ class PatrolGeneration(models.Model):
         if (len(matches) != 1 or any(matches[0]['target'].get(k) != v for k, v in target.items() if k != 'thumbnail')
                 or case.revision != line.decision['expected_revision'] or case.collection or case.collection_archived):
             raise ValidationError('目标或商品版本已变化')
-        history = self._patrol_last_change(target)
-        current = evaluate(matches[0]['sku_qty'], line.orders, history['verified_at'], _utc(run.started_at), run.criteria)
-        if history['unknown'] or not current['eligible']:
+        qty = matches[0]['sku_qty']
+        result, verified, state = self._patrol_screen(target, qty, line.orders, _utc(run.started_at), run.criteria)
+        if state == 'missed':
+            return _mark_missed(line, qty, result, verified)
+        if state:
             raise ValidationError('商品已不符合巡检条件')
 
     def _patrol_binding_changed(self, line, ref):

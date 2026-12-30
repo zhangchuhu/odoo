@@ -6,10 +6,10 @@ from odoo.exceptions import AccessError, ValidationError
 from odoo.addons.meli_platform_adapter.transport import BffError
 
 from ..domain import canonical_hash
-from ..domain.patrol_filter import evaluate
 from .optimization import PREFIX
 from .patrol_policy import _identity, _utc
 from .patrol_run import ACTIVE_LINES, LINE
+from .patrol_scan import _apply_interval, _basic_screen, _mark_missed
 
 
 def _identity_for(target, members):
@@ -83,7 +83,7 @@ class PatrolCase(models.Model):
         site_groups = dict(self.env.cr.fetchall())
         cases = self.browse(list(site_groups))
         latest = self._latest_snapshots_by_case(cases)
-        matches, identities = [], set()
+        matches, identities, legacy = [], set(), []
         members, site = set(target['members']), set(target['site_members'])
         historical, historical_site = set(), set()
         conflict = False
@@ -91,6 +91,10 @@ class PatrolCase(models.Model):
             snapshot = latest.get(case.id)
             payload = snapshot.payload if snapshot and isinstance(snapshot.payload, dict) else {}
             scope = payload.get('variant_scope') or {}
+            if not case.variant_identity and not case.variant_item_id and not scope:
+                # Unscoped cases do not own a color, but may still have in-flight work.
+                legacy.append(case.id)
+                continue
             if (not case.variant_identity or not isinstance(scope, dict)
                     or scope.get('model') != 'traditional' or scope.get('parent_id') != target['parent_id']
                     or scope.get('variant_ids') != case.variant_members
@@ -120,7 +124,7 @@ class PatrolCase(models.Model):
             identities.update(entry['identity'] for entry in previous)
             historical.update(all_members)
             historical_site.update(all_site)
-        return dict(case_ids=matches, identities=sorted(identities), members=sorted(historical),
+        return dict(case_ids=matches, legacy_ids=legacy, identities=sorted(identities), members=sorted(historical),
                     site_members=sorted(historical_site), conflict=conflict or len(matches) > 1)
 
     def _patrol_last_change(self, target):
@@ -133,12 +137,7 @@ class PatrolCase(models.Model):
         if lineage['conflict']:
             return dict(verified_at=None, unknown=True)
         members = sorted(set(target['members']).union(lineage['members']))
-        history = super()._patrol_last_change(dict(target, members=members))
-        if lineage['case_ids'] and not history['verified_at']:
-            snapshot = self._wb_snapshot(self.browse(lineage['case_ids']))
-            if snapshot.payload['variant_scope'].get('picture_ids') != target.get('picture_ids'):
-                history['unknown'] = True
-        return history
+        return super()._patrol_last_change(dict(target, members=members))
 
     def _patrol_obstruction(self, line, lineage, siblings):
         parents, site = set(lineage['members']), set(lineage['site_members'])
@@ -153,9 +152,10 @@ class PatrolCase(models.Model):
                or set(line.site_members).intersection(other.site_members or [])
                or (case and other.case_id == case) for other in active):
             return _block(line, 'patrol_active', case_id=case.id)
-        if not case:
+        case_ids = lineage['case_ids'] + lineage.get('legacy_ids', [])
+        if not case_ids:
             return
-        domain = [('case_id', '=', case.id)]
+        domain = [('case_id', 'in', case_ids)]
         publications = self.env[PREFIX + 'image.publication'].sudo().search(domain)
         if any(row.state not in ('published', 'failed') for row in publications):
             return _block(line, 'publication_active', case_id=case.id)
@@ -163,10 +163,11 @@ class PatrolCase(models.Model):
         requests = self.env[PREFIX + 'external.request'].sudo()
         kinds = ('image.generate', 'image.qc')
         if (tasks.search_count(domain + [('task_type', 'in', kinds), ('state', 'in', ('queued', 'running', 'waiting'))])
-                or requests.search_count([('task_id.case_id', '=', case.id), ('task_id.task_type', 'in', kinds),
+                or requests.search_count([('task_id.case_id', 'in', case_ids), ('task_id.task_type', 'in', kinds),
                                           ('state', 'in', ('unknown', 'dispatched')), ('retry_superseded', '=', False)])):
             return _block(line, 'manual_active', case_id=case.id)
-        proposals = self.env[PREFIX + 'proposal'].sudo().search(domain + [('input_revision', '=', case.revision)])
+        proposals = self.env[PREFIX + 'proposal'].sudo().search(domain).filtered(
+            lambda proposal: proposal.input_revision == proposal.case_id.revision)
         pending = proposals - publications.proposal_id
         if pending:
             # A patrol approval can be closed before a publication exists.
@@ -216,6 +217,13 @@ class PatrolCase(models.Model):
                 or line.variant_identity != _identity_for(target, target['members'])):
             return _block(line, 'identity_review')
 
+        qty, end = matches[0]['sku_qty'], _utc(run.started_at)
+        current, state = _basic_screen(qty, line.orders, end, run.criteria)
+        if state == 'missed':
+            return _mark_missed(line, qty, current)
+        if state:
+            return _block(line, current['reasons'][0])
+
         self._variant_creation_lock(shop, line.item_id)
         line._lock()
         lineage = self._patrol_lineage(target)
@@ -227,10 +235,12 @@ class PatrolCase(models.Model):
         blocked = self._patrol_obstruction(line, lineage, siblings)
         if blocked:
             return blocked
-        history = self._patrol_change_for_lineage(target, lineage)
-        current = evaluate(matches[0]['sku_qty'], line.orders, history['verified_at'], _utc(run.started_at), run.criteria)
-        if history['unknown'] or not current['eligible']:
-            return _block(line, 'history_unknown' if history['unknown'] else current['reasons'][0], case_id=case.id)
+        current, verified, state = _apply_interval(
+            current, self._patrol_change_for_lineage(target, lineage), end, run.criteria)
+        if state == 'missed':
+            return _mark_missed(line, qty, current, verified)
+        if state:
+            return _block(line, current['reasons'][0], case_id=case.id)
 
         snapshot = self._wb_snapshot(case) if case else None
         scope = snapshot.payload['variant_scope'] if snapshot else {}

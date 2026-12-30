@@ -7,6 +7,13 @@ from datetime import datetime, timezone
 from .screening import timestamp
 
 
+def interval_elapsed(last_verified: datetime | None, end: datetime, days: int) -> bool:
+    if last_verified is None:
+        return True
+    elapsed = end.astimezone(timezone.utc) - last_verified.astimezone(timezone.utc)
+    return elapsed.total_seconds() > days * 86400
+
+
 def evaluate(qty: dict, orders: int | None, last_verified: datetime | None,
              end: datetime, filters: dict) -> dict:
     """Keep known zeroes visible even when the group's total cannot be trusted."""
@@ -23,10 +30,8 @@ def evaluate(qty: dict, orders: int | None, last_verified: datetime | None,
         reasons.append('orders_unknown')
     elif orders >= filters['orders_lt']:
         reasons.append('orders_lt')
-    if last_verified is not None:
-        elapsed = end.astimezone(timezone.utc) - last_verified.astimezone(timezone.utc)
-        if elapsed.total_seconds() <= filters['days_gt'] * 86400:
-            reasons.append('days_gt')
+    if not interval_elapsed(last_verified, end, filters['days_gt']):
+        reasons.append('days_gt')
     mode = filters['size_mode']
     if (mode == 'broken' and broken is not True) or (mode == 'intact' and broken is not False):
         reasons.append('size_mode')

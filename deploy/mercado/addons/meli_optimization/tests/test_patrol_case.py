@@ -78,6 +78,55 @@ class TestPatrolCase(TransactionCase):
             self.ui._patrol_decide(line.run_id, line, 0)
         return lines
 
+    def legacy_case(self):
+        batch = self.env[PREFIX + 'batch'].create(dict(name='Legacy'))
+        case = self.job.create(dict(name='Legacy', shop_id=self.shop.id, batch_id=batch.id))
+        self.env[PREFIX + 'snapshot'].create(dict(case_id=case.id, payload=dict(item_id='MLM123')))
+        return case
+
+    def test_unscoped_legacy_case_and_changed_snapshot_do_not_set_interval(self):
+        self.legacy_case()
+        case = self.manual()
+        item, parent, scope = self.platform.return_value
+        for record in (item, parent):
+            record['variations'][0]['picture_ids'] = ['blue', 'pink']
+        scope['picture_groups'] = traditional_groups(parent)
+        line = self.preview()
+        self.assertEqual((line.state, line.reasons), ('preview', []))
+        self.assertFalse(line.last_verified_at)
+        self.assertEqual(self.ui._patrol_prepare(make_line(self.ui, self.shop))['case_id'], case.id)
+
+    def test_legacy_case_with_unresolved_publication_still_blocks(self):
+        legacy = self.legacy_case()
+        proposal = self.env[PREFIX + 'proposal'].create(dict(case_id=legacy.id, payload=dict(action='images')))
+        self.env[PREFIX + 'image.publication']._append(dict(case_id=legacy.id, proposal_id=proposal.id,
+            actor_id=self.actor.id, preview_digest='uncertain', preview={}, state='reconciliation_required'))
+        self.assertEqual(self.preview().state, 'occupied')
+
+    def test_filter_miss_precedes_history_and_group_uncertainty(self):
+        self.legacy_case()
+        for qty, orders, mode, reason in [({'101': 15}, 0, 'any', 'stock_gt'),
+                                         ({'101': 30}, 3, 'any', 'orders_lt'),
+                                         ({'101': 30}, 0, 'broken', 'size_mode'),
+                                         ({}, 4, 'any', 'orders_lt')]:
+            with self.subTest(qty=qty, orders=orders, mode=mode):
+                line = make_line(self.ui, self.shop, 'preview')
+                line.run_id._set(dict(criteria=dict(line.run_id.criteria, size_mode=mode, stock_gt=15, orders_lt=3)))
+                line._set(dict(sku_qty=qty, reasons=[] if qty else ['group_unverified']))
+                with patch.object(type(self.ui), '_patrol_lineage', side_effect=AssertionError('history read')):
+                    self.ui._patrol_decide(line.run_id, line, orders)
+                self.assertEqual((line.state, line.reasons), ('missed', [reason]))
+                self.assertFalse(line.decision['eligible'])
+
+    def test_stock_drop_before_prepare_skips_history(self):
+        line = make_line(self.ui, self.shop)
+        self.platform.return_value[0]['variations'][0]['available_quantity'] = 0
+        with patch.object(type(self.ui), '_patrol_lineage', side_effect=AssertionError('history read')):
+            self.ui._patrol_prepare(line)
+        self.assertEqual((line.state, line.reasons), ('missed', ['stock_gt']))
+        self.assertEqual(line.sku_qty, {'101': 0})
+        self.assertFalse(line.case_id)
+
     def test_size_append_keeps_history(self):
         case = self.manual()
         old_snapshot = self.ui._wb_snapshot(case)
