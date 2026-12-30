@@ -444,8 +444,10 @@ def validate_garment_report(selection, report, target, candidate, digest, reques
              or 'wrong_color' in comparison.get('critical_defects', [])
              or observed not in (None, '', 'unknown', usage['target_color'])
              or 'wrong_color' in skill['critical_defects'] or skill.get('primary_defect') == 'wrong_color')
+    # A manual acceptance retains the failed color check. Odoo also verifies
+    # the operator's decision event against the exact image and report.
     _require((not wrong or (color['status'] == 'failed' and 'wrong_color' in skill['critical_defects']
-                            and status not in ('manual_accepted', 'passed')))
+                            and status != 'passed'))
              and (color['status'] != 'passed' or observed == usage['target_color']),
              code, '服装颜色与目标颜色不符或未核实')
     if status == 'passed':

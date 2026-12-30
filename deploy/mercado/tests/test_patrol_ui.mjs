@@ -684,7 +684,9 @@ test('patrol image review confirms a pinned candidate and never submits an outda
     line.image_progress.reviews=[item];
     p.state.lines.rows=[line];
     p.openDecision(line,item,'manual_accept');
-    assert.equal(p.state.decision,null);
+    assert.equal(p.state.decision.action,'manual_accept');
+    assert.equal(p.validDecision(p.state.decision),true);
+    p.state.decision=null;
     p.openDecision(line,item,'regenerate');
     assert.equal(calls.length,0);
     const original=p.state.decision;
@@ -701,7 +703,7 @@ test('patrol image review confirms a pinned candidate and never submits an outda
         assert.equal(calls.length,0);
         p.state.decision=null;
     }
-    const next={...item,wrong_color:false,length_status:'passed'};
+    const next={...item,length_status:'unknown'};
     line.image_progress.reviews=[next];
     p.openDecision(line,next,'manual_accept');
     assert.notEqual(p.state.decision.intent,original.intent);

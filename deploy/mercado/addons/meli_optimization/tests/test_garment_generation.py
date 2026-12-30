@@ -405,12 +405,23 @@ class TestGarmentGeneration(GarmentResultMixin, GarmentSelectionCase):
         task.host_review_evidence(token, epoch, dict(request_id='fixture', review_seq=1,
             candidate_artifact_id=int(image['artifact_id']), candidate_sha256=image['sha256'],
             candidate_attempt_id='a'*32, candidate_attempt_number=1, report=wrong))
+        response['visual_qc']['report'] = wrong
         with self.assertRaises(ValidationError):
-            self.editor_ui.workbench_image_review_decide(self.case.id, task.id, 'manual_accept', 1,
-                                                         image['sha256'], bounded(wrong), '', 'd'*32)
+            task._check_garment_result(response)
+        receipt = self.editor_ui.workbench_image_review_decide(self.case.id, task.id, 'manual_accept', 1,
+                                                               image['sha256'], bounded(wrong), '', 'd'*32)
+        task.host_progress(token, epoch, 'fixture', 'resumed', 'd'*32, 1)
         task.checkpoint(token, epoch, 'resolved', dict(request_id='fixture', state='succeeded'))
         with self.assertRaisesRegex(ValidationError, '错色'):
-            task.complete(token, epoch, 'clean', response)
+            task.complete(token, epoch, 'clean', dict(response, visual_qc=dict(response['visual_qc'], report=report)))
+        response['visual_qc'].update(status='manual_accepted', decision_event_id=receipt['event_id'] + 1)
+        with self.assertRaisesRegex(ValidationError, '人工确认记录'):
+            task.complete(token, epoch, 'forged', response)
+        response['visual_qc']['decision_event_id'] = receipt['event_id']
+        task.complete(token, epoch, 'accepted', response)
+        self.assertEqual(task.result['visual_qc']['report'], wrong)
+        proposal = self.editor_ui.workbench_image_plan_propose(self.case.id, plan.id, task.ids)
+        self.assertIn('manual_accepted', proposal['payload']['quality_resolutions'])
 
     def test_usage_tamper_and_wrong_color(self):
         task, token, epoch, plan, response = self._garment_review_fixture()

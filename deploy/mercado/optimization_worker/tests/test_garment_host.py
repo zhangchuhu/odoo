@@ -150,7 +150,7 @@ class GarmentHost(unittest.TestCase):
         record = self.store.inspect('14')
         self.assertEqual(record['state'], 'waiting')
         self.assertEqual(record['qc']['length_status'], 'unknown')
-        self._accept_length_review(self.store.review_evidence('14'))
+        self._accept_manual_review(self.store.review_evidence('14'))
 
     def test_set_requires_both_pieces_and_real_selected_sources(self):
         plan = self.start()
@@ -188,9 +188,9 @@ class GarmentHost(unittest.TestCase):
         self.store.compare('14', dict(viewed_digests=comparison['input_digests'], usage=usage, reports=reports))
         evidence = self.store.review_evidence('14')
         self.assertEqual(evidence['report']['length_status'], 'failed')
-        self._accept_length_review(evidence)
+        self._accept_manual_review(evidence)
 
-    def _accept_length_review(self, evidence):
+    def _accept_manual_review(self, evidence):
         self.assertIsNone(self.store.result('14'))
         decision = dict(evidence, intent_id='d'*32, action='manual_accept', report_hash=canonical_hash(evidence['report']))
         self.store.consume_image_decision('14', decision, 28)
@@ -402,10 +402,10 @@ class GarmentHost(unittest.TestCase):
         self.store.compare('14', evidence)
         review = self.store.review_evidence('14')
         self.assertEqual(review['report']['usage'], usage)
-        decision = dict(review, intent_id='c'*32, action='manual_accept', report_hash=canonical_hash(review['report']))
-        with self.assertRaises(ValueError):
+        decision = dict(review, intent_id='c'*32, action='manual_accept', report_hash='0'*64)
+        with self.assertRaisesRegex(ValueError, 'report binding mismatch'):
             self.store.consume_image_decision('14', decision, 27)
-        self.assertIsNone(self.store.result('14'))
+        self._accept_manual_review(review)
 
     def test_resolved_qc_replay_and_candidate_binding(self):
         _, first = self.generate()
@@ -458,9 +458,7 @@ class GarmentHost(unittest.TestCase):
         self.assertEqual(evidence['candidate_attempt_number'], 2)
         self.assertIn('wrong_color', evidence['report']['skill_report']['critical_defects'])
         self.assertEqual(evidence['report']['comparison_report'], reports[-1])
-        decision = dict(evidence, intent_id='c'*32, action='manual_accept', report_hash=canonical_hash(evidence['report']))
-        with self.assertRaises(ValueError):
-            self.store.consume_image_decision('14', decision, 27)
+        # Resuming machine review alone must never erase a known discrepancy.
         selected = self.store.inspect('14')['best_of_budget']
         self.store.consume_best_resume('14', 'review', evidence['review_seq'], selected)
         self.store.acknowledge_review_resume('14', 'review')
@@ -480,9 +478,7 @@ class GarmentHost(unittest.TestCase):
         self.assertEqual(evidence['candidate_attempt_number'], 3)
         self.assertEqual(evidence['report']['comparison_report'], reports[0])
         self.assertIn('wrong_color', evidence['report']['skill_report']['critical_defects'])
-        decision = dict(evidence, intent_id='d'*32, action='manual_accept', report_hash=canonical_hash(evidence['report']))
-        with self.assertRaises(ValueError):
-            self.store.consume_image_decision('14', decision, 28)
+        self._accept_manual_review(evidence)
 
     def test_successful_best_review_replays_original_submission(self):
         usage, initial, comparison, reports = self._comparison_inputs()

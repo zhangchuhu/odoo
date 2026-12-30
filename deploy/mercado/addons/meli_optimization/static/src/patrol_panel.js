@@ -106,13 +106,12 @@ export class PatrolPanel extends Component {
     }
     openDecision(line, item, action) {
         if (this.state.writing || line.shop_id!==this.shopId || !item.can_decide ||
-            !['regenerate','manual_accept'].includes(action) || (item.wrong_color && action==='manual_accept')) return;
+            !['regenerate','manual_accept'].includes(action)) return;
         this.state.decision = {lineId:line.id,caseId:line.case_id,item,action,note:'',intent:crypto.randomUUID().replaceAll('-','')};
     }
     validDecision(d) {
         const line=this.state.lines.rows.find(l=>l.id===d.lineId && l.case_id===d.caseId && l.shop_id===this.shopId);
         return line?.state==='generating' && line.image_progress?.reviews?.some(r=>r.can_decide &&
-            (d.action!=='manual_accept' || !r.wrong_color) &&
             ['task_id','seq','sha256','hash','artifact_id'].every(key=>r[key]===d.item[key]));
     }
     submitDecision() {

@@ -47,6 +47,29 @@ test('saved review stays actionable after host expiry only on its own snapshot',
     assert.equal(ui.imageDecisionAvailable({...task,snapshot_id:2}),false);
     assert.equal(ui.imageDecisionAvailable({...task,status_detail:{code:'host_review_required'}}),false);
 });
+test('AI color warnings leave manual confirmation buttons enabled in both views', async () => {
+    for (const view of ['workbench', 'patrol_panel']) {
+        const xml = await readFile(new URL('../addons/meli_optimization/static/src/' + view + '.xml', import.meta.url), 'utf8');
+        const buttons = xml.match(/<button\b[^<]*?>人工确认使用<\/button>/g) || [];
+        assert.ok(buttons.length, view);
+        for (const button of buttons) {
+            assert.doesNotMatch(button, /wrongColor|wrong_color/);
+        }
+        assert.match(xml, /AI 判断颜色不符/);
+    }
+});
+test('operator may confirm a candidate with a color warning in the workbench', () => {
+    const ui=fixture();
+    const report={skill_report:{critical_defects:['wrong_color']},length_status:'unknown'};
+    const task={id:1091,task_type:'image.generate',state:'running',snapshot_id:1,
+        usage:{selected_reference_ids:[],excluded:{}},
+        status_detail:{code:'host_review_required',review_evidence_event_id:42,review_report_hash:'b'.repeat(64),
+            review_evidence:{candidate_artifact_id:3,review_seq:1,candidate_sha256:'a'.repeat(64),report}}};
+    assert.equal(workbenchHelpers.garmentUsage(task).wrongColor,true);
+    ui.openImageDecision(task,'manual_accept');
+    assert.equal(ui.state.modal,'image-decision');
+    assert.equal(ui.state.imageDecision.action,'manual_accept');
+});
 test('expired image regeneration is bound to the current task lease and snapshot', async () => {
     const ui=fixture(), calls=[]; ui.navigationVersion=1;ui.disposed=false;
     ui.rpc=async(method,args)=>{calls.push([method,args]);return {state:'queued'}};ui.load=async()=>{};
