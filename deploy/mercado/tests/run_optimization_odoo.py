@@ -183,7 +183,9 @@ def addon_paths(addons):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--patrol-upgrade', metavar='BASE_REF')
+    patrol = parser.add_mutually_exclusive_group()
+    patrol.add_argument('--patrol-upgrade', metavar='BASE_REF')
+    patrol.add_argument('--patrol-concurrency', action='store_true')
     for flag in ('http', 'browser', 'mx-browser', 'mx-auth'):
         parser.add_argument('--' + flag, action='store_true')
     args = parser.parse_args()
@@ -218,14 +220,22 @@ def main():
             options = ['-c', '/dev/null', '--data-dir=' + str(path / 'odoo-data'), '--db_host=' + str(socket_dir),
                        '--db_port=55439', '--db_user=odoo_test', '--db_password=', '--database=odoo_opt_test',
                        '--db-filter=^odoo_opt_test$', '--without-demo=True', '--max-cron-threads=0', '--workers=0']
-            if args.patrol_upgrade is not None:
-                # The upgrade needs only the private Unix socket, no HTTP fixtures.
+            if args.patrol_upgrade is not None or args.patrol_concurrency:
+                # Both probes need only the private Unix socket, no HTTP fixtures.
                 (path / 'sitecustomize.py').write_text(
                     "import socket, sys\n"
                     "def restrict(event, args):\n"
                     "    if event == 'socket.connect' and args[0].family != socket.AF_UNIX:\n"
-                    "        raise RuntimeError('Network forbidden in upgrade tests')\n"
+                    "        raise RuntimeError('Network forbidden in patrol probes')\n"
                     "sys.addaudithook(restrict)\n")
+                if args.patrol_concurrency:
+                    opts = [*options, addon_paths(ROOT / 'deploy/mercado/addons'), '--no-http']
+                    subprocess.run([*command, *opts, '--init=meli_optimization,meli_token_sync', '--stop-after-init'],
+                                   cwd=ROOT, env=env, check=True)
+                    probe = pathlib.Path(__file__).resolve().with_name('patrol_concurrency_probe.py')
+                    script = f"import runpy\nrunpy.run_path({str(probe)!r})['probe'](env, {str(path)!r})\n"
+                    return subprocess.run([*command, 'shell', *opts], input=script, text=True,
+                                          cwd=ROOT, env=env).returncode
                 return run_upgrade(path, env, command, options, args.patrol_upgrade)
             args = [*command, *options, addon_paths(ROOT / 'deploy/mercado/addons'), '--init=' + modules,
                     '--test-enable', '--test-tags=' + tags + ('' if http_test else ',-optimization_http')
