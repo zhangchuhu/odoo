@@ -1,3 +1,4 @@
+from datetime import datetime, timedelta
 from pathlib import Path
 import plistlib
 import sys
@@ -18,10 +19,16 @@ class TestPatrolWorker(unittest.TestCase):
         self.odoo = MagicMock()
         self.registry = self.odoo.orm.registry.Registry.return_value
         self.registry.check_signaling.return_value = self.registry
-        self.registry.cursor.side_effect = lambda: MagicMock()
+
+        def cursor():
+            cr = MagicMock()
+            cr.__enter__.return_value = cr
+            return cr
+
+        self.registry.cursor.side_effect = cursor
         self.ui = self.odoo.api.Environment.return_value.__getitem__.return_value
         self.ui.with_context.return_value = self.ui
-        self.ui._patrol_claim.return_value = ('run', 5, 'secret')
+        self.ui._patrol_claim.return_value = ('line', 5, 'secret')
         self.db = MagicMock()
         for p in [patch.dict(sys.modules, {'odoo': self.odoo, 'odoo.orm.registry': self.odoo.orm.registry}),
                   patch.object(worker, 'ConfigParser', MagicMock()), patch.object(worker, 'db_target', self.db),
@@ -38,7 +45,178 @@ class TestPatrolWorker(unittest.TestCase):
         self.assertEqual(self.registry.check_signaling.call_count, 3)
         self.assertEqual(len(set(events)), 3)
         self.ui._cron_patrol_due.assert_called_once()
-        self.ui._patrol_advance.assert_called_once_with('run', 5, 'secret')
+        self.ui._patrol_advance.assert_called_once_with('line', 5, 'secret')
+
+    def scan(self):
+        self.claim = ('run', 5, 'secret')
+        self.ui._patrol_claim.return_value = self.claim
+        self.now = datetime(2026, 12, 30)
+        self.odoo.fields.Datetime.now.return_value = self.now
+        self.snapshot = dict(revision=7, lease_until=self.now + timedelta(seconds=300), stage='orders')
+        self.get = MagicMock()
+        self.ui._patrol_scan_prepare.return_value = (self.snapshot, self.get)
+        self.scan_module = MagicMock()
+        self.scan_module.read_scan_step.return_value = dict(orders={'MLM1': 2})
+        self.enterContext(patch.dict(sys.modules, {
+            'odoo.addons.meli_optimization.models.patrol_scan': self.scan_module,
+        }))
+        self.runner = worker.Worker(self.odoo, self.registry, {})
+
+    def test_no_open_scan_cursor_on_get(self):
+        self.scan()
+        cursors, requests = [], []
+
+        def read(snapshot, get):
+            for path in ('/users/me', '/marketplace/users/1', '/marketplace/items/MLM1',
+                         '/marketplace/orders/search', '/marketplace/orders/42'):
+                get(path)
+            return dict(ok=True)
+
+        def get(path):
+            self.assertTrue(cursors)
+            self.assertTrue(all(cursor.__exit__.called for cursor in cursors))
+            requests.append(path)
+
+        self.registry.cursor.side_effect = lambda: cursors.append(MagicMock()) or cursors[-1]
+        self.get.side_effect = get
+        self.scan_module.read_scan_step.side_effect = read
+        self.runner.step('scan')
+        self.assertEqual(len(requests), 5)
+        self.assertEqual(len(cursors), 4)
+        self.ui._patrol_scan_apply.assert_called_once_with(self.claim, self.snapshot, {'ok': True})
+        self.ui._patrol_advance.assert_not_called()
+
+    def test_save_retry_no_http_replay(self):
+        for error in (worker.SerializationFailure, worker.DeadlockDetected):
+            for phase in ('flush', 'commit'):
+                with self.subTest(error=error, phase=phase), patch.object(worker.time, 'sleep') as sleep:
+                    self.scan()
+                    attempts, committed = [], []
+
+                    def save(claim, snapshot, result):
+                        self.assertEqual(result['orders'].pop('MLM1'), 2)
+                        attempts.append(self.db.check_cursor.call_args.args[0])
+                        if len(attempts) == 1:
+                            if phase == 'flush':
+                                raise error()
+                            attempts[-1].__exit__.side_effect = error()
+                        else:
+                            committed.append(snapshot['revision'] + 1)
+
+                    self.ui._patrol_scan_apply.side_effect = save
+                    self.runner.step('scan')
+                    self.assertEqual(committed, [8])
+                    self.assertEqual(len(set(attempts)), 2)
+                    self.scan_module.read_scan_step.assert_called_once()
+                    self.assertEqual(sleep.call_count, 1)
+                    self.assertTrue(.5 <= sleep.call_args.args[0] <= .75)
+
+    def test_takeover_during_backoff(self):
+        self.scan()
+        self.ui._patrol_scan_apply.side_effect = [worker.SerializationFailure(), dict(code='lease_lost')]
+        with patch.object(worker.time, 'sleep'):
+            self.runner.step('scan')
+        self.assertEqual(self.ui._patrol_scan_apply.call_count, 2)
+        self.ui._patrol_defer_scan.assert_not_called()
+        self.scan_module.read_scan_step.assert_called_once()
+
+    def test_save_exhaustion_is_deferred_without_replaying_http(self):
+        self.scan()
+        self.ui._patrol_scan_apply.side_effect = worker.DeadlockDetected()
+        with patch.object(worker.time, 'sleep') as sleep:
+            self.runner.step('scan')
+        self.assertEqual(self.ui._patrol_scan_apply.call_count, 6)
+        delays = [c.args[0] for c in sleep.call_args_list]
+        self.assertEqual(len(delays), 5)
+        for delay, minimum in zip(delays, (.5, 1, 2, 4, 8)):
+            self.assertTrue(minimum <= delay <= minimum + .25)
+        self.ui._patrol_defer_scan.assert_called_once_with(self.claim, 7)
+        self.scan_module.read_scan_step.assert_called_once()
+
+    def test_ambiguous_commit_only_rechecks_ownership(self):
+        self.scan()
+
+        def disconnect(*_):
+            cursor = self.db.check_cursor.call_args.args[0]
+            cursor.__exit__.side_effect = worker.OperationalError('secret')
+
+        self.ui._patrol_scan_apply.side_effect = disconnect
+        self.ui._patrol_defer_scan.side_effect = worker.SerializationFailure('secret')
+        with self.assertLogs(worker.__name__, level='WARNING') as logs:
+            self.runner.step('scan')
+        self.assertNotIn('secret', str(logs.output))
+        self.ui._patrol_defer_scan.assert_called_once_with(self.claim, 7)
+        self.ui._patrol_scan_apply.assert_called_once()
+        self.scan_module.read_scan_step.assert_called_once()
+
+    def test_no_request_for_lost_or_local_scan(self):
+        self.scan()
+        self.ui._patrol_scan_prepare.side_effect = [None, (self.snapshot, None)]
+        self.runner.step('scan')
+        self.ui._patrol_scan_apply.assert_not_called()
+        self.runner.step('scan')
+        self.ui._patrol_scan_apply.assert_called_once_with(self.claim, self.snapshot, {})
+        self.scan_module.read_scan_step.assert_not_called()
+
+    def test_conflict_near_lease_expiry_defers_before_sleep(self):
+        self.scan()
+
+        def conflict(*_):
+            self.odoo.fields.Datetime.now.return_value = self.now + timedelta(seconds=270)
+            raise worker.SerializationFailure()
+
+        self.ui._patrol_scan_apply.side_effect = conflict
+        with patch.object(worker.time, 'sleep') as sleep:
+            self.runner.step('scan')
+        sleep.assert_not_called()
+        self.ui._patrol_scan_apply.assert_called_once()
+        self.ui._patrol_defer_scan.assert_called_once_with(self.claim, 7)
+
+    def test_publish_not_replayed(self):
+        self.ui._patrol_advance.side_effect = worker.SerializationFailure()
+        with self.assertRaises(worker.SerializationFailure):
+            worker.main(['--once', '--role', 'publish'])
+        self.ui._patrol_advance.assert_called_once()
+        self.ui._patrol_defer_scan.assert_not_called()
+
+    def test_scan_waits_for_pulse_commit_before_save(self):
+        self.scan()
+        renewed = Event()
+        cursors = []
+
+        def read(*_):
+            self.assertTrue(renewed.wait(2))
+            return dict(ok=True)
+
+        def renew(*_):
+            cursors.append(self.db.check_cursor.call_args.args[0])
+            renewed.set()
+            return self.now + timedelta(seconds=300)
+
+        self.ui._patrol_renew.side_effect = renew
+        self.scan_module.read_scan_step.side_effect = read
+        self.ui._patrol_scan_apply.side_effect = lambda *_: self.assertTrue(cursors[-1].__exit__.called)
+        with patch.object(worker, 'HEARTBEAT', .01):
+            self.runner.step('scan')
+        self.assertTrue(cursors)
+        self.ui._patrol_scan_apply.assert_called_once()
+
+    def test_short_lease_must_renew_before_save(self):
+        self.scan()
+        self.snapshot['lease_until'] = self.now + timedelta(seconds=25)
+        self.ui._patrol_renew.return_value = False
+        self.runner.step('scan')
+        self.ui._patrol_renew.assert_called_once_with(*self.claim)
+        self.ui._patrol_scan_apply.assert_not_called()
+        self.ui._patrol_defer_scan.assert_not_called()
+
+    def test_claim_and_prepare_conflicts_retry_before_network(self):
+        self.scan()
+        self.ui._patrol_claim.side_effect = [worker.SerializationFailure(), self.claim]
+        self.ui._patrol_scan_prepare.side_effect = [worker.DeadlockDetected(), (self.snapshot, self.get)]
+        self.runner.step('scan')
+        self.scan_module.read_scan_step.assert_called_once()
+        self.ui._patrol_scan_apply.assert_called_once()
 
     def test_fail_closed(self):
         self.db.probe.side_effect = ValueError('endpoint')
@@ -79,7 +257,7 @@ class TestPatrolWorker(unittest.TestCase):
         with patch.object(worker, 'HEARTBEAT', .01):
             worker.main(['--once', '--role', 'publish'])
         self.ui._cron_patrol_due.assert_not_called()
-        self.ui._patrol_renew.assert_called_with('run', 5, 'secret')
+        self.ui._patrol_renew.assert_called_with('line', 5, 'secret')
         self.assertGreaterEqual(self.db.check_cursor.call_count, 3)
 
     def test_failed_renewal_rolls_back_advance(self):

@@ -1,7 +1,8 @@
 import io
 import json
 from datetime import timedelta, timezone
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 from odoo import fields
 from odoo.exceptions import ValidationError
@@ -9,10 +10,19 @@ from odoo.tests import TransactionCase, tagged
 from odoo.tests.common import new_test_user
 from odoo.addons.meli_platform_adapter import transport
 
+from ..domain.patrol_filter import OrderEvidenceError
 from ..domain.screening import timestamp
 from ..models.optimization import PREFIX
 from ..models.patrol_run import RUN
+from ..models.patrol_scan import _order_page, read_scan_step
+from .test_screening import paid_group, seven_day_orders
 from .test_patrol_schedule import key, shop_vals
+
+
+def advance_scan(job, claim):
+    snapshot, get = job._patrol_scan_prepare(claim)
+    result = read_scan_step(snapshot, get) if get is not None else {}
+    return job._patrol_scan_apply(claim, snapshot, result)
 
 
 def variation(identifier, color, quantity):
@@ -55,9 +65,11 @@ class TestPatrolScan(TransactionCase):
         }
         self.catalog = dict(page(['MLM34']), seller_id=392)
         self.ranges = []
+        self.order_offsets = []
+        self.detail_ids = []
         self.orders = lambda index: page([])
         self.throttled = False
-        self.enterContext(patch.object(type(self.shop), '_token', return_value='synthetic'))
+        self.enterContext(patch.object(type(self.job), '_screen_run_token', return_value='synthetic'))
         self.enterContext(patch.object(transport, 'send', side_effect=self.send))
 
     def send(self, method, path, *, token, query=(), **kw):
@@ -68,12 +80,15 @@ class TestPatrolScan(TransactionCase):
             data = self.catalog
         elif path == '/marketplace/orders/search':
             self.assertEqual([query[k] for k in ('seller.id', 'site', 'order.status', 'limit')], ['392', 'MLM', 'paid', '50'])
+            self.order_offsets.append(int(query['offset']))
             self.ranges.append((timestamp(query['date_created.from']),
                                 timestamp(query['date_created.to']) + timedelta(milliseconds=1)))
             if self.throttled:
                 return transport.PlatformResponse(429, [('Retry-After', '75')], io.BytesIO())
             data = self.orders(len(self.ranges))
         else:
+            if path.startswith('/marketplace/orders/'):
+                self.detail_ids.append(path.rsplit('/', 1)[1])
             self.assertIn(path, self.platform)
             data = self.platform[path]
         return transport.PlatformResponse(200, [], io.BytesIO(json.dumps(data).encode()))
@@ -89,7 +104,7 @@ class TestPatrolScan(TransactionCase):
         claim = self.job._patrol_claim('scan', fields.Datetime.now())
         self.assertTrue(claim)
         self.assertEqual(claim[:2], ('run', run.id))
-        self.job._patrol_advance(*claim)
+        advance_scan(self.job, claim)
         self.env.invalidate_all()
 
     def finish(self, run):
@@ -98,6 +113,150 @@ class TestPatrolScan(TransactionCase):
                 return run
             self.step(run)
         self.fail('scan did not stop')
+
+    def test_inline_advance_cannot_make_platform_requests(self):
+        run = self.begin()
+        self.step(run)
+        self.assertEqual(run.checkpoint['stage'], 'catalog')
+        with self.assertRaises(ValidationError):
+            self.ui._patrol_scan_step(run)
+        transport.send.assert_not_called()
+
+    def test_patrol_matches_batch(self):
+        _, fetch = seven_day_orders(self)
+        run, cp = self._order_window()
+        get = Mock(side_effect=fetch)
+        _order_page(run, cp, get)
+        _order_page(run, cp, get)
+        self.assertEqual(cp['stage'], 'verify_catalog')
+        self.assertEqual({i: cp['orders'].get(i, 0) for i in cp['items']}, {'MLM1': 2, 'MLM2': 2, 'MLM5': 0})
+        self.assertEqual([call.args[0] for call in get.call_args_list],
+                         ['/marketplace/orders/search'] * 2 + ['/marketplace/orders/14', '/marketplace/orders/15'])
+
+    def test_109_groups(self):
+        groups = [paid_group([i], ['MLM34'], 392) for i in range(1, 110)]
+        self.orders = lambda i: page(groups[(i - 1) * 50:i * 50], 109, (i - 1) * 50)
+        run = self.finish(self.begin())
+        self.assertEqual(run.state, 'complete', run.diagnostics)
+        self.assertEqual(run.line_ids.orders, 109)
+        self.assertEqual(self.order_offsets, [0, 50, 100])
+        self.assertFalse(self.detail_ids)
+
+    def _order_window(self):
+        end, _ = seven_day_orders(self)
+        run = SimpleNamespace(marketplace_seller_id='9', site='MLM', started_at=end)
+        cp = dict(version=2, stage='orders', offset=0, orders={}, items=['MLM1', 'MLM2', 'MLM5'],
+                  splits=[], windows=[[(end - timedelta(hours=168)).isoformat(), end.isoformat()]])
+        return run, cp
+
+    def _pack_reader(self, count, change=None):
+        calls = []
+        group = paid_group(range(1, count + 1), ['MLM1', 'MLM2'])
+        group['orders'][0]['buyer'] = 'PRIVATE'
+
+        def get(path, query=()):
+            oid = path.split('/')[-1]
+            calls.append(oid)
+            if oid == 'search':
+                if len(calls) > 1 and change:
+                    change(group)
+                return page([group])
+            return dict(id=oid, seller={'id': 9}, context={'site': 'MLM'}, status='paid', payment='PRIVATE',
+                        date_created='2026-12-18T15:00:00Z',
+                        order_items=[dict(item={'id': 'MLM1' if int(oid) % 2 else 'MLM2'}, buyer='PRIVATE')])
+        return get, calls
+
+    def test_resume_7_details(self):
+        run, cp = self._order_window()
+        get, calls = self._pack_reader(7)
+        _order_page(run, cp, get)
+        self.assertEqual(len(cp['details']), 5)
+        self.assertNotIn('PRIVATE', json.dumps(cp))
+        self.assertFalse(cp['orders'])
+        self.assertEqual(cp['offset'], 0)
+        saved = json.dumps(cp)
+        cp = json.loads(saved)
+
+        def interrupted(path, query=()):
+            self.assertEqual(path, '/marketplace/orders/6')
+            raise TimeoutError
+
+        with self.assertRaises(TimeoutError):
+            _order_page(run, cp, interrupted)
+        self.assertEqual(cp, json.loads(saved))
+        _order_page(run, cp, get)
+        self.assertEqual(calls, ['search', '1', '2', '3', '4', '5', '6', '7', 'search'])
+        self.assertEqual(cp['orders'], {'MLM1': 4, 'MLM2': 3})
+        self.assertEqual(cp['stage'], 'verify_catalog')
+        self.assertEqual((cp['groups_done'], cp['groups_total']), (1, 1))
+        self.assertNotIn('details', cp)
+        self.assertNotIn('order_page', cp)
+
+    def test_page_change(self):
+        def shuffle(group):
+            group['config']['items'].reverse()
+            group['orders'].reverse()
+            group.update(buyer='UPDATED')
+
+        run, cp = self._order_window()
+        get, calls = self._pack_reader(11, shuffle)
+        for _ in range(3):
+            _order_page(run, cp, get)
+        self.assertEqual(calls.count('search'), 2)
+        self.assertEqual(cp['orders'], {'MLM1': 6, 'MLM2': 5})
+
+        for change in [lambda g: g['orders'][0].update(id=123),
+                       lambda g: g['config']['items'][0].update(id='MLM3')]:
+            run, cp = self._order_window()
+            get, _ = self._pack_reader(6, change)
+            _order_page(run, cp, get)
+            _order_page(run, cp, get)
+            self.assertEqual(cp['order_restarts'], 1)
+            self.assertFalse(cp['orders'])
+            self.assertNotIn('details', cp)
+            self.assertNotIn('order_page', cp)
+
+        for bad in [dict(id=2), dict(status=None), dict(date_created=None), dict(seller={'id': 8})]:
+            run, cp = self._order_window()
+            get, _ = self._pack_reader(6, lambda g: g['orders'][0].update(bad))
+            _order_page(run, cp, get)
+            with self.assertRaises(OrderEvidenceError):
+                _order_page(run, cp, get)
+
+    def test_window_restart(self):
+        run, cp = self._order_window()
+        cp['digests'] = ['a', 'b', 'c']
+        windows = list(cp['windows'])
+        pages = [page([], 1001), page([paid_group([1], ['MLM1'])], 2), page([paid_group([2], ['MLM2'])], 3, 1)]
+        get = Mock(side_effect=pages * 3)
+        for attempt in range(1, 4):
+            _order_page(run, cp, get)
+            _order_page(run, cp, get)
+            self.assertEqual((cp['groups_done'], cp['groups_total']), (1, 1001))
+            if attempt == 3:
+                with self.assertRaisesRegex(OrderEvidenceError, 'order_search_changed'):
+                    _order_page(run, cp, get)
+                break
+            _order_page(run, cp, get)
+            self.assertEqual(cp['order_restarts'], attempt)
+            self.assertEqual(cp['windows'], windows)
+            self.assertEqual(cp['digests'], ['a', 'b', 'c'])
+            self.assertEqual(cp['items'], ['MLM1', 'MLM2', 'MLM5'])
+            self.assertEqual((cp['groups_done'], cp.get('groups_total')), (0, None))
+            for key in ('seen', 'splits', 'orders', 'offset', 'details', 'window_total'):
+                self.assertFalse(cp.get(key), key)
+
+    def test_legacy_order_checkpoint_restarts_once(self):
+        run, cp = self._order_window()
+        cp.pop('version')
+        cp.update(offset=1, seen=['1'], orders={'MLM1': 100}, page_digest='old', details={'1': {}})
+        get = Mock(side_effect=[page([paid_group([1], ['MLM1'])], 2), page([paid_group([2], ['MLM1'])], 2, 1)])
+        _order_page(run, cp, get)
+        _order_page(run, cp, get)
+        self.assertEqual(cp['stage'], 'verify_catalog')
+        self.assertEqual(cp['orders'], {'MLM1': 2})
+        self.assertFalse(cp.get('order_restarts'))
+        self.assertEqual([dict(c.args[1])['offset'] for c in get.call_args_list], ['0', '1'])
 
     def test_incomplete_never_means_zero(self):
         self.orders = lambda index: [page([], 1001), page([]), page([], 1)][index - 1]
@@ -146,9 +305,11 @@ class TestPatrolScan(TransactionCase):
         self.platform['/users/me']['id'] = 411
         self.assertEqual(self.finish(self.begin()).state, 'incomplete')
         self.platform['/users/me']['id'] = 391
-        self.orders = lambda index: page([dict(orders=[dict(id=10, seller=dict(id=392), status='cancelled')])],
-                                         2, index - 1)
-        self.assertEqual(self.finish(self.begin()).state, 'incomplete')
+        self.orders = lambda index: page([paid_group([10], ['MLM35'], 392)], 2, index - 1)
+        duplicate = self.finish(self.begin())
+        self.assertEqual(duplicate.state, 'incomplete')
+        self.assertEqual(duplicate.diagnostics['code'], 'invalid_order_identities')
+        self.assertEqual(len(self.ranges), 2)
         self.orders = lambda index: page([])
         run = self.begin()
         while len(self.ranges) == 2:
@@ -322,7 +483,13 @@ class TestPatrolScan(TransactionCase):
     def test_nested_split_cannot_borrow_orders_from_sibling(self):
         # The left child reported 1,200, but its two children only contain
         # 600 + 599. An extra group on the right hides the loss at the root.
+        root = 1
+
         def orders(index):
+            nonlocal root
+            if self.ranges[-1] == self.ranges[0]:
+                root = index
+            index = index - root + 1
             if index <= 2:
                 return page([], 2000 if index == 1 else 1200)
             if index < 15:
@@ -332,7 +499,7 @@ class TestPatrolScan(TransactionCase):
             else:
                 first, total, base = 27, 801, 1199
             offset = 50 * (index - first)
-            rows = [dict(orders=[dict(id=base + i, seller=dict(id=392), status='cancelled')])
+            rows = [paid_group([base + i], ['MLM35'], 392)
                     for i in range(offset + 1, min(offset + 50, total) + 1)]
             return page(rows, total, offset)
 
@@ -340,6 +507,8 @@ class TestPatrolScan(TransactionCase):
         run = self.finish(self.begin(manual=True))
         self.assertEqual(run.state, 'incomplete')
         self.assertEqual(run.diagnostics['code'], 'order_search_changed')
+        self.assertEqual(self.ranges.count(self.ranges[0]), 3)
+        self.assertEqual(len(self.ranges), 3 * 26)
         self.assertFalse(run.line_ids)
 
     def test_store_scoped_panel_counts_and_site_sizes(self):

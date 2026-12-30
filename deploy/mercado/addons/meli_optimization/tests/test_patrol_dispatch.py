@@ -37,6 +37,137 @@ class TestPatrolDispatch(TransactionCase):
             return dict(state=row.state)
         return patch.object(type(self.job), method, fn or advance, create=True)
 
+    def prepare_scan(self):
+        run = self.preview()
+        run._set(dict(state='scanning', started_at=self.now, checkpoint=dict(stage='verify', offset=0)))
+        claim = self.job._patrol_claim('scan', self.now)
+        with patch.object(type(self.job), '_patrol_scan_snapshot', return_value=({}, lambda *_: None), create=True):
+            snapshot, get = self.job._patrol_scan_prepare(claim)
+        self.assertTrue(callable(get))
+        return run, claim, snapshot
+
+    def test_apply_rechecks_scope(self):
+        for change in ('seller', 'actor', 'lease'):
+            with self.subTest(change=change):
+                run, claim, snapshot = self.prepare_scan()
+                if change == 'lease':
+                    run._set(dict(lease_until=self.now))
+                    replacement = self.job._patrol_claim('scan', self.now)
+                elif change == 'seller':
+                    self.shop.write(dict(seller_id='999'))
+                else:
+                    self.actor.write(dict(active=False))
+                with patch.object(type(self.job), '_patrol_scan_values', side_effect=AssertionError, create=True):
+                    outcome = self.job._patrol_scan_apply(claim, snapshot, {})
+                if change == 'lease':
+                    self.assertEqual(outcome['code'], 'lease_lost')
+                    self.assertEqual(run.lease_id, replacement[-1])
+                    self.assertEqual(run.revision, snapshot['revision'])
+                    self.assertEqual(run.checkpoint['offset'], 0)
+                else:
+                    self.assertEqual(outcome['code'], 'authorization_or_identity')
+                    self.assertEqual(run.state, 'incomplete')
+                    self.assertFalse(run.lease_id or run.checkpoint)
+                    self.shop.write(dict(seller_id='271'))
+                    self.actor.write(dict(active=True))
+
+    def test_apply_once(self):
+        run, claim, snapshot = self.prepare_scan()
+        self.shop.write(dict(name='Updated shop'))
+
+        def apply(ui, row, result):
+            self.assertEqual(ui.env.uid, self.actor.id)
+            self.assertFalse(ui.env.su)
+            row.env[LINE]._append(dict(run_id=row.id, item_id='MLM1', variant_key='default'))
+            return dict(checkpoint=dict(stage='evaluate'))
+
+        with patch.object(type(self.job), '_patrol_scan_values', apply, create=True):
+            self.assertEqual(self.job._patrol_scan_apply(claim, snapshot, {})['state'], 'scanning')
+            self.assertEqual(self.job._patrol_scan_apply(claim, snapshot, {})['code'], 'lease_lost')
+        self.assertEqual(len(run.line_ids), 1)
+        self.assertEqual(run.checkpoint['stage'], 'evaluate')
+        self.assertEqual(run.revision, snapshot['revision'] + 1)
+        self.assertFalse(run.lease_id)
+
+    def test_expired_apply_rolls_back_lines(self):
+        run, claim, snapshot = self.prepare_scan()
+
+        def slow(ui, row, result):
+            row.env[LINE]._append(dict(run_id=row.id, item_id='MLM1', variant_key='default'))
+            clock.return_value += timedelta(seconds=301)
+            return dict(checkpoint=dict(stage='evaluate'))
+
+        with patch.object(fields.Datetime, 'now', return_value=self.now) as clock, \
+                patch.object(type(self.job), '_patrol_scan_values', slow, create=True):
+            self.assertEqual(self.job._patrol_scan_apply(claim, snapshot, {})['code'], 'lease_lost')
+            self.assertIsNone(self.job._patrol_scan_prepare(claim))
+        self.assertEqual(run.revision, snapshot['revision'])
+        self.assertEqual(run.checkpoint['stage'], 'verify')
+        self.assertFalse(run.line_ids)
+
+    def test_defer_cannot_touch_completed_or_replaced_claim(self):
+        run, claim, snapshot = self.prepare_scan()
+        run._set(dict(lease_until=self.now))
+        replacement = self.job._patrol_claim('scan', self.now)
+        self.assertEqual(self.job._patrol_defer_scan(claim, snapshot['revision'])['code'], 'lease_lost')
+        self.assertEqual(run.lease_id, replacement[-1])
+        self.assertFalse(run.next_retry_at or run.diagnostics)
+        run._set(dict(diagnostics=dict(db_deferrals=2)))
+        with patch.object(type(self.job), '_patrol_scan_snapshot', return_value=({}, lambda *_: None), create=True):
+            snapshot, _ = self.job._patrol_scan_prepare(replacement)
+        with patch.object(type(self.job), '_patrol_scan_values', return_value=dict(checkpoint=dict(stage='evaluate')),
+                          create=True):
+            self.job._patrol_scan_apply(replacement, snapshot, {})
+        self.assertFalse(run.diagnostics or run.lease_id)
+        self.assertEqual(self.job._patrol_defer_scan(replacement, snapshot['revision'])['code'], 'lease_lost')
+        self.assertFalse(run.next_retry_at or run.diagnostics)
+
+    def test_unknown_stage_never_reads_platform(self):
+        run = self.preview()
+        run._set(dict(state='scanning', started_at=self.now, checkpoint=dict(stage='obsolete')))
+        claim = self.job._patrol_claim('scan', self.now)
+        with patch.object(type(self.job), '_patrol_scan_snapshot', side_effect=AssertionError, create=True):
+            snapshot, get = self.job._patrol_scan_prepare(claim)
+        self.assertIsNone(get)
+        self.job._patrol_scan_apply(claim, snapshot, {})
+        self.assertEqual(run.state, 'incomplete')
+        self.assertEqual(run.diagnostics['code'], 'invalid_evidence')
+        self.assertFalse(run.lease_id or run.checkpoint)
+
+    def test_prepare_rejects_revoked_actor_without_read(self):
+        run = self.preview()
+        claim = self.job._patrol_claim('scan', self.now)
+        self.actor.write(dict(active=False))
+        snapshot, get = self.job._patrol_scan_prepare(claim)
+        self.assertIsNone(get)
+        self.job._patrol_scan_apply(claim, snapshot, {})
+        self.assertEqual(run.state, 'incomplete')
+        self.assertEqual(run.diagnostics['code'], 'authorization_or_identity')
+        self.assertFalse(run.lease_id)
+
+    def test_defer_only_own_revision_and_limit_consecutive_failures(self):
+        run = self.preview()
+        cp = dict(stage='orders', offset=50)
+        run._set(dict(state='scanning', checkpoint=cp, started_at=self.now, retry_count=1))
+        with patch.object(fields.Datetime, 'now', return_value=self.now) as clock:
+            for count in range(1, 4):
+                claim = self.job._patrol_claim('scan', clock.return_value)
+                revision = run.revision
+                self.assertEqual(self.job._patrol_defer_scan(claim, revision - 1)['code'], 'lease_lost')
+                self.assertEqual(run.lease_id, claim[-1])
+                self.job._patrol_defer_scan(claim, revision)
+                self.assertEqual(run.retry_count, 1)
+                self.assertEqual(run.diagnostics['db_deferrals'], count)
+                self.assertFalse(run.lease_id)
+                if count < 3:
+                    self.assertEqual(run.checkpoint, cp)
+                    self.assertEqual(run.next_retry_at, clock.return_value + timedelta(seconds=30))
+                    self.assertFalse(self.job._patrol_claim('scan', clock.return_value))
+                    clock.return_value = run.next_retry_at
+        self.assertEqual(run.state, 'incomplete')
+        self.assertEqual(run.diagnostics['code'], 'db_conflict_exhausted')
+        self.assertFalse(run.checkpoint or run.next_retry_at)
+
     def test_reclaimed_lease_cannot_complete(self):
         first = self.preview()
         self.preview()

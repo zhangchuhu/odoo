@@ -2,12 +2,17 @@
 import argparse
 from configparser import ConfigParser
 from contextlib import contextmanager, ExitStack
+from copy import deepcopy
+from datetime import timedelta
 import fcntl
+import logging
 from pathlib import Path
+from random import uniform
 import sys
 from threading import Event, Thread
 import time
 
+from psycopg2 import InterfaceError, OperationalError
 from psycopg2.errors import DeadlockDetected, SerializationFailure
 
 from . import db_target
@@ -15,6 +20,10 @@ from . import db_target
 ROOT = Path(__file__).resolve().parents[3]
 HEARTBEAT = 60
 IDLE = 5
+CONFLICTS = (SerializationFailure, DeadlockDetected)
+SAVE_DELAYS = (.5, 1, 2, 4, 8)
+SAVE_MARGIN = timedelta(seconds=30)
+_logger = logging.getLogger(__name__)
 
 
 class Worker:
@@ -43,7 +52,8 @@ class Worker:
             wake_at = min(wake_at, self.next_due)
         return max(0, wake_at - time.monotonic())
 
-    def _advance(self, claim, role):
+    @contextmanager
+    def _heartbeat(self, claim, role):
         stop = Event()
         deadline = None
         errors = []
@@ -57,35 +67,101 @@ class Worker:
                         with self._transaction() as env:
                             until = env['meli.optimization.case']._patrol_renew(*claim)
                         if not until:
-                            raise RuntimeError('Patrol lease lost')
+                            deadline = False
+                            return
                         # Advertise a renewal only after the independent commit.
                         deadline = until
                         next_renew = time.monotonic() + HEARTBEAT
                     try:
                         self._schedule(role)
-                    except (SerializationFailure, DeadlockDetected):
+                    except CONFLICTS:
                         # Retry only the scheduler in a fresh transaction.
                         # Never discard an unrelated, successfully renewed step.
                         self.next_due = time.monotonic() + IDLE
             except Exception as exc:
                 errors.append(exc)
 
+        thread = Thread(target=pulse, daemon=True)
+        thread.start()
+        try:
+            yield lambda: deadline
+        finally:
+            stop.set()
+            thread.join()
+        if errors:
+            raise errors[0]
+
+    def _advance(self, claim, role):
+        if claim[0] == 'run':
+            return self._advance_scan(claim)
         with self._transaction() as env:
-            ui = env['meli.optimization.case'].with_context(_patrol_deadline=lambda: deadline)
-            thread = Thread(target=pulse, daemon=True)
-            thread.start()
-            try:
+            with self._heartbeat(claim, role) as deadline:
+                ui = env['meli.optimization.case'].with_context(_patrol_deadline=deadline)
                 ui._patrol_advance(*claim)
-            finally:
-                stop.set()
-                thread.join()
-            if errors:
-                raise errors[0]
+            if deadline() is False:
+                raise RuntimeError('Patrol lease lost')
+
+    def _before_read(self, action):
+        # A rolled-back claim can be polled again. Preparation only reads,
+        # and must verify ownership afresh even on this second attempt.
+        try:
+            with self._transaction() as env:
+                return action(env['meli.optimization.case'])
+        except CONFLICTS:
+            with self._transaction() as env:
+                return action(env['meli.optimization.case'])
+
+    def _advance_scan(self, claim):
+        prepared = self._before_read(lambda ui: ui._patrol_scan_prepare(claim))
+        if not prepared:
+            return
+        snapshot, get = prepared
+        result = {}
+        if get is not None:
+            from odoo.addons.meli_optimization.models.patrol_scan import read_scan_step
+            with self._heartbeat(claim, 'scan') as deadline:
+                result = read_scan_step(snapshot, get)
+            if deadline() is False:
+                return
+            if deadline():
+                snapshot = dict(snapshot, lease_until=deadline())
+        self._save_scan_result(claim, snapshot, result)
+
+    def _save_scan_result(self, claim, snapshot, result):
+        deadline = snapshot['lease_until']
+        now = self.odoo.fields.Datetime.now
+        try:
+            if deadline - now() < SAVE_MARGIN:
+                with self._transaction() as env:
+                    deadline = env['meli.optimization.case']._patrol_renew(*claim)
+                if not deadline:
+                    return
+            for attempt in range(len(SAVE_DELAYS) + 1):
+                try:
+                    with self._transaction() as env:
+                        ui = env['meli.optimization.case']
+                        ui._patrol_scan_apply(claim, deepcopy(snapshot), deepcopy(result))
+                    return
+                except CONFLICTS:
+                    if attempt == len(SAVE_DELAYS):
+                        break
+                    delay = SAVE_DELAYS[attempt] + uniform(0, .25)
+                    if deadline - now() < SAVE_MARGIN + timedelta(seconds=delay):
+                        break
+                    time.sleep(delay)
+        except (OperationalError, InterfaceError):
+            # Commit outcome unknown. Never replay. The recovery transaction
+            # checks the original revision and lease before changing anything.
+            pass
+        try:
+            with self._transaction() as env:
+                env['meli.optimization.case']._patrol_defer_scan(claim, snapshot['revision'])
+        except (OperationalError, InterfaceError):
+            _logger.warning('Patrol scan recovery failed for run %s, awaiting lease expiry', claim[1])
 
     def step(self, role: str) -> bool:
         self._schedule(role)
-        with self._transaction() as env:
-            claim = env['meli.optimization.case']._patrol_claim(role, self.odoo.fields.Datetime.now())
+        claim = self._before_read(lambda ui: ui._patrol_claim(role, self.odoo.fields.Datetime.now()))
         if not claim:
             return False
         self._advance(claim, role)
@@ -127,7 +203,7 @@ def run(args):
     while True:
         try:
             busy = worker.step(args.role)
-        except (SerializationFailure, DeadlockDetected):
+        except CONFLICTS:
             # Roll back and poll again. Never replay an external step here.
             if args.once:
                 raise

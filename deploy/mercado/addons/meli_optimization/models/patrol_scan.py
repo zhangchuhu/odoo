@@ -1,7 +1,8 @@
 """One read-only shop scan. Each worker turn commits a page, listing or variant."""
 from copy import deepcopy
-from datetime import timedelta
+from datetime import datetime, timedelta
 from functools import cache
+from types import SimpleNamespace
 import re
 
 from odoo import api, fields, models
@@ -9,7 +10,9 @@ from odoo.exceptions import UserError, ValidationError
 
 from ..domain import canonical_hash
 from ..domain.image_publish import collect_preflight
-from ..domain.patrol_filter import evaluate, OrderEvidenceError, paid_pairs
+from ..domain.patrol_filter import (
+    compact_order_detail, compact_order_page, evaluate, filtered_paid_pairs, OrderEvidenceError,
+)
 from ..domain.patrol_target import verified_targets
 from ..domain.screening import listing_page, ScreeningCheckError, timestamp
 from .effect_sources import paid_order_query
@@ -17,6 +20,7 @@ from .garment_generation import _id
 from .optimization import PREFIX
 from .patrol_policy import _identity, _PAGE, _utc
 from .patrol_run import LINE, RUN
+from .screening import verify_screen_identity
 
 
 _MS = timedelta(milliseconds=1)
@@ -41,12 +45,20 @@ def _catalog(run, cp, get):
         cp['stage'] = 'observe' if cp['stage'] == 'catalog' else 'verify'
 
 
+def _listing_scope(run):
+    return dict(_identity(run), account_type='global', company_id=run.company_id.id, shop_id=run.shop_id.id)
+
+
 def _groups(run, item_id, get):
+    return _read_groups(_listing_scope(run), item_id, get)
+
+
+def _read_groups(info, item_id, get):
+    run = SimpleNamespace(**info)
     item = get('/marketplace/items/' + item_id)
     if (item.get('id') != item_id or str(item.get('seller_id')) != run.marketplace_seller_id
             or item.get('site_id') != run.site or not item.get('status')):
         raise ScreeningCheckError('listing', 'item_scope_mismatch', '商品身份或在售状态无法核验')
-    info = dict(_identity(run), account_type='global', company_id=run.company_id.id, shop_id=run.shop_id.id)
     if item['status'] != 'active':
         raise ScreeningCheckError('listing', 'listing_status_changed', '在售清单与商品状态不符')
     if 'user_product_listing' in (item.get('tags') or []) or item.get('catalog_listing'):
@@ -68,11 +80,11 @@ def _groups(run, item_id, get):
         return [dict(target=dict(info, item_id=item_id), sku_qty={}, reason='group_unverified')]
 
 
-def _listing(run, cp, get):
+def _listing(run, cp, get, lines):
     index = cp['offset']
     if index < len(cp['items']):
         item_id = cp['items'][index]
-        groups = _groups(run, item_id, get)
+        groups = _read_groups(run.info, item_id, get)
         digest = canonical_hash(groups)
         if cp['stage'] == 'observe':
             cp.setdefault('digests', []).append(digest)
@@ -82,10 +94,10 @@ def _listing(run, cp, get):
             for group in groups:
                 target = group['target']
                 members = target.get('members', [])
-                identity = canonical_hash(dict(company_id=run.company_id.id, shop_id=run.shop_id.id,
+                identity = canonical_hash(dict(company_id=run.company_id, shop_id=run.shop_id,
                                                item_id=item_id, members=members))
-                run.env[LINE]._append(dict(
-                    company_id=run.company_id.id, run_id=run.id, item_id=item_id, parent_id=target.get('parent_id'),
+                lines.append(dict(
+                    company_id=run.company_id, run_id=run.id, item_id=item_id, parent_id=target.get('parent_id'),
                     variant_key=target.get('variant_key') or '__listing__', signature=target.get('signature'),
                     variant_identity=identity if target.get('variant_key') else False, members=members,
                     site_members=target.get('site_members', []), sku_qty=group['sku_qty'],
@@ -95,77 +107,115 @@ def _listing(run, cp, get):
         cp['offset'] += 1
     if cp['offset'] == len(cp['items']):
         if cp['stage'] == 'observe':
-            end = _utc(run.started_at)
-            cp.update(stage='orders', offset=0, windows=[[(end - _WEEK).isoformat(), end.isoformat()]],
-                      splits=[], orders={})
+            restart_orders(cp, run.started_at)
         else:
-            orders = cp['orders']
-            cp.clear()
-            cp.update(stage='evaluate', orders=orders)
+            for key in ('items', 'digests', 'offset', 'total', 'windows', 'splits'):
+                cp.pop(key, None)
+            cp['stage'] = 'evaluate'
 
 
 class _MoreDetails(Exception):
     pass
 
 
+class _OrderDrift(Exception):
+    """The source changed between two otherwise valid reads."""
+
+
+def restart_orders(cp: dict, end: datetime) -> dict:
+    """Keep the product observations and the original cutoff, discard every order window."""
+    end = _utc(end)
+    for key in ('seen', 'window_total', 'groups_total', 'details', 'page_digest', 'order_page'):
+        cp.pop(key, None)
+    cp.update(version=2, stage='orders', offset=0, orders={}, groups_done=0,
+              windows=[[(end - _WEEK).isoformat(), end.isoformat()]], splits=[])
+    cp.setdefault('order_restarts', 0)
+    return cp
+
+
 def _order_page(run, cp, get):
-    """A bounded number of detail reads. Only replay validated detail fields within this page."""
-    start, end = map(timestamp, cp['windows'][0])
-    offset = cp['offset']
-    query = paid_order_query(run.marketplace_seller_id, run.site, start, end)
+    if cp.get('version') != 2:
+        restart_orders(cp, run.started_at)
+    try:
+        _read_order_page(run, cp, get)
+    except _OrderDrift:
+        restart_orders(cp, run.started_at)
+        cp['order_restarts'] += 1
+        if cp['order_restarts'] >= 3:
+            raise OrderEvidenceError('order_search_changed') from None
+    return cp
+
+
+def _order_search(scope, offset, expected, get):
+    query = paid_order_query(scope['seller_id'], scope['site'], scope['start'], scope['end'])
     raw = get('/marketplace/orders/search', query + [('offset', str(offset))])
-    if (str(raw.get('seller_id', run.marketplace_seller_id)) != run.marketplace_seller_id
-            or raw.get('site_id', run.site) != run.site or raw.get('site', run.site) != run.site):
+    if (str(raw.get('seller_id', scope['seller_id'])) != scope['seller_id']
+            or raw.get('site_id', scope['site']) != scope['site'] or raw.get('site', scope['site']) != scope['site']):
         raise OrderEvidenceError('order_scope_mismatch')
     paging, rows = raw['paging'], raw['results']
     total = paging['total']
     if (type(total) is not int or total < 0 or paging['limit'] != 50
             or type(paging.get('offset', offset)) is not int or paging.get('offset', offset) != offset
-            or not isinstance(rows, list) or len(rows) > 50 or offset + len(rows) > total
-            or cp.get('window_total', total) != total):
+            or not isinstance(rows, list) or len(rows) > 50 or (rows and offset + len(rows) > total)
+            or (not rows and offset < total <= 1000)):
         raise OrderEvidenceError('pagination_incomplete')
-    splits = cp['splits']
-    if total > 1000:
-        half = ((end - start) // _MS) // 2
-        if not half:
-            raise OrderEvidenceError('order_window_exceeded')
-        mid = start + half * _MS
-        splits.append(dict(end=end.isoformat(), remaining=total))
-        cp['windows'][:1] = [[start.isoformat(), mid.isoformat()], [mid.isoformat(), end.isoformat()]]
-        return
-    if not rows and offset < total:
-        raise OrderEvidenceError('pagination_incomplete')
-    cp['window_total'] = total
-    details = cp.setdefault('details', {})
-    if details and cp['page_digest'] != canonical_hash(rows):
-        raise OrderEvidenceError('order_search_changed')
+    if expected is not None and total != expected:
+        # Wrong seller, malformed evidence and duplicate IDs remain hard failures.
+        compact_order_page(rows, scope)
+        raise _OrderDrift
+    return total, rows
+
+
+def _read_order_page(run, cp, get):
+    start, end = map(timestamp, cp['windows'][0])
+    offset, splits = cp['offset'], cp['splits']
+    scope = dict(site=run.site, seller_id=run.marketplace_seller_id, start=start, end=end,
+                 wanted=set(cp['items']), seen=set(cp.get('seen', [])))
+    if 'order_page' in cp:
+        total, rows = cp['window_total'], cp['order_page']
+    else:
+        total, rows = _order_search(scope, offset, cp.get('window_total'), get)
+        cp.setdefault('groups_total', total)
+        cp.setdefault('groups_done', 0)
+        if total > 1000:
+            compact_order_page(rows, scope)
+            half = ((end - start) // _MS) // 2
+            if not half:
+                raise OrderEvidenceError('order_window_exceeded')
+            mid = start + half * _MS
+            splits.append(dict(end=end.isoformat(), remaining=total))
+            cp['windows'][:1] = [[start.isoformat(), mid.isoformat()], [mid.isoformat(), end.isoformat()]]
+            return
+        cp['window_total'] = total
+
+    details = dict(cp.get('details', {}))
     budget = len(details) + 5
 
     def detail(oid):
         if oid not in details:
             if len(details) == budget:
                 raise _MoreDetails
-            data = get('/marketplace/orders/' + oid)
-            # Never checkpoint raw responses, customer data or credentials.
-            entry = {k: data[k] for k in ('id', 'site_id', 'status', 'date_created') if k in data}
-            entry.update(seller=dict(id=data['seller']['id']), context=dict(site=data['context']['site']))
-            if isinstance(data.get('order_items'), list):
-                entry['order_items'] = [dict(item=dict(id=row['item']['id'])) for row in data['order_items']]
-            details[oid] = entry
+            details[oid] = get('/marketplace/orders/' + oid)
         return details[oid]
 
-    seen = set(cp.get('seen', []))
-    scope = dict(site=run.site, seller_id=run.marketplace_seller_id, start=start, end=end,
-                 wanted=set(cp['items']), seen=seen)
+    seen = scope['seen'].copy()
     try:
-        pairs = paid_pairs(rows, detail, scope)
+        pairs = filtered_paid_pairs(rows, detail, dict(scope, seen=seen))
     except _MoreDetails:
-        cp['page_digest'] = canonical_hash(rows)
+        # Every cached detail has passed validation. Check the remaining search
+        # references too before retaining any data for a subsequent turn.
+        cp['order_page'] = compact_order_page(rows, scope)
+        cp['details'] = {oid: compact_order_detail(data) for oid, data in details.items()}
         return
+    if 'order_page' in cp:
+        _, fresh = _order_search(scope, offset, total, get)
+        if compact_order_page(fresh, scope) != rows:
+            raise _OrderDrift
+        cp.pop('order_page')
+        cp.pop('details')
     for item, _ in pairs:
         cp['orders'][item] = cp['orders'].get(item, 0) + 1
-    cp.pop('details')
-    cp.pop('page_digest', None)
+    cp['groups_done'] += len(rows)
     cp.update(seen=sorted(seen), offset=offset + len(rows))
     if cp['offset'] == total:
         # Depth-first traversal. Every leaf contributes to its open ancestors.
@@ -174,15 +224,52 @@ def _order_page(run, cp, get):
         for parent in splits:
             parent['remaining'] -= total
             if parent['remaining'] < 0:
-                raise OrderEvidenceError('order_search_changed')
+                raise _OrderDrift
         while splits and splits[-1]['end'] == end.isoformat():
             if splits.pop()['remaining']:
-                raise OrderEvidenceError('order_search_changed')
+                raise _OrderDrift
         cp['windows'].pop(0)
         cp['offset'] = 0
         if not cp['windows']:
             cp.pop('seen')
             cp['stage'] = 'verify_catalog'
+
+
+def scan_progress(cp, diagnostics):
+    """Only aggregate counters may cross the workbench boundary."""
+    return dict(stage=cp.get('stage'), groups_done=cp.get('groups_done', 0),
+                groups_total=cp.get('groups_total'), order_restarts=cp.get('order_restarts', 0),
+                page_details_done=len(cp.get('details', {})), db_deferrals=(diagnostics or {}).get('db_deferrals', 0),
+                last_progress_at=cp.get('last_progress_at'))
+
+
+def read_scan_step(snapshot, get):
+    """Run one bounded read with no recordsets, cursors or writes."""
+    cp = deepcopy(snapshot['checkpoint'])
+    stage = cp['stage']
+    run = SimpleNamespace(**snapshot['info'], info=snapshot['info'],
+                          id=snapshot['id'], started_at=snapshot['started_at'])
+    lines = []
+    try:
+        cached = cache(get)
+        verify_screen_identity(run, cached)
+        if stage in ('catalog', 'verify_catalog'):
+            _catalog(run, cp, get)
+        elif stage == 'orders':
+            _order_page(run, cp, get)
+        elif stage in ('observe', 'verify'):
+            _listing(run, cp, cached, lines)
+        else:
+            raise ValueError
+    except ScreeningCheckError as exc:
+        status = exc.details.get('http_status', 0)
+        retry = exc.code == 'platform_request_failed' or status in (408, 429) or status >= 500
+        return dict(code=exc.code, retry=retry, retry_after=exc.details.get('retry_after', 0))
+    except OrderEvidenceError as exc:
+        return dict(code=str(exc), progress=scan_progress(cp, {}))
+    except (UserError, KeyError, TypeError, ValueError, AttributeError):
+        return dict(code='invalid_evidence')
+    return dict(checkpoint=cp, lines=lines)
 
 
 def _last_progress_time(progress):
@@ -285,63 +372,59 @@ class PatrolScan(models.Model):
         line._set(dict(state=state, decision=result, reasons=reasons, orders=orders,
                        last_verified_at=verified.replace(tzinfo=None) if verified else False))
 
-    def _patrol_scan_step(self, run) -> dict:
-        run.ensure_one()
+    def _patrol_scan_snapshot(self, run):
+        shop = self._patrol_shop(run.shop_id.id, _identity(run))
+        # The batch reader checks the existing credential without an OAuth refresh.
+        read = self.with_context(_screening_run=True)._screen_reader(shop)
+        return dict(id=run.id, info=_listing_scope(run), started_at=run.started_at,
+                    checkpoint=deepcopy(run.checkpoint)), read
+
+    def _patrol_scan_values(self, run, result):
+        now = fields.Datetime.now()
+        if result.get('code'):
+            diagnostics = dict(stage=run.checkpoint['stage'], code=result['code'])
+            if result.get('retry') and run.retry_count < 2:
+                delay = max(5 * (2 ** run.retry_count), result.get('retry_after', 0))
+                return dict(retry_count=run.retry_count + 1, diagnostics=diagnostics,
+                            next_retry_at=now + timedelta(seconds=delay))
+            progress = result.get('progress') or scan_progress(run.checkpoint, diagnostics)
+            return dict(state='incomplete', finished_at=now, checkpoint=None, counts=dict(progress=progress),
+                        diagnostics=diagnostics, next_retry_at=False)
+        for values in result['lines']:
+            run.env[LINE]._append(deepcopy(values))
+        cp = dict(result['checkpoint'], last_progress_at=fields.Datetime.to_string(now))
+        return dict(checkpoint=cp, retry_count=0, next_retry_at=False, diagnostics=None)
+
+    def _patrol_scan_local(self, run):
+        now = fields.Datetime.now()
+        stamp = fields.Datetime.to_string(now)
         if run.state == 'queued':
-            run._set(dict(started_at=fields.Datetime.now(), state='scanning',
-                          checkpoint=dict(stage='catalog', offset=0, items=[])))
-            return dict(state=run.state)
-        if run.state != 'scanning':
-            raise ValidationError('扫描已经结束')
-        cp = deepcopy(run.checkpoint)
-        stage = cp['stage']
-        if stage == 'evaluate':
-            lines = run.env[LINE]
-            domain = [('run_id', '=', run.id)]
-            line = lines.search(domain + [('state', '=', 'pending')], order='id', limit=1)
-            if line:
-                self._patrol_decide(run, line, cp['orders'].get(line.item_id, 0))
-            else:
-                matched = lines.search(domain + [('state', 'in', ['matched', 'preview'])])
-                counts = dict(matched_items=len(set(matched.mapped('item_id'))), matched_variants=len(matched),
-                              variants=lines.search_count(domain))
-                if run.mode == 'preview':
-                    counts.update(self._patrol_simulate(run, matched))
-                else:
-                    matched._set(dict(state='eligible'))
-                counts['exceptions'] = lines.search_count(domain + [('state', '=', 'check')])
-                run._set(dict(state='complete', counts=counts, finished_at=fields.Datetime.now(), checkpoint=None))
-            return dict(state=run.state)
-        try:
-            shop = self._patrol_shop(run.shop_id.id, _identity(run))
-            read = self._screen_reader(shop)
-            cached = cache(read)
-            self._screen_verify_identity(shop, cached)
-            if stage in ('catalog', 'verify_catalog'):
-                _catalog(run, cp, read)
-            elif stage == 'orders':
-                _order_page(run, cp, read)
-            elif stage in ('observe', 'verify'):
-                _listing(run, cp, cached)
-            else:
-                raise ValueError
-        except (UserError, KeyError, TypeError, ValueError, AttributeError) as exc:
-            code = 'invalid_evidence'
-            if isinstance(exc, ScreeningCheckError):
-                code = exc.code
-                status = exc.details.get('http_status', 0)
-                retry = code == 'platform_request_failed' or status in (408, 429) or status >= 500
-                if retry and run.retry_count < 2:
-                    delay = max(5 * (2 ** run.retry_count), exc.details.get('retry_after', 0))
-                    run._set(dict(retry_count=run.retry_count + 1, diagnostics=dict(stage=stage, code=code),
-                                  next_retry_at=fields.Datetime.now() + timedelta(seconds=delay)))
-                    return dict(state=run.state, code=code)
-            elif isinstance(exc, OrderEvidenceError):
-                code = str(exc)
-            run._set(dict(state='incomplete', finished_at=fields.Datetime.now(), checkpoint=None,
-                          diagnostics=dict(stage=stage, code=code), next_retry_at=False))
-            return dict(state=run.state, code=code)
-        run._set(dict(checkpoint=cp, retry_count=0, next_retry_at=False, diagnostics=None))
+            return dict(started_at=now, state='scanning', next_retry_at=False, diagnostics=None,
+                        checkpoint=dict(version=2, stage='catalog', offset=0, items=[], last_progress_at=stamp))
+        if run.state != 'scanning' or run.checkpoint['stage'] != 'evaluate':
+            raise ValidationError('巡检阶段不匹配')
+        cp = dict(run.checkpoint, last_progress_at=stamp)
+        lines = run.env[LINE]
+        domain = [('run_id', '=', run.id)]
+        line = lines.search(domain + [('state', '=', 'pending')], order='id', limit=1)
+        if line:
+            self._patrol_decide(run, line, cp['orders'].get(line.item_id, 0))
+            return dict(checkpoint=cp, diagnostics=None, next_retry_at=False)
+        matched = lines.search(domain + [('state', 'in', ['matched', 'preview'])])
+        counts = dict(matched_items=len(set(matched.mapped('item_id'))), matched_variants=len(matched),
+                      variants=lines.search_count(domain), progress=scan_progress(cp, {}))
+        if run.mode == 'preview':
+            counts.update(self._patrol_simulate(run, matched))
+        else:
+            matched._set(dict(state='eligible'))
+        counts['exceptions'] = lines.search_count(domain + [('state', '=', 'check')])
+        return dict(state='complete', counts=counts, finished_at=now, checkpoint=None,
+                    diagnostics=None, next_retry_at=False)
+
+    def _patrol_scan_step(self, run) -> dict:
+        # Never enter platform I/O through the inline dispatcher.
+        run.ensure_one()
+        run._set(self._patrol_scan_local(run))
         return dict(state=run.state)
 
     def _patrol_downstream(self, runs):
@@ -414,6 +497,7 @@ class PatrolScan(models.Model):
                 row.update(criteria=run.criteria, finished_at=fields.Datetime.to_string(run.finished_at),
                            counts=run.counts or {}, downstream=downstream.get(run.id, {}),
                            diagnostics=run.diagnostics or {},
+                           progress=(run.counts or {}).get('progress') or scan_progress(checkpoint, run.diagnostics),
                            stage=checkpoint.get('stage'), offset=checkpoint.get('offset'),
                            listing_total=checkpoint.get('total'), next_retry_at=fields.Datetime.to_string(run.next_retry_at))
             rows.append(row)

@@ -11,7 +11,7 @@ from ..models.optimization import PREFIX, bounded
 from ..models.patrol_run import LINE, RUN
 from ..models.patrol_usage import USAGE
 from .test_patrol_publish import PatrolPublishCase
-from .test_patrol_scan import page
+from .test_patrol_scan import advance_scan, page
 from .test_patrol_schedule import key, shop_vals
 
 
@@ -82,8 +82,10 @@ class TestPatrolE2E(PatrolPublishCase):
             claim = self.ui._patrol_claim('scan', fields.Datetime.now())
             if not claim:
                 return
-            self.ui._patrol_advance(*claim)
-            if claim[0] == 'line':
+            if claim[0] == 'run':
+                advance_scan(self.ui, claim)
+            else:
+                self.ui._patrol_advance(*claim)
                 line = self.env[LINE].browse(claim[1])
                 if line.state == 'ready' and line.next_retry_at:
                     facts = self.tasks.browse(line.decision['category']['task_ids'])
@@ -154,3 +156,30 @@ class TestPatrolE2E(PatrolPublishCase):
         self.assertFalse(self.ui._patrol_claim('publish', fields.Datetime.now()))
         self.assertEqual(Counter(run.line_ids.mapped('state')), {'published': 1, 'review': 99})
         self.assertEqual(self.upload_digests, [slot['digest'] for slot in detail['slots']])
+
+    def test_progress_during_partial_page(self):
+        receipt = self.api.workbench_patrol_preview(dict(shop_id=self.shop.id, name='Preview'), key())
+        run = self.env[RUN].browse(receipt['run_id'])
+        run._set(dict(state='scanning', started_at=self.clock.return_value, checkpoint=dict(
+            stage='orders', offset=0, groups_done=0, groups_total=109, order_restarts=1,
+            last_progress_at='2026-12-30 01:45:12', details={str(n): 'private' for n in range(5)}),
+            diagnostics=dict(code='db_conflict', db_deferrals=1)))
+        row = self.api.workbench_patrol_runs()['rows'][0]
+        self.assertEqual(row.get('progress'), dict(stage='orders', groups_done=0, groups_total=109,
+            page_details_done=5, order_restarts=1, db_deferrals=1, last_progress_at='2026-12-30 01:45:12'))
+        self.assertNotIn('private', str(row))
+
+    def test_read_step_returns_detached_result(self):
+        from ..models import patrol_scan
+        self.catalogs[self.shop.id] = ['MLM34']
+        receipt = self.api.workbench_patrol_preview(dict(shop_id=self.shop.id, name='Preview'), key())
+        run = self.env[RUN].browse(receipt['run_id'])
+        self.api._patrol_scan_step(run)
+        self.assertEqual(run.checkpoint.get('version'), 2)
+        snapshot, read = self.api._patrol_scan_snapshot(run)
+        self.assertNotIn('token', snapshot)
+        result = patrol_scan.read_scan_step(snapshot, read)
+        self.assertEqual(result['checkpoint']['stage'], 'observe')
+        self.assertEqual(run.checkpoint['stage'], 'catalog')
+        self.assertEqual(snapshot['checkpoint']['stage'], 'catalog')
+        self.assertEqual(result['checkpoint']['items'], ['MLM34'])

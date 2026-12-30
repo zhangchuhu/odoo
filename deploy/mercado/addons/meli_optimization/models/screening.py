@@ -20,6 +20,68 @@ from ..domain.variant_groups import traditional_groups, bind_site_variations
 _logger = logging.getLogger(__name__)
 
 
+def screen_reader(token, seller_id, checkpoint=None):
+    def get(path, query=()):
+        if path == '/users/me' or path == '/marketplace/users/' + seller_id:
+            stage = 'authorization'
+        elif path == '/marketplace/orders/search':
+            stage = 'order_search'
+        elif path.startswith('/marketplace/orders/'):
+            stage = 'order_details'
+        elif path.endswith('/items/search'):
+            stage = 'listing_search'
+        else:
+            stage = 'parent_details' if path.startswith('/marketplace/items/CBT') else 'product_details'
+        if checkpoint is not None:
+            checkpoint['stage'] = stage
+        try:
+            response = transport.send('GET', path, token=token, query=query, timeout=30)
+        except (OSError, transport.BffError) as exc:
+            raise ScreeningCheckError(stage, 'platform_request_failed', 'Platform request could not be completed',
+                                      {'exception_type': type(exc).__name__}) from exc
+        if not 200 <= response.status < 300:
+            status = response.status
+            details = {'http_status': status}
+            for key, value in getattr(response, 'headers', ()) or ():
+                if key.lower() == 'retry-after':
+                    from email.utils import parsedate_to_datetime
+                    try:
+                        delay = int(value) if value.isdecimal() else int(
+                            (parsedate_to_datetime(value) - datetime.now(timezone.utc)).total_seconds()) + 1
+                        if 0 < delay < 2147483647:
+                            details['retry_after'] = delay
+                    except (ValueError, TypeError, OverflowError):
+                        pass
+            response.close()
+            raise ScreeningCheckError(stage, 'platform_http_error', f'Platform returned HTTP {status}', details)
+        with screening_check(stage, 'invalid_platform_response', 'Platform response could not be decoded'):
+            try:
+                if path.endswith('/attributes'):
+                    try:
+                        return response.peek_json_array()
+                    finally:
+                        response.close()
+                return response.json()
+            except transport.BffError as exc:
+                raise ScreeningCheckError(stage, 'invalid_platform_response', 'Platform response could not be decoded',
+                                          {'exception_type': type(exc).__name__}) from exc
+    if checkpoint is not None:
+        get = ReplayReads(checkpoint, get).get
+    return get
+
+def verify_screen_identity(shop, get):
+    identity = get('/users/me')
+    if str(identity.get('id')) != shop.seller_id:
+        raise ScreeningCheckError('authorization', 'seller_mismatch', '授权令牌与店铺主 Seller 不匹配')
+    mapping = get('/marketplace/users/' + shop.seller_id)
+    markets = mapping.get('marketplaces')
+    if str(mapping.get('user_id')) != shop.seller_id or not isinstance(markets, list):
+        raise ScreeningCheckError('authorization', 'invalid_site_mapping', '无法验证店铺主账户与站点映射')
+    matches = [m for m in markets if isinstance(m, dict) and str(m.get('user_id')) == shop.marketplace_seller_id
+        and m.get('site_id') == shop.site and (not shop.logistic_type or m.get('logistic_type') == shop.logistic_type)]
+    if len(matches) != 1:
+        raise ScreeningCheckError('authorization', 'site_mapping_changed', '站点 Seller、站点或物流映射已改变')
+
 def result_line(item_id, variant, stock, disposition, case_id=False, *, historical_position=None):
     members = sorted(variant['variant_ids']) if variant else []
     identity = [item_id, members] if historical_position is None else ['legacy', historical_position]
@@ -158,66 +220,10 @@ class ScreeningWorkbench(models.Model):
     def _screen_reader(self, shop, checkpoint=None):
         with screening_check('authorization', 'shop_token_unavailable', 'The shop token could not be read'):
             token = self._screen_run_token(shop) if self.env.context.get('_screening_run') else shop._token()
-        def get(path, query=()):
-            if path == '/users/me' or path == '/marketplace/users/' + shop.seller_id:
-                stage = 'authorization'
-            elif path == '/marketplace/orders/search':
-                stage = 'order_search'
-            elif path.startswith('/marketplace/orders/'):
-                stage = 'order_details'
-            elif path.endswith('/items/search'):
-                stage = 'listing_search'
-            else:
-                stage = 'parent_details' if path.startswith('/marketplace/items/CBT') else 'product_details'
-            if checkpoint is not None:
-                checkpoint['stage'] = stage
-            try:
-                response = transport.send('GET', path, token=token, query=query, timeout=30)
-            except (OSError, transport.BffError) as exc:
-                raise ScreeningCheckError(stage, 'platform_request_failed', 'Platform request could not be completed',
-                                          {'exception_type': type(exc).__name__}) from exc
-            if not 200 <= response.status < 300:
-                status = response.status
-                details = {'http_status': status}
-                for key, value in getattr(response, 'headers', ()) or ():
-                    if key.lower() == 'retry-after':
-                        from email.utils import parsedate_to_datetime
-                        try:
-                            delay = int(value) if value.isdecimal() else int(
-                                (parsedate_to_datetime(value) - datetime.now(timezone.utc)).total_seconds()) + 1
-                            if 0 < delay < 2147483647:
-                                details['retry_after'] = delay
-                        except (ValueError, TypeError, OverflowError):
-                            pass
-                response.close()
-                raise ScreeningCheckError(stage, 'platform_http_error', f'Platform returned HTTP {status}', details)
-            with screening_check(stage, 'invalid_platform_response', 'Platform response could not be decoded'):
-                try:
-                    if path.endswith('/attributes'):
-                        try:
-                            return response.peek_json_array()
-                        finally:
-                            response.close()
-                    return response.json()
-                except transport.BffError as exc:
-                    raise ScreeningCheckError(stage, 'invalid_platform_response', 'Platform response could not be decoded',
-                                              {'exception_type': type(exc).__name__}) from exc
-        if checkpoint is not None:
-            get = ReplayReads(checkpoint, get).get
-        return get
+        return screen_reader(token, shop.seller_id, checkpoint)
 
     def _screen_verify_identity(self, shop, get):
-        identity = get('/users/me')
-        if str(identity.get('id')) != shop.seller_id:
-            raise ScreeningCheckError('authorization', 'seller_mismatch', '授权令牌与店铺主 Seller 不匹配')
-        mapping = get('/marketplace/users/' + shop.seller_id)
-        markets = mapping.get('marketplaces')
-        if str(mapping.get('user_id')) != shop.seller_id or not isinstance(markets, list):
-            raise ScreeningCheckError('authorization', 'invalid_site_mapping', '无法验证店铺主账户与站点映射')
-        matches = [m for m in markets if isinstance(m, dict) and str(m.get('user_id')) == shop.marketplace_seller_id
-            and m.get('site_id') == shop.site and (not shop.logistic_type or m.get('logistic_type') == shop.logistic_type)]
-        if len(matches) != 1:
-            raise ScreeningCheckError('authorization', 'site_mapping_changed', '站点 Seller、站点或物流映射已改变')
+        verify_screen_identity(shop, get)
 
     def _screen_collect(self, shop, criteria, checkpoint=None):
         if shop.account_type == 'local':

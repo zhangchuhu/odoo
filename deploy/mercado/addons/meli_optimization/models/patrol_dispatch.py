@@ -3,9 +3,10 @@ from datetime import datetime, timedelta
 from uuid import uuid4
 
 from odoo import fields, models, SUPERUSER_ID
-from odoo.exceptions import AccessError, ValidationError
+from odoo.exceptions import AccessError, UserError, ValidationError
 from odoo.tools import SQL
 
+from ..domain.screening import ScreeningCheckError
 from .optimization import PREFIX
 from .patrol_policy import _identity, _utc
 from .patrol_run import LINE, RUN
@@ -13,6 +14,7 @@ from .patrol_run import LINE, RUN
 
 LEASE = timedelta(seconds=300)
 MODELS = {'run': RUN, 'line': LINE}
+READ_STAGES = ('catalog', 'observe', 'orders', 'verify_catalog', 'verify')
 # A stage becomes runnable only when its single-record hook is installed.
 # The generation adapter resolves the frozen usage before calling _patrol_generate.
 STAGES = {
@@ -35,6 +37,24 @@ STAGES = {
 
 class LeaseLost(Exception):
     pass
+
+
+def _scan_scope(run):
+    return dict(_identity(run), run_id=run.id, actor_id=run.actor_id.id, shop_id=run.shop_id.id,
+                company_id=run.company_id.id, started_at=run.started_at, mode=run.mode)
+
+
+def _scan_failed(run, diagnostics):
+    from .patrol_scan import scan_progress
+    return dict(state='incomplete', finished_at=fields.Datetime.now(), checkpoint=None, next_retry_at=False,
+                diagnostics=diagnostics, counts=dict(progress=scan_progress(run.checkpoint or {}, diagnostics)))
+
+
+def _save_scan(run, deadline, values):
+    if deadline <= fields.Datetime.now():
+        raise LeaseLost
+    run._set(dict(values, revision=run.revision + 1, lease_id=False, lease_until=False))
+    return dict(state=run.state, code=(values.get('diagnostics') or {}).get('code'))
 
 
 class PatrolDispatch(models.Model):
@@ -137,6 +157,83 @@ class PatrolDispatch(models.Model):
                                meli_store_selection=run.shop_id.id).with_user(actor)
         ui._patrol_shop(run.shop_id.id, _identity(run))
         return ui
+
+    def _patrol_scan_prepare(self, claim):
+        if claim[0] != 'run':
+            raise AccessError('仅限巡检扫描')
+        try:
+            run, deadline = self._patrol_lease(*claim)
+        except LeaseLost:
+            return None
+        stage = (run.checkpoint or {}).get('stage')
+        snapshot, get = {}, None
+        try:
+            ui = self._patrol_actor(run, run.actor_id)
+            if run.state == 'scanning':
+                if stage in READ_STAGES:
+                    snapshot, get = ui._patrol_scan_snapshot(run.with_env(ui.env).sudo())
+                elif stage != 'evaluate':
+                    snapshot = dict(prepare_error='invalid_evidence')
+        except (UserError, ScreeningCheckError):
+            snapshot = dict(prepare_error='authorization_or_identity')
+        snapshot.update(state=run.state, stage=stage, revision=run.revision, lease_until=deadline,
+                        _dispatch_scope=_scan_scope(run))
+        return snapshot, get
+
+    def _patrol_lock_scan(self, claim, revision):
+        if not self.env.su or claim[0] != 'run':
+            raise AccessError('仅限巡检扫描')
+        self.env[RUN].browse(claim[1])._lock()
+        run, deadline = self._patrol_lease(*claim)
+        if run.state not in STAGES['run'] or run.revision != revision:
+            raise LeaseLost
+        return run, deadline
+
+    def _patrol_scan_apply(self, claim, snapshot, result):
+        """The only write fence for a detached platform read, including retries."""
+        try:
+            with self.env.cr.savepoint():
+                run, deadline = self._patrol_lock_scan(claim, snapshot['revision'])
+                stage = (run.checkpoint or {}).get('stage')
+                if run.state != snapshot['state'] or stage != snapshot['stage']:
+                    raise LeaseLost
+                try:
+                    if snapshot['_dispatch_scope'] != _scan_scope(run):
+                        raise AccessError('巡检身份已变化')
+                    ui = self._patrol_actor(run, run.actor_id)
+                    error = snapshot.get('prepare_error')
+                except (AccessError, ValidationError):
+                    error = 'authorization_or_identity'
+                if error:
+                    values = _scan_failed(run, dict(run.diagnostics or {}, stage=stage, code=error))
+                else:
+                    row = run.with_env(ui.env).sudo()
+                    if run.state == 'queued' or stage == 'evaluate':
+                        values = ui._patrol_scan_local(row)
+                    else:
+                        values = ui._patrol_scan_values(row, result)
+                    # A successful local step may not otherwise touch diagnostics.
+                    if 'diagnostics' not in values and (run.diagnostics or {}).get('db_deferrals'):
+                        values['diagnostics'] = None
+                return _save_scan(run, deadline, values)
+        except LeaseLost:
+            return dict(code='lease_lost')
+
+    def _patrol_defer_scan(self, claim, revision):
+        """Recover in a fresh transaction. A committed result or takeover wins."""
+        try:
+            run, deadline = self._patrol_lock_scan(claim, revision)
+            diagnostics = dict(run.diagnostics or {})
+            count = diagnostics.get('db_deferrals', 0) + 1
+            diagnostics.update(db_deferrals=count, stage=(run.checkpoint or {}).get('stage'))
+            if count >= 3:
+                diagnostics.update(code='db_conflict_exhausted')
+                values = _scan_failed(run, diagnostics)
+            else:
+                values = dict(diagnostics=diagnostics, next_retry_at=fields.Datetime.now() + timedelta(seconds=30))
+            return _save_scan(run, deadline, values)
+        except LeaseLost:
+            return dict(code='lease_lost')
 
     def _patrol_advance(self, kind: str, record_id: int, token: str) -> dict:
         try:
