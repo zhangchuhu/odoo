@@ -571,7 +571,9 @@ class SessionStore:
                 _check_usage(r)
                 action['usage'] = r['usage']
             if r['task_type'] == 'image.generate':
-                action['target_path'] = images[r['payload']['target_artifact_id']]
+                # Replaying a saved result does not require the original target.
+                if r['state'] != 'image_result_ready':
+                    action['target_path'] = images[r['payload']['target_artifact_id']]
                 if (r.get('plan') or {}).get('composition'):
                     action['composition'] = r['plan']['composition']
             if r['task_type'] == 'research.bestseller' and isinstance(r.get('collector_plan'), dict):
