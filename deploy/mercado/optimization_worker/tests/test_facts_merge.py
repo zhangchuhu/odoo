@@ -8,6 +8,19 @@ class FactsMergeTest(unittest.TestCase):
         self.assertEqual(result['facts'][0]['category'], 'known')
         self.assertEqual(result['facts'][-1]['category'], 'visual')
         self.assertIn('材质待确认', result['uncertainties'])
+
+    def test_visual_code_requires_verified_category_and_never_overwrites_snapshot(self):
+        snapshot = dict(snapshot_id=7, payload=dict(category_code='dress'))
+        evidence = [dict(id='image:1', source='artifact:1', observed_at='2026-11-19T00:00:00Z')]
+        observation = dict(name='服装类别', value='短袖上衣', evidence_ids=['image:1'])
+        for code, rows in [('invalid', [observation]), ('shirt', []), ('shirt', [dict(observation, evidence_ids=[])])]:
+            with self.assertRaises(ValueError):
+                merge_visual_facts(snapshot, rows, [], evidence, category_code=code)
+        result = merge_visual_facts(snapshot, [observation], [], evidence, category_code='top')
+        values = {f['name']: f['value'] for f in result['facts']}
+        self.assertEqual(values['category_code'], 'dress')
+        self.assertEqual(values['visual_category_code'], 'top')
+
     def test_rejects_unsourced_or_overlapping_observations(self):
         snapshot = {'snapshot_id': 7, 'payload': {'title': 'Dress'}}
         for row in [{'name':'title','value':'Fake','evidence_ids':['image:1']}, {'name':'领型','value':'圆领','evidence_ids':['bogus']}]:
@@ -28,6 +41,9 @@ class FactsHostTest(unittest.TestCase):
         from optimization_worker.text_host import output_schema
         schema = output_schema('product.facts')
         self.assertIn('observations', schema['properties'])
+        self.assertIn('category_code', schema['required'])
+        from optimization_worker.visual_profile import CATEGORY_CODES
+        self.assertEqual(set(schema['properties']['category_code']['enum']), CATEGORY_CODES | {'unknown'})
         self.assertIn('uncertainties', schema['properties'])
 
     def test_facts_host_without_images_submits_only_known_facts(self):
@@ -74,11 +90,18 @@ class FactsHostTest(unittest.TestCase):
                 self.assertIn('领型', kwargs['input'])
                 self.assertIn('剪裁', kwargs['input'])
                 self.assertTrue(Path(args[args.index('--image') + 1]).is_file())
-                Path(args[args.index('-o') + 1]).write_text(json.dumps({'observations':[{'name':'领型','value':'圆领','evidence_ids':['image:12']}], 'uncertainties':['材质待确认']}))
+                reply = dict(category_code='dress', uncertainties=['材质待确认'], observations=[
+                    dict(name='服装类别', value='衬衫式连衣裙', evidence_ids=['image:12']),
+                    dict(name='领型', value='圆领', evidence_ids=['image:12'])])
+                Path(args[args.index('-o') + 1]).write_text(json.dumps(reply))
                 return type('Done', (), {'returncode': 0})()
             with patch.dict('os.environ', {'OPTIMIZATION_CODEX_HOME': d}), patch('optimization_worker.text_host.synchronize_live'), patch('optimization_worker.text_host.fence'):
                 self.assertEqual(run_one(store, None, 'test', runner), 'submitted')
             result = store.inspect('fact1')['result']
+            values = {f['name']: f['value'] for f in result['facts']}
+            self.assertEqual(values.get('category_code'), 'dress')
+            self.assertEqual(values.get('category_name'), '连衣裙')
+            self.assertEqual(values.get('服装类别'), '衬衫式连衣裙')
             self.assertEqual(result['facts'][-1]['category'], 'visual')
             self.assertEqual(result['facts'][-1]['evidence_ids'], ['image:12'])
 

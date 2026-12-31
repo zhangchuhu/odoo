@@ -221,6 +221,47 @@ class TestPatrolAllocation(PatrolAllocationCase):
         self.assertEqual(line.decision['category']['code'], 'dress')
         self.assertEqual(line.snapshot_id, snap)
 
+    def test_structured_and_legacy_category_evidence(self):
+        line = self.ready(lines(self.api, self.shop), None)
+        task = self.env[PREFIX + 'task']._append(dict(case_id=self.case.id, snapshot_id=self.snap.id,
+            task_type='product.facts', payload={}, state='succeeded', result=dict(facts=[])))
+
+        def classify(**values):
+            facts = [dict(name=k, value=v, category='visual') for k, v in values.items()]
+            task._set(dict(result=dict(facts=facts)))
+            return self.api._patrol_category(line, self.snap, preview=True)['code']
+
+        self.assertEqual(classify(category_code='womens_pants_set', 服装类别='背心'), 'womens_pants_set')
+        self.assertEqual(classify(title='Conjunto de chaleco y pantalones',
+                                  服装类别='女式上衣（Blusa）、裤子（Pantalón）',
+                                  长度='裤长：CH 102厘米、M 103厘米'), 'womens_pants_set')
+        self.assertFalse(classify(category_code='unknown', 服装类别='连衣裙'))
+        self.assertFalse(classify(category_code='dress', visual_category_code='shirt'))
+        self.assertFalse(classify(服装类别='女式上衣（Blusa）、裤子（Pantalón）'))
+        self.assertEqual(classify(服装类别='半身长裙'), 'skirt')
+
+    def test_reclassify_waiting_requires_original_reference_and_fresh_screen(self):
+        line = self.ready(lines(self.api, self.shop), None)
+        task = self.env[PREFIX + 'task']._append(dict(case_id=self.case.id, snapshot_id=self.snap.id,
+            task_type='product.facts', payload={}, state='succeeded', result=dict(
+                facts=[dict(name='服装类别', value='衬衫式连衣裙', category='visual')])))
+        line._set(dict(state='waiting_category', reasons=['waiting_category'],
+                       decision=dict(line.decision, eligible=False, category=dict(
+                           code=None, source='ambiguous', task_ids=[task.id], snapshot_id=self.snap.id))))
+        with patch.object(type(self.api), '_patrol_reference', return_value={}):
+            with self.assertRaises(ValidationError):
+                self.api._patrol_refresh_category(line)
+        with patch.object(type(self.api), '_patrol_reference', return_value=line.decision['reference']):
+            self.assertEqual(self.api._patrol_refresh_category(line), 'dress')
+            self.assertEqual(line.state, 'classified')
+            self.assertFalse(line.decision['eligible'])
+            self.assertEqual(line.decision['category']['source'], 'product.facts')
+            self.assertEqual(line.decision['corrections'][-1]['task_ids'], task.ids)
+            with self.assertRaises(ValidationError):
+                self.api._patrol_refresh_category(line)
+        task._set(dict(result=dict(facts=[dict(name='category_code', value='shirt')])))
+        self.assertEqual(self.api._patrol_category(line, self.snap, preview=True)['code'], 'shirt')
+
     def test_facts_then_correction_on_next_scan(self):
         line = self.ready(lines(self.api, self.shop), None)
         for _ in range(2):

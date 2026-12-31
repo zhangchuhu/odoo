@@ -1,4 +1,4 @@
-"""Exact product classes and whole-gallery ranking. No image similarity."""
+"""Standard product classes and whole-gallery ranking. No image similarity."""
 from collections import defaultdict
 import re
 
@@ -18,14 +18,54 @@ _LABELS = {
     'pants_set': 'womens_pants_set', 'shorts_set': 'womens_shorts_set', 'skirt_set': 'womens_skirt_set',
     '上衣': 'top', '衬衫': 'shirt', '背心': 'vest', '夹克': 'jacket', '大衣': 'coat',
     '毛衣': 'sweater', '开衫': 'cardigan', '长裤': 'pants', '短裤': 'shorts',
-    '半身裙': 'skirt', '鞋': 'shoes',
+    '半身裙': 'skirt', '鞋': 'shoes', '女式衬衫': 'blouse', '西装外套': 'blazer',
+    '半身长裙': 'skirt', '半身短裙': 'skirt', '衬衫式连衣裙': 'dress', '衬衫裙': 'dress',
 }
 
 
 def category_code(value):
-    if isinstance(value, str):
-        key = re.sub(r'[\s-]+', '_', value.strip().casefold())
-        return key if key in CATEGORY_CODES else _LABELS.get(key)
+    if not isinstance(value, str):
+        return None
+    key = re.sub(r'[\s-]+', '_', value.strip().casefold())
+    if key in CATEGORY_CODES or key in _LABELS:
+        return key if key in CATEGORY_CODES else _LABELS[key]
+    # Older visual facts described the complete outfit in Chinese. Require both
+    # set evidence and unambiguous components, never classify a styling suggestion.
+    if (not re.search(r'套装|[两二三23]件套', key) or not re.search('上衣|马甲|衬衫|背心|外套', key)
+            or re.search('或|可能|不|无法|疑似|建议|另配|可选|仅|连衣裙|连体|裙裤|待确认', key)):
+        return None
+    bottoms = {code for pattern, code in (
+        ('长裤|阔腿裤', 'womens_pants_set'), ('短裤', 'womens_shorts_set'),
+        ('半身裙|半身长裙|半裙|短裙|长裙', 'womens_skirt_set')) if re.search(pattern, key)}
+    return next(iter(bottoms)) if len(bottoms) == 1 else None
+
+
+def category_evidence(values):
+    """Keep explicit codes separate from legacy descriptions of the same input."""
+    fields = [(name, value) for name, value in values if value]
+    codes = [value if isinstance(value, str) and value in CATEGORY_CODES else None
+             for name, value in fields if name in ('category_code', 'visual_category_code')]
+    labels = [value for name, value in fields if name in ('visual_category', 'category', '服装类别', '类别')]
+    legacy = [category_code(label) for label in labels]
+    if not codes and legacy == [None] and _pants_chart(labels[0], fields):
+        legacy = ['womens_pants_set']
+    return codes, legacy
+
+
+def _pants_chart(description, fields):
+    """A size chart needs both pieces, an explicit set title and long trouser lengths."""
+    if not isinstance(description, str) or not re.fullmatch(
+            r'(?:女式|女士)?上衣(?:（Blusa）)?[、，和与]裤子(?:（Pantalón）)?', description, re.I):
+        return False
+    title = next((v for k, v in fields if k == 'title' and isinstance(v, str)), '')
+    length = next((v for k, v in fields if k == '长度' and isinstance(v, str)), '')
+    if (not re.search(r'\bconjunto\b.*\bpantalones\b', title, re.I)
+            or re.search(r'cortos|shorts|bermuda|短裤|不确定|无法|未知', title + length, re.I)):
+        return False
+    # Restrict measurements to the trouser-length field, excluding waist, hip or top sizes.
+    segment = re.split(r'[；;。\n]|腰围|臀围|衣长', length.partition('裤长')[2])[0]
+    sizes = re.findall(r'(\d+(?:\.\d+)?)\s*(?:厘米|cm)', segment, re.I)
+    return bool(sizes) and all(90 <= float(size) <= 130 for size in sizes)
 
 
 def rank_groups(groups: list[dict], history: dict) -> list[dict]:

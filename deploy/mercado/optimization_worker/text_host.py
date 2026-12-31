@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 
 from .client import APIError, Client
 from .host_session import SessionStore, fence, synchronize_live
+from .facts_merge import CATEGORY_NAMES, merge_visual_facts
 from .handlers import VISUAL_CATEGORY_FIELDS, keyword_visual_facts
 
 CAPABILITIES = {'runtime': 'codex', 'provenance': 'codex exec non-interactive text host'}
@@ -29,7 +30,8 @@ def output_schema(kind):
     properties = {'schema_version': {'type': 'string', 'enum': ['1']}, 'evidence': {'type': 'array', 'items': evidence}}
     if kind == 'product.facts':
         observation = {'type': 'object', 'properties': {'name': {'type': 'string'}, 'value': {'type': 'string'}, 'evidence_ids': {'type': 'array', 'items': {'type': 'string'}}}, 'required': ['name', 'value', 'evidence_ids'], 'additionalProperties': False}
-        properties = {'observations': {'type': 'array', 'items': observation}, 'uncertainties': {'type': 'array', 'items': {'type': 'string'}}}
+        properties = {'category_code': {'type': 'string', 'enum': [*CATEGORY_NAMES, 'unknown']},
+                      'observations': {'type': 'array', 'items': observation}, 'uncertainties': {'type': 'array', 'items': {'type': 'string'}}}
     elif kind == 'research.keywords':
         properties.update(status={'type': 'string', 'enum': ['complete', 'partial', 'empty']},
                           keywords={'type': 'array', 'items': row}, reason={'type': 'string'})
@@ -82,7 +84,6 @@ def run_one(store, client, journal, runner=subprocess.run, *, kinds=KINDS):
     if not store.claim_text(request):
         return 'idle'
     if action['task_type'] == 'product.facts' and not action['image_paths']:
-        from .facts_merge import merge_visual_facts
         result = merge_visual_facts(action['context']['snapshot'], [], ['缺少商品图片，无法判断视觉特征及材质。'], [])
         store.save_text_result(request, result)
         fence(client, journal, request)
@@ -158,7 +159,11 @@ def run_one(store, client, journal, runner=subprocess.run, *, kinds=KINDS):
                 for ref, path in staged['image_paths'].items():
                     image_args.extend(['--image', path])
                     verified_images.append({'id': 'image:' + str(ref), 'source': 'artifact:' + str(ref) + ':sha256:' + staged['input_digests'][path], 'observed_at': datetime.now(timezone.utc).isoformat()})
-                prompt = ('观察传入的商品图片，每个 observations.name 必须是以下字段之一：服装类别、领型、袖型、剪裁、版型、裙摆、裤型、颜色、图案、闭合方式、可见装饰、长度。禁止推断材质、成分、销量或价格；无法确定的写入 uncertainties。每项 observations 的 evidence_ids 引用以下图片标识：' + json.dumps([v['id'] for v in verified_images], ensure_ascii=False))
+                prompt = ('观察传入的商品图片。category_code 必须使用下表中的标准编码，'
+                          '按整套商品分类，马甲与长裤的套装为 womens_pants_set，区分长裤、短裤和半裙。'
+                          '无法确认时填 unknown 并注明不确定原因。类别明确时必须同时提供一条名为服装类别的中文描述，'
+                          '保留具体款式与组合。编码表为 ' + json.dumps(CATEGORY_NAMES, ensure_ascii=False) +
+                          '。每个 observations.name 必须是以下字段之一：服装类别、领型、袖型、剪裁、版型、裙摆、裤型、颜色、图案、闭合方式、可见装饰、长度。禁止推断材质、成分、销量或价格；无法确定的写入 uncertainties。每项 observations 的 evidence_ids 引用以下图片标识：' + json.dumps([v['id'] for v in verified_images], ensure_ascii=False))
             proc = runner(['codex', 'exec', '--ignore-user-config', '-c', 'cli_auth_credentials_store="file"', '--disable', 'shell_tool', '--disable', 'unified_exec', '--sandbox', 'read-only', '--skip-git-repo-check',
                            '-C', directory, '--output-schema', str(schema), '-o', str(output), *image_args, '-'], input=prompt,
                           text=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -177,8 +182,11 @@ def run_one(store, client, journal, runner=subprocess.run, *, kinds=KINDS):
             failure_category = 'invalid_json'
             result = json.loads(output.read_text())
         if action['task_type'] == 'product.facts':
-            from .facts_merge import merge_visual_facts
-            result = merge_visual_facts(action['context']['snapshot'], result['observations'], result['uncertainties'], verified_images)
+            failure_category = 'invalid_contract'
+            if not isinstance(result, dict) or not isinstance(result.get('category_code'), str):
+                raise ValueError('Missing visual category code')
+            result = merge_visual_facts(action['context']['snapshot'], result.get('observations'),
+                                        result.get('uncertainties'), verified_images, category_code=result['category_code'])
         if action['task_type'] == 'research.keywords' and isinstance(result, dict):
             words = result.get('keywords')
             if isinstance(words, list):
