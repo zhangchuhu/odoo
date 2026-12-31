@@ -1,6 +1,7 @@
 /** @odoo-module **/
 import { Component, onWillStart, onWillDestroy, useState } from '@odoo/owl';
 import { useService } from '@web/core/utils/hooks';
+import { garmentCategories } from './workbench_helpers';
 
 export function parseBindingRows(shopId, text) {
     const ids = text.trim().toUpperCase().split(/[\s,，;；]+/).filter(Boolean);
@@ -12,21 +13,7 @@ export function bindingStores(scope) {
     return scope.stores.filter(shop => shop.available && shop.site === 'MLM' && shop.account_type === 'global');
 }
 
-export class GarmentBindingPanel extends Component {
-    static template = 'meli_optimization.GarmentBindingPanel';
-    static props = {garmentId:Number, onClose:Function, onChanged:Function, onWriting:{type:Function, optional:true}};
-
-    setup() {
-        this.orm = useService('orm');
-        this.state = useState({
-            stores:[], shopId:0, text:'', detail:null, canEdit:false, list:null,
-            rows:[], digest:'', busy:'', error:'', notice:'',
-        });
-        this.sequence = 0;
-        this.rowId = 0;
-        onWillStart(() => this.load());
-        onWillDestroy(() => { this.destroyed = true; this.sequence++; });
-    }
+class BindingPanel extends Component {
     rpc(method, args=[]) {
         return this.orm.call('meli.optimization.case', 'workbench_' + method, args);
     }
@@ -45,6 +32,23 @@ export class GarmentBindingPanel extends Component {
             if (action === 'write') this.props.onWriting?.(false);
             if (current()) s.busy = '';
         }
+    }
+}
+
+export class GarmentBindingPanel extends BindingPanel {
+    static template = 'meli_optimization.GarmentBindingPanel';
+    static props = {garmentId:Number, onClose:Function, onChanged:Function, onWriting:{type:Function, optional:true}};
+
+    setup() {
+        this.orm = useService('orm');
+        this.state = useState({
+            stores:[], shopId:0, text:'', detail:null, canEdit:false, list:null,
+            rows:[], digest:'', busy:'', error:'', notice:'',
+        });
+        this.sequence = 0;
+        this.rowId = 0;
+        onWillStart(() => this.load());
+        onWillDestroy(() => { this.destroyed = true; this.sequence++; });
     }
     load() {
         return this.run('list', async current => {
@@ -178,6 +182,85 @@ export class GarmentBindingPanel extends Component {
             s.notice = action === 'apply' ? '已保存所选绑定' : '已解除该条绑定';
             await this.props.onChanged();
             await this.readList(action === 'apply' ? 0 : s.list.page,current);
+        });
+    }
+}
+
+export class LibraryBindingPanel extends BindingPanel {
+    static template = 'meli_optimization.LibraryBindingPanel';
+    static props = {entry:Object, onChanged:Function, onWriting:Function, imageUrl:Function};
+
+    setup() {
+        this.orm = useService('orm');
+        this.sequence = 0;
+        this.state = useState({shop:0, text:'', stores:[], list:null, checked:null,
+            confirmed:false, busy:'', error:'', notice:''});
+        onWillStart(() => this.load());
+        onWillDestroy(() => { this.destroyed = true; this.sequence++; });
+    }
+    load() {
+        return this.run('list', async current => {
+            const scope = await this.rpc('store_scope');
+            if (!current()) return;
+            this.state.stores = bindingStores(scope);
+            await this.readPage(0, current);
+        });
+    }
+    async readPage(page, current) {
+        const list = await this.rpc('library_binding_list', [this.props.entry.id, page]);
+        if (!current()) return;
+        this.state.list = list;
+        this.props.onChanged(list.total);
+    }
+    go(page) {
+        return this.run('list', current => this.readPage(page, current));
+    }
+    categoryName(code) { return garmentCategories[code] || code; }
+    get inputs() {
+        return parseBindingRows(Number(this.state.shop), this.state.text);
+    }
+    get checked() {
+        const checked = this.state.checked;
+        return checked?.input === JSON.stringify(this.inputs) ? checked : null;
+    }
+    get canApply() {
+        return this.checked?.can_apply && (!this.checked.needs_confirmation || this.state.confirmed);
+    }
+    reset() {
+        this.state.checked = null;
+        this.state.confirmed = false;
+    }
+    preview() {
+        const rows = this.inputs;
+        if (!this.state.shop || !rows.length) return;
+        return this.run('preview', async current => {
+            this.reset();
+            const data = await this.rpc('library_binding_preview', [this.props.entry.id, rows]);
+            if (current()) this.state.checked = {...data, input:JSON.stringify(rows), key:crypto.randomUUID()};
+        });
+    }
+    apply() {
+        if (!this.canApply) return;
+        const {digest, key} = this.checked;
+        const args = [this.props.entry.id, this.inputs, digest, key, this.state.confirmed];
+        return this.run('write', async current => {
+            const result = await this.rpc('library_binding_apply', args);
+            if (!current()) return;
+            this.reset();
+            this.state.text = '';
+            this.state.notice = '已绑定 ' + result.binding_ids.length + ' 个商品，可继续绑定其他店铺。';
+            await this.readPage(0, current);
+        });
+    }
+    unbind(row) {
+        if (!window.confirm('解除店铺 #' + row.shop_id + ' 商品 ' + row.item_id + ' 的绑定？已生成任务和使用历史将保留。')) return;
+        row.requestKey ||= crypto.randomUUID();
+        return this.run('write', async current => {
+            await this.rpc('library_binding_unbind',[row.id, row.revision, row.requestKey]);
+            if (!current()) return;
+            this.reset();
+            this.state.notice = '已解绑，历史使用记录已保留。';
+            await this.readPage(this.state.list.page, current);
         });
     }
 }

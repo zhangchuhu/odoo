@@ -2358,6 +2358,8 @@ class CollectionWorkbench(models.Model):
             row.update(site_id=entry.site_id, result_hash=entry.result_hash, payload=payload,
                        gallery_state=entry.gallery_state or 'legacy',
                        source_image_artifact_ids=source.get('source_image_artifact_ids') or [])
+        if faceted:
+            self._library_binding_counts(page, rows)
         self._restore_library_ratings(page, rows, candidates)
         if not paginated:
             return {'rows': rows}

@@ -81,3 +81,18 @@ class TestPatrolAllocation(unittest.TestCase):
         for length in ['裤长：CH 46厘米', '上衣衣长：CH 102厘米', '裤长无法确认，腰围 100厘米']:
             self.assertEqual(allocation.category_evidence([
                 fields[0], ('title', 'Conjunto de chaleco y pantalones'), ('长度', length)]), ([], [None]))
+
+    def test_explicit_bindings_win_before_category_but_never_before_history(self):
+        auto = group(1, sold=99999)
+        cross = group(2, 'skirt')
+        unknown = group(3, None)
+        groups = [auto, cross, unknown]
+        h = dict(category='dress', preferred=['group2', 'group3'], current={'group2': 1, 'group3': 3})
+        self.assertEqual(allocation.rank_groups(groups, h), [cross, unknown])
+        self.assertEqual(allocation.rank_groups(groups, dict(h, category=None)), [cross, unknown])
+        self.assertEqual(allocation.rank_groups(groups, dict(h, unresolved=True)), [])
+        exhausted = dict(h, groups=['group2'], digests=unknown['digests'][:1])
+        self.assertEqual(allocation.rank_groups(groups, exhausted), [auto])
+        self.assertEqual(allocation.rank_groups(groups, dict(exhausted, category=None)), [])
+        self.assertEqual(allocation.rank_groups(groups, dict(category='skirt')), [cross])
+        self.assertEqual(allocation.rank_groups([auto, dict(cross, digests=[])], h), [auto])

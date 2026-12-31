@@ -48,3 +48,5 @@ from . import patrol_generation
 from . import patrol_review
 from . import patrol_publish
 from . import patrol_recovery
+
+from . import library_binding

@@ -365,3 +365,10 @@ export function makeLibraryList() {
         },
     };
 }
+
+export const garmentCategories = {
+    dress:'连衣裙', formal_gown:'礼服裙', jumpsuit:'连体裤', overalls:'背带裤', womens_suit:'女式西装',
+    womens_pants_set:'长裤套装', womens_shorts_set:'短裤套装', womens_skirt_set:'半裙套装',
+    top:'上衣', blouse:'女式衬衫', shirt:'衬衫', vest:'背心', blazer:'西装外套', jacket:'夹克',
+    coat:'大衣', sweater:'毛衣', cardigan:'开衫', pants:'长裤', shorts:'短裤', skirt:'半身裙', shoes:'鞋',
+};

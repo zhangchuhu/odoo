@@ -6,10 +6,10 @@ from odoo.exceptions import ValidationError
 from odoo.tests import tagged
 
 from ..models import optimization
-from ..models.optimization import PREFIX
+from ..models.optimization import PREFIX, bounded
 from ..models.patrol_usage import USAGE
 from .test_garment_generation import GarmentResultMixin
-from .test_patrol_allocation import PatrolAllocationCase, lines
+from .test_patrol_allocation import ITEM, PatrolAllocationCase, lines
 from .test_patrol_schedule import ENABLED, key
 
 
@@ -563,3 +563,145 @@ class TestPatrolGeneration(PatrolGenerationCase):
         self.assertNotIn(task.id, self.tasks.with_user(worker).image_recovery_queue())
         with self.assertRaises(ValidationError):
             owned.recover_lease('saved', token, epoch, '2'*32)
+
+
+@tagged('post_install', '-at_install')
+class TestLibraryBinding(PatrolGenerationCase):
+    def bind(self, confirm=True):
+        self.assertTrue(hasattr(self.api, 'workbench_library_binding_preview'))
+        rows = [dict(shop_id=self.shop.id, item_id=ITEM)]
+        preview = self.api.workbench_library_binding_preview(self.library.id, rows)
+        self.assertTrue(preview['can_apply'], preview)
+        args = [self.library.id, rows, preview['digest'], key(), confirm]
+        result = self.api.workbench_library_binding_apply(*args)
+        self.assertEqual(result, self.api.workbench_library_binding_apply(*args))
+        return result['binding_ids'][0]
+
+    def test_binding_preview_and_generation_without_classification(self):
+        self.bind()
+        preview = lines(self.api, self.shop, 'preview')
+        self.assertEqual(self.api._patrol_simulate(preview.run_id, preview)['generatable'], 1)
+        self.assertEqual(preview.decision['selection']['mode'], 'binding')
+        line = self.bound_line([55, 56])
+        usage = self.env[USAGE].browse(self.api._patrol_reserve(line))
+        self.assertEqual(usage.library_id, self.library)
+        self.assertEqual(line.decision['selection']['available'], 1)
+        self.assertEqual(line.decision['selection']['mode'], 'binding')
+        self.api._patrol_generate(line, usage)
+        self.assertEqual(line.state, 'generating', line.decision)
+        records = self.api.workbench_library_binding_list(self.library.id)
+        self.assertEqual(records['rows'][0]['usage'], 'used')
+        self.assertFalse(self.api._patrol_candidates(line, preview=True))
+        self.assertIn(usage.group_key, self.api._patrol_history(line.decision['target'])['groups'])
+
+    def test_changed_bindings_release_before_submit(self):
+        line = self.ready(lines(self.api, self.shop), 'skirt')
+        with self.assertRaises(ValidationError):
+            self.bind(False)
+        bid = self.bind()
+        usage = self.env[USAGE].browse(self.api._patrol_reserve(line))
+        args = [bid, 1, key()]
+        result = self.api.workbench_library_binding_unbind(*args)
+        self.assertEqual(self.api.workbench_library_binding_unbind(*args), result)
+        self.api._patrol_generate(line, usage)
+        self.assertEqual((line.state, usage.state), ('ready', 'released'))
+        self.assertFalse(usage.plan_id)
+        self.api._patrol_reserve(line)
+        self.assertEqual(line.state, 'waiting_library')
+
+    def test_existing_product_facts_require_confirmation_without_patrol_reference(self):
+        line = self.ready(lines(self.api, self.shop), None)
+        line._set(dict(decision=dict(line.decision, reference=None)))
+        self.env[PREFIX + 'task']._append(dict(case_id=self.case.id, snapshot_id=self.snap.id,
+            task_type='product.facts', payload={}, state='succeeded', result=dict(
+                facts=[dict(name='服装类别', value='半身裙', category='visual')])))
+        with self.assertRaises(ValidationError):
+            self.bind(False)
+
+    def test_duplicate_and_unverified_rejected(self):
+        self.bind()
+        rows = [dict(shop_id=self.shop.id, item_id=ITEM)]
+        for invalid in (rows, rows * 2, [dict(rows[0], item_id='MLM2')]):
+            preview = self.api.workbench_library_binding_preview(self.library.id, invalid)
+            self.assertFalse(preview['can_apply'])
+            with self.assertRaises(ValidationError):
+                self.api.workbench_library_binding_apply(self.library.id, invalid, preview['digest'], key(), True)
+
+    def test_archived_after_reservation_falls_back_to_eligible_gallery(self):
+        self.bind()
+        line = self.bound_line([55, 56])
+        usage = self.env[USAGE].browse(self.api._patrol_reserve(line))
+        self.library._set(dict(collection_archived=True))
+        self.api._patrol_generate(line, usage)
+        self.assertEqual((line.state, usage.state), ('ready', 'released'))
+        self.assertFalse(usage.plan_id)
+        self.api._patrol_reserve(line)
+        self.assertTrue(line.decision['category']['pending'])
+
+    def test_binding_is_not_exclusive_and_exhaustion_returns_to_ordinary_pool(self):
+        other = self.extra_group(66, sold='100000')
+        line = self.ready(lines(self.api, self.shop))
+        self.bind()
+        usage = self.env[USAGE].browse(self.api._patrol_reserve(line))
+        self.assertEqual(usage.library_id, self.library)
+        usage._set(dict(state='used', used_at=fields.Datetime.now()))
+        line._set(dict(state='skipped'))
+        other_line = self.ready(lines(self.api, self.shop))
+        result = self.env[USAGE].browse(self.api._patrol_reserve(other_line))
+        self.assertEqual(result.library_id, other)
+        self.assertEqual(other_line.decision['selection']['mode'], 'automatic')
+        self.assertEqual(other_line.decision['selection']['used'], 1)
+
+    def test_same_listing_several_groups_and_reader_access(self):
+        from odoo.exceptions import AccessError
+        original = self.library
+        self.bind()
+        self.library = self.extra_group(67, category=None)
+        self.bind()
+        line = self.ready(lines(self.api, self.shop))
+        self.assertEqual(len(self.api._patrol_candidates(line, preview=True)), 2)
+        self.assertEqual(self.api.workbench_library_binding_list(original.id)['total'], 1)
+        with self.assertRaises(AccessError):
+            self.api.with_user(self.reader).workbench_library_binding_list(original.id)
+        self.assertEqual(self.api.workbench_library_binding_list(self.library.id)['total'], 1)
+
+    def test_batch_multiple_shops_and_recollection_follow_stable_source(self):
+        from .test_garment_binding import store, target
+        payload = dict(self.library.payload, reference_item_id='811902')
+        self.library._set(dict(payload=payload, result_hash=bounded(payload)))
+        second = self.env['meli.independent.store'].create(store(710))
+        shops = {shop.id: shop for shop in (self.shop, second)}
+        rows = [dict(shop_id=self.shop.id, item_id=ITEM), dict(shop_id=second.id, item_id='MLM11'),
+                dict(shop_id=second.id, item_id='MLM12')]
+
+        def verify(shop_id, item_id):
+            return [dict(target=target(shops[shop_id], item_id), reason='')]
+
+        with patch.object(type(self.api), '_patrol_targets', side_effect=verify):
+            preview = self.api.workbench_library_binding_preview(self.library.id, rows)
+            response = self.api.workbench_library_binding_apply(self.library.id, rows, preview['digest'], key())
+            self.assertEqual(len(response['binding_ids']), 3)
+        replacement = self.extra_group(71)
+        payload = dict(replacement.payload, research_candidate=self.library.payload['research_candidate'],
+                       reference_item_id='811902', selected_variant=dict(library_id=self.library.id))
+        replacement._set(dict(payload=payload, result_hash=bounded(payload)))
+        self.library._set(dict(collection_archived=True))
+        self.assertEqual(self.api.workbench_library_binding_list(replacement.id)['total'], 3)
+        line = self.ready(lines(self.api, self.shop), 'skirt')
+        self.assertEqual(self.api._patrol_candidates(line, preview=True)[0]['library_id'], replacement.id)
+        self.assertFalse(self.api._library_preferences(target(second, ITEM)))
+
+    def test_variant_history_does_not_consume_sibling_or_reset_on_rebind(self):
+        from .test_patrol_allocation import platform
+        self.platform.return_value = platform([(1, 'blue'), (2, 'pink')])
+        bid = self.bind()
+        blue, pink = lines(self.api, self.shop).sorted('id')
+        self.ready(blue)
+        usage = self.env[USAGE].browse(self.api._patrol_reserve(blue))
+        usage._set(dict(state='used', used_at=fields.Datetime.now()))
+        blue._set(dict(state='skipped'))
+        self.assertEqual(self.api.workbench_library_binding_list(self.library.id)['rows'][0]['usage'], 'partial')
+        self.api.workbench_library_binding_unbind(bid, 1, key())
+        self.bind()
+        self.assertFalse(self.api._patrol_candidates(blue, preview=True))
+        self.assertEqual(self.api._patrol_candidates(pink, preview=True)[0]['library_id'], self.library.id)

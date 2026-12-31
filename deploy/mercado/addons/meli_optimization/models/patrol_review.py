@@ -306,7 +306,7 @@ class PatrolReview(models.Model):
         decision = dict(line.decision, eligible=result['eligible'], reasons=result['reasons'], redo=redo)
         if result['eligible']:
             state = 'preparing'
-            for name in ('reference', 'allocation', 'category', 'generation', 'candidate_count', 'expected_revision'):
+            for name in ('reference', 'allocation', 'selection', 'category', 'generation', 'candidate_count', 'expected_revision'):
                 decision.pop(name, None)
         line._set(dict(state=state, reasons=result['reasons'], decision=decision, redo_checkpoint=None,
                        retry_count=0, next_retry_at=False))
