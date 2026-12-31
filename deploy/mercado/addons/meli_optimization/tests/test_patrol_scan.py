@@ -114,6 +114,28 @@ class TestPatrolScan(TransactionCase):
             self.step(run)
         self.fail('scan did not stop')
 
+    def test_archive_history_preserves_detail_and_future_runs(self):
+        run = self.finish(self.begin())
+        self.assertEqual(run.state, 'complete')
+        before = self.ui.workbench_patrol_runs()
+        params = self.env['ir.config_parameter'].sudo()
+        prefix = f'meli_optimization.patrol_history_archived.{self.env.company.id}.'
+        params.set_param(prefix + str(self.shop.id + 1), str(run.id))
+        self.assertEqual(self.ui.workbench_patrol_runs()['total'], 1)
+        params.set_param(prefix + str(self.shop.id), str(run.id))
+        empty = self.ui.workbench_patrol_progress('history', before['version'])
+        self.assertEqual((empty['rows'], empty['total'], empty['counts']), ([], 0, {}))
+        self.assertEqual(self.ui.workbench_patrol_runs(run_id=run.id)['total'], 1)
+        self.assertEqual(self.ui.workbench_patrol_lines(run.id)['total'], len(run.line_ids))
+        new = self.begin()
+        self.assertEqual([r['id'] for r in self.ui.workbench_patrol_runs()['rows']], [new.id])
+        params.set_param(prefix + str(self.shop.id), f'{run.id},{new.id}')
+        self.assertEqual(self.ui.workbench_patrol_runs()['total'], 1)
+        new._set(dict(state='incomplete'))
+        self.assertEqual(self.ui.workbench_patrol_runs()['total'], 0)
+        params.set_param(prefix + str(self.shop.id), False)
+        self.assertEqual(self.ui.workbench_patrol_runs()['total'], 2)
+
     def test_expiring_credential_stops_before_read(self):
         run = self.begin()
         self.shop.write(dict(expires_at=fields.Datetime.now() + timedelta(seconds=30)))

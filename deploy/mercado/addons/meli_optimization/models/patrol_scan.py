@@ -522,6 +522,17 @@ class PatrolScan(models.Model):
             for shop in shops.values()])
         if run_id:
             domain &= fields.Domain('id', '=', run_id)
+        elif not lines:
+            # Archive only the history list. Jobs, approvals and deep links still
+            # need the original runs, even after their scans have finished.
+            params = self.env['ir.config_parameter'].sudo()
+            for shop_id in shops:
+                key = f'meli_optimization.patrol_history_archived.{self.env.company.id}.{shop_id}'
+                raw = params.get_param(key, '')
+                archived = [int(v) for v in raw.split(',') if re.fullmatch(r'[1-9][0-9]{0,9}', v) and _id(int(v))]
+                if archived:
+                    domain &= ~fields.Domain([('shop_id', '=', shop_id), ('id', 'in', archived),
+                                              ('state', 'in', ['complete', 'incomplete'])])
         if policy_id:
             domain &= fields.Domain('policy_id', '=', policy_id)
         result = self._patrol_page(domain, shops, page, lines, filters, run_id, policy_id, version, detail)
