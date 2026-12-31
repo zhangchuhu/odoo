@@ -249,6 +249,34 @@ class TestPatrolGeneration(PatrolGenerationCase):
         self.assertNotEqual(update['version'], version)
         self.assertEqual(update['rows'][0]['downstream']['generating'], 1)
 
+    def test_waiting_image_detail_and_progress_version(self):
+        line, _ = self.reserve()
+        tasks = self.tasks.browse(self.api._patrol_generate_step(line)['task_ids'])
+        tasks._set(dict(state='running', lease_epoch=1,
+                        lease_expires_at=fields.Datetime.now() - timedelta(minutes=1),
+                        status_detail={'code': 'host_color_required'}))
+        rid = line.run_id.id
+        detail = dict(page=0, filters={})
+        initial = self.api.workbench_patrol_runs(run_id=rid, detail=detail)
+        self.assertEqual(initial['rows'][0]['downstream']['image_waiting'], 1)
+        progress = initial['lines']['rows'][0]['image_progress']
+        self.assertEqual(progress['waiting'], len(tasks))
+        self.assertIn('颜色', progress['interruptions'][0]['reason'])
+        self.assertFalse(progress['interruptions'][0]['can_recover'])
+
+        def poll(version):
+            return self.api.workbench_patrol_progress('detail', version, 0, rid, detail=detail)
+
+        self.assertEqual(poll(initial['version']), {'unchanged': True})
+        tasks[0]._set(dict(state='waiting', status_detail={'code': 'image_result_unknown'}))
+        update = poll(initial['version'])
+        self.assertNotEqual(update['version'], initial['version'])
+        tasks[0]._set(dict(lease_epoch=2))
+        renewed = poll(update['version'])
+        self.assertNotEqual(renewed['version'], update['version'])
+        self.assertEqual(renewed['lines']['rows'][0]['image_progress']['interruptions'][0]['epoch'], 2)
+        self.assertEqual(poll(renewed['version']), {'unchanged': True})
+
     def test_live_image_progress_and_scoped_review(self):
         line, usage = self.reserve()
         first = self.api._patrol_generate_step(line)

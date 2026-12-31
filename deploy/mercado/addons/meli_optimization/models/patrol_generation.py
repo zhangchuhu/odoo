@@ -122,7 +122,8 @@ class PatrolGeneration(models.Model):
                 key = 'failed'
             if key == 'waiting' and details:
                 requested = code == 'image_recovery_requested'
-                reason = ('图片服务未及时续约，正在等待原服务查找生成进度。' if state == 'running'
+                reason = ('无法确认商品颜色，请重新选择服装参考图并核对同色依据。' if code == 'host_color_required'
+                          else '图片服务未及时续约，正在等待原服务查找生成进度。' if state == 'running'
                           else '原图片文件或记录校验失败，已暂停自动重试，请核对原任务。' if code == 'image_checkpoint_invalid'
                           else '生成结果未返回，等待重新排队。' if code == 'image_result_unknown'
                           else '图片服务暂不可用，等待恢复。' if code == 'image_capability_unavailable'
@@ -133,7 +134,9 @@ class PatrolGeneration(models.Model):
             row[key] += 1
             if stamp is not None:
                 # Include retries and lease expiry, but not routine heartbeat extensions.
-                stamp.append([lid, number, tid, key, (code, epoch) if key == 'waiting' else report_hash, bool(expires and expires > now) if key == 'review' else None])
+                stamp.append([lid, number, tid, key,
+                              [code, epoch] if key == 'waiting' else report_hash,
+                              bool(expires and expires > now) if key == 'review' else None])
         for row in results.values():
             row['state'] = ('image_review' if row['review'] else 'generating' if row['running']
                             else 'image_queued' if row['queued'] else 'image_waiting' if row['waiting']
