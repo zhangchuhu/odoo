@@ -107,6 +107,10 @@
             <t t-if="d.reference.reason"> · <t t-esc="d.reference.reason"/></t>
             · 爆款图库 #<t t-esc="d.allocation.library_id"/> · <t t-esc="d.allocation.source_platform"/> <t t-esc="d.allocation.source_item_id"/>
           </p>
+          <div t-if="d.manual_reviews?.[state.selected]" class="pt-warning" role="status">
+            当前图片由人工确认使用，未通过自动质检。
+            <t t-if="d.manual_reviews[state.selected].composition_changed">质检发现构图偏差，请对照爆款构图核对展示方式、取景和背景。</t>
+          </div>
           <div t-if="d.binding_change" class="pt-warning">图库绑定已变化。本轮沿用生成时的服装参考图，请对照待发布图片审批。</div>
           <div t-if="d.snapshot_changed" class="pt-warning">商品快照已更新。这里展示的是原快照生成的图片，请驳回重做或跳过本轮。</div>
           <div t-if="d.version_changed and !d.binding_change" class="pt-warning">公司图库已有新版本，本轮沿用生成时的参考图。</div>
@@ -137,9 +141,12 @@
                 <img t-att-src="media(slot.artifact_id,300)" draggable="false" t-att-alt="'第 '+(slot_index+1)+' 张'"/>
                 <span t-esc="slot_first ? '★ 主图' : slot_index + 1"/>
                 <b t-if="chart(slot)">尺码表</b>
+                <b t-elif="d.manual_reviews?.[slot.artifact_id]" t-esc="d.manual_reviews[slot.artifact_id].composition_changed ? '构图偏差' : '人工确认'"/>
               </button>
             </div>
-            <small>质检通过 <t t-esc="d.default_slots.filter(x => x.kind === 'generated').length"/> 张 · 爆款共 <t t-esc="d.allocation.indices.length"/> 个构图 · 本组限 <t t-esc="limit"/> 张</small>
+            <t t-set="manualCount" t-value="Object.keys(d.manual_reviews || {}).length"/>
+            <small>质检通过 <t t-esc="d.default_slots.filter(x => x.kind === 'generated').length - manualCount"/> 张
+              <t t-if="manualCount"> · 人工确认 <t t-esc="manualCount"/> 张</t> · 爆款共 <t t-esc="d.allocation.indices.length"/> 个构图 · 本组限 <t t-esc="limit"/> 张</small>
             <div class="pt-warning" t-if="partial">
               <span t-if="d.failed.length">生成或质检失败 · 第 <t t-esc="numbers(d.failed)"/> 张　</span>
               <span t-if="d.skipped.length">已跳过 · 第 <t t-esc="numbers(d.skipped)"/> 张　</span>

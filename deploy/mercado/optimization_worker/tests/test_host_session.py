@@ -37,6 +37,7 @@ class HostSessionTests(unittest.TestCase):
         self.store.enqueue('request-1', 'image.generate', self.payload, self.context)
         action=self.store.next()
         plan={'selected_reference_ids':['2'],'garment_facts':{'required':['garment_type:dress'],'forbidden':[]},
+              'composition':dict(display='model',framing='full',focus='garment'),
               'classification':'back','source_evidence':[{'source_id':'2','angle':'front','roles':['model'],'information_score':90}],
               'garment_instances':['dress'], 'length_lock':{'dress':{'source_id':'2','hem':'lower_calf'}},'viewed_digests':action['input_digests']}
         self.store.plan('request-1',plan)
@@ -63,6 +64,7 @@ class HostSessionTests(unittest.TestCase):
         action = self.store.next()
         self.assertEqual(action['action'], 'select_references')
         plan = {'selected_reference_ids': ['2'], 'target_color':'red', 'garment_facts': {'required':['garment_type:dress'], 'forbidden':[]},
+                'composition':dict(display='model',framing='full',focus='garment'),
                 'classification': 'front', 'source_evidence':[{'source_id':'2','angle':'front','roles':['model'],'information_score':90,'observed_color':'red'}],
                 'garment_instances':['dress'], 'length_lock':{'dress':{'source_id':'2','hem':'lower_calf'}}, 'viewed_digests': action['input_digests']}
         self.store.plan('request-1', plan)
@@ -126,7 +128,7 @@ class HostSessionTests(unittest.TestCase):
         self.context['snapshot']['payload'] = {'title': 'Conjunto'}
         self.store.enqueue('request-1', 'image.generate', self.payload, self.context)
         action = self.store.next()
-        plan = {'selected_reference_ids':['2'], 'garment_facts':{'required':['garment_type:dress'],'forbidden':[]}, 'classification':'front', 'source_evidence':[{'source_id':'2','angle':'front','roles':['model'],'information_score':90}], 'garment_instances':['dress'], 'length_lock':{'dress':{'source_id':'2','hem':'lower_calf'}}, 'viewed_digests':action['input_digests']}
+        plan = {'selected_reference_ids':['2'], 'garment_facts':{'required':['garment_type:dress'],'forbidden':[]}, 'composition':dict(display='model',framing='full',focus='garment'), 'classification':'front', 'source_evidence':[{'source_id':'2','angle':'front','roles':['model'],'information_score':90}], 'garment_instances':['dress'], 'length_lock':{'dress':{'source_id':'2','hem':'lower_calf'}}, 'viewed_digests':action['input_digests']}
         self.store.plan('request-1', plan)
         action = self.store.next()
         self.store.adaptation('request-1', {'viewed_digests':action['input_digests'], 'texts':[], 'regions':[

@@ -4,6 +4,21 @@ from optimization_worker.outfit_plan import validate_and_render
 class OutfitPlanTests(unittest.TestCase):
     def setUp(self):
         self.plan={'classification':'front','source_evidence':[{'source_id':'a','angle':'front','roles':['model'],'information_score':90},{'source_id':'b','angle':'back','roles':['hem_detail'],'information_score':80}], 'selected_reference_ids':['a','b'],'garment_facts':{'required':['garment_type:dress'],'forbidden':['decoration:bow']},'garment_instances':['dress']}
+    def test_product_detail_keeps_crop_even_with_full_length_reference(self):
+        for focus in ('sleeve', 'collar', 'fabric'):
+            plan = dict(self.plan, classification='detail or flat lay',
+                        composition=dict(display='flat_lay', framing='detail', focus=focus),
+                        length_lock={'dress': dict(source_id='a', hem='lower_calf')})
+            _, prompt = validate_and_render(plan, ['a','b'], {'a':'a'*64, 'b':'b'*64})
+            self.assertIn('flat lay', prompt)
+            self.assertIn('close-up of the ' + focus, prompt)
+            self.assertIn('Do not zoom out', prompt)
+            self.assertNotIn('Reveal or cover', prompt)
+            self.assertIn('lower calf', prompt)
+        with self.assertRaises(ValueError):
+            validate_and_render(dict(plan, composition=dict(plan['composition'], focus='copy a portrait')),
+                                ['a','b'], {'a':'a'*64, 'b':'b'*64})
+
     def test_valid_order_and_fixed_prompt(self):
         _, prompt = validate_and_render(self.plan,['a','b'],{'a':'a'*64,'b':'b'*64})
         self.assertIn('Image 1 is the edit target',prompt)

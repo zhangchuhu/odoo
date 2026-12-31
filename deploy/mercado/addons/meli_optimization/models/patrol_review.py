@@ -10,6 +10,7 @@ from ..domain.patrol_target import verified_targets
 from ..domain.screening import ScreeningCheckError, timestamp
 from .garment_generation import _id
 from .optimization import PREFIX, bounded
+from .patrol_generation import _composition_changed
 from .patrol_policy import _identity, _utc
 from .patrol_run import LINE
 from .patrol_scan import _groups, _order_page, restart_orders
@@ -120,6 +121,17 @@ class PatrolReview(models.Model):
         manifest['digest'] = bounded(manifest)
         return manifest
 
+    def _patrol_manual_reviews(self, slots):
+        # Display metadata only. Do not change the signed approval manifest or
+        # associate the original size chart with the task's generated image.
+        artifacts = {s['task_id']: s['artifact_id'] for s in slots if s['kind'] == 'generated'}
+        reviews = {}
+        for task in self.env[PREFIX + 'task'].browse(list(artifacts)):
+            qc = (task.result or {}).get('visual_qc') or {}
+            if qc.get('status') == 'manual_accepted':
+                reviews[artifacts[task.id]] = dict(composition_changed=_composition_changed(qc.get('report') or {}))
+        return reviews
+
     @api.model
     def workbench_patrol_review(self, line_id: int) -> dict:
         line = self._patrol_review_line(line_id)
@@ -135,6 +147,7 @@ class PatrolReview(models.Model):
         changed = bool(reference['garment_id'] and self.env[PREFIX + 'garment'].browse(
             reference['garment_id']).current_version_id.id != reference['version_id'])
         return dict(manifest, state=line.state, revision=line.revision, shop_name=line.shop_id.name,
+                    manual_reviews=self._patrol_manual_reviews(manifest['default_slots']),
                     run_id=line.run_id.id, target=line.decision['target'], reference=reference,
                     reference_artifact_ids=plan['source_artifact_ids'], version_changed=changed,
                     allocation=line.decision['allocation'], target_artifact_ids=plan['target_artifact_ids'],

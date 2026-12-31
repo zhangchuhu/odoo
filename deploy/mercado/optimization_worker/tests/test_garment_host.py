@@ -57,6 +57,7 @@ class GarmentHost(unittest.TestCase):
                          observed_color='white' if s == '2' else 'black') for s in self.chosen]
         return dict(selected_reference_ids=refs + ['12'], target_color='black', source_evidence=evidence,
                     classification=angle, garment_instances=['dress'],
+                    composition=dict(display='hanger', framing='full', focus='garment'),
                     length_lock={'dress': dict(source_id='1', hem='lower_calf')},
                     garment_facts=dict(required=['garment_type:dress','color:white'], forbidden=[]),
                     viewed_digests=self.store.next(request_id=target)['input_digests'])
@@ -72,6 +73,7 @@ class GarmentHost(unittest.TestCase):
         usage = self.store.inspect(target)['quality_cycle']['attempts'][0]['usage']
         paths = result['invocation']['referenced_image_paths']
         self.assertEqual(paths, [action['image_paths'][i] for i in [target]+usage['selected_reference_ids']])
+        self.assertEqual(action['target_path'], paths[0])
         self.assertEqual(set(action['image_paths'].values()), set(paths))
         self.assertNotIn('white', result['invocation']['prompt'])
         self.assertIn('black', result['invocation']['prompt'])
@@ -79,6 +81,38 @@ class GarmentHost(unittest.TestCase):
         self.assertEqual(usage['excluded']['3'], 'size_chart')
         self.assertEqual(set(usage['excluded']), set(self.chosen)-set(usage['selected_reference_ids']))
         return usage, result
+
+    def test_hanger_back_never_inherits_reference_model_on_retry(self):
+        _, invocation = self.generate()
+        prompt = invocation['invocation']['prompt']
+        self.assertIn('hanger', prompt)
+        self.assertIn('back view', prompt)
+        self.assertIn('Do not introduce a person', prompt)
+        self.assertNotIn('Reveal or cover', prompt)
+        qc = self.candidate(invocation, 'black')
+        qc['skill_report'].update(decision='reject', primary_defect='pose_changed',
+                                  critical_defects=['layout_changed', 'pose_changed'])
+        qc['checks'][3].update(status='failed', evidence='A person replaces the hanger')
+        self.store.qc('14', qc)
+        retry = self.store.dispatch('14', caps(), self.store.next()['input_digests'])['invocation']
+        self.assertEqual(retry['referenced_image_paths'], invocation['invocation']['referenced_image_paths'])
+        correction = retry['prompt'].split('Correction:')[-1]
+        self.assertIn('hanger', correction)
+        self.assertNotIn('body position', correction)
+
+    def test_missing_or_changed_target_composition_cannot_dispatch(self):
+        plan = self.start()
+        composition = plan.pop('composition')
+        with self.assertRaisesRegex(ValueError, 'composition'):
+            self.store.plan('14', plan)
+        plan['composition'] = composition
+        self.store.plan('14', plan)
+        self.assertEqual(self.store.next()['composition'], composition)
+        self.store.adaptation('14', dict(viewed_digests=plan['viewed_digests'], texts=[], regions=[
+            dict(index=0, decision='direct', source_ids=plan['selected_reference_ids'], detail='visible')]))
+        with self.assertRaisesRegex(ValueError, 'composition'):
+            self.store.plan('14', dict(plan, composition=dict(composition, display='model')))
+        self.assertFalse(self.store.dispatch('14', caps(), {})['should_invoke'])
 
     def test_twelve_sources_two_angles(self):
         front, back = [self.generate(t)[0]['selected_reference_ids'] for t in ('13','14')]

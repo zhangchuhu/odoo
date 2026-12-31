@@ -178,6 +178,18 @@ means the repository virtual environment with the PYTHONPATH above.
    every source), `garment_facts` (`required` and `forbidden` bounded codes),
    `garment_instances`, target-angle `classification`, and `viewed_digests` (the
    complete `input_digests` returned by next). The host builds the edit prompt.
+   For ordinary images inspect `target_path` first and include a top-level
+   `composition` object in the plan. Pick exactly one value per key from
+   `composition_options`, for example
+   `{"display":"hanger","framing":"full","focus":"garment"}` with
+   `classification="back"` for a rear hanger view. A flat sleeve close-up uses
+   `{"display":"flat_lay","framing":"detail","focus":"sleeve"}`.
+   Describe only the best-seller target. Keep the classification and composition
+   unchanged on revision. For infographics retain the separate per-panel inventory.
+   Images after the first supply the garment only, including its length and color.
+   During review compare the candidate against the original target for subject,
+   crop, orientation, props and scene. Reject a new portrait in a product shot
+   or a wider crop in a detail shot as `layout_changed`.
    For every garment edit, include a top-level `length_lock`. List the actual SOURCE
    pieces in `garment_instances`, independently of target clothing and panel count.
    A dress is `dress`, a skirt is `skirt`, trousers/shorts are `pants`. Split sets

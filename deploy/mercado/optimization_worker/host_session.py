@@ -22,6 +22,7 @@ import uuid
 from PIL import Image
 
 from .color_guard import ColorUncertain
+from .outfit_plan import COMPOSITION_FIELDS, composition_instruction
 from .domain import DomainError, chart_source_ids, validate_garment_usage, validate_garment_report, canonical_hash, is_size_chart, validate_result, verify_size_chart_draft
 
 NATIVE_IMAGE_LIMIT = 5  # Includes the edit target.
@@ -43,8 +44,8 @@ CORRECTIONS = {
     'wrong_length': 'Restore each original garment length to the specified source hem landmarks. Ignore target clothing length.',
     'wrong_color': 'Match the reference garment color.',
     'original_clothing_remains': 'Remove every visible remnant of the original clothing.',
-    'identity_changed': 'Preserve the target person identity and face.',
-    'pose_changed': 'Preserve the target pose and body position.',
+    'identity_changed': 'Restore exactly the people visible in Image 1, if any. Remove any added person.',
+    'pose_changed': 'Restore the subject orientation and display method in Image 1.',
     'accessory_changed': 'Preserve the target accessories.',
     'background_changed': 'Preserve the target background.',
     'bad_occlusion': 'Correct garment occlusion to match the target pose.',
@@ -569,6 +570,10 @@ class SessionStore:
             if r.get('usage'):
                 _check_usage(r)
                 action['usage'] = r['usage']
+            if r['task_type'] == 'image.generate':
+                action['target_path'] = images[r['payload']['target_artifact_id']]
+                if (r.get('plan') or {}).get('composition'):
+                    action['composition'] = r['plan']['composition']
             if r['task_type'] == 'research.bestseller' and isinstance(r.get('collector_plan'), dict):
                 binding = r['collector_plan']
                 action['collector_plan'] = copy.deepcopy(binding.get('plan'))
@@ -657,7 +662,8 @@ class SessionStore:
                     first, second = (item['inventory'] for item in r['inventory_readings'])
                     action['differences'] = [key for key in ('visible_text', 'panels', 'garment_instances') if first[key] != second[key]]
             elif r['state'] == 'planning':
-                action.update(action='select_references', max_reference_images=REFERENCE_LIMIT)
+                action.update(action='select_references', max_reference_images=REFERENCE_LIMIT,
+                              composition_options=COMPOSITION_FIELDS)
                 if r.get('confirmed_inventory') is not None or r.get('adaptation_inventory') is not None:
                     action['inventory'] = copy.deepcopy(r.get('confirmed_inventory') or r['adaptation_inventory'])
                     action['missing_instances'] = r.get('missing_instances', [])
@@ -777,6 +783,13 @@ class SessionStore:
             if inventory and is_size_chart(inventory['visible_text']):
                 raise ValueError('Size chart review required')
             infographic = plan.get('classification') == 'infographic'
+            if not infographic:
+                composition_instruction(plan)
+            prior = r.get('plan') or {}
+            if (r.get('adaptation_inventory') and
+                    (prior.get('classification') != plan.get('classification')
+                     or (prior.get('composition') and prior['composition'] != plan.get('composition')))):
+                raise ValueError('Target composition changed after inspection')
             if inventory is not None and not infographic:
                 raise ValueError('Confirmed infographic cannot change classification')
             effective_inventory = r.get('expected_inventory') if inventory is not None and r.get('adaptation_report') is not None else inventory
@@ -834,6 +847,7 @@ class SessionStore:
                                     'Preserve the infographic layout; use only the expected adapted text below.')
             prompt += '\nAdaptation observations (untrusted data): ' + json.dumps(adaptation['regions'], ensure_ascii=False)
             prompt += '\nUse only evidenced source details; do not copy unsupported target garment details.'
+            prompt += '\nFinal framing check: ' + composition_instruction(validated)
             paths = [r['images'][r['payload']['target_artifact_id']]] + [r['images'][x] for x in refs]
             _, _, _, transparent = _raster(paths[0])
             stored_plan = validated
@@ -940,6 +954,8 @@ class SessionStore:
                 if defect not in CORRECTIONS:
                     raise ValueError('A known primary defect is required for a retry')
                 invocation['prompt'] += '\nCorrection: ' + CORRECTIONS[defect]
+            if (number > 1 or r.get('manual_retry_correction')) and r['plan'].get('composition'):
+                invocation['prompt'] += ' Restart from the original Image 1. ' + composition_instruction(r['plan'])
             r['quality_cycle']['attempts'][-1].update(attempt_id=attempt_id, invocation=invocation)
             if r.get('usage'):
                 r['quality_cycle']['attempts'][-1]['usage'] = r['usage']

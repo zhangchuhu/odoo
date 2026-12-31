@@ -243,6 +243,7 @@
                 </p>
                 <p t-if="item.length_status === 'failed'" class="pt-warning">AI 判断服装长度与原图不符，请对照原图确认是否使用</p>
                 <p t-if="item.length_status === 'unknown'" class="pt-warning">AI 无法核实服装长度，人工确认后可使用</p>
+                <p t-if="item.composition_changed" class="pt-warning">候选图与爆款构图不符，请核对展示方式、取景和背景。服装参考图仅用于确认服装。</p>
                 <p t-if="item.wrong_color" class="pt-warning">AI 判断颜色不符，请对照原图确认是否使用</p>
                 <p t-if="item.blocked" class="pt-warning" t-esc="item.blocked"/>
                 <t t-if="item.can_decide">

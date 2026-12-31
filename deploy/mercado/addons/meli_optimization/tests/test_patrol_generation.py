@@ -303,7 +303,7 @@ class TestPatrolGeneration(PatrolGenerationCase):
         token, epoch = claim['lease_token'], claim['lease_epoch']
         candidate = self.garment_response(task, usage.plan_id, 84)
         image, report = candidate['image'], candidate['visual_qc']['report']
-        report['skill_report'].update(decision='reject', primary_defect='wrong_color', critical_defects=['wrong_color'])
+        report['skill_report'].update(decision='reject', primary_defect='wrong_color', critical_defects=['wrong_color', 'layout_changed'])
         report['checks'][1].update(status='failed', observed_color='white', evidence='unexpected color')
         task.checkpoint(token, epoch, 'intent', dict(request_id='fixture', state='unknown'))
         task.host_progress(token, epoch, 'fixture', 'review_required', review_seq=1)
@@ -317,12 +317,15 @@ class TestPatrolGeneration(PatrolGenerationCase):
         item, = row['image_progress']['reviews']
         self.assertTrue(item['can_decide'])
         self.assertTrue(item['wrong_color'])
+        self.assertTrue(item['composition_changed'])
         receipt = self.api.workbench_image_review_decide(line.case_id.id, item['task_id'], 'manual_accept',
             item['seq'], item['sha256'], item['hash'], '', 'c'*32)
         self.assertEqual(receipt['state'], 'succeeded')
         result = self.api._patrol_collect(line)
         self.assertEqual(result['state'], 'review')
         self.assertEqual([s['task_id'] for s in result['slots'] if s['kind'] == 'generated'], tasks.ids)
+        self.assertEqual(self.api._patrol_manual_reviews(result['slots']),
+                         {str(image['artifact_id']): {'composition_changed': True}})
         self.assertEqual(tasks[1:].mapped('result'), siblings)
 
     def test_partial_retry_unknown_and_bad_qc(self):

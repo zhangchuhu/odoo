@@ -61,6 +61,25 @@ class TestPatrolBrowser(PatrolReviewCase, HttpCase):
         """, login=self.editor.login, timeout=60)
         self.env.invalidate_all()
 
+    def test_composition_warning_follows_the_manual_image_only(self):
+        line, usage = self._generate()
+        second = line.decision['generation']['slots'][1]['artifact_id']
+        self.enterContext(patch.object(type(self.api), '_patrol_manual_reviews',
+                                       return_value={second: dict(composition_changed=True)}))
+        self._review_browser("""
+                const detail = await wait(() => document.querySelector('.mw-review .rv-detail'));
+                const tiles = () => all('.mw-review [data-slot]');
+                await wait(() => tiles().length === 4);
+                if (!detail.innerText.includes('质检通过 2 张') || !detail.innerText.includes('人工确认 1 张')
+                    || !tiles()[1].innerText.includes('构图偏差')) throw Error('Wrong manual QC counts or marker');
+                tiles()[1].click();
+                await wait(() => detail.innerText.includes('质检发现构图偏差'));
+                tiles()[3].click();
+                await wait(() => !detail.innerText.includes('质检发现构图偏差'));
+        """)
+        self.assertFalse(self.calls)
+        self.send.assert_not_called()
+
     def test_skip_after_binding_change(self):
         line, usage = self._generate()
         self.api.workbench_garment_binding_unbind(usage.reference['binding_id'], usage.reference['binding_rev'], key())

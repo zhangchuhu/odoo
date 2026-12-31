@@ -14,6 +14,18 @@ from .patrol_scan import _mark_missed
 from .patrol_usage import USAGE, _object
 
 
+def _composition_changed(report):
+    defects = {'layout_changed', 'background_changed', 'pose_changed', 'identity_changed',
+               'missing_infographic_instance'}
+    for name in ('skill_report', 'comparison_report'):
+        assessment = _object(report.get(name))
+        if (assessment.get('primary_defect') in defects
+                or defects.intersection(assessment.get('critical_defects') or [])):
+            return True
+    return any(check.get('name') in ('identity_pose', 'scene_lighting_framing') and check.get('status') == 'failed'
+               for check in report.get('checks') or [])
+
+
 class _VersionChanged(ValidationError):
     """An undispatched selection needs fresh clothing evidence and classification."""
 
@@ -148,7 +160,8 @@ class PatrolGeneration(models.Model):
         item = dict(task_id=task.id, number=number, artifact_id=evidence.get('candidate_artifact_id'),
                     target_id=task.payload['target_artifact_id'], seq=evidence.get('review_seq'),
                     sha256=evidence.get('candidate_sha256'), hash=detail.get('review_report_hash'),
-                    wrong_color=wrong, length_status=report.get('length_status'),
+                    wrong_color=wrong, composition_changed=_composition_changed(report),
+                    length_status=report.get('length_status'),
                     reference_ids=_object(report.get('usage')).get('selected_reference_ids', []),
                     checks=[dict(name=c['name'], status=c['status'], evidence=c.get('evidence', ''))
                             for c in report.get('checks', []) if c.get('status') != 'passed'])

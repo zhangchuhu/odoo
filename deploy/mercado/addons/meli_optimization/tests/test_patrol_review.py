@@ -58,6 +58,7 @@ class TestPatrolReview(PatrolReviewCase):
         line, usage = self.generated()
         detail = self.api.workbench_patrol_review(line.id)
         a, b, c, d, chart = detail['slots']
+        self.assertEqual(detail['manual_reviews'], {})
         self.assertEqual(detail['scope']['selected_group_variant_ids'], line.members)
         self.assertEqual(detail['scope']['variant_picture_limit'], 5)
         self.assertEqual(detail['revision'], line.revision)

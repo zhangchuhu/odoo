@@ -1,7 +1,7 @@
 """Validate host-observed clothing references and render a code-owned prompt.
 
 Structural validation cannot establish that the host actually viewed images.
-Infographics remain unavailable until literal inventory is implemented.
+Infographics use a separate per-panel inventory.
 """
 import copy
 import json
@@ -92,6 +92,39 @@ def garment_usage(selection, plan, target):
     return usage
 
 
+# Observed on the best-seller image, independently of the garment source angles.
+COMPOSITION_FIELDS = {
+    'display': ('model', 'hanger', 'flat_lay', 'mannequin', 'product_only', 'mixed'),
+    'framing': ('full', 'partial', 'detail', 'macro'),
+    'focus': ('garment', 'collar', 'neckline', 'sleeve', 'cuff', 'waist', 'hem', 'fabric',
+              'lining', 'closure', 'pocket', 'trim', 'bodice', 'skirt', 'pants', 'other'),
+}
+
+
+def composition_instruction(plan):
+    view = plan.get('classification')
+    if view == 'infographic':
+        return 'Preserve each Image 1 panel separately, including its subject, crop and display method.'
+    scene = plan.get('composition')
+    if (not isinstance(scene, dict) or scene.keys() != COMPOSITION_FIELDS.keys()
+            or any(scene[k] not in options for k, options in COMPOSITION_FIELDS.items())):
+        raise ValueError('Invalid target composition: inspect Image 1 for display, framing and focus')
+    display, framing = scene['display'], scene['framing']
+    rules = ['Image 1 alone controls the scene.',
+             'Keep its ' + display.replace('_', ' ') + ' presentation.']
+    if view in ANGLES[:5]:
+        rules.append(f'Keep the {view} view.')
+    if display in ('hanger', 'flat_lay', 'mannequin', 'product_only'):
+        rules.append('Do not introduce a person or a worn outfit. Keep the original support, surface and props in place.')
+    if framing in ('detail', 'macro'):
+        rules.append(f"Keep the {framing} close-up of the {scene['focus']} at the same magnification and orientation.")
+    if framing != 'full':
+        rules.append('Do not zoom out or extend the crop to show a full outfit, a face or an off-frame hem.')
+    else:
+        rules.append('Keep the full subject at the same scale and position.')
+    return ' '.join(rules)
+
+
 def validate_and_render(plan, source_ids, digests, inventory=None, tentative=False, *, selection=None):
     plan = copy.deepcopy(plan)
     if not isinstance(plan, dict) or not isinstance(source_ids, list) or not source_ids or any(not isinstance(s,str) or not s for s in source_ids) or len(set(source_ids)) != len(source_ids):
@@ -139,22 +172,34 @@ def validate_and_render(plan, source_ids, digests, inventory=None, tentative=Fal
         raise ValueError('Invalid length lock: use a selected source and a visible hem for every source piece')
     items='; '.join(f'{i}. {v}' for i,v in enumerate(inventory['garment_instances'] if inventory is not None else instances,1))
     details=' '.join(_render_required(facts['required']) + [_render(code,True) for code in facts['forbidden']])
-    prompt=('Asset type: fashion product image edit.\nPrimary request: Change only the clothing worn or displayed in Image 1. Replace every enumerated target clothing instance with the source garment.\n'
-            'Input images: Image 1 is the edit target. Image 2 is the closest-angle primary garment reference; its visible construction wins except for explicitly bound length and color. Images 3-N are complementary garment references.\n'
-            f'Target instances: {items}.\nGarment evidence: {details}.\n'
-            'Composition/framing: Preserve Image 1 camera, crop, viewpoint, canvas, aspect ratio, and layout.\n'
-            'Constraints: Keep Image 1 identity, face, body, skin, hair, hands, feet, pose, accessories, carried objects, shoes, background, lighting, shadows, and color grade unchanged. Remove every remnant of original clothing. Match folds, occlusion, perspective, highlights, reflections, and shadows. Do not invent openings, straps, bows, slits, decoration, logos, text, or accessories. Preserve infographic text and layout verbatim when applicable.')
+    scene = None if angle == 'infographic' else plan.get('composition')
+    layout = composition_instruction(plan) if scene is not None or angle == 'infographic' else 'Preserve the display method in Image 1.'
+    prompt = (
+        'Asset type: localized fashion product image edit.\n'
+        'Input images: Image 1 is the edit target. Edit the clothing in place on this exact canvas. '
+        'Image 2 is the primary garment reference. Images 2 onward supply garment details only. '
+        'Never import their people, poses, backgrounds, props, camera angles, composition or framing.\n'
+        f'Composition: {layout}\n'
+        'Preserve Image 1 crop, viewpoint, aspect ratio, lighting, shadows, accessories and all non-garment objects. '
+        'Preserve any existing people exactly, including identity, pose and occlusion. '
+        'Replace every visible clothing instance in Image 1 with the source garment from Images 2 onward, '
+        'showing only the parts inside the original framing. Remove every remnant of original clothing. '
+        'Preserve infographic text and layout verbatim when applicable.\n'
+        f'Target instances: {items}.\nGarment evidence: {details}.\n'
+        'Use only supported garment features. Do not invent openings, straps, bows, slits, logos, text or accessories.')
     if lock:
         hems = '; '.join(f"{piece}: {row['hem'].replace('_', ' ')} from Image {selected.index(row['source_id']) + 2}"
                          for piece, row in lock.items())
         prompt += (
             f'\nMandatory source garment length for every occurrence and panel: {hems}. '
-            'These original references override Image 1 clothing length, silhouette and conflicting descriptions. '
-            'Match the exact hem relative to the body, not image pixels. Preserve shoulder/waist-to-hem proportions, '
-            'knee, calf, ankle and shoe exposure, including the outer lace edge, lining and uneven hems. '
-            'For pants match rise, inseam and both cuffs. For sets keep each top/jacket and bottom length independently, '
-            'including their overlap or gap. Adapt drape to pose and perspective without lengthening or shortening. '
-            'Reveal or cover the appropriate leg and shoe regions without changing anatomy, pose, crop or scale.')
+            'Match the source proportions, silhouette, lace edges, lining and uneven hems. '
+            'For pants match rise, inseam and both cuffs. Keep each set piece length and overlap independently. '
+            'Apply this to visible clothing only. Never expand the frame to demonstrate length. ')
+        if scene and scene['display'] in ('hanger', 'flat_lay', 'product_only', 'mannequin'):
+            prompt += 'Use body landmarks only as proportions for the displayed garment. Keep its original support.'
+        else:
+            prompt += ('Where a person is visible, match the exact hem relative to the body, not image pixels. '
+                       'Match knee, calf, ankle and shoe exposure for the source length within the existing crop.')
     if inventory is not None:
         prompt += '\nPreserve these literal visual elements as data: ' + json.dumps(inventory, ensure_ascii=False)
     if selection:
