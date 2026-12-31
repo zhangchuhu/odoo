@@ -71,7 +71,8 @@ def _pants_chart(description, fields):
 def rank_groups(groups: list[dict], history: dict) -> list[dict]:
     """Use only complete, distinct versions. Counts are keyed by stable source."""
     category = history.get('category')
-    if category not in CATEGORY_CODES or history.get('unresolved'):
+    preferred = set(history.get('preferred', ()))
+    if history.get('unresolved') or (not preferred and category not in CATEGORY_CODES):
         return []
     current, recent = history.get('current', {}), history.get('recent', {})
     excluded = set(history.get('groups', []))
@@ -84,7 +85,9 @@ def rank_groups(groups: list[dict], history: dict) -> list[dict]:
     versions = {}
     for row in groups:
         digests = row.get('digests') or []
-        if (row.get('category') != category or not row.get('group_key') or row['group_key'] in excluded
+        automatic = category in CATEGORY_CODES and row.get('category') == category
+        if ((not automatic and row.get('group_key') not in preferred)
+                or not row.get('group_key') or row['group_key'] in excluded
                 or not 1 <= len(digests) <= 100
                 or not all(isinstance(d, str) and re.fullmatch('[0-9a-f]{64}', d) for d in digests)
                 or len(set(digests)) != len(digests) or used.intersection(digests)):
@@ -92,6 +95,11 @@ def rank_groups(groups: list[dict], history: dict) -> list[dict]:
         key = row['group_key']
         if key not in versions or row['library_id'] > versions[key]['library_id']:
             versions[key] = row
+
+    # The preferred pool is exclusive only for this choice, never for other listings.
+    bound = {key: row for key, row in versions.items() if key in preferred}
+    if bound:
+        versions = bound
 
     # Select a stable representative before comparing usage. Otherwise a
     # reimport with a fresh source ID can win a second turn in every round.

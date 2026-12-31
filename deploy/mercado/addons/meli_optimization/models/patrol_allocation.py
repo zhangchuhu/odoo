@@ -11,7 +11,7 @@ from ..domain.patrol_allocation import CATEGORY_CODES, category_code, category_e
 from ..domain.visual_ranking import metric_bounds
 from . import optimization
 from .garment_generation import _check_image, _id
-from .optimization import ExactJson, PREFIX
+from .optimization import ExactJson, PREFIX, bounded
 from .patrol_policy import _identity
 from .patrol_run import ACTIVE_LINES, LINE
 from .patrol_usage import USAGE, _object, _ref
@@ -152,7 +152,7 @@ class PatrolAllocation(models.Model):
         if not snapshot:
             return dict(code=None, source='missing')
         corrected = self.env[LINE].sudo().search([
-            ('company_id', '=', self.env.company.id), ('shop_id', '=', line.shop_id.id),
+            ('company_id', '=', self.env.company.id), ('shop_id', '=', line.shop_id.id if line else snapshot.case_id.shop_id.id),
             ('snapshot_id', '=', snapshot.id), ('state', '=', 'classified')], order='write_date desc, id desc')
         # Only a human correction overrides newer facts or a changed gallery binding.
         corrected = next((row for row in corrected if row.decision['category']['source'] == 'manual'), None)
@@ -170,7 +170,10 @@ class PatrolAllocation(models.Model):
             ('snapshot_id', '=', snapshot.id), ('task_type', '=', 'product.facts')], order='id desc')
         # The listing snapshot can outlive several bindings. Scope every task
         # state to its actual inputs before considering results or pending work.
-        if any('patrol_images' in task.payload for task in tasks):
+        if not line:
+            # A listing binding can precede its first patrol. Only use snapshot-wide facts.
+            tasks = tasks.filtered(lambda task: 'patrol_images' not in task.payload)
+        elif any('patrol_images' in task.payload for task in tasks):
             ref = line.decision['reference']
             if not preview and ref != self._patrol_reference(line, preview=True):
                 return dict(code=None, source='reference_changed')
@@ -230,19 +233,29 @@ class PatrolAllocation(models.Model):
                 available.update(row[0] for row in cr.fetchall())
         return {a.id: a for a in artifacts if a.id in available}
 
-    def _patrol_catalog(self, codes, *, library_id=None):
+    def _patrol_catalog(self, codes, *, library_id=None, preferred=None):
         """Project candidate metadata first. Read no image bytes during allocation."""
         self._authorize('worker')
         domain = [
             ('company_id', '=', self.env.company.id), ('collection_archived', '=', False),
             ('case_id.collection_archived', '=', False), ('gallery_state', '!=', 'primary_only')]
         if library_id is not None:
-            domain.append(('id', '=', library_id))
+            # Include replacement siblings so a superseded record cannot pass revalidation.
+            source = self.env[PREFIX + 'library'].search(domain + [('id', '=', library_id)])
+            if not source:
+                return []
+            domain.extend([('case_id', '=', source.case_id.id), ('snapshot_id', '=', source.snapshot_id.id),
+                           ('name', '=', source.name)])
         entries = self._visible_library_entries(domain)
+        if library_id is not None:
+            entries = entries.filtered(lambda e: e.id == library_id)
         summaries = self._library_summaries(entries)
         candidates = {i: _object(s.get('research_candidate')) for i, s in summaries.items()}
         categories = {i: category_code(c.get('visual_category')) for i, c in candidates.items()}
-        entries = entries.filtered(lambda e: categories.get(e.id) in codes)
+        preferred = preferred or {}
+        items = {item for item, _ in preferred.values()}
+        entries = entries.filtered(lambda e: categories.get(e.id) in codes or (
+            items and str(candidates[e.id].get('item_id') or e.payload.get('reference_item_id') or '').strip() in items))
         galleries, refs = {}, set()
         for entry in entries:
             images = _object(entry.payload).get('images')
@@ -269,6 +282,8 @@ class PatrolAllocation(models.Model):
                 continue
             group = self._patrol_group(entry)
             if not group or group['source_platform'] == 'unknown':
+                continue
+            if categories[entry.id] not in codes and group['group_key'] not in preferred:
                 continue
             candidate = candidates[entry.id]
             bounds = metric_bounds(candidate)
@@ -311,36 +326,58 @@ class PatrolAllocation(models.Model):
             snapshot = self._wb_snapshot(case) if case else None
         if history['unresolved']:
             return dict(code=None, source='unresolved'), history
-        category = self._patrol_category(line, snapshot, preview=preview)
-        return category, dict(history, category=category['code'])
+        preferred = self._library_preferences(target)
+        # A valid explicit composition needs no AI classification job.
+        category = self._patrol_category(line, snapshot, preview=preview or bool(preferred))
+        return category, dict(history, category=category['code'], preferred=preferred)
+
+    def _patrol_pool(self, history):
+        code = history.get('category')
+        preferred = history.get('preferred', {})
+        if history.get('unresolved') or not (code or preferred):
+            return []
+        return self._patrol_catalog({code} if code else set(), preferred=preferred)
+
+    def _patrol_selection(self, pool, history, ranked, counts):
+        links = history.get('preferred', {})
+        selected = ranked[0] if ranked else {}
+        key = selected.get('group_key')
+        used = set(history.get('groups', [])) & links.keys()
+        digests = set(history.get('digests', []))
+        used.update(row['group_key'] for row in pool if row['group_key'] in links
+                    and digests.intersection(row['digests']))
+        bound = key in links
+        return dict(mode='binding' if bound else 'automatic', total=len(links), used=len(used),
+                    available=len(ranked) if bound else 0, binding_id=links[key][1] if bound else None,
+                    fingerprint=bounded(links), current=counts['current'].get(key, 0),
+                    recent=counts['recent'].get(key, 0))
 
     def _patrol_candidates(self, line, *, preview: bool) -> list[dict]:
         category, history = self._patrol_options(line, preview=preview)
-        if not category['code']:
-            return []
-        groups = self._patrol_catalog({category['code']})
-        return rank_groups(groups, dict(history, **self._patrol_counts(line.run_id)))
+        return rank_groups(self._patrol_pool(history), dict(history, **self._patrol_counts(line.run_id)))
 
     def _patrol_simulate(self, run, lines):
         options = [(line, *self._patrol_options(line, preview=True)) for line in lines]
         codes = {c['code'] for _, c, _ in options if c['code']}
-        groups = self._patrol_catalog(codes) if codes else []
+        preferred = {k: v for _, _, h in options for k, v in h.get('preferred', {}).items()}
+        groups = self._patrol_catalog(codes, preferred=preferred) if codes or preferred else []
         counts = self._patrol_counts(run)
         result = dict(generatable=0, estimated_images=0, waiting_library=0, waiting_category=0)
         for line, category, history in sorted(options, key=lambda r: (len(rank_groups(groups, r[2])), r[0].id)):
             ranked = rank_groups(groups, dict(history, **counts))
+            selection = self._patrol_selection(groups, history, ranked, counts)
             if ranked:
                 selected = ranked[0]
                 counts['current'][selected['group_key']] += 1
                 result['generatable'] += 1
                 result['estimated_images'] += len(selected['indices'])
-                line._set(dict(decision=dict(line.decision, category=category, allocation=selected)))
+                line._set(dict(decision=dict(line.decision, category=category, selection=selection, allocation=selected)))
             elif history['unresolved']:
                 _finish(line, 'check', 'history_unknown', category=category)
             else:
                 state = 'waiting_library' if category['code'] else 'waiting_category'
                 result[state] += 1
-                _finish(line, state, state, category=category)
+                _finish(line, state, state, category=category, selection=selection)
         return result
 
     def _patrol_reserve(self, line) -> int | None:
@@ -368,31 +405,41 @@ class PatrolAllocation(models.Model):
             return _finish(line, 'check', 'history_unknown')
         if category['source'] == 'reference_changed':
             return _finish(line, 'check', 'reference_changed')
-        if category.get('pending'):
+        pool = self._patrol_pool(history)
+        candidates = rank_groups(pool, history)
+        if not candidates and history.get('preferred'):
+            category = self._patrol_category(line, line.snapshot_id, preview=False)
+            if category['source'] == 'reference_changed':
+                return _finish(line, 'check', 'reference_changed')
+        if not candidates and category.get('pending'):
             line._set(dict(decision=dict(line.decision, category=category),
                            next_retry_at=fields.Datetime.now() + timedelta(seconds=30)))
             return
         code = category['code']
-        if not code:
-            return _finish(line, 'waiting_category', 'waiting_category', category=category)
+        if not candidates:
+            state = 'waiting_library' if code else 'waiting_category'
+            selection = self._patrol_selection(pool, history, [], dict(current={}, recent={}))
+            return _finish(line, state, state, category=category, selection=selection)
         # Measuring availability does not reserve anything. Once all eligible
         # peers have a count, the dispatcher claims the smallest one first.
         decision = dict(line.decision, category=category)
         if 'candidate_count' not in decision and line.search_count([
                 ('run_id', '=', run.id), ('state', '=', 'ready'), ('id', '!=', line.id)], limit=1):
-            count = len(rank_groups(self._patrol_catalog({code}), history))
+            count = len(candidates)
             line._set(dict(decision=dict(decision, candidate_count=count), next_retry_at=False))
             return
         # Updating the row (not merely locking it) forces a stale snapshot
         # to fail with 40001. The worker retries on a fresh cursor.
-        self.env.cr.execute("""
-            INSERT INTO meli_optimization_patrol_category AS fence (company_id, code)
-            VALUES (%s, %s) ON CONFLICT (company_id, code) DO UPDATE SET version=fence.version+1
-        """, [self.env.company.id, code])
-        groups = rank_groups(self._patrol_catalog({code}), dict(history, **self._patrol_counts(run)))
-        if not groups:
-            return _finish(line, 'waiting_library', 'waiting_library', category=category)
+        # Bound pools may span categories. Serialize against regular allocations too.
+        for bucket in sorted({row['category'] or 'unclassified' for row in candidates}):
+            self.env.cr.execute("""
+                INSERT INTO meli_optimization_patrol_category AS fence (company_id, code)
+                VALUES (%s, %s) ON CONFLICT (company_id, code) DO UPDATE SET version=fence.version+1
+            """, [self.env.company.id, bucket])
+        counts = self._patrol_counts(run)
+        groups = rank_groups(pool, dict(history, **counts))
         selected = groups[0]
+        decision['selection'] = self._patrol_selection(pool, history, groups, counts)
         attempt = line.attempt + 1
         usage = self.env[USAGE].sudo()._append(dict(
             company_id=self.env.company.id, shop_id=shop.id, case_id=case.id, item_id=line.item_id,

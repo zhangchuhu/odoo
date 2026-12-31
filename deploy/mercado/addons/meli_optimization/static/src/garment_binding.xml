@@ -85,4 +85,65 @@
     </div>
   </div>
 </t>
+<t t-name="meli_optimization.LibraryBindingPanel">
+  <div class="mw-preview mw-binding">
+    <t t-set="entry" t-value="props.entry"/>
+    <strong>图组 #<t t-esc="entry.id"/> · <t t-esc="entry.platform"/> · <t t-esc="entry.item_id || entry.payload.reference_item_id"/></strong>
+    <div class="mw-actions">
+      <img t-foreach="entry.payload.images || []" t-as="img" t-key="img_index"
+           t-att-src="props.imageUrl(img)" alt="爆款构图" loading="lazy" decoding="async"/>
+    </div>
+    <p class="mw-note">绑定适用于商品的全部颜色和花型，每个变体独立去重。绑定图组用完后，自动匹配同类别爆款。其他商品仍可使用此图组。</p>
+    <p t-if="state.error" role="alert" class="mw-binding-warning" t-esc="state.error"/>
+    <p t-if="state.notice" role="status" t-esc="state.notice"/>
+    <button t-if="!state.list" class="mw-button" t-on-click="load" t-att-disabled="state.busy">重新读取</button>
+    <t t-else="">
+      <div t-if="state.stores.length" class="mw-library-filters">
+        <label>目标店铺
+          <select t-model.number="state.shop" t-on-change="reset" t-att-disabled="state.busy">
+            <option value="0">请选择店铺</option>
+            <option t-foreach="state.stores" t-as="shop" t-key="shop.id" t-att-value="shop.id">#<t t-esc="shop.id"/> · <t t-esc="shop.name"/></option>
+          </select>
+        </label>
+        <label>商品 ID（空格、逗号或换行分隔）
+          <textarea t-model="state.text" t-on-input="reset" rows="3" placeholder="MLM1234567890" t-att-disabled="state.busy"/>
+        </label>
+        <button class="mw-button" t-on-click="preview" t-att-disabled="state.busy || !state.shop || !inputs.length">
+          <t t-esc="state.busy === 'preview' ? '校验中…' : '校验商品'"/>
+        </button>
+      </div>
+      <p t-else="" class="mw-note">暂无可用的墨西哥跨境店铺，请核对授权。</p>
+      <t t-if="checked">
+        <div t-foreach="checked.rows" t-as="row" t-key="row.item_id" class="mw-actions mw-binding-item">
+          <strong t-esc="row.item_id"/><span t-esc="row.title"/>
+          <span t-if="row.reason" t-esc="row.reason" class="mw-binding-warning"/>
+          <t t-else="">
+            <small>全部 <t t-esc="row.variants"/> 组变体</small>
+            <span t-if="row.conflict" class="mw-binding-warning">类别不一致 · 商品 <t t-esc="row.categories.map(c => this.categoryName(c)).join('、')"/> · 爆款 <t t-esc="categoryName(checked.category)"/></span>
+            <span t-elif="!checked.category || !row.categories.length" class="mw-note">类别暂未确认，仍可人工绑定</span>
+            <span t-else="">校验通过</span>
+          </t>
+        </div>
+        <label t-if="checked.needs_confirmation" class="mw-binding-warning">
+          <input type="checkbox" t-model="state.confirmed" t-att-disabled="state.busy"/> 我已核对类别差异，确认允许跨类别复刻
+        </label>
+        <div class="mw-actions">
+          <button class="mw-button primary" t-att-disabled="state.busy || !canApply" t-on-click="apply">确认绑定 <t t-esc="inputs.length"/> 个商品</button>
+          <span t-if="!checked.can_apply" class="mw-note">请移除或修正未通过的商品后重新校验。</span>
+        </div>
+      </t>
+      <h3>已绑定商品 · <t t-esc="state.list.total"/></h3>
+      <div t-foreach="state.list.rows" t-as="row" t-key="row.id" class="mw-actions mw-binding-item">
+        <span>店铺 #<t t-esc="row.shop_id"/></span><strong t-esc="row.item_id"/>
+        <small t-esc="({used:'已使用',partial:'部分使用',unused:'未使用'})[row.usage]"/>
+        <button class="mw-link" t-on-click="() => this.unbind(row)" t-att-disabled="state.busy">解绑</button>
+      </div>
+      <div class="mw-actions" t-if="state.list.more || state.list.page">
+        <button class="mw-button" t-att-disabled="state.busy || !state.list.page" t-on-click="() => this.go(state.list.page-1)">上一页</button>
+        <span>第 <t t-esc="state.list.page+1"/> 页</span>
+        <button class="mw-button" t-att-disabled="state.busy || !state.list.more" t-on-click="() => this.go(state.list.page+1)">下一页</button>
+      </div>
+    </t>
+  </div>
+</t>
 </templates>

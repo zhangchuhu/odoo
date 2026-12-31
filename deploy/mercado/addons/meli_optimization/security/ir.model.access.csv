@@ -45,3 +45,4 @@ access_patrol_policy,patrol policy RPC only,model_meli_optimization_patrol_polic
 access_patrol_run,patrol run RPC only,model_meli_optimization_patrol_run,group_worker,0,0,0,0
 access_patrol_line,patrol line RPC only,model_meli_optimization_patrol_line,group_worker,0,0,0,0
 access_patrol_usage,patrol usage RPC only,model_meli_optimization_patrol_usage,group_worker,0,0,0,0
+access_library_binding_worker,library binding RPC only,model_meli_optimization_library_binding,group_worker,0,0,0,0

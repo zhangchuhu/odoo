@@ -5,7 +5,7 @@ import { useService } from '@web/core/utils/hooks';
 import { user } from '@web/core/user';
 import { PatrolReviewPanel } from './patrol_review';
 import { PatrolPanel } from './patrol_panel';
-import { GarmentBindingPanel, bindingStores } from './garment_binding';
+import { GarmentBindingPanel, LibraryBindingPanel, bindingStores } from './garment_binding';
 import { ScreeningRunPanel } from './screening_run';
 import { session } from '@web/session';
 import { makeLibraryList, searchGroupRows, rankingDetails, rankingProgressText, rankedTaskVisible, garmentUsage, garmentScope, garmentPrice, candidateRows, displayValue, moveSelection, productFactsView, libraryGalleryLabel, libraryMetadataOrigin, productSourceImages, groupResearchRetries, visibleCollectionTasks, groupImageTasks, imagePlanGroups, imageReviewWaiting, workbenchLocation, workbenchListPosition, collectionSubmission } from './workbench_helpers';
@@ -19,7 +19,7 @@ const SIZE_CHART_FIELDS = {
 
 export class OptimizationWorkbench extends Component {
     static template = 'meli_optimization.Workbench';
-    static get components() { return { ScreeningRunPanel, GarmentBindingPanel, PatrolPanel, PatrolReviewPanel }; }
+    static get components() { return { ScreeningRunPanel, GarmentBindingPanel, LibraryBindingPanel, PatrolPanel, PatrolReviewPanel }; }
     bulkActivity(busy,dirty) { this.state.bulkBusy=busy; this.state.bulkDirty=dirty; }
     showRuns(id=false) {
         if (this.state.bulkBusy) return;
@@ -1182,6 +1182,13 @@ export class OptimizationWorkbench extends Component {
     }
     get garmentBindingStores() {
         return bindingStores(this.state.scope);
+    }
+    openLibraryBindings(entry) {
+        this.state.bindingEntry = entry;
+        this.state.modal = 'library-binding';
+    }
+    libraryBindingsChanged(total) {
+        this.state.bindingEntry.binding_count = total;
     }
     openGarmentBindings(id) {
         this.state.garments.bindingId = id;

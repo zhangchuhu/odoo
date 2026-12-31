@@ -141,3 +141,26 @@ class TestPatrolBrowser(PatrolReviewCase, HttpCase):
         self.assertEqual(self.env[PREFIX + 'confirmation'].search_count([('proposal_id', '=', line.proposal_id.id)]), 1)
         self.assertFalse(line.publication_id)
         self.send.assert_not_called()
+
+    def test_library_binding_form(self):
+        _prepare_gallery_browser(self)
+        self.env['ir.config_parameter'].set_param('meli_optimization.store_scope_v2', '1')
+        self.editor.password = self.editor.login
+        self._review_browser("""
+                await click('爆款图库');
+                await click('绑定商品 · 0');
+                const select = await wait(() => document.querySelector('.mw-binding select'));
+                const shop = [...select.options].find(option => option.innerText.includes('Patrol shop'));
+                select.value = shop.value;
+                select.dispatchEvent(new Event('change', {bubbles:true}));
+                const text = document.querySelector('.mw-binding textarea');
+                text.value = 'MLM811902';
+                text.dispatchEvent(new Event('input', {bubbles:true}));
+                await click('校验商品');
+                await click('确认绑定');
+                await wait(() => document.querySelector('.mw-binding')?.innerText.includes('已绑定 1 个商品'));
+                await wait(() => all('.mw-binding-item').some(el => el.innerText.includes('未使用')));
+                window.confirm = () => true;
+                await click('解绑');
+                await wait(() => document.querySelector('.mw-binding')?.innerText.includes('已解绑'));
+        """)

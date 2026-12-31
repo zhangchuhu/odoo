@@ -1,6 +1,7 @@
 /** @odoo-module **/
 import { Component, onMounted, onWillDestroy, useState } from '@odoo/owl';
 import { useService } from '@web/core/utils/hooks';
+import { garmentCategories } from './workbench_helpers';
 
 const defaults = {timezone:'Asia/Shanghai', local_time:'02:00', stock_gt:15, orders_lt:3, days_gt:14, size_mode:'any'};
 const labels = {
@@ -60,12 +61,7 @@ export class PatrolPanel extends Component {
         {key:'orders_lt',label:'近 7 天订单数',op:'小于',min:1,unit:'单'},
         {key:'days_gt',label:'距上次换图',op:'超过',min:0,unit:'天'},
     ];
-    categories = {
-        dress:'连衣裙', formal_gown:'礼服裙', jumpsuit:'连体裤', overalls:'背带裤', womens_suit:'女式西装',
-        womens_pants_set:'长裤套装', womens_shorts_set:'短裤套装', womens_skirt_set:'半裙套装',
-        top:'上衣', blouse:'女式衬衫', shirt:'衬衫', vest:'背心', blazer:'西装外套', jacket:'夹克',
-        coat:'大衣', sweater:'毛衣', cardigan:'开衫', pants:'长裤', shorts:'短裤', skirt:'半身裙', shoes:'鞋',
-    };
+    categories = garmentCategories;
     label(code) { return labels[code] || code; }
     scanStatus(run) {
         if (!['queued','scanning'].includes(run.state)) return this.label(run.state);

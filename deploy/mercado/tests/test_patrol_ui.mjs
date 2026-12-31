@@ -2,12 +2,13 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 
-import {moveSelection} from '../addons/meli_optimization/static/src/workbench_helpers.js';
+import {garmentCategories, moveSelection} from '../addons/meli_optimization/static/src/workbench_helpers.js';
 
 async function component(file) {
     const src = await readFile(new URL('../addons/meli_optimization/static/src/' + file + '.js', import.meta.url), 'utf8');
     const mock = `
         ${file === "patrol_review" ? moveSelection.toString() : ""}
+        const garmentCategories = ${JSON.stringify(garmentCategories)};
         class Component {}
         const useState = state => state, useService = () => null;
         let start, destroy;
@@ -775,4 +776,41 @@ test('patrol recovery pins one interrupted image to the current shop and epoch',
     assert.match(xml,/恢复任务/);
     assert.match(xml,/item.reason/);
     destroy();
+});
+
+test('library binding requires fresh preview and confirmation on category conflict', async () => {
+    const {LibraryBindingPanel} = await component('garment_binding');
+    assert.equal(typeof LibraryBindingPanel, 'function');
+    const panel = new LibraryBindingPanel();
+    panel.props = {entry:{id:3},onChanged() {},onClose() {}};
+    panel.setup();
+    const s = panel.state;
+    Object.assign(s,{shop:1584, text:'mlm12, MLM12\nMLM13'});
+    let writes = 0;
+    panel.rpc = async (method, args) => {
+        if (method === 'library_binding_preview') {
+            assert.equal(args[1].length,2);
+            return {rows:args[1],digest:'abc',can_apply:true,needs_confirmation:true};
+        }
+        if (method === 'library_binding_apply') {
+            assert.equal(args[2],'abc');
+            assert.equal(args[4],true);
+            writes++;
+            return {binding_ids:[1,2]};
+        }
+        return {rows:[],total:2};
+    };
+    await panel.preview();
+    await panel.apply();
+    assert.equal(writes,0);
+    s.confirmed = true;
+    s.text = 'MLM555';
+    await panel.apply();
+    assert.equal(writes,0);
+    s.text = 'MLM12 MLM13';
+    await panel.preview();
+    s.confirmed = true;
+    await panel.apply();
+    assert.equal(writes,1);
+    assert.equal(s.text,'');
 });

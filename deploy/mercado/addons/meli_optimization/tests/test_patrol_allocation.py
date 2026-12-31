@@ -79,6 +79,16 @@ class PatrolAllocationCase(GarmentSelectionCase):
         line._set(dict(snapshot_id=self.snap.id, state='ready', decision=dict(line.decision, reference=ref)))
         return line
 
+    def extra_group(self, number, *, category='dress', images=None, sold='10'):
+        if images is None:
+            image = self.pair(self.library.case_id, number)
+            images = [dict(artifact_id=str(image['artifact_id']), mime_type='image/png', sha256=image['digest'])]
+        payload = dict(images=images, research_candidate=dict(platform='shein-us', item_id=str(number),
+                                                              visual_category=category, sold_display=sold))
+        return self.env[PREFIX + 'library']._append(dict(
+            case_id=self.library.case_id.id, snapshot_id=self.library.snapshot_id.id, name=str(number),
+            site_id='USA', payload=payload, result_hash=bounded(payload)))
+
     def bound_line(self, numbers):
         self.identity = dict(self.identity, color_name='Blue', color_key=f'id:{numbers[0]}')
         version = self.collect(numbers)
@@ -288,16 +298,6 @@ class TestPatrolAllocation(PatrolAllocationCase):
         again._set(dict(state='ready', decision=dict(again.decision, reference=line.decision['reference'])))
         self.assertTrue(self.api._patrol_reserve(again))
         self.assertEqual(again.decision['category']['source'], 'manual')
-
-    def extra_group(self, number, *, category='dress', images=None, sold='10'):
-        if images is None:
-            image = self.pair(self.library.case_id, number)
-            images = [dict(artifact_id=str(image['artifact_id']), mime_type='image/png', sha256=image['digest'])]
-        payload = dict(images=images, research_candidate=dict(platform='shein-us', item_id=str(number),
-                                                              visual_category=category, sold_display=sold))
-        return self.env[PREFIX + 'library']._append(dict(
-            case_id=self.library.case_id.id, snapshot_id=self.library.snapshot_id.id, name=str(number),
-            site_id='USA', payload=payload, result_hash=bounded(payload)))
 
     def test_cross_platform_catalog_and_exact_facts(self):
         line = self.ready(lines(self.api, self.shop), None)

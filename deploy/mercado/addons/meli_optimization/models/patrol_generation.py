@@ -14,6 +14,10 @@ from .patrol_scan import _mark_missed
 from .patrol_usage import USAGE, _object
 
 
+class _PreferenceChanged(ValidationError):
+    """Release only an undispatched reservation and choose a fresh composition."""
+
+
 class _VersionChanged(ValidationError):
     """An undispatched selection needs fresh clothing evidence and classification."""
 
@@ -288,10 +292,17 @@ class PatrolGeneration(models.Model):
                 response = self._patrol_submit_reserved(line, usage, case, digest)
         except (_Pending, ImageUnavailable, OSError, AccessError):
             return self._patrol_retry_before_generation(line, 'generation_unavailable')
+        except _PreferenceChanged:
+            usage._set(dict(state='released'))
+            decision = dict(line.decision)
+            for key in ('allocation', 'selection', 'category', 'candidate_count', 'expected_revision'):
+                decision.pop(key, None)
+            line._set(dict(state='ready', decision=decision, reasons=[], next_retry_at=False, retry_count=0))
+            return dict(state='ready', code='binding_changed')
         except _VersionChanged:
             usage._set(dict(state='released'))
             decision = dict(line.decision)
-            for key in ('reference', 'allocation', 'category', 'candidate_count', 'expected_revision'):
+            for key in ('reference', 'allocation', 'selection', 'category', 'candidate_count', 'expected_revision'):
                 decision.pop(key, None)
             line._set(dict(state='preparing', decision=decision, reasons=['version_changed'], next_retry_at=False))
             return dict(state=line.state, code='version_changed')
@@ -329,6 +340,12 @@ class PatrolGeneration(models.Model):
         return None
 
     def _patrol_submit_reserved(self, line, usage, case, digest):
+        selection = _object(line.decision.get('selection'))
+        selected = line.decision['allocation']
+        bound = selection.get('mode') == 'binding'
+        links = self._library_preferences(line.decision['target'])
+        if selection.get('fingerprint', bounded({})) != bounded(links):
+            raise _PreferenceChanged('绑定或图组已变化，请重新选图')
         library = self.env[PREFIX + 'library'].browse(usage.library_id.id)
         library._authorize('worker')
         library._lock()
@@ -344,9 +361,15 @@ class PatrolGeneration(models.Model):
             raise _VersionChanged('图库版本已变化')
         resolved = self._patrol_resolve_inputs(line, ref)
         code = line.decision['category']['code']
-        groups = self._patrol_catalog({code}, library_id=library.id)
-        selected = line.decision['allocation']
-        if (self._patrol_category(line, line.snapshot_id, preview=True)['code'] != code
+        if bound:
+            if links.get(usage.group_key) != [usage.source_item_id, selection.get('binding_id')]:
+                raise _PreferenceChanged('绑定或图组已变化，请重新选图')
+            groups = self._patrol_catalog(set(), preferred=links, library_id=library.id)
+            if selected not in groups:
+                raise _PreferenceChanged('绑定或图组已变化，请重新选图')
+        else:
+            groups = self._patrol_catalog({code}, library_id=library.id)
+        if ((not bound and self._patrol_category(line, line.snapshot_id, preview=True)['code'] != code)
                 or selected not in groups or library.id != selected['library_id']
                 or any(usage[k] != selected[k] for k in (
                     'source_platform', 'source_item_id', 'group_key', 'result_hash', 'indices', 'digests'))):

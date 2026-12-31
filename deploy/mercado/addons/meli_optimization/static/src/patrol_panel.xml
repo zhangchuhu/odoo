@@ -284,6 +284,17 @@
             <t t-if="group?.library_id"><t t-esc="group.source_platform"/> · <t t-esc="group.source_item_id"/> · 图组 #<t t-esc="group.library_id"/> · 整组 <t t-esc="group.indices.length"/> 张</t>
             <t t-else="">未分配</t>
           </p>
+          <div t-if="d.selection" class="mw-note">
+            <p>选图方式 · <strong t-esc="d.selection.mode === 'binding' ? '人工绑定优先' : '自动匹配'"/>
+              · 绑定 <t t-esc="d.selection.total"/> 组 · 已用 <t t-esc="d.selection.used"/> 组 · 可用 <t t-esc="d.selection.available"/> 组
+              <t t-if="d.selection.mode === 'automatic'">
+                · <t t-esc="!d.selection.total ? '未绑定爆款图组' : d.selection.total === d.selection.used ? '绑定图组均已使用' : '剩余绑定图组缺图、失效或已归档'"/>
+              </t>
+            </p>
+            <p t-if="group?.library_id">分配前 · 本轮使用 <t t-esc="d.selection.current"/> 次 · 公司近 30 天使用及其他预占 <t t-esc="d.selection.recent"/> 次
+              · 销量下限 <t t-esc="group.sold ?? '未知'"/> · 评分 <t t-esc="group.rating ?? '未知'"/>
+            </p>
+          </div>
           <p t-if="d.category">服装类别 · <t t-esc="categories[d.category.code] || '尚未确认'"/><t t-if="d.category.source === 'manual'"> · 人工纠正</t></p>
           <div class="mw-actions" t-if="canClassify(line)">
             <select aria-label="纠正服装类别" t-model="state.categories[line.id]">
