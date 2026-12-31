@@ -189,7 +189,7 @@
     <div t-if="!state.lines.rows.length" class="mw-empty" t-esc="state.loading ? '正在读取明细…' : '没有符合条件的变体'"/>
     <div t-else="" class="pt-lines">
       <div class="pt-grid pt-legend"><span>商品 / 变体</span><span>库存</span><span>7 天订单</span><span>断码情况</span><span>处理状态</span></div>
-      <details t-foreach="state.lines.rows" t-as="line" t-key="line.id">
+      <details t-foreach="state.lines.rows" t-as="line" t-key="line.id" t-att-open="state.focusLine === line.id">
         <t t-set="d" t-value="line.decision"/>
         <t t-set="images" t-value="imageProgress(line)"/>
         <t t-set="target" t-value="d.target || {}"/>
@@ -273,6 +273,11 @@
           <p>库存读取 <t t-esc="time(d.read_at)"/> · 上次成功换图 <t t-esc="d.history_skipped ? '未检查' : d.history_unknown ? '待核对' : line.last_verified_at ? time(line.last_verified_at) : '无记录'"/></p>
           <p t-if="line.reasons?.length" class="pt-warning" t-esc="line.reasons.map(code => this.label(code)).join(' · ')"/>
           <p t-else="">同时满足四项筛选条件</p>
+          <div t-if="line.active_patrols?.length" class="pt-bar">
+            <button class="mw-button primary" t-foreach="line.active_patrols" t-as="link" t-key="link.line_id"
+                    t-on-click="() => this.openActivePatrol(line,link)">查看已有巡检任务 · 批次 #<t t-esc="link.run_id"/> · 明细 #<t t-esc="link.line_id"/></button>
+          </div>
+          <p t-elif="line.state === 'occupied' and line.reasons?.includes('patrol_active')">本轮扫描时已有巡检任务，当前未找到仍在处理的对应任务。</p>
           <t t-set="ref" t-value="d.reference"/>
           <t t-set="group" t-value="d.allocation"/>
           <p>服装参考 ·

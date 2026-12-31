@@ -498,8 +498,8 @@ class PatrolScan(models.Model):
 
     @staticmethod
     def _patrol_validate_filters(filters):
-        if (not isinstance(filters, dict) or filters.keys() - {'shop_id', 'state', 'item_id'}
-                or ('shop_id' in filters and not _id(filters['shop_id']))
+        if (not isinstance(filters, dict) or filters.keys() - {'shop_id', 'state', 'item_id', 'id'}
+                or any(not _id(filters[k]) for k in ('shop_id', 'id') if k in filters)
                 or any(not isinstance(filters[k], str) or not filters[k] or len(filters[k]) > 64
                        for k in ('state', 'item_id') if k in filters)):
             raise ValidationError('巡检查询条件无效')
@@ -577,6 +577,7 @@ class PatrolScan(models.Model):
             return dict(rows=[], page=0, total=0, limit=_PAGE, counts={})
         rows = []
         if lines:
+            active_links = self._patrol_active_links(records)
             image_progress = self._patrol_image_progress(records.filtered(
                 lambda l: l.state == 'generating' and l.run_id.state == 'complete'), details=True)
             usages = {(u.line_id.id, u.attempt): u for u in self.env[PREFIX + 'patrol.usage'].sudo().search([
@@ -602,6 +603,8 @@ class PatrolScan(models.Model):
                     row.update(state='pending', decision={}, reasons=[], orders=None)
                 else:
                     usage = usages.get((record.id, record.attempt))
+                    if record.id in active_links:
+                        row['active_patrols'] = active_links[record.id]
                     if record.id in image_progress:
                         row['image_progress'] = image_progress[record.id]
                     row.update(publication_id=record.publication_id.id, confirmation_id=record.confirmation_id.id,

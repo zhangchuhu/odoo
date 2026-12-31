@@ -17,6 +17,13 @@ def _identity_for(target, members):
                                item_id=target['item_id'], members=members))
 
 
+def _same_patrol_group(line, other, case):
+    return (other.variant_key == line.variant_key
+            or bool(set(line.members or []).intersection(other.members or []))
+            or bool(set(line.site_members or []).intersection(other.site_members or []))
+            or bool(case and other.case_id == case))
+
+
 def _block(line, code, *, case_id=False):
     state = 'occupied' if code in ('patrol_active', 'manual_active', 'publication_active') else 'check'
     reasons = [code, *(line.reasons or [])]
@@ -139,6 +146,27 @@ class PatrolCase(models.Model):
         members = sorted(set(target['members']).union(lineage['members']))
         return super()._patrol_last_change(dict(target, members=members))
 
+    def _patrol_active_links(self, records):
+        # Resolve old occupied rows as well. An archived scan can still own a live line.
+        blocked = records.filtered(lambda l: l.state == 'occupied' and 'patrol_active' in (l.reasons or [])
+                                   and l.run_id.state == 'complete')
+        if not blocked:
+            return {}
+        active = self.env[LINE].sudo().search([
+            ('company_id', '=', self.env.company.id), ('shop_id', 'in', blocked.shop_id.ids),
+            ('item_id', 'in', blocked.mapped('item_id')), ('state', 'in', ACTIVE_LINES),
+            ('run_id.company_id', '=', self.env.company.id), ('run_id.state', '=', 'complete'),
+            ('run_id.mode', '!=', 'preview')], order='id desc')
+        links = {}
+        for line in blocked:
+            for other in active:
+                if (line.shop_id == other.shop_id and line.item_id == other.item_id
+                        and _identity(line.run_id) == _identity(other.run_id)
+                        and _same_patrol_group(line, other, line.case_id)):
+                    links.setdefault(line.id, []).append(dict(run_id=other.run_id.id, line_id=other.id,
+                                                              policy_id=other.run_id.policy_id.id or None))
+        return links
+
     def _patrol_obstruction(self, line, lineage, siblings):
         parents, site = set(lineage['members']), set(lineage['site_members'])
         if lineage['conflict'] or any(parents.intersection(other['members']) or site.intersection(other['site_members'])
@@ -148,9 +176,7 @@ class PatrolCase(models.Model):
         active = self.env[LINE].sudo().search([
             ('company_id', '=', line.company_id.id), ('shop_id', '=', line.shop_id.id),
             ('item_id', '=', line.item_id), ('state', 'in', ACTIVE_LINES)])
-        if any(other.variant_key == line.variant_key or set(line.members).intersection(other.members or [])
-               or set(line.site_members).intersection(other.site_members or [])
-               or (case and other.case_id == case) for other in active):
+        if any(_same_patrol_group(line, other, case) for other in active):
             return _block(line, 'patrol_active', case_id=case.id)
         case_ids = lineage['case_ids'] + lineage.get('legacy_ids', [])
         if not case_ids:

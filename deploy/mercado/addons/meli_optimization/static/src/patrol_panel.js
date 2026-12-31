@@ -31,7 +31,7 @@ const exceptions = ['check','needs_review','unknown','failed','waiting_category'
 const imageStates = ['image_review','generating','image_queued','image_waiting','image_finishing'];
 const progress = ['eligible','preparing','ready','reserved',...imageStates,'approved','publishing'];
 const emptyPage = () => ({page:0,limit:20,total:0,rows:[],counts:{}});
-const blankDetail = () => ({run:null,runId:null,decision:null,lines:emptyPage(),filter:'',query:'',itemId:'',categories:{}});
+const blankDetail = () => ({run:null,runId:null,focusLine:null,decision:null,lines:emptyPage(),filter:'',query:'',itemId:'',categories:{}});
 const beijing = new Intl.DateTimeFormat('zh-CN',{
     timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',
 });
@@ -219,6 +219,7 @@ export class PatrolPanel extends Component {
         const filters = {shop_id:this.shopId};
         if (s.filter) filters.state = s.filter;
         if (s.itemId) filters.item_id = s.itemId;
+        if (s.focusLine) filters.id = s.focusLine;
         const detail = s.runId ? {page,filters} : null;
         let data;
         if (poll) {
@@ -259,8 +260,17 @@ export class PatrolPanel extends Component {
     filter(state) {
         const s = this.state;
         if (s.writing) return;
-        Object.assign(s,{decision:null,filter:state,itemId:s.query.trim().toUpperCase(),lines:emptyPage()});
+        Object.assign(s,{decision:null,focusLine:null,filter:state,itemId:s.query.trim().toUpperCase(),lines:emptyPage()});
         return this.refresh();
+    }
+    openActivePatrol(line,link) {
+        const s = this.state;
+        if (s.writing || line.shop_id !== this.shopId || line.run_id !== s.runId ||
+            line.state !== 'occupied' || !line.active_patrols?.some(
+                x => x.run_id === link.run_id && x.line_id === link.line_id)) return;
+        Object.assign(s,blankDetail(),{view:'detail',policyId:link.policy_id,runId:link.run_id,
+            focusLine:link.line_id,query:line.item_id,itemId:line.item_id,notice:'',form:null});
+        return this.request(current=>this.read(current,0));
     }
     show(view,policyId=null,runId=null) {
         if (this.state.writing) return;

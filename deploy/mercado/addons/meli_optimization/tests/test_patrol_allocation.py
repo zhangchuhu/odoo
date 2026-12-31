@@ -109,6 +109,24 @@ class PatrolAllocationCase(GarmentSelectionCase):
 
 @tagged('post_install', '-at_install')
 class TestPatrolAllocation(PatrolAllocationCase):
+    def test_occupied_links_to_archived_active_line_only(self):
+        owner = self.ready(lines(self.api, self.shop))
+        blocked = lines(self.api, self.shop)
+        self.assertEqual(self.api._patrol_prepare(blocked)['code'], 'patrol_active')
+        self.env['ir.config_parameter'].sudo().set_param(
+            f'meli_optimization.patrol_history_archived.{self.env.company.id}.{self.shop.id}', str(owner.run_id.id))
+        def current():
+            return self.api.workbench_patrol_lines(blocked.run_id.id)['rows'][0]
+        self.assertNotIn(owner.run_id.id, [r['id'] for r in self.api.workbench_patrol_runs()['rows']])
+        link, = current()['active_patrols']
+        self.assertEqual((link['run_id'], link['line_id']), (owner.run_id.id, owner.id))
+        filters = dict(id=owner.id, shop_id=self.shop.id, item_id=owner.item_id)
+        result = self.api.workbench_patrol_runs(run_id=owner.run_id.id, detail=dict(page=0, filters=filters))
+        self.assertEqual([r['id'] for r in result['lines']['rows']], [owner.id])
+        self.assertFalse(self.api.workbench_patrol_lines(blocked.run_id.id, filters=filters)['total'])
+        owner._set(dict(state='skipped'))
+        self.assertNotIn('active_patrols', current())
+
     def test_balanced_reservation(self):
         line = self.ready(lines(self.api, self.shop))
         second = lines(self.api, self.shop)

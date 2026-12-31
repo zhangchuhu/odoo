@@ -7,6 +7,7 @@ from odoo.tests import HttpCase, tagged
 
 from ..domain import image_publish, variant_groups
 from ..models.optimization import PREFIX
+from .test_patrol_allocation import lines
 from .test_patrol_review import PatrolReviewCase
 from .test_patrol_schedule import key
 from .test_workbench_browser import _prepare_gallery_browser
@@ -62,6 +63,26 @@ class TestPatrolBrowser(PatrolReviewCase, HttpCase):
             })().catch(e => console.error(e));
         """, login=self.editor.login, timeout=60)
         self.env.invalidate_all()
+
+    def test_occupied_opens_archived_patrol_without_unarchiving(self):
+        owner, _ = self._generate()
+        blocked = lines(self.api, self.shop)
+        self.assertEqual(self.api._patrol_prepare(blocked)['code'], 'patrol_active')
+        self.env['ir.config_parameter'].set_param(
+            f'meli_optimization.patrol_history_archived.{self.env.company.id}.{self.shop.id}', str(owner.run_id.id))
+        self._review_browser(f"""
+                await wait(()=>document.querySelector('.mw-review'));
+                await click('自动换图巡检');
+                await click('巡检历史');
+                await click('查看明细');
+                (await wait(()=>document.querySelector('.pt-lines summary'))).click();
+                await click('查看已有巡检任务 · 批次 #{owner.run_id.id} · 明细 #{owner.id}');
+                await wait(()=>document.querySelector('.pt-lines details[open]')?.innerText.includes('查看审批'));
+                await click('巡检历史');
+                await wait(()=>all('.mw-patrol article h2').some(h=>h.innerText.includes('#{blocked.run_id.id} ·')));
+                if (all('.mw-patrol article h2').length !== 1) throw Error('Archive changed');
+        """)
+        self.assertEqual(self.calls, [])
 
     def test_synced_patrol_plan_preview_requires_explicit_handoff(self):
         _prepare_gallery_browser(self)
