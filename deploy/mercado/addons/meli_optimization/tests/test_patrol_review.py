@@ -40,6 +40,17 @@ class PatrolReviewCase(PatrolGenerationCase):
                                        return_value=lambda path, *args: self.reads[path]))
         self.send = self.enterContext(patch.object(transport, 'send', side_effect=AssertionError))
 
+    def sync_first_gallery(self, line):
+        from ..models.variant_workbench import _VARIANT_SNAPSHOT_GUARD
+        case, old = line.case_id, line.snapshot_id
+        pictures = old.payload['variant_scope']['picture_ids']
+        images = [str(self.pair(case, 100 + i)['artifact_id']) for i in range(len(pictures))]
+        payload = dict(old.payload, pictures=[dict(id=i) for i in pictures], source_image_artifact_ids=images,
+                       site_gallery=dict(source='site_variations', item_id=line.item_id,
+                                         site_variant_ids=line.site_members, picture_ids=pictures))
+        return self.env[PREFIX+'snapshot'].with_context(_variant_snapshot_guard=_VARIANT_SNAPSHOT_GUARD).create(
+            dict(case_id=case.id, payload=payload))
+
     def generated(self, partial=False):
         line, usage = self.reserve()
         self.api._patrol_generate_step(line)
@@ -54,6 +65,52 @@ class PatrolReviewCase(PatrolGenerationCase):
 
 @tagged('post_install', '-at_install')
 class TestPatrolReview(PatrolReviewCase):
+    def test_first_gallery_sync_can_preview_and_handoff_only_completed_images(self):
+        line, usage = self.reserve()
+        self.api._patrol_generate_step(line)
+        tasks = self.tasks.browse(usage.task_ids)
+        for i, task in enumerate(tasks[:-1]):
+            self.succeed(task, usage.plan_id, 81 + i)
+        pending = tasks[-1]
+        pending.claim(['image.generate'])
+        pending._set(dict(status_detail=dict(code='host_review_required')))
+        self.assertEqual(self.api._patrol_collect(line)['state'], 'generating')
+        case, old = line.case_id, line.snapshot_id
+        snap = self.sync_first_gallery(line)
+        plan = usage.plan_id.id
+        info = self.api.workbench_detail(case.id)['image_plan_routes'][str(plan)]
+        self.assertEqual(info['line_id'], line.id)
+        self.assertEqual(info['snapshot_id'], old.id)
+        self.assertFalse(line.proposal_id)
+        self.assertEqual(line.state, 'generating')
+        ids = [t.result['image']['artifact_id'] for t in tasks[:-1]][::-1]
+        move = self.api.workbench_patrol_prepare_review
+        args = (line.id, plan, snap.id, ids, [pending.id])
+        with self.assertRaises(ValidationError):
+            move(*args)
+        pending._set(dict(lease_expires_at=fields.Datetime.now() - timedelta(minutes=2)))
+        for bad in ((line.id, plan, snap.id, ids, []), (line.id, plan, old.id, ids, [pending.id]),
+                    (line.id, plan, snap.id, ['0'], [pending.id])):
+            with self.assertRaises(ValidationError), self.env.cr.savepoint():
+                move(*bad)
+        self.assertEqual(line.state, 'generating')
+        move(*args)
+        self.assertEqual(line.state, 'review')
+        self.assertFalse(line.proposal_id)
+        self.assertEqual(pending.state, 'running')
+        detail = self.api.workbench_patrol_review(line.id)
+        self.assertEqual([slot['artifact_id'] for slot in detail['slots']], ids)
+        self.assertEqual(detail['skipped'], [usage.indices[-1]])
+        self.assertTrue(detail['can_approve'])
+        with self.assertRaises(ValidationError):
+            self.api.workbench_patrol_approve(line.id, detail['digest'], False, line.revision, key())
+        self.api.workbench_patrol_approve(line.id, detail['digest'], True, line.revision, key())
+        self.assertEqual(line.proposal_id.payload['snapshot_id'], snap.id)
+        self.assertEqual(line.proposal_id.payload['source_snapshot_id'], old.id)
+        self.assertEqual(line.proposal_id.payload['task_ids'], tasks[:-1].ids[::-1])
+        self.assertFalse(line.publication_id)
+        self.send.assert_not_called()
+
     def test_final_sequence_is_the_confirmed_proposal(self):
         line, usage = self.generated()
         detail = self.api.workbench_patrol_review(line.id)

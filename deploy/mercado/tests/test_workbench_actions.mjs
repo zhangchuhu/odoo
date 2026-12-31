@@ -1989,3 +1989,26 @@ test('patrol and approval panels reuse existing context but load it when missing
     await ui.load();
     assert.deepEqual(calls,['workbench_overview']);
 });
+
+test('patrol preview makes no proposal and requires explicit exclusion before review', async () => {
+    const ui=fixture(), calls=[];
+    Object.assign(ui.state,{imagePlanSelections:{},selection:1585});
+    ui.state.detail.shop_id=1585;
+    ui.rpc=async(method,args)=>{calls.push([method,args]);return {line_id:255};};
+    ui.navigate=async(...args)=>calls.push(args);
+    const plan={planId:'14499',route:{patrol:true,line_id:255,state:'generating'},rows:[
+        {targetId:'a',task:{id:1167,state:'succeeded',result:{image:{artifact_id:'15098'}}}},
+        {targetId:'b',task:{id:1166,state:'running',lease_expired:true,status_detail:{code:'host_review_required'}}}
+    ],charts:[{key:'chart:14488',id:'14488',taskId:1167}]};
+    await ui.proposeImagePlan(plan);
+    assert.equal(ui.state.modal,'patrol-plan');
+    await ui.openPlanReview();
+    assert.deepEqual(calls,[]);
+    ui.state.patrolPreview.accept=true;
+    await ui.openPlanReview();
+    assert.deepEqual(calls,[['workbench_patrol_prepare_review',[255,14499,1,['15098','14488'],[1166]]],
+        ['review',{id:255}]]);
+    plan.rows[1].task.lease_expired=false;
+    await ui.proposeImagePlan(plan);
+    assert.equal(ui.state.patrolPreview.canTransfer,false);
+});

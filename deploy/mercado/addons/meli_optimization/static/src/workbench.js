@@ -2290,7 +2290,7 @@ export class OptimizationWorkbench extends Component {
     async retryDerived(task) { return this.perform(async () => { const result = await this.rpc('workbench_retry_derived',[this.state.detail.id,task.id]); await this.load(); if (!result.ok) throw new Error('后续操作仍未完成，请检查任务详情'); }, '后续操作已完成'); }
     get groupedTasks() { return visibleCollectionTasks(groupResearchRetries(this.state.detail?.tasks || [], this.state.detail?.retry_events || []), this.state.detail); }
     get taskQueueGroups() { return groupImageTasks(this.groupedTasks); }
-    get imagePlans() { return imagePlanGroups(this.state.detail?.tasks, this.state.detail?.artifacts, this.state.detail?.snapshot?.id); }
+    get imagePlans() { return imagePlanGroups(this.state.detail?.tasks, this.state.detail?.artifacts, this.state.detail?.snapshot?.id, this.state.detail?.image_plan_routes); }
     imagePlanSelection(plan) {
         const available = (plan.rows || []).filter(row => row.task?.state === 'succeeded');
         const saved = this.state.imagePlanSelections[plan.planId];
@@ -2334,9 +2334,38 @@ export class OptimizationWorkbench extends Component {
         this.saveImagePlanSelection(plan, selected);
     }
     resetImagePlan(plan) { delete this.state.imagePlanSelections[plan.planId]; try { sessionStorage.setItem(this.imagePlanKey, JSON.stringify(this.state.imagePlanSelections)); } catch {} }
+    async openPlanReview() {
+        const p = this.state.patrolPreview;
+        if (!p || this.state.loading || !this.contextMatches(p.context) || !p.route.line_id ||
+            this.state.selection !== p.shopId || this.state.modal !== 'patrol-plan') return;
+        if (p.route.state === 'generating') {
+            if (!p.accept || !p.canTransfer) return;
+            const result = await this.perform(() => this.rpc('workbench_patrol_prepare_review',
+                [p.route.line_id,p.planId,p.snapshotId,p.images.map(i=>i.artifact_id),p.exclude]));
+            if (result?.line_id !== p.route.line_id || !this.contextMatches(p.context) ||
+                this.state.modal !== 'patrol-plan' || this.state.selection !== p.shopId) return;
+        }
+        if (['review','generating'].includes(p.route.state)) await this.navigate('review',{id:p.route.line_id});
+    }
     async proposeImagePlan(plan) {
         const context={version:this.navigationVersion,case_id:this.state.detail.id,revision:this.state.detail.revision};
         const selected = this.imagePlanSelection(plan);
+        if (plan.route?.patrol) {
+            const pending = plan.rows.filter(r=>!['succeeded','failed','cancelled','skipped'].includes(r.task?.state));
+            const exclude = pending.filter(r=>r.task?.state === 'running' && r.task.lease_expired &&
+                r.task.status_detail?.code === 'host_review_required').map(r=>r.task.id);
+            const images = selected.map(id=>{
+                if (typeof id === 'string') return {artifact_id:id.slice(6),chart:true};
+                const result = plan.rows.find(r=>r.task?.id === id).task.result;
+                return {artifact_id:String(result.image.artifact_id),chart:result.image.role === 'size_chart',
+                    manual:result.visual_qc?.status === 'manual_accepted'};
+            });
+            this.state.patrolPreview = {context,route:plan.route,planId:Number(plan.planId),images,exclude,
+                snapshotId:this.state.detail.snapshot.id,shopId:this.state.detail.shop_id,accept:false,
+                canTransfer:exclude.length > 0 && exclude.length === pending.length && images.length > 0 && !images[0].chart};
+            this.state.modal='patrol-plan';
+            return;
+        }
         const taskIds = selected.filter(Number.isInteger);
         const charts = [];
         selected.forEach((key, index) => {

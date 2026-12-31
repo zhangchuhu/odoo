@@ -8,7 +8,7 @@ from odoo.exceptions import AccessError, ValidationError
 
 from ..domain.patrol_target import verified_targets
 from ..domain.screening import ScreeningCheckError, timestamp
-from .garment_generation import _id
+from .garment_generation import _id, _ids
 from .optimization import PREFIX, bounded
 from .patrol_generation import _composition_changed
 from .patrol_policy import _identity, _utc
@@ -59,15 +59,16 @@ class PatrolReview(models.Model):
         shop = self._patrol_shop(line.shop_id.id, _identity(line.run_id))
         case = self._wb_case(line.case_id.id, True)
         snapshot = self._wb_snapshot(case)
-        # Only a read-only preview may use a superseded generation snapshot.
         changed = snapshot != line.snapshot_id
+        synced = changed and case._first_gallery_sync(
+            line.snapshot_id, snapshot, self._patrol_current_usage(line).plan_id.payload)
         if (case.company_id != self.env.company or line.company_id != self.env.company
                 or case.shop_id != shop or case.variant_identity != line.variant_identity
                 or case.variant_members != line.members or not snapshot or not line.snapshot_id
                 or snapshot.payload.get('item_id') != line.item_id
                 or line.snapshot_id.payload.get('item_id') != line.item_id
                 or case.collection or case.collection_archived
-                or (changed and not preview)
+                or (changed and not synced and not preview)
                 or (not changed and case.revision != line.decision['expected_revision'])):
             raise ValidationError('商品或快照已变化，请重新核对')
 
@@ -75,7 +76,7 @@ class PatrolReview(models.Model):
         def get(path):
             return self._image_publish_read(shop, path)
 
-        scope = self._image_publish_scope(case, line.snapshot_id, shop, line.members[0] if line.members else None, get=get)
+        scope = self._image_publish_scope(case, snapshot if synced else line.snapshot_id, shop, line.members[0] if line.members else None, get=get)
         info = dict(_identity(shop), company_id=shop.company_id.id, shop_id=shop.id, account_type=shop.account_type)
         groups = verified_targets(info, get('/marketplace/items/' + line.item_id),
                                   get('/marketplace/items/' + scope['parent_id']), scope)
@@ -105,6 +106,8 @@ class PatrolReview(models.Model):
             manifest['binding_change'] = result['binding_change']
         if result.get('snapshot_changed'):
             manifest['snapshot_changed'] = True
+        elif (current := self._wb_snapshot(line.case_id)) != line.snapshot_id:
+            manifest['publication_snapshot_id'] = current.id
         return self._patrol_order_manifest(line, manifest, slots, editing=editing)
 
     def _patrol_order_manifest(self, line, manifest, slots, *, editing):
@@ -155,6 +158,53 @@ class PatrolReview(models.Model):
                     can_approve=(line.state == 'review' and not manifest.get('snapshot_changed')
                                  and self.env.user.has_group('meli_bff.group_writer')),
                     publish_enabled=self._store_feature('patrol_publish_enabled'))
+
+    @api.model
+    def workbench_patrol_prepare_review(self, line_id, plan_id, snapshot_id, order, exclude):
+        """Save a partial draft only after explicit exclusion of stalled reviews."""
+        if (not _id(plan_id) or not _id(snapshot_id) or not _ids(exclude) or not exclude
+                or not isinstance(order, list) or not order or not all(isinstance(k, str) for k in order)):
+            raise ValidationError('请核对待排除的任务和图片顺序')
+        line = self._patrol_review_line(line_id, writer=True)
+        scope = self._patrol_scope(line)
+        self._binding_guard_stores([line.shop_id.id])
+        self._variant_creation_lock(line.shop_id, line.item_id)
+        line._lock()
+        usage = self._patrol_current_usage(line)
+        self._patrol_check_attempt(line, usage)
+        usage._lock()
+        case = self._wb_case(line.case_id.id, True)
+        case._lock()
+        if (line.state != 'generating' or line.lease_id or line.confirmation_id or line.publication_id
+                or usage.plan_id.id != plan_id or usage.state != 'used' or self._wb_snapshot(case).id != snapshot_id):
+            raise ValidationError('巡检计划已变化或正在更新，请刷新重试')
+        tasks = self._patrol_plan_tasks(usage.plan_id)
+        outstanding = []
+        for task in tasks:
+            task._lock()
+            if task.state in ('succeeded', 'skipped', 'failed', 'cancelled'):
+                continue
+            if (task.state != 'running' or (task.status_detail or {}).get('code') != 'host_review_required'
+                    or not task.lease_expires_at or task.lease_expires_at > fields.Datetime.now()):
+                raise ValidationError('仍有任务正在处理，请稍后再试')
+            outstanding.append(task.id)
+        if sorted(exclude) != sorted(outstanding):
+            raise ValidationError('待复核图片已变化，请重新预览')
+        handoff = dict(plan_id=plan_id, task_ids=outstanding, actor_id=self.env.uid,
+                       at=fields.Datetime.to_string(fields.Datetime.now()))
+        with self.env.cr.savepoint():
+            line._set(dict(state='review', revision=line.revision + 1, next_retry_at=False,
+                           decision=dict(line.decision, partial_review=handoff)))
+            manifest = self._patrol_manifest(line, usage, scope, line.revision)
+            by_id = {slot['artifact_id']: slot for slot in manifest['default_slots']}
+            if not all(k in by_id for k in order):
+                raise ValidationError('图片选择已变化，请重新预览')
+            manifest = self._patrol_order_manifest(line, manifest, [by_id[k] for k in order], editing=True)
+            generation = dict(state='review', pending=[], skipped=manifest['skipped'],
+                              failed=manifest['failed'], slots=manifest['default_slots'])
+            line._set(dict(manifest=manifest, manifest_revision=line.revision,
+                           decision=dict(line.decision, generation=generation)))
+        return dict(line_id=line.id, state=line.state)
 
     def _patrol_review_action(self, action, line_id, rev, key, **inputs):
         if not _id(rev):

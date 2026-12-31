@@ -263,3 +263,16 @@ test('picker shares filters and pager and makes off-page selections visible', ()
         assert.ok(picker.includes(token), token);
     }
 });
+
+test('synced patrol plans keep their generation snapshot and exclude unrelated history', () => {
+    const tasks = [1,2].map(id=>({id,task_type:'image.generate',generation_plan_id:'8',
+        snapshot_id:id===1 ? 3 : 2,target_artifact_id:'12',state:'succeeded'}));
+    const artifacts = [{id:8,payload:{operation:'garment_swap',snapshot_id:3,selected_indices:[1],target_artifact_ids:['12']}}];
+    const routes = {'8':{line_id:255,snapshot_id:3,state:'generating'}};
+    const plans = helpers.imagePlanGroups(tasks,artifacts,4,routes);
+    assert.equal(plans.length,1);
+    assert.equal(plans[0].route.line_id,255);
+    assert.deepEqual(plans[0].tasks.map(t=>t.id),[1]);
+    assert.equal(plans[0].rows[0].task.id,1);
+    assert.deepEqual(helpers.imagePlanGroups(tasks,artifacts,4,{}),[]);
+});

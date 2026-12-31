@@ -71,14 +71,16 @@ export function imagePlanRows(plan, tasks) {
     return plan.selection_version === 2 ? rows : rows.sort((a,b) => a.libraryIndex - b.libraryIndex);
 }
 
-export function imagePlanGroups(tasks, artifacts, snapshotId) {
-    return groupImageTasks((tasks || []).filter(t => t.task_type === 'image.generate' && t.snapshot_id === snapshotId))
+export function imagePlanGroups(tasks, artifacts, snapshotId, routes = {}) {
+    return groupImageTasks((tasks || []).filter(t => t.task_type === 'image.generate' &&
+        t.snapshot_id === (routes[t.generation_plan_id]?.snapshot_id ?? snapshotId)))
         .filter(group => group.isImage)
         .map(group => {
             const planId = group.tasks[0].generation_plan_id;
             const artifact = (artifacts || []).find(a => String(a.id) === String(planId));
             const payload = artifact?.payload;
-            const rows = payload?.operation === 'garment_swap' && payload.snapshot_id === snapshotId
+            const route = routes[planId];
+            const rows = payload?.operation === 'garment_swap' && payload.snapshot_id === (route?.snapshot_id ?? snapshotId)
                 ? imagePlanRows(payload, group.tasks) : null;
             const selected = rows ? rows.map(row => row.task) : group.tasks;
             const total = selected.length;
@@ -99,7 +101,7 @@ export function imagePlanGroups(tasks, artifacts, snapshotId) {
                 const witness = selected.find(t => t?.state === 'succeeded' && t.usage?.excluded?.[ref.id] === 'size_chart');
                 if (witness) charts.push({key:'chart:' + ref.id, id:ref.id, taskId:witness.id});
             }
-            return {...group, planId, rows, total, completed, skipped, failed, done, summary,
+            return {...group, planId, route, rows, total, completed, skipped, failed, done, summary,
                 references, charts, targetColor:payload?.target_color};
         });
 }

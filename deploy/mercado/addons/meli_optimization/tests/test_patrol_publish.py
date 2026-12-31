@@ -1,3 +1,4 @@
+from datetime import timedelta
 import hashlib
 import json
 from copy import deepcopy
@@ -93,6 +94,28 @@ class PatrolPublishCase(PatrolReviewCase):
 
 @tagged('post_install', '-at_install')
 class TestPatrolPublish(PatrolPublishCase):
+    def test_synced_gallery_keeps_original_qc_and_publishes_only_approved_images(self):
+        line, usage = self.reserve()
+        self.api._patrol_generate_step(line)
+        tasks = self.tasks.browse(usage.task_ids)
+        for i, task in enumerate(tasks[:-1]):
+            self.succeed(task, usage.plan_id, 81 + i)
+        pending = tasks[-1]
+        pending.claim(['image.generate'])
+        pending._set(dict(status_detail=dict(code='host_review_required'),
+                          lease_expires_at=fields.Datetime.now() - timedelta(minutes=2)))
+        self.api._patrol_collect(line)
+        sync = self.sync_first_gallery(line)
+        order = [t.result['image']['artifact_id'] for t in tasks[:2]][::-1]
+        self.api.workbench_patrol_prepare_review(line.id, usage.plan_id.id, sync.id, order, [pending.id])
+        detail = self.api.workbench_patrol_review(line.id)
+        self.api.workbench_patrol_approve(line.id, detail['digest'], True, line.revision, key())
+        self.assertFalse(self.uploaded)
+        self.finish(line)
+        self.assertEqual(line.publication_id.preview['snapshot_id'], sync.id)
+        self.assertEqual([s['artifact_id'] for s in line.manifest['slots']], order)
+        self.assertEqual(len(self.uploaded), 2)
+
     def approved_siblings(self):
         for obj, offset in ((self.parent, 0), (self.item, 100)):
             obj['variations'].extend([variation(offset + 2, 'blue', 23), variation(offset + 3, 'pink', 24)])

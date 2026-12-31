@@ -122,7 +122,8 @@ class PatrolPublish(models.Model):
                     or row.preview['target']['item_id'] != line.item_id
                     or (line.members and row.progress.get('target') != row.preview['target'])
                     or row.preview['proposal_digest'] != proposal.digest or row.preview['shop_id'] != line.shop_id.id
-                    or row.preview['snapshot_id'] != line.snapshot_id.id or row.preview.get('image_indices') is not None
+                    or row.preview['snapshot_id'] != manifest.get('publication_snapshot_id', line.snapshot_id.id)
+                    or row.preview.get('image_indices') is not None
                     or row.preview['desired_value'] != proposal.payload['desired_value']):
             raise ValidationError('发布单与批准清单不一致')
         case._validate_image_plan_proposal(proposal.payload)

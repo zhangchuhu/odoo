@@ -423,6 +423,7 @@ class OperationsWorkbench(models.Model):
                 'research_heartbeat_at':fields.Datetime.to_string(t.research_heartbeat_at),
                 'research_gallery_progress':public_gallery_progress(
                     t.research_gallery_progress, library_ids.get(t.id), finished=t.state=='succeeded'), 'attempts': attempt_rows.get(t.id, [])} for t in tasks],
+            'image_plan_routes': case._image_plan_routes(snap, artifacts),
             'artifacts': artifacts,
             'media': public_urls(self.env.cr, self.env.company.id, [a['id'] for a in artifacts]),
             'proposals': [{'id': p.id, 'digest': p.digest, 'payload': p.payload,
@@ -657,6 +658,70 @@ class OperationsWorkbench(models.Model):
                 source_charts.append(dict(index=len(tasks) + len(source_charts), artifact_id=ref, task_id=witnesses[ref]))
         return source_charts
 
+    def _first_gallery_sync(self, source, current, plan):
+        """Only the first download of the exact, already identified SKU gallery.
+        Generation must have used exclusively frozen company garment images.
+        """
+        self.ensure_one()
+        if (not self.variant_identity or not source or not current or not isinstance(plan, dict)
+                or source.case_id != self or current.case_id != self or source.company_id != self.company_id
+                or plan.get('case_id') != self.id or plan.get('snapshot_id') != source.id
+                or plan.get('selection_version') != 2 or plan.get('input_revision') != self.revision - 1):
+            return False
+        old, new = source.payload, current.payload
+        gallery_fields = {'site_gallery', 'pictures', 'source_image_artifact_ids'}
+        if (any(old.get(k) for k in gallery_fields)
+                or any(old.get(k) != new.get(k) for k in (old.keys() | new.keys()) - gallery_fields)):
+            return False
+        scope = old.get('variant_scope') or {}
+        pictures = scope.get('picture_ids')
+        refs = new.get('source_image_artifact_ids') or []
+        manifest = plan.get('source_manifest') or []
+        return bool(scope.get('model') == 'traditional' and scope.get('site_variant_ids')
+                    and scope.get('variant_ids') == self.variant_members and old.get('item_id') == self.variant_item_id
+                    and pictures and len(pictures) == len(refs)
+                    and [p.get('id') for p in new.get('pictures') or []] == pictures
+                    and new.get('site_gallery') == dict(source='site_variations', item_id=self.variant_item_id,
+                                                        site_variant_ids=scope['site_variant_ids'], picture_ids=pictures)
+                    and manifest and [m['artifact_id'] for m in manifest] == plan.get('source_artifact_ids')
+                    and all(m.get('origins') and all(origin.get('garment_id') and not origin.get('snapshot_id')
+                                                    for origin in m['origins']) for m in manifest))
+
+    def _image_plan_routes(self, snapshot, artifacts):
+        if not snapshot:
+            return {}
+        plans = {a['id']: a['payload'] for a in artifacts if isinstance(a.get('payload'), dict)
+                 and a['payload'].get('operation') == 'garment_swap'}
+        if not plans:
+            return {}
+        patrols = self.env[PREFIX + 'patrol.usage'].sudo().search([
+            ('company_id', '=', self.company_id.id), ('case_id', '=', self.id),
+            ('origin', '=', 'patrol'), ('plan_id', 'in', list(plans))])
+        lines = {u.plan_id.id: u.line_id for u in patrols if u.line_id and u.attempt == u.line_id.attempt}
+        patrol_ids = set(patrols.plan_id.ids)
+        publish_enabled = bool(patrol_ids) and self._store_feature('patrol_publish_enabled')
+        routes = {}
+        for pid, plan in plans.items():
+            sid = plan.get('snapshot_id')
+            if type(sid) is not int or not 0 < sid <= 2147483647 or plan.get('case_id') != self.id:
+                continue
+            line = lines.get(pid)
+            if sid != snapshot.id:
+                if pid in patrol_ids and (not line or line.state not in ('review', 'generating')):
+                    continue
+                if plan.get('input_revision') != self.revision - 1 or plan.get('selection_version') != 2:
+                    continue
+                source = self.env[PREFIX + 'snapshot'].search([('id', '=', sid), ('case_id', '=', self.id)], limit=1)
+                if not self._first_gallery_sync(source, snapshot, plan):
+                    continue
+            if pid in patrol_ids:
+                routes[str(pid)] = dict(snapshot_id=sid, line_id=line.id if line else False,
+                                        state=line.state if line else 'retired', patrol=True,
+                                        publish_enabled=publish_enabled)
+            elif sid != snapshot.id:
+                routes[str(pid)] = dict(snapshot_id=sid)
+        return routes
+
     @api.model
     def workbench_image_plan_propose(self, case_id, plan_id, task_ids, source_charts=None):
         case = self._wb_case(case_id, True)
@@ -673,6 +738,12 @@ class OperationsWorkbench(models.Model):
                    'quality_resolutions': [(t.result.get('visual_qc') or {}).get('status', 'passed') for t in tasks],
                    'before_value': snapshot.payload.get('image_url'),
                    'scope': snapshot.payload.get('item_id'), 'execution_available': False}
+        generation_snapshot = tasks[0].snapshot_id
+        if generation_snapshot != snapshot:
+            plan = self.env[PREFIX + 'artifact'].browse(plan_id).exists()
+            if not plan or plan.case_id != case or not case._first_gallery_sync(generation_snapshot, snapshot, plan.payload):
+                raise ValidationError('生成计划或商品快照已失效')
+            payload['source_snapshot_id'] = generation_snapshot.id
         if source_charts is None:
             source_charts = self._default_source_charts(tasks)
         if not isinstance(source_charts, list):
@@ -683,7 +754,7 @@ class OperationsWorkbench(models.Model):
                     or not last < slot['index'] <= len(payload['desired_value'])):
                 raise ValidationError('尺码表位置无效')
             last = slot['index']
-            chart = case._source_chart_image(plan_id, snapshot, slot.get('task_id'), slot.get('artifact_id'))
+            chart = case._source_chart_image(plan_id, generation_snapshot, slot.get('task_id'), slot.get('artifact_id'))
             payload['desired_value'].insert(last, chart)
             payload['quality_resolutions'].insert(last, 'source_chart')
         case._validate_image_plan_proposal(payload)
@@ -757,7 +828,8 @@ class OperationsWorkbench(models.Model):
             if type(source_id) is not int or source_id <= 0 or source_id == snap.id:
                 raise ValidationError('原图片方案的快照身份无效')
             generation_snapshot = self.env[PREFIX + 'snapshot'].browse(source_id).exists()
-            self._check_image_plan_gallery_append(generation_snapshot, snap)
+            if not self._first_gallery_sync(generation_snapshot, snap, data):
+                self._check_image_plan_gallery_append(generation_snapshot, snap)
         if (not plan or plan.case_id != self or plan.company_id != self.company_id or not isinstance(data, dict)
                 or plan.digest != canonical_hash(data) or data.get('operation') != 'garment_swap'
                 or data.get('case_id') != self.id or data.get('snapshot_id') != generation_snapshot.id or payload.get('snapshot_id') != snap.id

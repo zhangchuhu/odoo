@@ -1,6 +1,8 @@
 """Owl approval and recovery against a disposable database and synthetic marketplace."""
+from datetime import timedelta
 from unittest.mock import patch
 
+from odoo import fields
 from odoo.tests import HttpCase, tagged
 
 from ..domain import image_publish, variant_groups
@@ -60,6 +62,43 @@ class TestPatrolBrowser(PatrolReviewCase, HttpCase):
             })().catch(e => console.error(e));
         """, login=self.editor.login, timeout=60)
         self.env.invalidate_all()
+
+    def test_synced_patrol_plan_preview_requires_explicit_handoff(self):
+        _prepare_gallery_browser(self)
+        for module in (image_publish, variant_groups):
+            self.enterContext(patch.object(module, 'validate_url', return_value='/web/static/img/favicon.ico'))
+        line, usage = self.reserve()
+        self.api._patrol_generate_step(line)
+        tasks = self.tasks.browse(usage.task_ids)
+        for i, task in enumerate(tasks[:-1]):
+            self.succeed(task, usage.plan_id, 81 + i)
+        tasks[-1].claim(['image.generate'])
+        tasks[-1]._set(dict(status_detail=dict(code='host_review_required'),
+                            lease_expires_at=fields.Datetime.now() - timedelta(minutes=2)))
+        self.api._patrol_collect(line)
+        self.sync_first_gallery(line)
+        self.env['ir.config_parameter'].set_param('meli_optimization.store_scope_v2', '1')
+        self.editor.password = self.editor.login
+        self._review_browser("""
+                await wait(()=>document.querySelector('.mw-review'));
+                await click('商品优化');
+                await wait(()=>all('.mw-main button').some(b=>b.innerText.includes('同步本页价格') && !b.disabled));
+                const row = await wait(()=>all('.mw-table tbody tr').find(r=>r.textContent.includes('MLM811902')));
+                row.querySelector('.mw-link').click();
+                await click('爆款复刻');
+                await click('预览统一图片方案');
+                const preview = await wait(()=>document.querySelector('.mw-modal .mw-preview'));
+                const transfer = () => preview.querySelector('button');
+                if (!transfer().disabled || preview.querySelectorAll('img').length !== 4)
+                    throw Error('Expected three generated pictures and a chart, with handoff gated');
+                preview.querySelector('input[type=checkbox]').click();
+                await wait(()=>!transfer().disabled);
+                transfer().click();
+                await wait(()=>document.querySelectorAll('.mw-review .rv-detail [data-slot]').length === 4);
+        """)
+        self.assertEqual(line.state, 'review')
+        self.assertFalse(line.proposal_id or line.confirmation_id or line.publication_id)
+        self.send.assert_not_called()
 
     def test_composition_warning_follows_the_manual_image_only(self):
         line, usage = self._generate()

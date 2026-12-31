@@ -427,9 +427,15 @@ class PatrolGeneration(models.Model):
         unresolved = set(self.env[PREFIX + 'external.request'].sudo().search([
             ('task_id', 'in', tasks.ids), ('retry_superseded', '=', False),
             ('state', 'in', ('dispatched', 'unknown'))]).task_id.ids)
+        handoff = line.decision.get('partial_review') or {}
+        omitted = handoff['task_ids'] if handoff.get('plan_id') == plan.id else []
         slots, failed, skipped, pending = [], [], [], []
         for index, target in zip(usage.indices, plan.payload['target_artifact_ids'], strict=True):
             attempts = by_target[target]
+            # Operator exclusions never resolve a request or convert a candidate to success.
+            if len(attempts) == 1 and attempts[0].id in omitted:
+                skipped.append(index)
+                continue
             if not attempts or any(t.id in unresolved or t.state not in ('succeeded', 'failed', 'cancelled', 'skipped')
                                    for t in attempts):
                 pending.append(index)
@@ -461,7 +467,8 @@ class PatrolGeneration(models.Model):
             if change := self._patrol_binding_change(line, usage.reference):
                 reasons.append('binding_changed')
                 result['binding_change'] = change
-            if self._wb_snapshot(case) != line.snapshot_id:
+            current = self._wb_snapshot(case)
+            if current != line.snapshot_id and not case._first_gallery_sync(line.snapshot_id, current, plan.payload):
                 reasons.append('snapshot_changed')
                 result['snapshot_changed'] = True
         # Approval reuses this method as a read-only validity check under its own lock.
