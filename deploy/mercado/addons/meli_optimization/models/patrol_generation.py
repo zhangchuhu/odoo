@@ -136,7 +136,7 @@ class PatrolGeneration(models.Model):
                 key = 'failed'
             if key == 'waiting' and details:
                 requested = code == 'image_recovery_requested'
-                reason = ('无法确认商品颜色，请重新选择服装参考图并核对同色依据。' if code == 'host_color_required'
+                reason = ('无法从参考图确认服装颜色，请重选清晰的同色依据。' if code == 'host_color_required'
                           else '图片服务未及时续约，正在等待原服务查找生成进度。' if state == 'running'
                           else '原图片文件或记录校验失败，已暂停自动重试，请核对原任务。' if code == 'image_checkpoint_invalid'
                           else '生成结果未返回，等待重新排队。' if code == 'image_result_unknown'

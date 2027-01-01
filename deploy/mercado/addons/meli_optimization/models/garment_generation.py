@@ -9,7 +9,7 @@ from psycopg2.errors import UniqueViolation
 from odoo import api, fields, models
 from odoo.exceptions import AccessError, ConcurrencyError, ValidationError
 
-from ..domain.garment_selection import color_name, merge_sources, target_color
+from ..domain.garment_selection import merge_sources
 from .library import verified_image
 from .optimization import ExactJson, PREFIX, bounded
 
@@ -213,31 +213,30 @@ class GarmentGeneration(models.Model):
         originals = _originals(snapshot, selection['snapshot_ids'])
         group = selection['garment']
         company = _company_images(self._garment_for_edit(group['id']), group) if group else []
-        color = target_color(snapshot.payload, case.variant_members if case.variant_identity else None)
-        result = self._resolve_garment_sources(originals, company, color, selection['anchor_ref'], targets, blockers)
+        scope = snapshot.payload.get('variant_scope') or {}
+        if case.variant_identity and (scope.get('model') != 'traditional' or scope.get('variant_ids') != case.variant_members):
+            blockers.append('当前快照与商品规格不匹配，请刷新后重新选择')
+        result = self._resolve_garment_sources(originals, company, selection['anchor_ref'], targets, blockers)
         if 'styling_mode' in selection:
             result.update(self._check_styling_options(case.shop_id.id, selection))
             result['max_per_target'] = min(4, result['max_per_target'])
         return result
 
     @api.model
-    def _resolve_garment_sources(self, originals, company, color, anchor_ref, targets, blockers):
+    def _resolve_garment_sources(self, originals, company, anchor_ref, targets, blockers):
         sources = merge_sources(originals, company)
         if not sources:
             blockers.append('请至少选择一张服装参考图')
         if len(sources) > 100:
             blockers.append('去重后服装参考图最多 100 张，请精简后重试')
 
-        if not color:
-            blockers.append('无法确定唯一目标色，请核对当前商品颜色和规格')
-        needs_anchor = any(row['origin'] == 'upload' or color_name(row['color_name']) != color for row in company)
-        # The operator confirms a selected photo, never a replacement colour.
-        # Observed clothing colour is independently checked at generation time.
+        # Only a selected image can supply a color. Never accept a client or listing color.
+        needs_anchor = any(row['origin'] == 'upload' for row in company)
         aliases = {alias: row['ref'] for row in sources for alias in row['aliases']}
         anchor = aliases.get(anchor_ref)
         if not anchor and (needs_anchor or anchor_ref is not None):
-            blockers.append('请从已选图片中确认一张与目标商品同色的服装图作为颜色依据')
-        result = dict(sources=sources, targets=targets, target_color=color, needs_anchor=needs_anchor,
+            blockers.append('请选择一张服装颜色清晰的参考图作为同色依据')
+        result = dict(sources=sources, targets=targets, target_color=None, needs_anchor=needs_anchor,
                       anchor_ref=anchor, task_count=len(targets), max_per_target=min(9, len(sources)),
                       blockers=blockers)
         try:
@@ -329,7 +328,7 @@ class GarmentGeneration(models.Model):
         payload = self._library_plan_payload(self, library, indices, [r['artifact_id'] for r in manifest], clones)
         payload.update(selection_version=2, length_policy='source-v1', actor_id=self.env.uid, source_manifest=manifest,
                        target_digests={str(a.id): a.digest for a in clones},
-                       target_color=resolved['target_color'], anchor_artifact_id=anchor)
+                       color_policy='reference-v1', target_color=None, anchor_artifact_id=anchor)
         if 'styling_mode' in resolved:
             payload.update(self._check_styling_options(self.shop_id.id, resolved), styling_version=1, rules_version=1)
         return artifacts.create(dict(case_id=self.id, payload=payload, digest=bounded(payload)))

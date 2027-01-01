@@ -592,6 +592,8 @@ class SessionStore:
                 action['length_lock'] = lock
             if _styling(r):
                 action['styling_context'] = _styling(r)
+            if r.get('reference_color'):
+                action['reference_color'] = r['reference_color']
             if r.get('usage'):
                 _check_usage(r)
                 action['usage'] = r['usage']
@@ -831,6 +833,10 @@ class SessionStore:
             try:
                 validated, prompt = validate_and_render(plan, source_ids, source_digests, inventory=effective_inventory,
                                                         tentative=infographic and inventory is None, selection=selection, styling=_styling(r))
+                if selection:
+                    if r.get('reference_color', validated['target_color']) != validated['target_color']:
+                        raise ColorUncertain('同色依据的颜色识别结果发生变化')
+                    r['reference_color'] = plan['target_color'] = validated['target_color']
             except ColorUncertain:
                 r.update(state='waiting', reason='target_color_unconfirmed', resume_state='planning')
                 self._put(db, r)

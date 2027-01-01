@@ -244,7 +244,9 @@ test('mixed plans retain confirmed composition order and show all frozen candida
     assert.deepEqual(group.rows.map(r => r.libraryIndex),[3,0]);
     assert.deepEqual(group.references,[{id:'8',source:'商品原图 / 公司图 Blue',anchor:true},
         {id:'16',source:'公司图 Blue',anchor:false}]);
-    assert.equal(group.targetColor,'black');
+    assert.equal(group.targetColor,'以同色依据图为准');
+    tasks[0].usage = {target_color:'white'};
+    assert.equal(helpers.imagePlanGroups(tasks,[{id:8,payload:plan}],3)[0].targetColor,'white');
 });
 
 test('library facets use accessible controls and label the collected item', () => {

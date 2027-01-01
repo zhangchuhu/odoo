@@ -226,11 +226,14 @@ means the repository virtual environment with the PYTHONPATH above.
    plan and mark the affected region unsupported in adaptation. Never invent a
    hem or extend the crop. Size charts still follow the separate chart workflow.
    Legacy plans do not gate on color metadata. When `context.selection.selection_version`
-   is 2, use the frozen `target_color` and include it in the plan. Inspect each
-   actual garment. Give each source an `observed_color` and unused sources an
-   `excluded_reason`. Use the target literal only for a visually confirmed
-   match, another color for a visible mismatch and `unknown` when uncertain.
-   Translation, background color and titles cannot confirm a match. Exclude
+   is 2, inspect the actual garment in every source. Record each `observed_color`
+   as a short lowercase English label (e.g. `white`, `navy blue`, `red and white`)
+   or `unknown` when uncertain. Use identical labels for matching colors. Give
+   unused sources an `excluded_reason`. Set `target_color` from the garment in
+   `context.selection.anchor_artifact_id` only. Without an anchor all usable
+   garment images must agree. Use the same label as `reference_color` on revision if still confirmed.
+   Ignore platform labels, historical selection.target_color, titles, the
+   composition garment, styling reference and background for color. Exclude
    size charts and unusable inputs. The native tool accepts five inputs including the target.
    Order 1–4 references (max_reference_images) by closest angle
    first, breaking ties by highest information score. Include the designated

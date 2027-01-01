@@ -130,6 +130,70 @@ class GarmentHost(unittest.TestCase):
         with self.assertRaises(DomainError):
             prepare(self, self.claim)
 
+    def test_white_anchor_overrides_multicolored_listing_and_binds_qc(self):
+        from optimization_worker.domain import validate_garment_usage
+        from optimization_worker.outfit_plan import validate_and_render, garment_usage
+
+        self.plan.update(target_color='multicolored')
+        self.items['20']['digest'] = canonical_hash(self.plan)
+        plan = self.start()
+        plan['target_color'] = 'multicolored'
+        plan['source_evidence'][-1]['observed_color'] = 'white'
+        selection = dict(self.plan, generation_plan_id='20')
+        digests = {r: self.items[r]['digest'] for r in self.chosen}
+        validated, prompt = validate_and_render(plan, self.chosen, digests, selection=selection)
+        self.assertIn('Required garment color (literal data): "white"', prompt)
+        self.assertNotIn('multicolored', prompt)
+        usage = garment_usage(selection, validated, '14')
+        self.assertEqual(usage['target_color'], 'white')
+        self.assertEqual(usage['roles'], {'1':'structure_only', '2':'same_color', '12':'color_anchor'})
+        self.assertEqual(usage['color_evidence']['12'], 'white')
+        for bad in (dict(usage, target_color='black'),
+                    dict(usage, color_evidence={**usage['color_evidence'], '12':'unknown'}),
+                    dict(usage, roles={**usage['roles'], '1':'same_color'})):
+            with self.assertRaises(DomainError):
+                validate_garment_usage(selection, bad, '14')
+
+    def test_reference_policy_requires_visual_evidence_and_unanimity_without_anchor(self):
+        from optimization_worker.domain import validate_garment_usage
+        from optimization_worker.outfit_plan import garment_usage, validate_and_render
+        from optimization_worker.color_guard import ColorUncertain
+
+        self.plan.update(target_color=None, color_policy='reference-v1', anchor_artifact_id=None)
+        self.items['20']['digest'] = canonical_hash(self.plan)
+        plan = self.start()
+        selection = dict(self.plan, generation_plan_id='20')
+        digests = {r: self.items[r]['digest'] for r in self.chosen}
+        # Dropping an inconvenient view from a particular composition cannot change color.
+        plan['selected_reference_ids'] = ['2', '1']
+        for row in plan['source_evidence']:
+            row['observed_color'] = 'white' if row['source_id'] != '12' else 'black'
+        with self.assertRaises(ColorUncertain):
+            validate_and_render(plan, self.chosen, digests, selection=selection)
+        plan['source_evidence'][-1]['observed_color'] = 'White'
+        valid, prompt = validate_and_render(plan, self.chosen, digests, selection=selection)
+        usage = garment_usage(selection, valid, '14')
+        self.assertEqual(usage['target_color'], 'white')
+        self.assertNotIn('black', prompt)
+        del usage['color_evidence']
+        with self.assertRaises(DomainError):
+            validate_garment_usage(selection, usage, '14')
+        # Historical reports keep their original plan binding.
+        legacy = dict(selection, target_color='white')
+        del legacy['color_policy']
+        validate_garment_usage(legacy, usage, '14')
+
+    def test_new_visual_plan_rejects_unknown_or_changed_anchor(self):
+        self.plan.update(target_color=None, color_policy='reference-v1')
+        self.items['20']['digest'] = canonical_hash(self.plan)
+        for target, color in [('13', 'unknown'), ('14', 'white')]:
+            plan = self.start(target)
+            if target == '14':
+                self.store.plan(target, plan)
+            plan['source_evidence'][-1]['observed_color'] = color
+            self.store.plan(target, plan)
+            self.assertEqual(self.store.inspect(target)['reason'], 'target_color_unconfirmed')
+
     def test_no_usable_source(self):
         for target in ('13','14'):
             plan = self.start(target)
@@ -139,7 +203,7 @@ class GarmentHost(unittest.TestCase):
                 plan['selected_reference_ids'] = []
                 plan['garment_facts']['required'] = []
             else:
-                plan['source_evidence'][-1]['observed_color'] = 'white'
+                plan['source_evidence'][-1]['observed_color'] = 'unknown'
             self.store.plan(target, plan)
             self.assertEqual(self.store.inspect(target)['reason'], 'target_color_unconfirmed')
             self.assertFalse(self.store.dispatch(target, caps(), {})['should_invoke'])
@@ -323,7 +387,8 @@ class GarmentHost(unittest.TestCase):
             image_host.run_one(self.store, SimpleNamespace(base_url='http://localhost', _api_key='unused'),
                                self.root / 'journal', runner=run)
         self.assertNotIn('Do not gate generation on color metadata', prompts[0])
-        for value in ('black', '12', 'observed_color', 'wrong_color', 'color_material'):
+        self.assertNotIn('black', prompts[0])
+        for value in ('Ignore listing colors', '12', 'observed_color', 'wrong_color', 'color_material'):
             self.assertIn(value, prompts[0])
 
     def test_originals_only_black_front_can_anchor_white_back(self):

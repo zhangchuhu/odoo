@@ -6,7 +6,7 @@ from uuid import uuid4
 from odoo import api, fields, models
 from odoo.exceptions import AccessError, ValidationError
 
-from ..domain import replica_styling as rules
+from ..domain import contracts, replica_styling as rules
 from .optimization import ExactJson, PREFIX, bounded
 from .styling_evidence import EVIDENCE, analysis_companies, enabled
 
@@ -58,7 +58,7 @@ class StylingPlan(models.Model):
         tasks = case._patrol_plan_tasks(plan)
         return bool(plan.digest == bounded(p) and p.get('length_policy') == 'source-v1'
                 and p['snapshot_id'] == case._wb_snapshot(case).id and p['case_id'] == case.id
-                and p['source_manifest'] and p['target_color'] and p['target_artifact_ids']
+                and p['source_manifest'] and contracts.valid_color_policy(p) and p['target_artifact_ids']
                 and sorted(t.payload['target_artifact_id'] for t in tasks) == sorted(p['target_artifact_ids'])
                 and all(t.snapshot_id.id == p['snapshot_id'] and t.state == 'queued' and not t.lease_epoch
                         and not t.request_ids and t.payload['source_artifact_ids'] == p['source_artifact_ids']
@@ -162,7 +162,7 @@ class StylingPlan(models.Model):
             sources = []
         return dict(targets=targets, sources=sources, mode=self.mode_override or p['styling_mode'],
                     allow_restyle=not self.mode_override and p['allow_restyle'],
-                    target_color=p['target_color'], look=dict(look=(self.look or {}).get('look', {}),
+                    target_color=None, look=dict(look=(self.look or {}).get('look', {}),
                             model_policy=(self.look or {}).get('model_policy', 'keep')))
 
 
@@ -198,7 +198,7 @@ class StylingCase(models.Model):
                     next_at=fields.Datetime.to_string(job.next_at) if job.next_at and (
                         job.issue == 'retry_wait' or job.state in ('pending', 'checking')) else False,
                     input_count=len(plan.payload['source_manifest']), target_count=len(plan.payload['target_artifact_ids']),
-                    target_color=plan.payload['target_color'], allow_fallback=plan.payload.get('allow_fallback', False),
+                    target_color=None, allow_fallback=plan.payload.get('allow_fallback', False),
                     switch_reason=look.get('switch_reason'), look=look.get('look', {}),
                     votes=look.get('votes', {}), reasons=look.get('reasons', []), checks=checks,
                     anchor_id=job.anchor_id.id, diagnostic=job.diagnostic, accepted=list(job.accepted or {}),

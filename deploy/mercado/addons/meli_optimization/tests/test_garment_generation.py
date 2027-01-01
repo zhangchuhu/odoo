@@ -28,10 +28,10 @@ class GarmentResultMixin:
                      generation_plan_id=str(plan.id), target_artifact_id=target, selected_reference_ids=[first],
                      digests={first: plan.payload['source_manifest'][0]['digest']},
                      excluded={chart: 'size_chart' for chart in charts},
-                     roles={first: 'same_color'}, anchor_artifact_id=None, target_color=plan.payload['target_color'])
+                     roles={first: 'same_color'}, anchor_artifact_id=None, target_color='black', color_evidence={first:'black'})
         names = ('garment_construction', 'color_material', 'garment_details', 'identity_pose', 'accessories',
                  'scene_lighting_framing', 'text_layout')
-        checks = [dict(name=n, status='passed', evidence='visible', observed_color=plan.payload['target_color']) for n in names]
+        checks = [dict(name=n, status='passed', evidence='visible', observed_color=usage['target_color']) for n in names]
         binding = dict(request_id='fixture', candidate_sha256=digest, plan_digest='a'*64,
                        input_digest=bounded(dict(usage=usage, plan_digest=plan.digest)))
         skill = dict(candidate='candidate_1', decision='accept', critical_defects=[], primary_defect=None,
@@ -250,7 +250,8 @@ class TestGarmentGeneration(GarmentResultMixin, GarmentSelectionCase):
         plan = self.artifacts.browse(result['generation_plan_id'])
         p = plan.payload
         self.assertEqual(plan.digest, bounded(p))
-        self.assertEqual((p['selection_version'], p['actor_id'], p['target_color']), (2, self.editor.id, 'black'))
+        self.assertEqual((p['selection_version'], p['actor_id'], p['target_color']), (2, self.editor.id, None))
+        self.assertEqual(p['color_policy'], 'reference-v1')
         frozen = p['source_artifact_ids']
         self.assertEqual(len(frozen), 5)
         self.assertEqual(frozen[:2], list(map(str, self.originals)))

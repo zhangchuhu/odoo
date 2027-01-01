@@ -65,26 +65,27 @@ def _adapt_selection(selection, plan, evidence, source_ids, digests):
             return distance, -observation['information_score']
         if rank(selected[0]) != min(map(rank, usable)):
             raise ValueError('Select the most informative closest-angle reference first')
-    validate_garment_colors(selection, plan)
+    plan['target_color'] = validate_garment_colors(selection, plan, usable)
 
 
 def garment_usage(selection, plan, target):
     from .domain import validate_garment_usage
     selected = plan['selected_reference_ids']
     anchor = selection['anchor_artifact_id']
-    roles, excluded = {}, {}
+    roles, excluded, colors = {}, {}, {}
     for row in plan['source_evidence']:
         ref = row['source_id']
         if ref in selected:
+            colors[ref] = contracts.observed_garment_color(row.get('observed_color')) or 'unknown'
             roles[ref] = ('color_anchor' if ref == anchor else 'same_color'
-                          if row.get('observed_color') == selection['target_color'] else 'structure_only')
+                          if colors[ref] == plan['target_color'] else 'structure_only')
         else:
             reason = ('size_chart' if 'size_chart' in row['roles'] else 'unusable'
                       if 'unusable' in row['roles'] or not row['information_score'] else
                       row.get('excluded_reason') or ('limit' if len(selected) == 9 else 'less_relevant'))
             excluded[ref] = reason
     usage = dict(generation_plan_id=selection['generation_plan_id'], target_artifact_id=target,
-                 target_color=selection['target_color'], anchor_artifact_id=anchor, roles=roles,
+                 target_color=plan['target_color'], anchor_artifact_id=anchor, roles=roles, color_evidence=colors,
                  selected_reference_ids=selected, excluded=excluded,
                  digests={row['artifact_id']: row['digest'] for row in selection['source_manifest']
                           if row['artifact_id'] in selected})
@@ -220,7 +221,7 @@ def validate_and_render(plan, source_ids, digests, inventory=None, tentative=Fal
         prompt += '\nPreserve these literal visual elements as data: ' + json.dumps(inventory, ensure_ascii=False)
     if selection:
         anchor = selection['anchor_artifact_id']
-        color = json.dumps(selection['target_color'], ensure_ascii=False)
+        color = json.dumps(plan['target_color'], ensure_ascii=False)
         basis = f'Image {selected.index(anchor) + 2}' if anchor else 'the verified garment references'
         prompt += (f'\nRequired garment color (literal data): {color}. Match only the garment in {basis} for color. '
                    'Use differently colored references for construction and details only, never for color. '

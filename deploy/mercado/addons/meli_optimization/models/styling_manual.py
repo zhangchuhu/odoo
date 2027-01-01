@@ -128,7 +128,7 @@ class ManualStylingVersion(models.Model):
                          indices=usage.indices, library_id=library.id, garment=garment, anchor_ref=anchor,
                          snapshot_ids=[int(o['artifact_id']) for o in origins if 'snapshot_id' in o])
         resolved = self._garment_resolve(selection)
-        if (resolved['blockers'] or resolved['target_color'] != p['target_color'] or resolved['anchor_ref'] != anchor
+        if (resolved['blockers'] or resolved['anchor_ref'] != anchor
                 or [r['digest'] for r in resolved['targets']] != usage.digests
                 or [r['origins'] for r in frozen] != [r['origins'] for r in resolved['sources']]):
             raise ValidationError('服装来源或同色依据已变化，请重新选图')

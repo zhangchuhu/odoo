@@ -495,11 +495,34 @@ def styling_hard_failure(report):
                for row in report['styling_checks'])
 
 
+def valid_color_policy(selection):
+    if 'color_policy' not in selection:
+        return _text(selection.get('target_color'))  # Immutable plans predating reference-based color.
+    return selection['color_policy'] == 'reference-v1' and selection.get('target_color') is None
+
+
+def observed_garment_color(value):
+    """Normalize a short visual label. Never trust an unrecognized/uncertain label as evidence."""
+    if not isinstance(value, str) or len(value) > 64 or not value.isprintable():
+        return None
+    label = ' '.join(value.casefold().split())
+    if (label in ('unknown', 'uncertain', 'unclear', 'none', 'n/a', 'null', '未知', '不确定', '无法确认')
+            or not any(c.isalpha() for c in label)
+            or any(not (c.isalpha() or c in ' -_/') for c in label)):
+        return None
+    return label
+
+
 def validate_garment_usage(selection: dict, usage: dict, target_id: str) -> None:
     """Bind an ordered per-composition subset to a frozen plan and its local ID."""
     code = 'invalid_result'
     keys = {'generation_plan_id', 'target_artifact_id', 'selected_reference_ids', 'digests',
             'excluded', 'roles', 'target_color', 'anchor_artifact_id'}
+    # Existing completed plans keep their original signed usage. Replaying an old
+    # plan through the new worker adds visual evidence without changing the plan.
+    if ((isinstance(selection, dict) and 'color_policy' in selection)
+            or (isinstance(usage, dict) and 'color_evidence' in usage)):
+        keys.add('color_evidence')
     if isinstance(selection, dict) and selection.get('styling_mode', 'strict') != 'strict':
         keys.add('styling')
     # Old immutable plans can still be reviewed with their original usage digest.
@@ -522,7 +545,7 @@ def validate_garment_usage(selection: dict, usage: dict, target_id: str) -> None
     _require(_text(selection.get('generation_plan_id')) and usage['generation_plan_id'] == selection['generation_plan_id']
              and isinstance(selection.get('target_artifact_ids'), list)
              and target_id in selection['target_artifact_ids'] and usage['target_artifact_id'] == target_id
-             and _text(selection.get('target_color')) and usage['target_color'] == selection['target_color']
+             and valid_color_policy(selection)
              and usage['anchor_artifact_id'] == anchor and (anchor is None or anchor in selected)
              and len(selected) <= 9 and set(selected) <= set(sources)
              and usage['digests'] == {ref: manifest[ref] for ref in selected}
@@ -544,6 +567,16 @@ def validate_garment_usage(selection: dict, usage: dict, target_id: str) -> None
              and all(role == 'color_anchor' if ref == anchor else
                      role == 'same_color' or (anchor is not None and role == 'structure_only')
                      for ref, role in roles.items()), code, '参考图用途或排除原因不完整')
+    color = usage['target_color']
+    if 'color_evidence' in usage:
+        evidence = usage['color_evidence']
+        _require(isinstance(evidence, dict) and set(evidence) == set(selected)
+                 and color and observed_garment_color(color) == color
+                 and all((value == 'unknown' or (value and observed_garment_color(value) == value))
+                         and (value == color if roles[ref] != 'structure_only' else value != color)
+                         for ref, value in evidence.items()), code, '目标色与实际同色依据不符')
+    else:
+        _require(color == selection['target_color'], code, '历史用图颜色与原计划不符')
 
 
 def validate_garment_report(selection, report, target, candidate, digest, request_id, status):

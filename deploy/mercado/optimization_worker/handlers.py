@@ -77,7 +77,7 @@ def _garment_context(client, claim, snapshot, artifact):
                        and isinstance(row.get('digest'), str) and re.fullmatch('[a-f0-9]{64}', row['digest'])
                        for i, (row, ref) in enumerate(zip(rows, sources)))
             or len({row['digest'] for row in rows}) != len(rows)
-            or not isinstance(plan.get('target_color'), str) or not plan['target_color'].strip()
+            or not contracts.valid_color_policy(plan)
             or ('anchor_artifact_id' not in plan or plan['anchor_artifact_id'] not in [None, *sources])
             or (not qc and sources != payload['source_artifact_ids'])):
         raise error

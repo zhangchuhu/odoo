@@ -175,7 +175,7 @@ class PatrolReference(models.Model):
     def _patrol_preview_reference(self, line):
         ref = self._patrol_reference(line, preview=True)
         decision = dict(line.decision, reference=ref)
-        if ref['kind'] == 'blocked' or not color_name(decision['target'].get('color')):
+        if ref['kind'] == 'blocked' or (not ref.get('anchor_ref') and not color_name(decision['target'].get('color'))):
             reasons = ['reference_blocked']
             line._set(dict(state='check', reasons=reasons, decision=dict(decision, eligible=False, reasons=reasons)))
         else:
@@ -239,21 +239,23 @@ class PatrolReference(models.Model):
                             or current.payload['variant_scope']['picture_ids'] != target['picture_ids']):
             raise ValidationError('当前商品快照或发布范围已变化')
         color = color_name(target.get('color'))
-        if not preview and not color:
-            raise ValidationError('缺少已核验的商品颜色')
-        if current and not line.members:
-            previous = target_color(current.payload, [])
-            if previous and previous != color:
-                raise ValidationError('当前快照的商品颜色已变化，请人工核对')
-        if not preview and line.members:
-            label = target_color(current.payload, line.members)
-            if not label or label not in (color, color_name(target['label'])):
-                raise ValidationError('当前快照的颜色与目标变体不符')
-
         lookup = self._patrol_binding(target)
         if lookup['reason']:
             raise ValidationError(lookup['reason'])
         bound = lookup['binding']
+        # Listing color helps identify unbound variants only. A verified binding
+        # with an explicit image supplies its own color evidence.
+        if not (bound and bound.anchor_digest):
+            if not preview and not color:
+                raise ValidationError('缺少已核验的商品颜色')
+            if current and not line.members:
+                previous = target_color(current.payload, [])
+                if previous and previous != color:
+                    raise ValidationError('当前快照的商品颜色已变化，请人工核对')
+            if not preview and line.members:
+                label = target_color(current.payload, line.members)
+                if not label or label not in (color, color_name(target['label'])):
+                    raise ValidationError('当前快照的颜色与目标变体不符')
 
         def observed(result):
             # A fallback may use other images while this target still has a binding.
@@ -267,7 +269,7 @@ class PatrolReference(models.Model):
         if bound:
             # Never inherit elevated binding access for gallery, case or media reads.
             garment = self._garment_for_edit(bound.garment_id.id)
-            result = self._patrol_garment_reference(garment, bound, color, preview, reason)
+            result = self._patrol_garment_reference(garment, bound, preview, reason)
             if result:
                 return observed(result)
             excluded.append(garment.id)
@@ -282,7 +284,7 @@ class PatrolReference(models.Model):
             if len(matches) > 1 or any(color_name(other.decision['target'].get('color')) in (None, color)
                                        for other in siblings):
                 raise ValidationError('同源图库颜色或花型不唯一，请明确绑定')
-            result = self._patrol_garment_reference(matches, None, color, preview, reason)
+            result = self._patrol_garment_reference(matches, None, preview, reason)
             if result:
                 return observed(result)
         pending = self.env[PREFIX + 'detail.link'].sudo().search([
@@ -298,7 +300,7 @@ class PatrolReference(models.Model):
         reason = reason or '没有可用的同源图库服装图'
         return observed(self._patrol_snapshot_reference(line, case, target, color, reason, preview, archive))
 
-    def _patrol_garment_reference(self, garment, binding, color, preview, reason):
+    def _patrol_garment_reference(self, garment, binding, preview, reason):
         garment._authorize('worker')
         version = garment.current_version_id
         if not version or garment.upload_case_id.company_id != self.env.company:
@@ -324,7 +326,7 @@ class PatrolReference(models.Model):
         ref = _reference('bound' if binding else 'same_source', reason, garment_id=garment.id,
                          binding_id=binding.id if binding else None, binding_rev=binding.revision if binding else None,
                          version_id=version.id, line_ids=[r['line_id'] for r in rows], anchor_ref=anchor)
-        return self._patrol_inputs(ref, rows, color, preview)
+        return self._patrol_inputs(ref, rows, preview)
 
     def _patrol_snapshot_reference(self, line, case, target, color, reason, preview, archive):
         snapshots = self.env[PREFIX + 'snapshot']
@@ -335,7 +337,7 @@ class PatrolReference(models.Model):
             for snap in archives:
                 rows = _baseline_rows(snap, target, members)
                 if rows:
-                    return self._patrol_inputs(_reference('snapshot', reason, snapshot_id=snap.id), rows, color, preview)
+                    return self._patrol_inputs(_reference('snapshot', reason, snapshot_id=snap.id), rows, preview)
             if archives:
                 raise ValidationError('历史快照中缺少可信的服装原图')
         if _published(self.env, target['picture_ids']):
@@ -359,11 +361,11 @@ class PatrolReference(models.Model):
             raise _Pending('商品原图归档失败，请核对站点图库') from exc
         if not rows:
             raise ValidationError('商品快照没有可信的服装原图')
-        return self._patrol_inputs(_reference('snapshot', reason, snapshot_id=snap.id), rows, color, preview)
+        return self._patrol_inputs(_reference('snapshot', reason, snapshot_id=snap.id), rows, preview)
 
-    def _patrol_inputs(self, ref, rows, color, preview):
+    def _patrol_inputs(self, ref, rows, preview):
         originals, company = (rows, []) if ref['kind'] == 'snapshot' else ([], rows)
-        resolved = self._resolve_garment_sources(originals, company, color, ref['anchor_ref'], [], [])
+        resolved = self._resolve_garment_sources(originals, company, ref['anchor_ref'], [], [])
         if resolved['blockers']:
             raise ValidationError('；'.join(resolved['blockers']))
         _check_availability(self.env, rows, preview)

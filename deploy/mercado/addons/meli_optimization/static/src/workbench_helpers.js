@@ -101,8 +101,11 @@ export function imagePlanGroups(tasks, artifacts, snapshotId, routes = {}) {
                 const witness = selected.find(t => t?.state === 'succeeded' && t.usage?.excluded?.[ref.id] === 'size_chart');
                 if (witness) charts.push({key:'chart:' + ref.id, id:ref.id, taskId:witness.id});
             }
+            const colors = new Set(selected.map(t => t?.usage?.target_color).filter(Boolean));
+            const targetColor = colors.size === 1 ? [...colors][0] : colors.size > 1 ? '请核对各图颜色'
+                : payload?.anchor_artifact_id ? '以同色依据图为准' : '由服装参考图确定';
             return {...group, planId, route, rows, total, completed, skipped, failed, done, summary,
-                references, charts, targetColor:payload?.target_color};
+                references, charts, targetColor};
         });
 }
 
