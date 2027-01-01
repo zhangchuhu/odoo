@@ -160,7 +160,8 @@ class StylingPlan(models.Model):
         p = self.plan_id.payload
         targets = [dict(id=i, digest=p['target_digests'][i]) for i in p['target_artifact_ids']]
         sources = [dict(id=r['artifact_id'], digest=r['digest']) for r in p['source_manifest']]
-        sources.sort(key=lambda r: r['id'] != p['anchor_artifact_id'])
+        color_sources = set(contracts.garment_color_sources(p))
+        sources.sort(key=lambda r: r['id'] not in color_sources)
         if kind == 'checking':
             targets = [dict(id=r['id'], digest=r['digest']) for r in self.candidates if r['id'] in self.review_ids]
             sources = []

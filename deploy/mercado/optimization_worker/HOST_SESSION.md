@@ -230,14 +230,19 @@ means the repository virtual environment with the PYTHONPATH above.
    as a short lowercase English label (e.g. `white`, `navy blue`, `red and white`)
    or `unknown` when uncertain. Use identical labels for matching colors. Give
    unused sources an `excluded_reason`. Set `target_color` from the garment in
-   `context.selection.anchor_artifact_id` only. Without an anchor all usable
-   garment images must agree. Use the same label as `reference_color` on revision if still confirmed.
+   `context.selection.anchor_artifact_id` if specified. Otherwise use the first
+   usable garment with a clear color in frozen manifest order among company
+   references (including duplicate images with a garment origin). Only if no
+   company references were selected, use original product images in their
+   frozen order. Skip charts and unreadable colors. Never switch the basis
+   to match the target view. Keep `color_anchor_id` and `reference_color` on
+   revision when confirmed. Report uncertainty if no eligible color is visible.
    Ignore platform labels, historical selection.target_color, titles, the
    composition garment, styling reference and background for color. Exclude
    size charts and unusable inputs. The native tool accepts five inputs including the target.
    Order 1–4 references (max_reference_images) by closest angle
-   first, breaking ties by highest information score. Include the designated
-   `anchor_artifact_id` in this limit. Cite only this same subset across all
+   first, breaking ties by highest information score. Include the explicit or
+   automatically chosen color reference within this limit. Cite only this same subset across all
    adaptation regions and texts. Keep all original sources in source_evidence. If it is unusable, submit the actual
    observations for a color review. When none are usable, submit an empty
    selection with the observations. Only the confirmed anchor sets the color

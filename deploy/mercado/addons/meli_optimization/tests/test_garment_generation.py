@@ -28,7 +28,7 @@ class GarmentResultMixin:
                      generation_plan_id=str(plan.id), target_artifact_id=target, selected_reference_ids=[first],
                      digests={first: plan.payload['source_manifest'][0]['digest']},
                      excluded={chart: 'size_chart' for chart in charts},
-                     roles={first: 'same_color'}, anchor_artifact_id=None, target_color='black', color_evidence={first:'black'})
+                     roles={first: 'color_anchor'}, anchor_artifact_id=first, target_color='black', color_evidence={first:'black'})
         names = ('garment_construction', 'color_material', 'garment_details', 'identity_pose', 'accessories',
                  'scene_lighting_framing', 'text_layout')
         checks = [dict(name=n, status='passed', evidence='visible', observed_color=usage['target_color']) for n in names]
@@ -264,7 +264,7 @@ class TestGarmentGeneration(GarmentResultMixin, GarmentSelectionCase):
         p = plan.payload
         self.assertEqual(plan.digest, bounded(p))
         self.assertEqual((p['selection_version'], p['actor_id'], p['target_color']), (2, self.editor.id, None))
-        self.assertEqual(p['color_policy'], 'reference-v1')
+        self.assertEqual(p['color_policy'], 'reference-v2')
         frozen = p['source_artifact_ids']
         self.assertEqual(len(frozen), 5)
         self.assertEqual(frozen[:2], list(map(str, self.originals)))
@@ -315,10 +315,10 @@ class TestGarmentGeneration(GarmentResultMixin, GarmentSelectionCase):
         garment = self.collect([3]).garment_id
         self.ui._garment_apply(self.identity, 'upload', [self.manual(garment, 1, 1)], self.editor.id)
         version = garment.current_version_id
-        self.assertTrue(self.preview(version)['needs_anchor'])
+        self.assertFalse(self.preview(version)['blockers'])
         self.cos()
-        with self.assertRaises(ValidationError):
-            self.generate(self.selection(version))
+        auto = self.generate(self.selection(version, indices=[2]), str(uuid.uuid4()))
+        self.assertIsNone(self.artifacts.browse(auto['generation_plan_id']).payload['anchor_artifact_id'])
         alias = f'garment:{version.line_ids[-1].id}'
         result = self.generate(self.selection(version, anchor_ref=alias))
         p = self.artifacts.browse(result['generation_plan_id']).payload

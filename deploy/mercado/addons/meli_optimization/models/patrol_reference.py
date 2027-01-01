@@ -175,7 +175,7 @@ class PatrolReference(models.Model):
     def _patrol_preview_reference(self, line):
         ref = self._patrol_reference(line, preview=True)
         decision = dict(line.decision, reference=ref)
-        if ref['kind'] == 'blocked' or (not ref.get('anchor_ref') and not color_name(decision['target'].get('color'))):
+        if ref['kind'] == 'blocked' or (ref['kind'] != 'bound' and not color_name(decision['target'].get('color'))):
             reasons = ['reference_blocked']
             line._set(dict(state='check', reasons=reasons, decision=dict(decision, eligible=False, reasons=reasons)))
         else:
@@ -243,20 +243,6 @@ class PatrolReference(models.Model):
         if lookup['reason']:
             raise ValidationError(lookup['reason'])
         bound = lookup['binding']
-        # Listing color helps identify unbound variants only. A verified binding
-        # with an explicit image supplies its own color evidence.
-        if not (bound and bound.anchor_digest):
-            if not preview and not color:
-                raise ValidationError('缺少已核验的商品颜色')
-            if current and not line.members:
-                previous = target_color(current.payload, [])
-                if previous and previous != color:
-                    raise ValidationError('当前快照的商品颜色已变化，请人工核对')
-            if not preview and line.members:
-                label = target_color(current.payload, line.members)
-                if not label or label not in (color, color_name(target['label'])):
-                    raise ValidationError('当前快照的颜色与目标变体不符')
-
         def observed(result):
             # A fallback may use other images while this target still has a binding.
             ref, inputs = result
@@ -274,6 +260,18 @@ class PatrolReference(models.Model):
                 return observed(result)
             excluded.append(garment.id)
             reason = '绑定图库没有可用服装图'
+        # Keep identity checks for unbound sources and missing binding fallbacks.
+        if not preview and not color:
+            raise ValidationError('缺少已核验的商品颜色')
+        if current and not line.members:
+            previous = target_color(current.payload, [])
+            if previous and previous != color:
+                raise ValidationError('当前快照的商品颜色已变化，请人工核对')
+        if not preview and line.members:
+            label = target_color(current.payload, line.members)
+            if not label or label not in (color, color_name(target['label'])):
+                raise ValidationError('当前快照的颜色与目标变体不符')
+
         candidates = self.env[PREFIX + 'garment'].search([
             ('company_id', '=', self.env.company.id), ('platform', '=', 'mercado-libre-mx'),
             ('item_key', '=', line.item_id), ('id', 'not in', excluded),

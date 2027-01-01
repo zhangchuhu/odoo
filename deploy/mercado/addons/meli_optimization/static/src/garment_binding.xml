@@ -42,8 +42,10 @@
               <t t-esc="v.label"/> <small t-esc="v.sizes.join(' / ')"/>
             </button>
           </div>
-          <div t-if="row.selected and row.info.needs_anchor" class="mw-actions">
-            <span>请选择同色依据</span>
+          <div t-if="row.selected and row.info.variant_key" class="mw-actions">
+            <span>同色依据可选，默认按图库顺序取第一张颜色清晰的服装图。</span>
+            <button t-if="row.input.anchor_line_id" class="mw-link" t-att-disabled="state.busy"
+              t-on-click="() => this.chooseAnchor(row,null)">恢复自动取色</button>
             <button t-foreach="state.detail.lines" t-as="line" t-key="line.id" class="mw-button"
               t-att-aria-pressed="row.input.anchor_line_id === line.id ? 'true' : 'false'"
               t-att-disabled="state.busy" t-on-click="() => this.chooseAnchor(row,line.id)">

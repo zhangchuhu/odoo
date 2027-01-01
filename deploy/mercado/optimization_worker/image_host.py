@@ -8,6 +8,7 @@ import tempfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+from .domain import contracts
 from .host_session import REFERENCE_LIMIT, fence, replay_saved_image, synchronize_live
 from .text_host import proxy_environment
 
@@ -78,8 +79,10 @@ def run_one(store, client, journal, runner=subprocess.run):
             "Follow HOST_SESSION.md selection_version 2. Garment color anchor_artifact_id: "
             + json.dumps(selection['anchor_artifact_id'])
             + ". Ignore listing colors, legacy selection.target_color, backgrounds and the composition garment. "
-            "Read target_color exclusively from the garment in the color anchor. Without an anchor require "
-            "all usable garments to agree. Use short lowercase English color labels, unknown if unclear. "
+            "If no explicit anchor, use the first usable garment with a clear color in this frozen priority list: "
+            + json.dumps(contracts.garment_color_sources(selection))
+            + ". Skip size charts, unusable images and uncertain colors. Keep the same color_anchor_id on revision. "
+            "Use short lowercase English color labels, unknown if unclear. "
             "Include observed_color per source and excluded_reason per unused source. "
             "Place the closest-angle usable reference first, include the verified anchor within the reference limit. "
             "Use other colors for structure only. Compare color_material to usage.target_color and the garment color anchor, "

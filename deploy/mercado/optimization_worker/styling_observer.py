@@ -276,7 +276,8 @@ def _product(sources, reader, *, progress=None, load=None):
     product = None
     locked = set()
     for batch in _batches(sources):
-        prompt = ('Garment sources only. The first determines the color. Others are for structure '
+        prompt = ('Garment sources only. Use the first clear garment color in order. Ignore size charts, '
+                  'backgrounds and unreadable colors. Other colors are for structure '
                   'and sale contents. Return the product object directly. ' + _PRODUCT)
         info = _observe_batch(batch, 'product', prompt, _PRODUCT_SCHEMA, lambda r: _source_product(r, product, locked),
                               reader=reader, progress=progress, load=load, diagnostic='product_invalid')

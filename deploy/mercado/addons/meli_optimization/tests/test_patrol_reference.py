@@ -179,6 +179,19 @@ class TestPatrolReference(GarmentSelectionCase):
         self.assertEqual(self.preview_ref()['kind'], 'blocked')
         self.download.assert_not_called()
 
+    def test_bound_gallery_supplies_color_without_manual_anchor(self):
+        self.identity = dict(self.identity, color_name='White')
+        version = self.collect([4, 5])
+        self.bind(version)
+        line = self.prepare()
+        ref = self.api._patrol_reference(line, preview=False)
+        self.assertEqual(ref['kind'], 'bound', ref)
+        inputs = self.api._patrol_resolve_inputs(line, ref)
+        self.assertIsNone(inputs['anchor_ref'])
+        self.assertIsNone(inputs['target_color'])
+        self.assertEqual([s['ref'] for s in inputs['sources']], [f'garment:{i}' for i in version.line_ids.ids])
+        self.download.assert_not_called()
+
     def test_anchor_relocated_by_digest_then_lost_or_unbound(self):
         version = self.same_source(5)
         binding = self.bind(version, version.line_ids)
