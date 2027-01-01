@@ -13,7 +13,7 @@ import time
 from PIL import Image
 from . import detail_link_tabs as tabs
 from .detail_link_codex import capture, Verification, WindowUnavailable
-from .domain import canonical_hash
+from .domain import SHEIN_HOSTS, canonical_hash, keyword_collection
 from .detail_link_receipt import identity, mercado_link_color, parse_detail_link
 from .collector_progress import CollectorProgressError
 from .direct_gallery import gallery_event
@@ -130,7 +130,7 @@ def collect_keyword(job, private):
 
     checkpoint(job)
     code = job._keyword_next()
-    label = {'default':'美客多搜索首页','popular':'Most Popular','rated':'Top Rated'}[code]
+    label = keyword_collection.sort_label(job.target['platform'], code)
     job.write({'state':'running', 'message':f'正在采集 {label} · 等待首页完整回传'})
     job.env.cr.commit()
     data = capture(job, private, check_active, keyword_sort=code)
@@ -145,7 +145,7 @@ def collect(job, private):
     checkpoint(job)
     # Only a workbench retry may leave a retained SHEIN challenge. A worker
     # restart or an automatic window refocus must not navigate it.
-    resume = (job.destination == 'keyword_item' and job.target['platform'] == 'shein-us'
+    resume = (job.destination == 'keyword_item' and job.target['platform'] in SHEIN_HOSTS
               and job.state == 'queued' and job.message == '等待重试')
     job.write({'state':'running','message':'Codex 正在操作原生 Chrome 读取商品详情与主图库'})
     job.env.cr.commit()

@@ -35,16 +35,20 @@ async function readDetailLink(target, report = () => {}) {
         throw last || Error('详情页或图库尚未就绪');
     };
     const firstText = selector => [...document.querySelectorAll(selector)].find(visible)?.innerText?.trim();
+    const sheinHost = {'shein-us':'us.shein.com', 'shein-mx':'www.shein.com.mx'}[target.platform];
     report('title');
-    const title = await wait(() => firstText('h1') || firstText('[role="heading"][aria-level="1"]') || (target.platform === 'shein-us' && document.title.includes(' | SHEIN') && document.title.split(' | SHEIN')[0].trim()));
+    const title = await wait(() => firstText('h1') || firstText('[role="heading"][aria-level="1"]') || (sheinHost && document.title.includes(' | SHEIN') && document.title.split(' | SHEIN')[0].trim()));
     const href = location.href;
     let observation, evidence;
     let listing = '';
-    if (target.platform === 'shein-us') {
+    if (sheinHost) {
         report('initial');
         const checkProduct = () => {
             const canonical = document.querySelector('link[rel="canonical"]')?.href;
-            const matches = url => new URL(url).pathname.endsWith('-p-' + target.item + '.html');
+            const matches = value => {
+                const url = new URL(value);
+                return url.origin === 'https://' + sheinHost && url.pathname.toLowerCase().replace(/\/$/, '').endsWith('-p-' + target.item + '.html');
+            };
             if (!matches(href) || (canonical && !matches(canonical)))
                 throw Error('页面声明的商品与目标不一致');
         };
@@ -131,19 +135,19 @@ async function readDetailLink(target, report = () => {}) {
     const sizes = [...document.querySelectorAll('.product-intro__size [role="radio"], [data-testid="size-selector"] [role="radio"], .ui-pdp-variations [aria-label^="Talla"]')]
         .filter(visible).map(el => (el.innerText || el.getAttribute('aria-label') || '').trim()).filter(Boolean);
     if (sizes.length) metadata.available_sizes = [...new Set(sizes)].slice(0, 100);
-    const price = SheinHomeSales.productPrice(document,visible);
+    const price = SheinHomeSales.productPrice(document,visible,target.platform === 'shein-mx');
     const reviews = SheinHomeSales.productReviews(document,visible);
     const rating = SheinHomeSales.productRating(document,visible);
     const sold = firstText('.product-intro__head-sales, .product-intro__head-sold, [data-testid="product-sales"]')
-        || firstText('.product-intro__head')?.match(/(?:^|\s)([\d.,]+[km]?\+?\s+sold)\b/i)?.[1];
-    if (price) metadata.price_display = 'USD ' + price.amount;
+        || firstText('.product-intro__head')?.match(/(?:^|\s)(\+?[\d.,]+\s*(?:k|m|mil)?\+?\s+(?:sold|vendid[oa]s?))\b/i)?.[1];
+    if (price) metadata.price_display = price.currency + ' ' + price.amount;
     else {
         const display = firstText('#productMainPriceId, .product-intro__head-mainprice, .product-price-current');
         if (display) metadata.price_display = display;
     }
     if (reviews) metadata.reviews_display = reviews;
     if (rating) metadata.rating_display = rating;
-    if (sold && /sold/i.test(sold)) metadata.sold_display = sold;
+    if (sold && /sold|vendid[oa]s?/i.test(sold)) metadata.sold_display = sold;
     const receipt = {observation, metadata, listing, href};
     if (evidence) receipt.color_evidence = evidence;
     return receipt;

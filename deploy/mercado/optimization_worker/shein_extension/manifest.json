@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "SHEIN 运营中心绑定版采集器",
-  "version": "0.10.13",
+  "version": "0.10.14",
   "permissions": [
     "activeTab",
     "alarms",
@@ -11,7 +11,8 @@
     "tabs"
   ],
   "host_permissions": [
-    "https://us.shein.com/*"
+    "https://us.shein.com/*",
+    "https://www.shein.com.mx/*"
   ],
   "action": {
     "default_title": "SHEIN 运营中心绑定版",
@@ -20,7 +21,8 @@
   "content_scripts": [
     {
       "matches": [
-        "https://us.shein.com/*"
+        "https://us.shein.com/*",
+        "https://www.shein.com.mx/*"
       ],
       "js": [
         "visible_search.js",

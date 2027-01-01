@@ -326,7 +326,7 @@ def main():
             from .detail_link_receipt import receive
             extension = sys.argv[1].split('/')[2]
             platform = {config.get('anchor_extension_id'):'mercado-libre-mx',
-                        config.get('peer_extension_id'):'shein-us'}.get(extension)
+                        config.get('peer_extension_id'):'shein'}.get(extension)
             write_message(sys.stdout.buffer,receive(private,value,platform))
             continue
         if op in ('home_verification_info','home_verification_observed','home_verification_rearm_gallery','home_verification_diagnostic'):

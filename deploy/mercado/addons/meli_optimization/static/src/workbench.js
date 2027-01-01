@@ -1085,7 +1085,7 @@ export class OptimizationWorkbench extends Component {
         try {
             const target = await this.rpc('workbench_detail_link_preview', [url]);
             if (this.state.detailLinkUrl.trim() === url) {
-                const site = target.platform === 'temu' ? 'Temu' : target.platform === 'shein-us' ? 'SHEIN 美国站' : '美客多墨西哥站';
+                const site = target.platform === 'temu' ? 'Temu' : target.platform === 'shein-us' ? 'SHEIN 美国站' : target.platform === 'shein-mx' ? 'SHEIN 墨西哥站' : '美客多墨西哥站';
                 this.state.detailLinkPreview = [site, target.item, target.listing].filter(Boolean).join(' · ');
             }
         } catch (error) {
@@ -1328,8 +1328,12 @@ export class OptimizationWorkbench extends Component {
         const list = this.state.garments[scope];
         list.selected = list.selected.includes(id) ? list.selected.filter(value => value !== id) : [...list.selected,id];
     }
+    keywordSort(platform, code) {
+        return (platform === 'shein-mx' ? {popular:'Más populares',rated:'Mejor valorados'}
+            : {default:'首页',popular:'Most Popular',rated:'Top Rated'})[code];
+    }
     garmentPlatform(site) {
-        return ({temu:'Temu','shein-us':'SHEIN US','mercado-libre-mx':'Mercado Libre México'})[site] || '未知';
+        return ({temu:'Temu','shein-us':'SHEIN US','shein-mx':'SHEIN México','mercado-libre-mx':'Mercado Libre México'})[site] || '未知';
     }
     garmentStatus(status) {
         return ({waiting_color:'待重试入库',waiting:'等待验证',waiting_cos:'等待 COS 核验',done:'已完成',superseded:'已被新批次替代',uploading:'上传中',pending:'等待上传'})[status]

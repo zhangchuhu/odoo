@@ -6,7 +6,7 @@ const path = require('node:path');
 const basePermissions = ['activeTab', 'downloads', 'nativeMessaging', 'storage'];
 for (const [directory, expectedHosts] of Object.entries({
   chrome_extension: ['https://www.mercadolibre.com.mx/*', 'https://listado.mercadolibre.com.mx/*', 'https://articulo.mercadolibre.com.mx/*'],
-  shein_extension: ['https://us.shein.com/*'],
+  shein_extension: ['https://us.shein.com/*', 'https://www.shein.com.mx/*'],
 })) {
   test(`${directory} only declares its authorized browser and platform permissions`, () => {
     const file = path.join(__dirname, '..', directory, 'manifest.json');

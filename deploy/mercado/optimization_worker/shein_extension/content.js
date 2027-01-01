@@ -1,12 +1,15 @@
 "use strict";
 
 (() => {
-  const BLOCK_TEXT = /(?:captcha|verify you are human|security verification|sign\s*in|log\s*in|region (?:is )?(?:unavailable|unsupported)|not available in your (?:country|region))/i;
+  const BLOCK_TEXT = /(?:captcha|verify you are human|security verification|verificación de seguridad|verifica que eres humano|iniciar sesión|sign\s*in|log\s*in|region (?:is )?(?:unavailable|unsupported)|not available in your (?:country|region))/i;
+
+  const mexico = globalThis.location?.hostname === 'www.shein.com.mx';
+  const siteHost = mexico ? 'www.shein.com.mx' : 'us.shein.com';
 
   function canonicalProductId(value) {
     try {
       const url = new URL(value);
-      if (url.protocol !== "https:" || url.hostname !== "us.shein.com" || url.port) {
+      if (url.protocol !== "https:" || url.hostname !== siteHost || url.port || url.username || url.password) {
         return null;
       }
       const match = /-p-(\d+)\.html$/i.exec(url.pathname);
@@ -37,8 +40,8 @@
   function classifyVisibleAd(card) {
     const labels = Array.isArray(card?.visibleLabels) ? card.visibleLabels : [];
     const normalized = labels.map((value) => String(value).trim()).filter(Boolean);
-    const adLabels = normalized.filter((value) => /^(?:Sponsored|Ad)$/i.test(value));
-    const unknownLabels = normalized.filter((value) => !/^(?:Sponsored|Ad)$/i.test(value));
+    const adLabels = normalized.filter((value) => /^(?:Sponsored|Ad|Patrocinad[oa]|Anuncio|Publicidad)$/i.test(value));
+    const unknownLabels = normalized.filter((value) => !/^(?:Sponsored|Ad|Patrocinad[oa]|Anuncio|Publicidad)$/i.test(value));
     const organic = card?.visiblyOrganic === true;
     if (unknownLabels.length || (adLabels.length > 0 && organic) || (adLabels.length === 0 && !organic)) {
       throw new Error("ambiguous ad state");
@@ -144,12 +147,12 @@
     for (const marker of markers) {
       const text = visibleText(marker);
       if (!text) continue;
-      if (/^(?:Sponsored|Ad)$/i.test(text)) labels.push(text);
+      if (/^(?:Sponsored|Ad|Patrocinad[oa]|Anuncio|Publicidad)$/i.test(text)) labels.push(text);
       else ambiguousMarker = true;
     }
     for (const element of card.querySelectorAll("*")) {
       const text = visibleText(element);
-      if (/^(?:Sponsored|Ad)$/i.test(text) && !labels.includes(text)) labels.push(text);
+      if (/^(?:Sponsored|Ad|Patrocinad[oa]|Anuncio|Publicidad)$/i.test(text) && !labels.includes(text)) labels.push(text);
     }
     return classifyVisibleAd({visibleLabels: ambiguousMarker ? [...labels, "ambiguous"] : labels, visiblyOrganic: labels.length === 0 && !ambiguousMarker});
   }
@@ -197,7 +200,7 @@
           thumbnail_url: image?.currentSrc || image?.src || null,
           bbox,
           ...(homeSales ? {thumbnail_bbox:image ? normalizeBox(image.getBoundingClientRect(),viewport) : null} : {}),
-          ...(homeSales ? {sales_text: SheinHomeSales.cardSales(card, isVisible), card_metrics: SheinHomeSales.cardMetrics(card,isVisible)} : {}),
+          ...(homeSales ? {sales_text: SheinHomeSales.cardSales(card, isVisible, mexico), card_metrics: SheinHomeSales.cardMetrics(card,isVisible)} : {}),
         });
       } catch (error) {
         return {error: `Collection stopped: ${error.message}.`};
@@ -375,7 +378,7 @@
     });
   }
 
-  if (typeof chrome !== "undefined" && chrome.runtime?.onMessage) {
+  if (!mexico && typeof chrome !== "undefined" && chrome.runtime?.onMessage) {
     if (typeof SheinDirectGallery !== "undefined") SheinDirectGallery.install(canonicalProductId,isVisible,detectBlockingWall,isRendered);
     if (typeof SheinDirectDetail !== "undefined") SheinDirectDetail.install(canonicalProductId, extractHomeDetail);
     let documentId;
@@ -451,7 +454,7 @@
       return false;
     });
   }
-  if (globalThis.KeywordHome && location.hostname === 'us.shein.com' && /^\/pdsearch\//i.test(location.pathname)) {
+  if (globalThis.KeywordHome && location.hostname === siteHost && /^\/pdsearch\//i.test(location.pathname)) {
     KeywordHome.install(query => extractSearch(query, [], 10000, true, true), detectBlockingWall);
   }
 })();

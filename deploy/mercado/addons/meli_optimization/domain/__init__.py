@@ -16,6 +16,10 @@ __all__ = ['PLURAL_WORDS', 'validate_candidate',
     'chart_source_ids', 'is_size_chart', 'verify_size_chart_draft',
 ]
 
+from . import keyword_collection
+from .detail_link import SHEIN_HOSTS
+__all__.extend(['keyword_collection', 'SHEIN_HOSTS'])
+
 from . import garment_length
 __all__.append('garment_length')
 

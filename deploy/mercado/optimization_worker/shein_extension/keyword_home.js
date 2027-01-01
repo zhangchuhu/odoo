@@ -59,7 +59,7 @@ globalThis.KeywordHome = (() => {
                 if (!grant?.ok || !grant.target?.keyword_sort) throw Error('任务标记或搜索页不匹配');
                 const {query, keyword_sort:sort} = grant.target;
                 const href = location.href;
-                const shein = location.hostname === 'us.shein.com';
+                const shein = ['us.shein.com', 'www.shein.com.mx'].includes(location.hostname);
                 const guard = () => {
                     const page = document.querySelector('[aria-current="page"],.andes-pagination__button--current')?.innerText?.trim();
                     if (document.hidden || blocked() || location.href !== href || (page && Number(page) !== 1))

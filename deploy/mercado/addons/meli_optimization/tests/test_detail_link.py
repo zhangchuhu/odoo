@@ -16,6 +16,44 @@ from ..domain.detail_link import parse_detail_link
 
 @tagged('post_install', '-at_install')
 class DetailLinkCase(TransactionCase):
+    def test_shein_mx_links_and_keyword_gallery(self):
+        ui = self.env['meli.optimization.case']
+        jobs = self.env['meli.optimization.detail.link']
+        url = 'https://www.shein.com.mx/SHEIN-PETITE-Chaleco-p-2345.html?src_module=search&color_id=7'
+        us = url.replace('www.shein.com.mx', 'us.shein.com')
+        for bad in ('www.shein.com.mx.example.org', 'www.shein.com.mx:8443', 'user@www.shein.com.mx'):
+            with self.assertRaises(ValueError):
+                parse_detail_link(url.replace('www.shein.com.mx', bad))
+        mx_job, us_job = (jobs.browse(ui.workbench_detail_link_submit(link, str(uuid.uuid4())))
+                          for link in (url, us))
+        self.assertEqual(mx_job.target, dict(platform='shein-mx', item='2345', listing='',
+                                             selectors=[['color_id', '7']]))
+        config = dict(platform='shein-mx', query='chaleco de algodón', min_sold=500)
+        parent = jobs.browse(ui.workbench_keyword_submit(config, str(uuid.uuid4())))
+        self.assertEqual(parent.url, 'https://www.shein.com.mx/pdsearch/chaleco%20de%20algod%C3%B3n/')
+        card = dict(product_id='2345', title='Chaleco de algodón', sales_text='500+ vendidos', url=url)
+        parent._keyword_page('popular', [card, dict(card, url=us, sales_text='5k+ sold')])
+        parent._keyword_page('rated', [dict(card, sales_text='1,2 mil+ vendidos')])
+        row = ui.workbench_keyword_jobs()[0]
+        self.assertEqual(row['duplicates'], 1)
+        self.assertEqual(len(row['items']), 1)
+        self.assertEqual(row['items'][0]['sort'], 'rated')
+        child = jobs.browse(parent.observed_metadata['ids'][0])
+        self.assertEqual(child.target, mx_job.target)
+        self.assertEqual(child.snapshot_id.payload['keyword_card']['sold'], 1200)
+        stream = io.BytesIO()
+        Image.new('RGB', (20, 20)).save(stream, 'PNG')
+        raw = stream.getvalue()
+        for job in (mx_job, us_job, child):
+            artifact = ui.workbench_upload_garment(job.case_id.id, base64.b64encode(raw).decode(), 'image/png')
+            job.images = [dict(image_id='2345:0', order=0, role='primary', artifact_id=str(artifact),
+                               source='https://img.sheincdn.com/one.png', width=20, height=20,
+                               mime_type='image/png', sha256=hashlib.sha256(raw).hexdigest(), evidence_ids=['detail'])]
+            job._finish({'scope':'product'}, {'title':'Chaleco'}, '2026-12-23T10:00:00+00:00')
+        self.assertNotEqual(mx_job.library_id, us_job.library_id)
+        self.assertEqual(mx_job.library_id, child.library_id)
+        self.assertEqual(child.library_id.payload['research_candidate']['platform'], 'shein-mx')
+
     def test_keyword_home_rounds_and_recovery(self):
         ui = self.env['meli.optimization.case']
         config = dict(platform='shein-us', query='  lace   dress ', result_limit=1, min_sold=500,

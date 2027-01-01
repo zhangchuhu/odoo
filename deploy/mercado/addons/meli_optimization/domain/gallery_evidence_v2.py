@@ -3,17 +3,19 @@ import copy
 import re
 from urllib.parse import urlsplit
 
+from .detail_link import SHEIN_HOSTS
+
 
 def gallery_image_identity(url, platform):
     if not isinstance(url,str) or len(url)>2048:raise ValueError('Invalid image URL')
     parsed=urlsplit(url)
-    hosts=('ltwebstatic.com','sheincdn.com') if platform=='shein-us' else ('mlstatic.com',)
+    hosts=('ltwebstatic.com','sheincdn.com') if platform in SHEIN_HOSTS else ('mlstatic.com',)
     host=(parsed.hostname or '').lower()
     if (parsed.scheme!='https' or not any(host==h or host.endswith('.'+h) for h in hosts)
             or parsed.username or parsed.password or parsed.port or parsed.fragment or not parsed.path):
         raise ValueError('Invalid image host')
     path=parsed.path
-    if platform=='shein-us':
+    if platform in SHEIN_HOSTS:
         path=re.sub(r'_thumbnail_\d+(?:x\d*)?(?=\.[a-z0-9]+$)','',path,flags=re.I)
         path=re.sub(r'\.(?:avif|webp|jpe?g|png)$','',path,flags=re.I)
     else:
@@ -30,7 +32,7 @@ def gallery_image_identity(url, platform):
 
 
 def validate_gallery_evidence(evidence, platform, identity, images):
-    if (platform not in ('shein-us','mercado-libre-mx') or not isinstance(identity,str)
+    if (platform not in (*SHEIN_HOSTS, 'mercado-libre-mx') or not isinstance(identity,str)
             or not isinstance(evidence,dict) or set(evidence)!={'version','platform','identity','variant','photos'}
             or evidence['version']!='gallery_evidence_v2' or evidence['platform']!=platform
             or evidence['identity']!=identity or not isinstance(evidence['variant'],str)
@@ -55,7 +57,7 @@ def validate_gallery_evidence(evidence, platform, identity, images):
     return copy.deepcopy(evidence)
 
 
-def normalize_shein_variant(raw, product_id, *, archived_key=None):
+def normalize_shein_variant(raw, product_id, *, platform="shein-us", archived_key=None):
     """Bind a captured gallery selection to the expected SHEIN product."""
     import json
     parts = json.loads(raw)
@@ -63,8 +65,8 @@ def normalize_shein_variant(raw, product_id, *, archived_key=None):
         raise ValueError('Invalid SHEIN selection')
     url, sku, labels = parts[:3]
     parsed = urlsplit(url)
-    if (parsed.scheme != 'https' or parsed.netloc != 'us.shein.com'
-            or not re.search(r'-p-' + re.escape(product_id) + r'\.html$', parsed.path)
+    if (parsed.scheme != 'https' or parsed.netloc != SHEIN_HOSTS.get(platform)
+            or not re.search(r'-p-' + re.escape(product_id) + r'\.html/?$', parsed.path, re.I)
             or not isinstance(sku, list) or not isinstance(labels, list)):
         raise ValueError('Invalid SHEIN selection identity')
     if len(parts) == 4:
