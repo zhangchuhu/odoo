@@ -2183,7 +2183,7 @@ export class OptimizationWorkbench extends Component {
     expiredImageAvailable(task) {
         return task?.task_type === 'image.generate' && task.state === 'running' && task.lease_expired &&
             !(imageReviewWaiting(task) && task.status_detail?.review_evidence) &&
-            Number.isSafeInteger(task.lease_epoch) && task.lease_epoch > 0 && task.snapshot_id === this.state.detail?.snapshot?.id;
+            Number.isSafeInteger(task.lease_epoch) && task.lease_epoch > 0;
     }
     openExpiredImage(task) {
         if (!this.expiredImageAvailable(task)) return;
@@ -2202,7 +2202,7 @@ export class OptimizationWorkbench extends Component {
     imageDecisionAvailable(task) {
         const detail = task?.status_detail;
         const evidence = detail?.review_evidence;
-        return imageReviewWaiting(task) && task.snapshot_id === this.state.detail?.snapshot?.id &&
+        return imageReviewWaiting(task) &&
             !!(detail?.review_evidence_event_id && evidence?.candidate_artifact_id && evidence.review_seq && evidence.candidate_sha256 &&
                 evidence.report && detail.review_report_hash);
     }

@@ -987,7 +987,8 @@ class GalleryTaskAutomation(models.Model):
         event = self.env[PREFIX + 'event'].sudo().browse(event_id).exists() if type(event_id) is int and event_id > 0 else self.env[PREFIX + 'event']
         p = event.payload if event else None
         image = result.get('image') or {}
-        if (self.snapshot_id != (snapshot if snapshot is not None else self.case_id._wb_snapshot(self.case_id))
+        # A review belongs to the original task. A proposal may additionally pin its input snapshot.
+        if ((snapshot is not None and self.snapshot_id != snapshot)
                 or not event or event.task_id != self or event.company_id != self.company_id or event.kind != 'image_review_decision'
                 or not isinstance(p,dict) or event.digest != canonical_hash(p) or p.get('action') != 'manual_accept'
                 or p.get('case_id') != self.case_id.id or p.get('snapshot_id') != self.snapshot_id.id
@@ -1292,7 +1293,7 @@ class CollectionWorkbench(models.Model):
         if (task.task_type != 'image.generate' or task.state != 'running'
                 or task.lease_epoch != expected_epoch or not task.lease_expires_at
                 or task.lease_expires_at > fields.Datetime.now()
-                or task.snapshot_id != self._wb_snapshot(case) or case.collection_archived):
+                or task.snapshot_id.case_id != case or case.collection_archived):
             raise ValidationError('任务、快照或租约状态已变化，请刷新')
         detail = task.status_detail or {}
         if detail.get('code') == 'host_review_required' and detail.get('review_evidence'):
@@ -1334,7 +1335,7 @@ class CollectionWorkbench(models.Model):
         current = task.status_detail or {}
         evidence = current.get('review_evidence')
         if (task.task_type != 'image.generate' or task.state != 'running' or not task.lease_expires_at
-                or case.collection_archived or task.snapshot_id != self._wb_snapshot(case)
+                or case.collection_archived or task.snapshot_id.case_id != case
                 or current.get('code') != 'host_review_required' or not isinstance(evidence,dict)
                 or current.get('review_seq') != review_seq or current.get('request_id') != evidence.get('request_id')
                 or current.get('review_report_hash') != report_hash

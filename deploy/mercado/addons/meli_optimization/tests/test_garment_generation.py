@@ -526,7 +526,29 @@ class TestGarmentGeneration(GarmentResultMixin, GarmentSelectionCase):
         with self.assertRaises(ValidationError):
             decide(*args[:-1], 'c'*32)
 
-    def test_overnight_review_requires_original_evidence_request_and_snapshot(self):
+    def test_live_review_after_sync_uses_original_candidate(self):
+        task, token, epoch, plan, image, report = self._overnight_review()
+        task._set(dict(lease_expires_at=fields.Datetime.now() + timedelta(minutes=2)))
+        self.snapshot(title='updated')
+        receipt = self.editor_ui.workbench_image_review_decide(
+            self.case.id, task.id, 'manual_accept', 1, image['sha256'], bounded(report), '', 'b'*32)
+        self.assertEqual(task.status_detail['code'], 'image_decision_requested')
+        self.assertEqual(task.status_detail['decision']['snapshot_id'], task.snapshot_id.id)
+        self.assertEqual(task.status_detail['decision_event_id'], receipt['event_id'])
+
+    def test_regenerate_after_sync_uses_original_inputs(self):
+        task, token, epoch, plan, image, report = self._overnight_review()
+        original = task.snapshot_id
+        self.snapshot(title='updated')
+        receipt = self.editor_ui.workbench_image_review_decide(
+            self.case.id, task.id, 'regenerate', 1, image['sha256'], bounded(report), '', 'a'*32)
+        self.assertEqual(receipt['state'], 'queued')
+        claim = task.claim(['image.generate'])
+        self.assertEqual(claim['snapshot_id'], original.id)
+        self.assertEqual(claim['payload']['generation_plan_id'], str(plan.id))
+        self.assertEqual(claim['lease_epoch'], epoch + 1)
+
+    def test_overnight_review_retains_original_evidence_after_sync(self):
         task, token, epoch, plan, image, report = self._overnight_review()
         decide = self.editor_ui.workbench_image_review_decide
         args = (self.case.id, task.id, 'manual_accept', 1, image['sha256'], bounded(report), '', 'e'*32)
@@ -541,11 +563,16 @@ class TestGarmentGeneration(GarmentResultMixin, GarmentSelectionCase):
         with self.assertRaises(ValidationError):
             decide(*args)
         task.request_ids._set(dict(retry_superseded=False))
+        original_snapshot = task.snapshot_id
         self.snapshot(title='updated')
+        receipt = decide(*args)
+        self.assertEqual(receipt['state'], 'succeeded')
+        self.assertEqual(task.snapshot_id, original_snapshot)
+        task._validate_manual_review_decision(task.result)
+        task._validate_manual_review_decision(task.result, snapshot=original_snapshot)
         with self.assertRaises(ValidationError):
-            decide(*args)
-        self.assertEqual(task.state, 'running')
-        self.assertFalse(task.result)
+            task._validate_manual_review_decision(task.result, snapshot=self.snap)
+        self.assertEqual(task.result['image']['sha256'], image['sha256'])
 
     def test_length_mismatch_can_be_accepted_only_with_recorded_decision(self):
         task, token, epoch, plan, response = self._garment_review_fixture()

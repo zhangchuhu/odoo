@@ -130,7 +130,10 @@ class OptimizationQueueCase(TransactionCase):
         other._set({'task_type':'image.generate'})
         claim2=other.claim(['image.generate'])
         other._set({'lease_expires_at':fields.Datetime.now()-timedelta(seconds=1)})
+        self.env['meli.optimization.snapshot'].create(dict(case_id=case.id, payload=dict(snap.payload, title='updated')))
+        self.assertNotEqual(ui._wb_snapshot(case), snap)
         self.assertEqual(ui.workbench_regenerate_expired_image(case.id,other.id,claim2['lease_epoch'])['state'],'queued')
+        self.assertEqual(other.snapshot_id, snap)
         self.assertEqual(other.state,'queued')
 
     def test_review_decision_is_bound_audited_and_idempotent(self):
