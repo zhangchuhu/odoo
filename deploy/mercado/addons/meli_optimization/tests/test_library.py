@@ -429,7 +429,7 @@ class LibraryCase(TransactionCase):
             'proposal_id':proposal.id,'actor_id':self.env.uid,'preview_digest':'abandon-test','preview':{'fixture':True},'state':'reconciliation_required','progress':progress})
         self.assertEqual(self.ui.workbench_image_publish_abandon(detail['id'],row.id)['state'],'failed')
         preview={'digest':'abandon-test','execution_available':True,'seller_id':'11','target':{'model':'user_product','parent_id':'CBT456'},'desired_value':[{}]}
-        with patch.object(type(self.ui),'workbench_image_publish_preview',return_value=preview):
+        with patch.object(type(self.ui),'_image_publish_preview',return_value=preview):
             retry=self.ui.workbench_image_publish_start(detail['id'],proposal.id,proposal.digest,'abandon-test')
             self.assertNotEqual(retry['id'],row.id)
             self.assertEqual(self.env['meli.optimization.image.publication'].browse(retry['id']).attempt,2)
@@ -443,7 +443,7 @@ class LibraryCase(TransactionCase):
         p2=self.env['meli.optimization.proposal'].create({'case_id':second['id'],'payload':{'action':'fixture'}})
         preview={'digest':'fixture','execution_available':True,'seller_id':'11','shop_id':1,
                  'target':{'model':'user_product','parent_id':'CBT456'},'desired_value':[{}]}
-        with patch.object(type(self.ui),'workbench_image_publish_preview',return_value=preview):
+        with patch.object(type(self.ui),'_image_publish_preview',return_value=preview):
             self.ui.workbench_image_publish_start(first['id'],p1.id,p1.digest,'fixture')
             with self.assertRaises(ValidationError):self.ui.workbench_image_publish_start(second['id'],p2.id,p2.digest,'fixture')
 
@@ -520,11 +520,18 @@ class LibraryCase(TransactionCase):
                 preview=ui.workbench_image_publish_preview(case_id,proposal['id'],proposal['digest'])
                 job=ui.workbench_image_publish_start(case_id,proposal['id'],proposal['digest'],preview['digest']);cr.commit()
             for expected in ('upload','update'):
+                self.ui._image_publish_read.reset_mock()
                 with db.cursor() as cr:
                     ui=api.Environment(cr,SUPERUSER_ID,{})['meli.optimization.case'];step=ui.workbench_image_publish_reserve(case_id,job['id']);cr.commit()
                 self.assertEqual(step['operation'],expected)
                 with db.cursor() as cr:
                     ui=api.Environment(cr,SUPERUSER_ID,{})['meli.optimization.case'];result=ui.workbench_image_publish_dispatch(case_id,job['id'],step['nonce']);cr.commit()
+                paths = [call.args[1] for call in self.ui._image_publish_read.call_args_list]
+                if expected == 'upload':
+                    self.assertEqual(paths, [])
+                else:
+                    self.assertEqual(paths.count('/users/me'), 1)
+                    self.assertEqual(paths.count('/user-products/U999'), 2)
             self.assertEqual(result['state'],'published')
             self.assertEqual(calls,[('POST','/pictures/items/upload'),('PUT','/global/user-products/U999')])
             with db.cursor() as cr:
@@ -1503,7 +1510,10 @@ class LibraryCase(TransactionCase):
             queued = self.ui.workbench_image_publish_start(destination['id'], unified['id'], unified['digest'], preview['digest'])
             self.assertEqual(queued['state'], 'queued')
             self.assertEqual(self.ui.workbench_detail(destination['id'])['image_publications'][0]['id'],queued['id'])
-            self.assertEqual(self.env['meli.optimization.image.publication'].browse(queued['id']).progress, {'phase':'ready','uploaded':[],'total':1})
+            progress = dict(self.env['meli.optimization.image.publication'].browse(queued['id']).progress)
+            checks = progress.pop('checks')
+            self.assertEqual(checks['category_id'], 'CBT321')
+            self.assertEqual(progress, {'phase':'ready','uploaded':[],'total':1})
             self.assertEqual(self.ui.workbench_image_publish_start(destination['id'], unified['id'], unified['digest'], preview['digest'])['id'], queued['id'])
             step = self.ui.workbench_image_publish_reserve(destination['id'], queued['id'])
             self.assertEqual((step['state'],step['operation']), ('uploading','upload'))

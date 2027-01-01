@@ -5,13 +5,18 @@ import json
 import re
 
 
-def picture_groups(attributes, variants):
-    if not isinstance(attributes, list) or not isinstance(variants, list) or not variants:
-        raise ValueError('类别属性或规格缺失')
+def picture_attributes(attributes):
     defining = sorted(a['id'] for a in attributes if isinstance(a, dict) and isinstance(a.get('id'), str)
                       and isinstance(a.get('tags'), dict) and a['tags'].get('defines_picture') is True)
     if not defining or len(defining) != len(set(defining)):
         raise ValueError('图片定义属性无法确认')
+    return defining
+
+
+def picture_groups(attributes, variants):
+    if not isinstance(attributes, list) or not isinstance(variants, list) or not variants:
+        raise ValueError('类别属性或规格缺失')
+    defining = picture_attributes(attributes)
     if any(not isinstance(v, dict) or not isinstance(v.get('attribute_combinations'), list)
            or any(not isinstance(a, dict) for a in v['attribute_combinations']) for v in variants):
         raise ValueError('规格属性缺失')

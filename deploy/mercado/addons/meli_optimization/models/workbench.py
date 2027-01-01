@@ -620,7 +620,7 @@ class OperationsWorkbench(models.Model):
         proposal = self.env[PREFIX + 'proposal'].create({'case_id': case.id, 'payload': payload})
         return {'id': proposal.id, 'digest': proposal.digest, 'payload': payload}
 
-    def _source_chart_image(self, plan_id, snapshot, task_id, ref):
+    def _source_chart_image(self, plan_id, snapshot, task_id, ref, *, check_data=True):
         # A chart is an original, never a generated candidate or a QC exemption.
         self.ensure_one()
         if type(task_id) is not int or task_id <= 0 or not isinstance(ref, str) or not re.fullmatch('[1-9][0-9]{0,9}', ref):
@@ -639,7 +639,7 @@ class OperationsWorkbench(models.Model):
         artifact = self.env[PREFIX + 'artifact'].browse(int(ref)).exists()
         if (not manifest or not artifact or artifact.case_id != self or artifact.company_id != self.company_id
                 or artifact.digest != manifest['digest'] or artifact.mime_type not in ('image/jpeg', 'image/png', 'image/webp')
-                or not artifact.data):
+                or (check_data and not artifact.data)):
             raise ValidationError('服装尺码表原图归属或摘要不匹配')
         return dict(image_id='source-chart-' + ref, role='size_chart', source='garment_reference',
                     source_task_id=task.id, artifact_id=ref, sha256=artifact.digest, mime_type=artifact.mime_type)
@@ -815,7 +815,9 @@ class OperationsWorkbench(models.Model):
         if not gallery_append_preserves_inputs(source.payload, current.payload, digests(source), digests(current)):
             raise ValidationError('原图、顺序或商品事实已经改变，请基于新快照重新生成图片方案')
 
-    def _validate_image_plan_proposal(self, payload):
+    def _validate_image_plan_proposal(self, payload, *, check_data=True):
+        # Publication verifies selected bytes in _image_publish_prepare_image. Rechecking
+        # the frozen task/QC metadata must not download the entire plan from COS per step.
         self.ensure_one()
         ids, hashes, images = payload.get('task_ids'), payload.get('result_hashes'), payload.get('desired_value')
         resolutions = payload.get('quality_resolutions')
@@ -858,14 +860,16 @@ class OperationsWorkbench(models.Model):
                 if not isinstance(image, dict):
                     raise ValidationError('尺码表来源无效')
                 witness = image.get('source_task_id')
-                original = self._source_chart_image(plan_id, generation_snapshot, witness, image.get('artifact_id'))
+                original = self._source_chart_image(plan_id, generation_snapshot, witness, image.get('artifact_id'),
+                                                    check_data=check_data)
                 if image != original or original['sha256'] in chart_digests:
                     raise ValidationError('尺码表原图已变化或重复')
                 chart_digests.add(original['sha256'])
                 # An operator can deselect the composition which identified the chart.
                 if witness not in ids:
                     task = self.env[PREFIX + 'task'].browse(witness)
-                    self._require_passed_image_qc(task, [task.result['image']], snapshot=generation_snapshot)
+                    self._require_passed_image_qc(task, [task.result['image']], snapshot=generation_snapshot,
+                                                  check_data=check_data)
                 continue
             task_id, result_hash = next(generated)
             task = self.env[PREFIX + 'task'].browse(task_id).exists()
@@ -878,7 +882,7 @@ class OperationsWorkbench(models.Model):
             if not target or target in targets or target not in [str(x) for x in data['target_artifact_ids']]:
                 raise ValidationError('目标构图不存在或重复')
             targets.add(target)
-            self._require_passed_image_qc(task, [image], snapshot=generation_snapshot)
+            self._require_passed_image_qc(task, [image], snapshot=generation_snapshot, check_data=check_data)
 
     @api.model
     def workbench_confirm(self, case_id, proposal_id, digest):
@@ -896,7 +900,7 @@ class OperationsWorkbench(models.Model):
             case._require_passed_image_qc(task, proposal.payload.get('desired_value') or [])
         return proposal.confirm(digest).id
 
-    def _require_passed_image_qc(self, task, images, *, snapshot=None):
+    def _require_passed_image_qc(self, task, images, *, snapshot=None, check_data=True):
         self.ensure_one()
         from ..domain import validate_internal_image_qc, DomainError
         if task.state != 'succeeded' or task.case_id != self or task.snapshot_id != (snapshot if snapshot is not None else self._wb_snapshot(self)):
@@ -912,7 +916,7 @@ class OperationsWorkbench(models.Model):
             result_image = task.result.get('image') or {}
             artifact = self.env[PREFIX + 'artifact'].browse(int(ref)).exists() if ref.isdigit() else self.env[PREFIX + 'artifact']
             if (image != result_image or not artifact or task._is_garment_input(artifact) or artifact.case_id != self or artifact.company_id != self.company_id
-                    or not artifact.data or artifact.digest != image.get('sha256') or artifact.mime_type != image.get('mime_type')):
+                    or (check_data and not artifact.data) or artifact.digest != image.get('sha256') or artifact.mime_type != image.get('mime_type')):
                 raise ValidationError('生成图片与质检报告不匹配')
 
 

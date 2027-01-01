@@ -354,19 +354,26 @@ def resolve_target(item, parent, item_id, site, seller_id, marketplace_seller_id
     return result
 
 
-def collect_preflight(get, item_id, site, seller_id, marketplace_seller_id, logistic_type, variant_id=None):
+def collect_preflight(get, item_id, site, seller_id, marketplace_seller_id, logistic_type, variant_id=None,
+                      *, verified=None, capture=None):
+    """Only reuse account and category checks from the same publication. Always read live items."""
     if not all(isinstance(v, str) and re.fullmatch(r'[1-9][0-9]{0,19}', v) for v in (seller_id, marketplace_seller_id)):
         raise ValueError('店铺身份无效')
     if not isinstance(item_id, str) or not re.fullmatch(r'MLM[0-9]+', item_id):
         raise ValueError('商品标识无效')
-    identity, mapping = get('/users/me'), get('/marketplace/users/' + seller_id)
-    if not isinstance(identity, dict) or str(identity.get('id')) != seller_id or not isinstance(mapping, dict) or str(mapping.get('user_id')) != seller_id:
-        raise ValueError('授权账号身份不一致')
-    markets = mapping.get('marketplaces')
-    matches = [m for m in markets if isinstance(m, dict) and str(m.get('user_id')) == marketplace_seller_id
-               and m.get('site_id') == site and (not logistic_type or m.get('logistic_type') == logistic_type)] if isinstance(markets, list) else []
-    if len(matches) != 1:
-        raise ValueError('授权账号站点映射无法确认')
+    binding = [site, seller_id, marketplace_seller_id, logistic_type]
+    if verified is not None:
+        if verified.get('binding') != binding:
+            raise ValueError('店铺授权范围已变化')
+    else:
+        identity, mapping = get('/users/me'), get('/marketplace/users/' + seller_id)
+        if not isinstance(identity, dict) or str(identity.get('id')) != seller_id or not isinstance(mapping, dict) or str(mapping.get('user_id')) != seller_id:
+            raise ValueError('授权账号身份不一致')
+        markets = mapping.get('marketplaces')
+        matches = [m for m in markets if isinstance(m, dict) and str(m.get('user_id')) == marketplace_seller_id
+                   and m.get('site_id') == site and (not logistic_type or m.get('logistic_type') == logistic_type)] if isinstance(markets, list) else []
+        if len(matches) != 1:
+            raise ValueError('授权账号站点映射无法确认')
     item = get('/marketplace/items/' + item_id)
     parent_id = item.get('cbt_item_id') if isinstance(item, dict) else None
     if not isinstance(parent_id, str) or not re.fullmatch(r'CBT[0-9]+', parent_id):
@@ -376,8 +383,13 @@ def collect_preflight(get, item_id, site, seller_id, marketplace_seller_id, logi
     category_id = parent.get('category_id')
     if not isinstance(category_id, str) or not re.fullmatch(r'CBT[0-9]+', category_id):
         raise ValueError('无法确认商品类别和图片数量限制')
-    category = get('/categories/' + category_id)
-    settings = category.get('settings') if isinstance(category, dict) and category.get('id') == category_id else None
+    if verified is not None:
+        if verified.get('category_id') != category_id:
+            raise ValueError('平台商品类别已变化')
+        settings = verified.get('settings')
+    else:
+        category = get('/categories/' + category_id)
+        settings = category.get('settings') if isinstance(category, dict) and category.get('id') == category_id else None
     picture_limit = settings.get('max_pictures_per_item') if isinstance(settings, dict) else None
     if type(picture_limit) is not int or picture_limit <= 0:
         raise ValueError('无法确认商品类别的图片数量限制')
@@ -410,7 +422,8 @@ def collect_preflight(get, item_id, site, seller_id, marketplace_seller_id, logi
             raise ValueError('无法确认规格的图片数量限制')
         target['variant_picture_limit'] = variant_limit
         from .image_batch_plan import picture_groups
-        attrs = get('/categories/' + category_id + '/attributes')
+        attrs = ([dict(id=key, tags=dict(defines_picture=True)) for key in verified['picture_attributes']]
+                 if verified is not None else get('/categories/' + category_id + '/attributes'))
         raw_variants = [dict(v, id=str(v['id'])) for v in parent['variations']]
         groups = picture_groups(attrs, raw_variants)
         full_groups = picture_groups(attrs, [dict(v, id=str(v['id'])) for v in full['variations']])
@@ -452,5 +465,12 @@ def collect_preflight(get, item_id, site, seller_id, marketplace_seller_id, logi
             if row['siteless_user_product_id'] != target['target_id']:
                 continue
         affected.append({'item_id': row['item_id'], 'site_id': row['site_id'], 'logistic_type': row.get('logistic_type')})
+    if capture is not None:
+        from .image_batch_plan import picture_attributes
+        limits = dict(max_pictures_per_item=picture_limit)
+        if target.get('variants'):
+            limits['max_pictures_per_item_var'] = variant_limit
+        capture.update(binding=binding, category_id=category_id, settings=limits,
+                       picture_attributes=picture_attributes(attrs) if target.get('variants') else [])
     return dict(target, item_id=item_id, picture_ids=picture_ids, pictures=displayed_pictures, affected_sites=affected,
                 category_id=category_id, picture_limit=picture_limit)
