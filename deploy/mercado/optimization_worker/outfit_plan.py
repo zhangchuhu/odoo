@@ -7,7 +7,8 @@ import copy
 import json
 import re
 
-from .domain import garment_length
+from .domain import contracts, garment_length
+from .styling_render import anchor_ids, render_styling
 
 ANGLES = ('front','front three-quarter','side','back three-quarter','back','detail or flat lay')
 INSTANCES = frozenset(('dress','top','skirt','pants','jacket','coat','undergarment','other'))
@@ -87,6 +88,9 @@ def garment_usage(selection, plan, target):
                  selected_reference_ids=selected, excluded=excluded,
                  digests={row['artifact_id']: row['digest'] for row in selection['source_manifest']
                           if row['artifact_id'] in selected})
+    styling = selection.get('styling_context')
+    if styling:
+        usage['styling'] = {k: styling[k] for k in contracts.STYLING_USAGE}
     usage['length_lock'] = copy.deepcopy(plan['length_lock'])
     validate_garment_usage(selection, usage, target)
     return usage
@@ -125,7 +129,7 @@ def composition_instruction(plan):
     return ' '.join(rules)
 
 
-def validate_and_render(plan, source_ids, digests, inventory=None, tentative=False, *, selection=None):
+def validate_and_render(plan, source_ids, digests, inventory=None, tentative=False, *, selection=None, styling=None):
     plan = copy.deepcopy(plan)
     if not isinstance(plan, dict) or not isinstance(source_ids, list) or not source_ids or any(not isinstance(s,str) or not s for s in source_ids) or len(set(source_ids)) != len(source_ids):
         raise ValueError('Invalid sources')
@@ -174,15 +178,27 @@ def validate_and_render(plan, source_ids, digests, inventory=None, tentative=Fal
     details=' '.join(_render_required(facts['required']) + [_render(code,True) for code in facts['forbidden']])
     scene = None if angle == 'infographic' else plan.get('composition')
     layout = composition_instruction(plan) if scene is not None or angle == 'infographic' else 'Preserve the display method in Image 1.'
+    preservation = ('Preserve Image 1 crop, viewpoint, aspect ratio, lighting, shadows, accessories and all non-garment objects. '
+                    'Preserve any existing people exactly, including identity, pose and occlusion.')
+    garment_images = 'Images 2 onward'
+    if selection and selection.get('styling_context') != styling:
+        raise ValueError('Frozen styling context changed')
+    if selection and selection.get('styling_mode', 'strict') != 'strict' and not styling:
+        raise ValueError('Missing styling context')
+    if styling:
+        preservation = render_styling(styling, scene)
+        if anchor_ids(styling):
+            garment_images = 'Image 2' if len(selected) == 1 else f'Images 2 through {len(selected) + 1}'
+            preservation += (f' Image {len(selected) + 2} is the final styling reference for model and styling '
+                             'continuity only. Never use it for garments, length, garment color, pose or framing.')
     prompt = (
         'Asset type: localized fashion product image edit.\n'
         'Input images: Image 1 is the edit target. Edit the clothing in place on this exact canvas. '
-        'Image 2 is the primary garment reference. Images 2 onward supply garment details only. '
+        f'Image 2 is the primary garment reference. {garment_images} supply garment details only. '
         'Never import their people, poses, backgrounds, props, camera angles, composition or framing.\n'
         f'Composition: {layout}\n'
-        'Preserve Image 1 crop, viewpoint, aspect ratio, lighting, shadows, accessories and all non-garment objects. '
-        'Preserve any existing people exactly, including identity, pose and occlusion. '
-        'Replace every visible clothing instance in Image 1 with the source garment from Images 2 onward, '
+        f'{preservation} '
+        f'Replace every visible clothing instance in Image 1 with the source garment from {garment_images}, '
         'showing only the parts inside the original framing. Remove every remnant of original clothing. '
         'Preserve infographic text and layout verbatim when applicable.\n'
         f'Target instances: {items}.\nGarment evidence: {details}.\n'

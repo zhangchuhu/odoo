@@ -361,11 +361,139 @@ def validate_result(task_type, result):
     return result
 
 
+STYLING_USAGE = ('mode', 'version', 'look_digest', 'anchor_artifact_id', 'anchor_digest')
+STYLING_CHECKS = {
+    'footwear': ('shoes',), 'accessories': ('bag', 'jewelry'), 'hair_makeup': ('hair', 'makeup'),
+    'identity_policy': ('model',), 'skin_lighting': ('model',), 'natural_pose': ('model',),
+}
+_STYLING_FAILURES = {
+    'footwear': ('accessory_changed', 'look_conflict'),
+    'accessories': ('accessory_changed', 'look_conflict'),
+    'hair_makeup': ('accessory_changed', 'look_conflict'),
+    'identity_policy': ('identity_changed',),
+    'skin_lighting': ('look_conflict',),
+    'natural_pose': ('pose_changed', 'anatomy_distortion'),
+}
+
+
+def _styling_binding(selection, styling):
+    requested = selection.get('styling_mode')
+    anchor = styling.get('anchor_artifact_id')
+    _require(requested in ('coordinate', 'restyle')
+             and (styling.get('mode') == requested or (
+                 requested == 'coordinate' and selection.get('allow_restyle') is True
+                 and styling.get('mode') == 'restyle'))
+             and _integer(selection.get('styling_version')) and _integer(styling.get('version'))
+             and selection['styling_version'] == styling['version'] == 1
+             and _hash(styling.get('look_digest')) and all(k in styling for k in STYLING_USAGE)
+             and ((anchor is None and styling['anchor_digest'] is None) or (
+                 styling['mode'] == 'restyle' and _text(anchor) and re.fullmatch('[1-9][0-9]*', anchor)
+                 and anchor not in selection['source_artifact_ids'] + selection['target_artifact_ids']
+                 and anchor != selection['generation_plan_id'] and _hash(styling['anchor_digest'])
+                 and styling['anchor_digest'] not in selection['target_digests'].values()
+                 and all(styling['anchor_digest'] != r['digest'] for r in selection['source_manifest']))),
+             'invalid_result', '搭配模式、版本或首张依据不符')
+
+
+def validate_styling_context(selection, target, styling):
+    """Check the server-issued scope before resolving any extra pixels."""
+    if selection.get('styling_mode', 'strict') == 'strict':
+        _require(styling is None, 'invalid_image_input', '严格复刻不接受搭配指令')
+        return
+    from .replica_styling import ATTRIBUTES, DISPLAY, FOCUS, FRAMING, LOOKS, SLOTS, VISIBILITY
+    code = 'invalid_image_input'
+    _require(isinstance(styling, dict) and styling.get('target_artifact_id') == target
+             and _hash(styling.get('plan_digest')) and styling['plan_digest'] == selection.get('plan_digest')
+             and isinstance(styling.get('look'), dict)
+             and all(k in LOOKS and v in LOOKS[k] for k, v in styling['look'].items())
+             and isinstance(styling.get('panels'), list) and styling['panels']
+             and isinstance(styling.get('allowed'), list)
+             and all(slot in SLOTS for slot in styling['allowed']), code, '构图搭配依据无效')
+    _styling_binding(selection, styling)
+    anchor = styling.get('anchor_target_id')
+    replace = styling.get('model_policy') == 'replace'
+    _require((replace and styling['mode'] == 'restyle' and anchor in selection['target_artifact_ids'])
+             or (styling.get('model_policy') == 'keep' and anchor is None), code, '模特策略无效')
+    seen, allowed = set(), set()
+    for row in styling['panels']:
+        _require(isinstance(row, dict) and _integer(row.get('panel')) and _integer(row.get('role'))
+                 and row.get('display') in DISPLAY and row.get('framing') in FRAMING and row.get('focus') in FOCUS
+                 and (row['display'] == 'person') == bool(row['role'])
+                 and (row['panel'], row['role']) not in seen
+                 and isinstance(row.get('allowed'), list) and isinstance(row.get('visibility'), dict)
+                 and all(k in SLOTS and v in VISIBILITY for k, v in row['visibility'].items())
+                 and isinstance(row.get('attributes'), dict)
+                 and all(k in SLOTS and isinstance(attrs, list) and all(a in ATTRIBUTES[k] for a in attrs)
+                         for k, attrs in row['attributes'].items()), code, '分格搭配依据无效')
+        seen.add((row['panel'], row['role']))
+        for slot in row['allowed']:
+            person = row.get('display') == 'person'
+            _require(slot in SLOTS and (person or (row.get('display') in ('hanger', 'flat')
+                                                   and slot in ('shoes', 'bag')))
+                     and row['focus'] == 'outfit' and row['framing'] != 'unknown'
+                     and not (person and (row['framing'] == 'partial'
+                              or (slot == 'shoes' and row['framing'] == 'half')
+                              or (slot == 'makeup' and row['framing'] == 'back')))
+                     and (slot != 'model' or replace)
+                     and row['visibility'].get(slot) in ('visible', 'partial') and row['attributes'].get(slot),
+                     code, '搭配超出可见区域或允许范围')
+            allowed.add(slot)
+    _require(allowed == set(styling['allowed'])
+             and ('model' not in allowed or len(seen) == len({i for i, _ in seen}))
+             and bool(styling['anchor_artifact_id']) == ('model' in allowed and target != anchor),
+             code, '搭配授权与首张依赖不符')
+
+
+def styling_defects(styling, checks):
+    """Return hard violations only. Aesthetic uncertainty is reviewed separately."""
+    panels = {}
+    for row in styling['panels']:
+        panels.setdefault(row['panel'], []).append(row)
+    expected = {(i, name) for i in panels for name in STYLING_CHECKS}
+    error = '搭配质检必须逐格检查可见部位并提供有效原因'
+    _require(isinstance(checks, list) and len(checks) == len(expected), 'invalid_result', error)
+    hard = []
+    for row in checks:
+        _require(isinstance(row, dict) and set(row) == {'name', 'panel', 'status', 'reason'}
+                 and _integer(row['panel']) and _text(row['name'])
+                 and (row['panel'], row['name']) in expected, 'invalid_result', error)
+        i, name, status, reason = (row[k] for k in ('panel', 'name', 'status', 'reason'))
+        expected.remove((i, name))
+        visible = any(p['visibility'].get(slot) in ('visible', 'partial')
+                      for p in panels[i] for slot in STYLING_CHECKS[name])
+        _require((status == 'pass' and reason == 'ok')
+                 or (status == 'unknown' and reason == 'uncertain')
+                 or (status == 'not_visible' and reason == 'off_frame' and not visible)
+                 or (status == 'fail' and reason in _STYLING_FAILURES[name]), 'invalid_result', error)
+        if status == 'fail' and reason != 'look_conflict':
+            hard.append(reason)
+    return hard
+
+
+def styling_hard_failure(report):
+    """Never let aesthetic approval erase product or composition violations.
+
+    A source length finding has its own review decision and stays in the report.
+    """
+    for source in (report['skill_report'], report.get('comparison_report', {})):
+        if any(defect not in (None, 'wrong_length')
+               for defect in [source.get('primary_defect'), *source.get('critical_defects', [])]):
+            return True
+    for check in report['checks']:
+        if check['status'] == 'failed' and not (
+                check['name'] == 'garment_construction' and report.get('length_status') == 'failed'):
+            return True
+    return any(row['status'] == 'fail' and row['reason'] != 'look_conflict'
+               for row in report['styling_checks'])
+
+
 def validate_garment_usage(selection: dict, usage: dict, target_id: str) -> None:
     """Bind an ordered per-composition subset to a frozen plan and its local ID."""
     code = 'invalid_result'
     keys = {'generation_plan_id', 'target_artifact_id', 'selected_reference_ids', 'digests',
             'excluded', 'roles', 'target_color', 'anchor_artifact_id'}
+    if isinstance(selection, dict) and selection.get('styling_mode', 'strict') != 'strict':
+        keys.add('styling')
     # Old immutable plans can still be reviewed with their original usage digest.
     if (isinstance(usage, dict) and 'length_lock' in usage) or (
             isinstance(selection, dict) and selection.get('length_policy') == 'source-v1'):
@@ -391,6 +519,14 @@ def validate_garment_usage(selection: dict, usage: dict, target_id: str) -> None
              and len(selected) <= 9 and set(selected) <= set(sources)
              and usage['digests'] == {ref: manifest[ref] for ref in selected}
              and len(set(usage['digests'].values())) == len(selected), code, '实际用图、构图或目标颜色与计划不符')
+    if 'styling' in usage:
+        style = usage['styling']
+        _require(isinstance(style, dict) and set(style) == set(STYLING_USAGE), code, '缺少搭配用图记录')
+        _styling_binding(selection, style)
+        scope = selection.get('styling_context')
+        validate_styling_context(selection, target_id, scope)
+        _require(all(style[k] == scope[k] for k in STYLING_USAGE), code, '搭配用图记录已变化')
+        _require(len(selected) + bool(style['anchor_artifact_id']) <= 4, code, '搭配参考图数量超限')
     if 'length_lock' in usage:
         _require(garment_length.valid_lock(usage['length_lock'], selected), code, '服装长度依据必须来自实际选中的原图')
     excluded, roles = usage['excluded'], usage['roles']
@@ -411,12 +547,22 @@ def validate_garment_report(selection, report, target, candidate, digest, reques
     binding = report.get('quality_binding')
     views = report.get('viewed_digests')
     expected = [target, *usage['selected_reference_ids'], candidate]
+    viewed = {selection['target_digests'][target], *usage['digests'].values(), digest}
+    if 'styling' in usage:
+        scope = selection.get('styling_context')
+        styling_defects(scope, report.get('styling_checks'))
+        if scope['anchor_artifact_id']:
+            _require(candidate != scope['anchor_artifact_id'], code, '候选图与造型首张重复')
+            expected.insert(-1, scope['anchor_artifact_id'])
+            viewed.add(scope['anchor_digest'])
+    else:
+        _require('styling_checks' not in report, code, '严格复刻不接受搭配质检')
     _require(isinstance(binding, dict) and _text(request_id) and binding.get('request_id') == request_id
              and binding.get('candidate_sha256') == digest and _hash(binding.get('plan_digest'))
              and binding.get('input_digest') == canonical_hash(dict(usage=usage, plan_digest=selection['plan_digest']))
              and report.get('review_image_ids') == expected and isinstance(views, dict)
              and all(_hash(value) for value in views.values())
-             and set(views.values()) == {selection['target_digests'][target], *usage['digests'].values(), digest},
+             and set(views.values()) == viewed,
              code, '质检证据与实际输入或候选图不符')
     names = {'garment_construction', 'color_material', 'garment_details', 'identity_pose',
              'accessories', 'scene_lighting_framing', 'text_layout'}
@@ -433,6 +579,8 @@ def validate_garment_report(selection, report, target, candidate, digest, reques
     _require(isinstance(comparison, dict) and (not comparison or (
         comparison.get('candidate') == skill.get('candidate')
         and isinstance(comparison.get('critical_defects'), list))), code, '优选报告与质检候选不符')
+    if 'styling' in usage and status in ('passed', 'manual_accepted'):
+        _require(not styling_hard_failure(report), code, '原始质检发现商品、构图或人物违规')
     if 'length_lock' in usage:
         length = garment_length.assess(usage['length_lock'], report)
         construction = next(c for c in checks if c['name'] == 'garment_construction')

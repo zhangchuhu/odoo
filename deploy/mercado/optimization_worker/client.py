@@ -92,6 +92,8 @@ class Client:
         if task_id is not None and (type(task_id) is not int or task_id < 1):
             raise ValueError('Invalid target task')
         body = {'capabilities': list(capabilities)}
+        if {'image.generate', 'image.qc'}.intersection(body['capabilities']):
+            body['styling_version'] = 1
         if task_id is not None:
             return self.request('POST', '/internal/meli-optimization/tasks/%s/claim' % task_id, body)
         return self.request('POST', '/internal/meli-optimization/claim', body)

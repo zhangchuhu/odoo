@@ -3,7 +3,7 @@ import base64
 import hashlib
 import re
 
-from .domain import canonical_hash, validate_garment_usage, DomainError, validate_input, validate_result, product_facts_from_snapshot
+from .domain import contracts, canonical_hash, validate_garment_usage, DomainError, validate_input, validate_result, product_facts_from_snapshot
 
 TASK_TYPES = ('product.facts', 'research.keywords', 'research.bestseller', 'gallery.collect',
               'title.generate', 'image.generate', 'image.qc')
@@ -82,8 +82,17 @@ def _garment_context(client, claim, snapshot, artifact):
             or (not qc and sources != payload['source_artifact_ids'])):
         raise error
     selection = dict(plan, generation_plan_id=plan_id, plan_digest=artifact['digest'])
+    styling = claim.get('styling_context')
+    contracts.validate_styling_context(selection, target, styling)
+    if styling:
+        selection['styling_context'] = styling
     # Snapshot images, URLs, titles and other variants are not visual evidence for this task.
     context = dict(snapshot=dict(snapshot, payload={}), artifacts={plan_id: artifact}, selection=selection)
+    if styling and not qc and 'styling_prior_attempts' in claim:
+        spent = claim['styling_prior_attempts']
+        if type(spent) is not int or not 0 <= spent < 3:
+            raise error
+        context['styling_prior_attempts'] = spent
     digests = {row['artifact_id']: row['digest'] for row in rows}
     digests[target] = plan['target_digests'][target]
     refs = [target, *sources]
@@ -96,6 +105,12 @@ def _garment_context(client, claim, snapshot, artifact):
             raise error
         refs = [target, *usage['selected_reference_ids'], candidate]
         context.update(qc_target_artifact_id=target, generation_task_id=claim['generation_task_id'], usage=usage)
+    if styling and styling['anchor_artifact_id']:
+        anchor = styling['anchor_artifact_id']
+        if anchor in refs:
+            raise error
+        digests[anchor] = styling['anchor_digest']
+        refs.insert(len(refs) - int(qc), anchor)
     for ref in refs:
         image = client.artifact(ref)
         if (not owned(image, ref) or image.get('mime_type') not in ('image/jpeg', 'image/png', 'image/webp')
@@ -168,6 +183,8 @@ def prepare(client, claim):
         plan = artifact.get('payload')
         if isinstance(plan, dict) and ('selection_version' in plan or 'source_manifest' in plan):
             return _garment_context(client, claim, snapshot, artifact)
+        if claim.get('styling_context') is not None:
+            raise DomainError('invalid_image_input', '历史计划不允许搭配指令')
         context['artifacts'][ref] = artifact
     snapshot_payload = snapshot.get('payload')
     source_refs = []

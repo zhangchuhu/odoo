@@ -422,3 +422,29 @@ def enforce_garment_length(report, lock, *, prior_wrong=False):
     elif status == 'unknown' and construction['status'] == 'passed':
         construction['status'] = 'unknown'
     return status
+
+
+def enforce_styling(report, styling, *, prior=()):
+    """An authorization changes the visual question, never an observed violation."""
+    from .domain import contracts
+    defects = contracts.styling_defects(styling, report.get('styling_checks'))
+    skill = report['skill_report']
+    comparison = report.get('comparison_report', {})
+    mapping = {
+        'identity_changed': 'identity_pose', 'pose_changed': 'identity_pose',
+        'anatomy_distortion': 'identity_pose', 'accessory_changed': 'accessories',
+        'layout_changed': 'scene_lighting_framing', 'background_changed': 'scene_lighting_framing',
+    }
+    for source in (skill, comparison):
+        if not isinstance(source, dict) or not isinstance(source.get('critical_defects', []), list):
+            raise QualityError('Invalid styling review')
+        defects.extend(code for code in [source.get('primary_defect'), *source.get('critical_defects', [])]
+                       if isinstance(code, str) and code in mapping)
+    defects.extend(prior)
+    if defects:
+        for code in defects:
+            if code not in skill['critical_defects']:
+                skill['critical_defects'].append(code)
+            next(row for row in report['checks'] if row['name'] == mapping[code])['status'] = 'failed'
+        skill.update(decision='reject', primary_defect=skill.get('primary_defect') or defects[0])
+    return list(dict.fromkeys(defects))

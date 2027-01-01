@@ -1,3 +1,4 @@
+import hashlib
 import unittest
 from optimization_worker.outfit_plan import validate_and_render
 
@@ -21,6 +22,8 @@ class OutfitPlanTests(unittest.TestCase):
 
     def test_valid_order_and_fixed_prompt(self):
         _, prompt = validate_and_render(self.plan,['a','b'],{'a':'a'*64,'b':'b'*64})
+        self.assertEqual(hashlib.sha256(prompt.encode()).hexdigest(),
+                         '3e381278fa41870be01f83f67d3f8c0a626cf4e7453ae030860244599c0ba065')
         self.assertIn('Image 1 is the edit target',prompt)
         self.assertIn('Remove every remnant of original clothing',prompt)
         self.assertIn('1. dress',prompt)

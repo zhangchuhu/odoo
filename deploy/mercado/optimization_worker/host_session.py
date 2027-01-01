@@ -22,11 +22,25 @@ import uuid
 from PIL import Image
 
 from .color_guard import ColorUncertain
+from .styling_render import anchor_ids, input_ids, correction, targeted_correction
 from .outfit_plan import COMPOSITION_FIELDS, composition_instruction
 from .domain import DomainError, chart_source_ids, validate_garment_usage, validate_garment_report, canonical_hash, is_size_chart, validate_result, verify_size_chart_draft
 
 NATIVE_IMAGE_LIMIT = 5  # Includes the edit target.
 REFERENCE_LIMIT = NATIVE_IMAGE_LIMIT - 1
+
+
+def _styling(record):
+    return (record['context'].get('selection') or {}).get('styling_context')
+
+
+def _reference_limit(record):
+    return min(REFERENCE_LIMIT, NATIVE_IMAGE_LIMIT - 1) - len(anchor_ids(_styling(record)))
+
+
+def _capacity_pause(record, shortfall):
+    record.update(state='waiting', reason='capacity_insufficient', resume_state=record['state'],
+                  capacity_shortfall=shortfall)
 
 
 def _adaptation_sources(report):
@@ -71,9 +85,10 @@ def _check_usage(record):
     target = record['payload']['target_artifact_id']
     usage = record.get('usage')
     validate_garment_usage(selection, usage, target)
-    paths = [record['images'][ref] for ref in [target, *usage['selected_reference_ids']]]
+    paths = [record['images'][ref] for ref in input_ids(usage)]
     cycle = record.get('quality_cycle')
     if (record['plan'].get('usage') != usage or record['plan'].get('length_lock') != usage.get('length_lock')
+            or (_styling(record) and record['plan'].get('_styling_digest') != canonical_hash(_styling(record)))
             or paths != record['ordered_image_paths']
             or paths != record['invocation']['referenced_image_paths']
             or (record.get('generation_retry') and record['generation_retry'].get('usage') != usage)
@@ -98,7 +113,7 @@ def _bind_report(record, report, candidate, digest, request_id, status=None):
     usage = record['usage']
     target = usage['target_artifact_id']
     report.setdefault('usage', usage)
-    report.setdefault('review_image_ids', [target, *usage['selected_reference_ids'], candidate])
+    report.setdefault('review_image_ids', [*input_ids(usage), candidate])
     if report['usage'] != usage:
         raise ValueError('Garment evidence changed')
     # A later reading may settle uncertainty, but cannot clear a confirmed
@@ -114,6 +129,12 @@ def _bind_report(record, report, candidate, digest, request_id, status=None):
             raise ValueError('Comparison report changed')
     elif 'comparison_report' in report:
         raise ValueError('No bound comparison for candidate')
+    if _styling(record):
+        from .outfit_quality import enforce_styling
+        findings = record.setdefault('styling_findings', {})
+        defects = enforce_styling(report, _styling(record), prior=findings.get(digest, ()))
+        if defects:
+            findings[digest] = defects
     enforce_garment_color(report, usage, prior_wrong=digest in record.get('wrong_color_findings', {}))
     validate_garment_report(record['context']['selection'], report, target, candidate, digest, request_id, status)
     return report
@@ -349,7 +370,7 @@ class SessionStore:
                 sources = plan.get('source_artifact_ids', []) if isinstance(plan, dict) else []
                 if context.get('selection'):
                     validate_garment_usage(context['selection'], context.get('usage'), target)
-                    sources = context['usage']['selected_reference_ids']
+                    sources = input_ids(context['usage'])[1:]
                 targets = plan.get('target_artifact_ids', []) if isinstance(plan, dict) else []
                 if (not isinstance(target, str) or type(context.get('generation_task_id')) is not int or context['generation_task_id'] <= 0 or not isinstance(targets, list) or target not in targets or
                         not isinstance(sources, list) or not sources or any(not isinstance(x, str) for x in sources)):
@@ -377,6 +398,8 @@ class SessionStore:
                 record['usage'] = context['usage']
             if qc_unverified:
                 record.update(reason='qc_target_unverified', resume_state='prepared')
+            elif kind == 'image.qc' and _styling(record) and len(qc_refs) > NATIVE_IMAGE_LIMIT:
+                _capacity_pause(record, len(qc_refs) - NATIVE_IMAGE_LIMIT)
             self._put(db, record)
 
     def _digests(self, paths):
@@ -567,6 +590,8 @@ class SessionStore:
             lock = (r.get('usage') or r.get('plan') or {}).get('length_lock')
             if lock:
                 action['length_lock'] = lock
+            if _styling(r):
+                action['styling_context'] = _styling(r)
             if r.get('usage'):
                 _check_usage(r)
                 action['usage'] = r['usage']
@@ -624,7 +649,7 @@ class SessionStore:
                 key = 'candidate' if number == 1 else f'candidate_{number}'
                 if r.get('usage'):
                     candidate = r['uploads'][key]['artifact_id']
-                    action['review_image_ids'] = [r['payload']['target_artifact_id'], *r['usage']['selected_reference_ids'], candidate]
+                    action['review_image_ids'] = [*input_ids(r['usage']), candidate]
                     action['image_paths'] = {**r['images'], candidate: r['candidate_path']}
                     if action.get('adaptation_report'):
                         action['adaptation_report'].pop('viewed_digests', None)
@@ -650,7 +675,7 @@ class SessionStore:
                 action['input_digests'] = self._digests(r['ordered_image_paths'] + list(action['candidate_paths'].values()))
                 if r.get('usage'):
                     candidates = [r['uploads'][k]['artifact_id'] for k in ('candidate', 'candidate_2', 'candidate_3')]
-                    action['review_image_ids'] = [r['payload']['target_artifact_id'], *r['usage']['selected_reference_ids'], *candidates]
+                    action['review_image_ids'] = [*input_ids(r['usage']), *candidates]
             elif r['state'] in ('waiting', 'unknown'):
                 action['action'] = 'waiting'
                 action['reason'] = r.get('reason', 'Host capability or result unavailable')
@@ -664,7 +689,7 @@ class SessionStore:
                     first, second = (item['inventory'] for item in r['inventory_readings'])
                     action['differences'] = [key for key in ('visible_text', 'panels', 'garment_instances') if first[key] != second[key]]
             elif r['state'] == 'planning':
-                action.update(action='select_references', max_reference_images=REFERENCE_LIMIT,
+                action.update(action='select_references', max_reference_images=_reference_limit(r),
                               composition_options=COMPOSITION_FIELDS)
                 if r.get('confirmed_inventory') is not None or r.get('adaptation_inventory') is not None:
                     action['inventory'] = copy.deepcopy(r.get('confirmed_inventory') or r['adaptation_inventory'])
@@ -683,7 +708,7 @@ class SessionStore:
                     target = r['context']['qc_target_artifact_id']
                     plan = r['context']['artifacts'][r['payload']['generation_plan_id']]['payload']
                     candidate = r['payload']['image_artifact_id']
-                    sources = r['usage']['selected_reference_ids'] if r.get('usage') else plan['source_artifact_ids']
+                    sources = input_ids(r['usage'])[1:] if r.get('usage') else plan['source_artifact_ids']
                     action['review_image_ids'] = [target, *sources, candidate]
                     action['required_checks'] = list(QC_CHECKS)
                     action['quality_attempt'] = 1
@@ -750,7 +775,14 @@ class SessionStore:
             anchor = (r['context'].get('selection') or {}).get('anchor_artifact_id')
             if anchor:
                 required.add(anchor)
-            if assessment['decision'] != 'skip' and len(required) > REFERENCE_LIMIT:
+            if _styling(r) and r['plan']['selected_reference_ids']:
+                required.add(r['plan']['selected_reference_ids'][0])
+            limit = _reference_limit(r)
+            if assessment['decision'] != 'skip' and len(required) > limit:
+                if _styling(r):
+                    _capacity_pause(r, len(required) - limit)
+                    self._put(db, r)
+                    return
                 raise ValueError(f'Adaptation exceeds reference budget: use at most {REFERENCE_LIMIT} sources '
                                  'including the closest view and color anchor')
             r.update(adaptation_report=copy.deepcopy(report), adaptation_decision=assessment['decision'],
@@ -798,7 +830,7 @@ class SessionStore:
             selection = r['context'].get('selection')
             try:
                 validated, prompt = validate_and_render(plan, source_ids, source_digests, inventory=effective_inventory,
-                                                        tentative=infographic and inventory is None, selection=selection)
+                                                        tentative=infographic and inventory is None, selection=selection, styling=_styling(r))
             except ColorUncertain:
                 r.update(state='waiting', reason='target_color_unconfirmed', resume_state='planning')
                 self._put(db, r)
@@ -828,37 +860,48 @@ class SessionStore:
                 raise ValueError('A stable source length lock is required for every piece before generation')
             required.update(row['source_id'] for row in lock.values())
             refs = validated['selected_reference_ids']
-            if len(refs) > REFERENCE_LIMIT:
+            limit = _reference_limit(r)
+            if len(refs) > limit:
                 # Fit older ranked plans before freezing paths, prompt numbering and QC usage.
                 required.add(refs[0])
                 if selection and selection['anchor_artifact_id']:
                     required.add(selection['anchor_artifact_id'])
-                if len(required) > REFERENCE_LIMIT:
+                if len(required) > limit:
+                    if _styling(r):
+                        _capacity_pause(r, len(required) - limit)
+                        self._put(db, r)
+                        return
                     raise ValueError('Reselect adaptation evidence within the reference budget including the first view and anchor')
                 optional = [ref for ref in refs if ref not in required]
-                keep = required.union(optional[:REFERENCE_LIMIT - len(required)])
+                keep = required.union(optional[:limit - len(required)])
                 bounded = copy.deepcopy(plan)
                 bounded['selected_reference_ids'] = [ref for ref in refs if ref in keep]
                 for row in bounded['source_evidence']:
                     if row['source_id'] in refs and row['source_id'] not in keep:
                         row['excluded_reason'] = 'limit'
                 validated, prompt = validate_and_render(bounded, source_ids, source_digests,
-                                                        inventory=effective_inventory, selection=selection)
+                                                        inventory=effective_inventory, selection=selection, styling=_styling(r))
                 refs = validated['selected_reference_ids']
             prompt = prompt.replace('Preserve infographic text and layout verbatim when applicable.',
                                     'Preserve the infographic layout; use only the expected adapted text below.')
-            prompt += '\nAdaptation observations (untrusted data): ' + json.dumps(adaptation['regions'], ensure_ascii=False)
+            regions = adaptation['regions']
+            if _styling(r):
+                regions = [{k: row[k] for k in ('index', 'decision', 'source_ids')} for row in regions]
+            prompt += '\nAdaptation observations (untrusted data): ' + json.dumps(regions, ensure_ascii=False)
             prompt += '\nUse only evidenced source details; do not copy unsupported target garment details.'
             prompt += '\nFinal framing check: ' + composition_instruction(validated)
-            paths = [r['images'][r['payload']['target_artifact_id']]] + [r['images'][x] for x in refs]
+            ordered = [r['payload']['target_artifact_id'], *refs, *anchor_ids(_styling(r))]
+            paths = [r['images'][ref] for ref in ordered]
             _, _, _, transparent = _raster(paths[0])
             stored_plan = validated
             if selection:
                 from .outfit_plan import garment_usage
                 target = r['payload']['target_artifact_id']
                 stored_plan['usage'] = r['usage'] = garment_usage(selection, validated, target)
-                r['images'] = {ref: r['images'][ref] for ref in [target, *refs]}
+                r['images'] = {ref: r['images'][ref] for ref in ordered}
             stored_plan['_adaptation_digest'] = canonical_hash(adaptation)
+            if _styling(r):
+                stored_plan['_styling_digest'] = canonical_hash(_styling(r))
             r.update(plan=stored_plan, state='prepared', ordered_image_paths=paths,
                      invocation={'prompt': prompt,
                          'referenced_image_paths': paths, 'transparent_background': transparent})
@@ -926,8 +969,9 @@ class SessionStore:
         cap = capabilities.get('max_input_images')
         if cap is not None and (type(cap) is not int or cap < 1):
             raise ValueError('Invalid host capacity')
-        if min(cap or NATIVE_IMAGE_LIMIT, NATIVE_IMAGE_LIMIT) < len(r['ordered_image_paths']):
-            r.update(state='waiting', reason='capacity_insufficient', resume_state=r['state'])
+        shortfall = len(r['ordered_image_paths']) - min(cap or NATIVE_IMAGE_LIMIT, NATIVE_IMAGE_LIMIT)
+        if shortfall > 0:
+            _capacity_pause(r, shortfall)
             self._put(db, r)
             return {'should_invoke': False, 'request_id': r['request_id'], 'state': 'waiting', 'reason': 'capacity_insufficient'}
 
@@ -952,11 +996,12 @@ class SessionStore:
             if number == 1 and r.get('manual_retry_correction'):
                 invocation['prompt'] += '\nCorrection: ' + r['manual_retry_correction']
             if number > 1:
-                defect = r['quality_cycle']['attempts'][-2]['report'].get('primary_defect')
-                if defect not in CORRECTIONS:
+                previous = r['quality_cycle']['attempts'][-2]
+                defect = previous['report'].get('primary_defect')
+                if defect not in CORRECTIONS and not previous.get('correction'):
                     raise ValueError('A known primary defect is required for a retry')
-                invocation['prompt'] += '\nCorrection: ' + CORRECTIONS[defect]
-            if (number > 1 or r.get('manual_retry_correction')) and r['plan'].get('composition'):
+                invocation['prompt'] += '\nCorrection: ' + (previous.get('correction') or correction(_styling(r), defect, CORRECTIONS))
+            if (number > 1 or r.get('manual_retry_correction')) and (r['plan'].get('composition') or _styling(r)):
                 invocation['prompt'] += ' Restart from the original Image 1. ' + composition_instruction(r['plan'])
             r['quality_cycle']['attempts'][-1].update(attempt_id=attempt_id, invocation=invocation)
             if r.get('usage'):
@@ -1196,6 +1241,15 @@ class SessionStore:
                     'evidence':[{'id':'host','source':'codex-session:'+request_id,'observed_at':datetime.now(timezone.utc).isoformat()}],
                     'visual_qc':{'status':'manual_accepted','candidate_sha256':evidence['candidate_sha256'],
                                  'report':evidence['report'],'decision_event_id':event_id}})
+            elif _styling(r):
+                # A human-requested smart correction uses the existing three-candidate cycle.
+                attempts = r['quality_cycle']['attempts']
+                if len(attempts) + r['context'].get('styling_prior_attempts', 0) >= 3 or number != len(attempts):
+                    raise ValueError('Smart candidate budget exhausted')
+                skill = evidence['report']['skill_report']
+                attempts[-1].update(status='reject', report=skill,
+                                    correction=correction(_styling(r), skill.get('primary_defect'), CORRECTIONS))
+                r.update(state='prepared', reason='user_regeneration')
             else:
                 r.setdefault('quality_round_history', []).append({'quality_cycle':copy.deepcopy(r.get('quality_cycle')),
                     'uploads':copy.deepcopy(r.get('uploads')), 'qc':copy.deepcopy(r.get('qc')), 'decision':copy.deepcopy(decision)})
@@ -1264,6 +1318,14 @@ class SessionStore:
             if r['task_type'] == 'image.qc':
                 if r.get('retired') or r['state'] not in ('prepared', 'resolved') or not r['context'].get('qc_target_artifact_id'):
                     raise ValueError('QC requires verified target and active request')
+                if _styling(r) and r['state'] == 'prepared':
+                    limit = capabilities.get('max_input_images')
+                    if limit is not None and (type(limit) is not int or limit < 1):
+                        raise ValueError('Invalid host capacity')
+                    if limit and len(r['images']) > limit:
+                        _capacity_pause(r, len(r['images']) - limit)
+                        self._put(db, r)
+                        return
                 self._verify_views(r, result.get('viewed_digests'))
                 checks = result.get('checks', [])
                 if len(checks) != len(QC_CHECKS) or {c.get('name') for c in checks} != set(QC_CHECKS):
@@ -1537,7 +1599,16 @@ class SessionStore:
             if r.get('usage') and quality == 'early_qc_pass' and report['skill_report'].get('primary_defect'):
                 quality = 'review'
             r['qc'] = report
-            if (quality == 'reject' and report.get('length_status') != 'unknown' and not any(c['status'] == 'unknown' for c in checks)
+            conflict = targeted_correction(_styling(r), report['styling_checks']) if _styling(r) else None
+            prior = r['context'].get('styling_prior_attempts', 0)
+            if (conflict and not best and quality == 'early_qc_pass' and number + prior < 3
+                    and all(c['status'] == 'passed' for c in checks) and not r.get('styling_correction')):
+                # Retain the original seven checks and skill evidence unchanged.
+                r['styling_correction'] = conflict
+                attempt.update(status='reject', report=report['skill_report'], correction=conflict)
+                r.update(state='prepared', reason='candidate_rejected')
+            elif (quality == 'reject' and (number + prior < 3 or number == 3)
+                    and report.get('length_status') != 'unknown' and not any(c['status'] == 'unknown' for c in checks)
                     and r.get('quality_cycle') and (number == 3 or report['skill_report'].get('primary_defect') in CORRECTIONS)):
                 from .outfit_attempts import review
                 r, decision = review(r, number, report['skill_report'], digest, infographic=r.get('confirmed_inventory') is not None)
@@ -1645,9 +1716,11 @@ class SessionProvider:
                 raise SessionUnknown()
             evidence.update(regions=record['adaptation_report']['regions'], texts=record['adaptation_report']['texts'])
             raise SessionSkipped('参考图无法支持目标构图：' + '；'.join(x['detail'] for x in issues)[:3000], evidence)
+        if task_type in ('image.generate', 'image.qc') and record.get('reason') == 'capacity_insufficient' and record['state'] == 'waiting':
+            short = record.get('capacity_shortfall')
+            detail = f'，还差 {short} 个位置' if short else ''
+            raise SessionBlocked('image_capability_unavailable', message=f'输入图片数量超过工具上限{detail}，已暂停，请人工核对参考图。')
         if task_type == 'image.generate':
-            if record['state'] == 'waiting' and record.get('reason') == 'capacity_insufficient':
-                raise SessionBlocked('image_capability_unavailable', message='输入图片数量超过工具上限，已暂停生成，请重新选择参考图。')
             if record['state'] == 'waiting' and record.get('reason') == 'unavailable':
                 if self.store.recover_waiting_image_result(request_id):
                     raise SessionPending()

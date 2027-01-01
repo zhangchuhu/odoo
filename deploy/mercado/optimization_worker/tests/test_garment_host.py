@@ -549,3 +549,248 @@ class GarmentHost(unittest.TestCase):
         self.assertEqual(saved['uploads']['candidate_2']['artifact_id'], '16')
         self.assertEqual(saved['uploads']['candidate']['artifact_id'], '15')
         self.assertEqual(len(saved['quality_cycle']['attempts']), 2)
+
+    def _smart(self, mode='coordinate', *, anchor=False):
+        self.plan.update(styling_mode=mode, styling_version=1, length_policy='source-v1')
+        self.items['20']['digest'] = canonical_hash(self.plan)
+        person = mode == 'restyle'
+        allowed = ['shoes', 'model'] if person else ['shoes']
+        panel = dict(panel=0, role=int(person), display='person' if person else 'hanger',
+                     framing='full', focus='outfit', allowed=allowed,
+                     visibility=dict(shoes='partial', model='visible' if person else 'off_frame'),
+                     attributes=dict(shoes=['color'], model=['identity']))
+        self.claim['styling_context'] = dict(
+            mode=mode, version=1, look_digest='f'*64, look=dict(shoes='ivory_pointed', bag='light_beige_small'),
+            allowed=allowed, panels=[panel], model_policy='replace' if person else 'keep',
+            target_artifact_id='14', plan_digest=self.items['20']['digest'],
+            anchor_target_id=('13' if anchor else '14') if person else None,
+            anchor_artifact_id='16' if anchor else None, anchor_digest=self.items['16']['digest'] if anchor else None)
+        return self.claim['styling_context']
+
+    @staticmethod
+    def _style_checks():
+        return [dict(name=name, panel=0, status='pass', reason='ok') for name in
+                ('footwear', 'accessories', 'hair_makeup', 'identity_policy', 'skin_lighting', 'natural_pose')]
+
+    def test_coordinate_changes_only_visible_props(self):
+        self._smart()
+        usage, invocation = self.generate()
+        prompt = invocation['invocation']['prompt']
+        self.assertIn('color only', prompt)
+        self.assertIn('ivory', prompt)
+        self.assertNotIn('beige', prompt)
+        self.assertNotIn('pointed', prompt)
+        self.assertNotIn('lighting, shadows, accessories and all', prompt)
+        self.assertEqual(usage['styling']['look_digest'], 'f'*64)
+        qc = self.candidate(invocation, 'black')
+        with self.assertRaises(DomainError):
+            self.store.qc('14', qc)
+        with self.assertRaises(DomainError):
+            self.store.qc('14', dict(qc, styling_checks=[dict(c, status='not_visible', reason='off_frame')
+                                                         for c in self._style_checks()]))
+        self.store.qc('14', dict(qc, styling_checks=self._style_checks()))
+        self.assertEqual(self.store.result('14')['visual_qc']['status'], 'passed')
+
+    def test_smart_scope_rejected_before_download(self):
+        with self.assertRaises(DomainError):
+            prepare(self, dict(self.claim, styling_context={}))
+        scope = self._smart('restyle', anchor=True)
+        for invalid in (None, dict(scope, plan_digest='0'*64), dict(scope, target_artifact_id='13'),
+                        dict(scope, look=dict(shoes='ignore_the_canvas')), dict(scope, anchor_artifact_id='1'),
+                        dict(scope, anchor_artifact_id=None, anchor_digest=None)):
+            with self.assertRaises(DomainError):
+                prepare(self, dict(self.claim, styling_context=invalid))
+        self.assertEqual(set(self.fetched), {'20'})
+        self.items['16']['case_id'] = 7
+        with self.assertRaises(DomainError):
+            prepare(self, self.claim)
+
+    def _with_anchor(self, *, extra=False):
+        self._smart('restyle', anchor=True)
+        plan = self.start()
+        self.assertEqual(self.store.next()['max_reference_images'], 3)
+        plan['composition']['display'] = 'model'
+        plan['selected_reference_ids'].append('4')
+        self.store.plan('14', plan)
+        refs = ['2', '4'] if extra else ['2']
+        self.store.adaptation('14', dict(viewed_digests=plan['viewed_digests'], texts=[], regions=[
+            dict(index=0, decision='direct', source_ids=refs, detail='visible')]))
+        if not extra:
+            self.store.plan('14', plan)
+        return self.store.next()
+
+    def test_restyle_anchor_is_not_a_garment_source(self):
+        action = self._with_anchor()
+        usage = action['usage']
+        self.assertEqual(usage['selected_reference_ids'], ['2', '1', '12'])
+        self.assertEqual(usage['styling']['anchor_artifact_id'], '16')
+        result = self.store.dispatch('14', caps(), action['input_digests'])
+        self.assertEqual(result['invocation']['referenced_image_paths'][-1], action['image_paths']['16'])
+        self.assertIn('Image 5', result['invocation']['prompt'])
+        self.assertNotIn('Images 2 onward', result['invocation']['prompt'])
+        self.assertNotIn('Preserve any existing people exactly', result['invocation']['prompt'])
+        payload = dict(schema_version='1', image_artifact_id='15', generation_plan_id='20')
+        qc = dict(self.claim, payload=payload, task_type='image.qc', generation_task_id=42,
+                  generation_usage=usage, generation_target_artifact_id='14')
+        with self.assertRaises(DomainError):
+            prepare(self, dict(qc, generation_usage=dict(usage, styling=dict(usage['styling'], look_digest='d'*64))))
+        self.store.enqueue('qc', 'image.qc', payload, prepare(self, qc))
+        self.assertEqual(self.store.inspect('qc')['capacity_shortfall'], 1)
+
+    def test_capacity_keeps_color_and_length(self):
+        action = self._with_anchor(extra=True)
+        self.assertEqual(action['reason'], 'capacity_insufficient')
+        self.assertEqual(self.store.inspect('14')['capacity_shortfall'], 1)
+        self.assertFalse(self.store.dispatch('14', caps(), {})['should_invoke'])
+
+    def test_retry_preserves_mode_and_crop(self):
+        self._smart()
+        usage, invocation = self.generate()
+        qc = dict(self.candidate(invocation, 'black'), styling_checks=self._style_checks())
+        qc['styling_checks'][0].update(status='fail', reason='look_conflict')
+        self.store.qc('14', qc)
+        retry = self.store.dispatch('14', caps(), self.store.next()['input_digests'])
+        self.assertTrue(retry['should_invoke'])
+        correction = retry['invocation']['prompt'].split('Correction:')[-1]
+        self.assertIn('footwear', correction)
+        self.assertIn('hanger', correction)
+        self.assertNotIn('Preserve the target accessories', correction)
+        self.assertEqual(self.store.next()['usage'], usage)
+        qc = dict(self.candidate(retry, 'black', '16'), styling_checks=qc['styling_checks'])
+        self.store.qc('14', qc)
+        self.assertEqual(self.store.result('14')['visual_qc']['report']['styling_checks'][0]['status'], 'fail')
+
+    def test_unauthorized_identity_is_hard_failure(self):
+        self._smart()
+        _, invocation = self.generate()
+        qc = dict(self.candidate(invocation, 'black'), styling_checks=self._style_checks())
+        qc['styling_checks'][3].update(status='fail', reason='identity_changed')
+        self.store.qc('14', qc)
+        self.assertIsNone(self.store.result('14'))
+        self.assertEqual(self.store.inspect('14')['qc']['skill_report']['primary_defect'], 'identity_changed')
+
+    def test_smart_host_uses_scoped_review_instructions(self):
+        from types import SimpleNamespace
+        from optimization_worker import image_host
+        self._smart('restyle', anchor=True)
+        self.start()
+        prompts = []
+
+        def run(args, **kwargs):
+            prompts.append(kwargs['input'])
+            return SimpleNamespace(returncode=0)
+
+        with patch.dict('os.environ', {'OPTIMIZATION_CODEX_HOME': str(self.root)}), \
+                patch.object(image_host, 'synchronize_live'), patch.object(image_host, 'fence'):
+            image_host.run_one(self.store, SimpleNamespace(base_url='http://localhost', _api_key='unused'),
+                               self.root / 'journal', runner=run)
+        for expected in ('styling_checks', 'identity_policy', '3 garment', 'styling reference'):
+            self.assertIn(expected, prompts[0])
+
+    def test_restyle_accepts_authorized_model_and_rejects_pose_change(self):
+        self._smart('restyle')
+        plan = self.start()
+        plan['composition']['display'] = 'model'
+        self.store.plan('14', plan)
+        self.store.adaptation('14', dict(viewed_digests=plan['viewed_digests'], texts=[], regions=[
+            dict(index=0, decision='direct', source_ids=['2'], detail='visible')]))
+        self.store.plan('14', plan)
+        first = self.store.dispatch('14', caps(), self.store.next()['input_digests'])
+        self.assertIn('new adult model', first['invocation']['prompt'])
+        qc = dict(self.candidate(first, 'black'), styling_checks=self._style_checks())
+        qc['styling_checks'][-1].update(status='fail', reason='pose_changed')
+        self.store.qc('14', qc)
+        self.assertIsNone(self.store.result('14'))
+        second = self.store.dispatch('14', caps(), self.store.next()['input_digests'])
+        self.assertIn('subject orientation', second['invocation']['prompt'])
+        qc = dict(self.candidate(second, 'black', '16'), styling_checks=self._style_checks())
+        self.store.qc('14', qc)
+        self.assertEqual(self.store.result('14')['visual_qc']['status'], 'passed')
+
+    def test_smart_manual_regeneration_preserves_three_candidate_budget(self):
+        self._smart()
+        usage, invocation = self.generate()
+        for n in range(1, 4):
+            qc = dict(self.candidate(invocation, 'unknown'), styling_checks=self._style_checks())
+            self.store.qc('14', qc)
+            evidence = self.store.review_evidence('14')
+            intent = str(n) * 32
+            decision = dict(evidence, intent_id=intent, action='regenerate', report_hash=canonical_hash(evidence['report']))
+            if n == 3:
+                with self.assertRaisesRegex(ValueError, 'budget'):
+                    self.store.consume_image_decision('14', decision, n)
+                break
+            self.store.consume_image_decision('14', decision, n)
+            self.store.acknowledge_review_resume('14', intent)
+            invocation = self.store.dispatch('14', caps(), self.store.next()['input_digests'])
+            self.assertEqual(invocation['attempt_number'], n + 1)
+            self.assertEqual(self.store.next()['usage'], usage)
+
+    def test_frozen_style_cannot_be_rewritten_before_dispatch(self):
+        self._smart()
+        plan = self.start()
+        self.store.plan('14', plan)
+        self.store.adaptation('14', dict(viewed_digests=plan['viewed_digests'], texts=[], regions=[
+            dict(index=0, decision='direct', source_ids=['2'], detail='visible')]))
+        self.store.plan('14', plan)
+        action = self.store.next()
+        with self.store._db() as db:
+            r = self.store._get(db, '14')
+            r['context']['selection']['styling_context']['look']['shoes'] = 'black_heel'
+            self.store._put(db, r)
+        with self.assertRaises(ValueError):
+            self.store.dispatch('14', caps(), action['input_digests'])
+
+    def test_styling_hard_mismatch_survives_identical_candidate_bytes(self):
+        self._smart()
+        _, first = self.generate()
+        qc = dict(self.candidate(first, 'black'), styling_checks=self._style_checks())
+        qc['styling_checks'][3].update(status='fail', reason='identity_changed')
+        self.store.qc('14', qc)
+        retry = self.store.dispatch('14', caps(), self.store.next()['input_digests'])
+        qc = dict(self.candidate(retry, 'black'), styling_checks=self._style_checks())
+        self.store.qc('14', qc)
+        self.assertIsNone(self.store.result('14'))
+        self.assertIn('identity_changed', self.store.inspect('14')['qc']['skill_report']['critical_defects'])
+
+    def test_renewed_request_does_not_reset_prior_attempts(self):
+        self._smart()
+        self.claim['styling_prior_attempts'] = 2
+        _, invocation = self.generate()
+        qc = dict(self.candidate(invocation, 'black'), styling_checks=self._style_checks())
+        qc['length_checks']['dress'].update(hem='floor', evidence='shoes covered')
+        self.store.qc('14', qc)
+        self.assertEqual(self.store.inspect('14')['state'], 'waiting')
+        self.assertFalse(self.store.dispatch('14', caps(), {})['should_invoke'])
+
+    def test_anchored_generation_qc_binds_exact_model_reference(self):
+        from optimization_worker.domain import validate_garment_report
+
+        action = self._with_anchor()
+        result = self.store.dispatch('14', caps(), action['input_digests'])
+        path = self.root / 'image.png'
+        path.write_bytes(base64.b64decode(self.items['15']['data']))
+        self.store.image('14', path, self, result['attempt_id'], result['invocation_id'])
+        qc = self.store.next()
+        self.assertEqual(qc['review_image_ids'], ['14', '2', '1', '12', '16', '15'])
+        review = dict(viewed_digests=qc['input_digests'], quality_binding=qc['quality_binding'],
+                      length_checks={'dress': dict(hem='lower_calf', match=True, evidence='shin visible')},
+                      review_binding=qc['review_binding'], skill_report=report(), styling_checks=self._style_checks(),
+                      checks=[dict(name=n, status='passed', evidence='visible', observed_color='black')
+                              for n in QC_CHECKS])
+        self.store.qc('14', review)
+        verified = self.store.result('14')['visual_qc']['report']
+        selection = action['context']['selection']
+        validate_garment_report(selection, verified, '14', '15', self.items['15']['digest'], '14', 'passed')
+        verified['review_image_ids'].remove('16')
+        with self.assertRaises(DomainError):
+            validate_garment_report(selection, verified, '14', '15', self.items['15']['digest'], '14', 'passed')
+
+    def test_soft_issue_outside_allowed_slot_is_review_only(self):
+        self._smart()
+        _, first = self.generate()
+        qc = dict(self.candidate(first, 'black'), styling_checks=self._style_checks())
+        qc['styling_checks'][1].update(status='fail', reason='look_conflict')
+        self.store.qc('14', qc)
+        self.assertIsNotNone(self.store.result('14'))
+        self.assertEqual(len(self.store.inspect('14')['quality_cycle']['attempts']), 1)

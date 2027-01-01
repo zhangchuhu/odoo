@@ -30,3 +30,9 @@ __all__.append("homepage_selection")
 
 from . import ranked_history
 __all__.append("ranked_history")
+
+from . import contracts
+__all__.append("contracts")
+
+from . import replica_styling
+__all__.append('replica_styling')

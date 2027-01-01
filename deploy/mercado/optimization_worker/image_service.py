@@ -18,6 +18,7 @@ from .runtime import Worker
 from .client import Client
 from .research_service import UnknownRetryPoll
 from .research_launchd import _private_source
+from .styling_service import start_styling
 
 def image_error_event(stage, exc, *, task_id=None, epoch=None):
     from .client import APIError
@@ -308,13 +309,14 @@ def main():
         from .image_host import safe_run_one
         ready = ImageReadiness(probe_image_host)
         lanes = [ImageLane(private, i) for i in range(IMAGE_CONCURRENCY)]
+        observer = start_styling(client, stop, ready)
         # Lease renewal continues during long generation calls and the shared capability probe.
         try:
             for i, lane in enumerate(lanes):
                 lane.start(client, stop, ready, retry_poll if i == 0 else None)
             with ThreadPoolExecutor(max_workers=len(lanes), thread_name_prefix='image-host') as pool:
                 while not stop.is_set():
-                    if not all(lane.thread.is_alive() for lane in lanes):
+                    if not observer.is_alive() or not all(lane.thread.is_alive() for lane in lanes):
                         raise RuntimeError('Image queue claimant stopped')
                     ready.tick()
                     if not stop.is_set():
@@ -322,6 +324,7 @@ def main():
                     stop.wait(5)
         finally:
             stop.set()
+            observer.join(timeout=35)
             for lane in lanes:
                 if getattr(lane, 'thread', None) and lane.thread.is_alive():
                     lane.thread.join(timeout=35)
