@@ -126,6 +126,32 @@ class Service(unittest.TestCase):
         self.assertFalse(thread.is_alive())
         self.assertFalse(self.calls)
 
+    def test_claim_permission_denied_parks_only_optional_queue_until_restart(self):
+        import threading
+        stop = threading.Event()
+        gate = Mock()
+        gate.is_set.return_value = True
+        self.client.request.side_effect = service.APIError(403)
+        original_wait = stop.wait
+        parked = threading.Event()
+
+        def wait(timeout=None):
+            if timeout is None:
+                parked.set()
+            return original_wait(timeout)
+
+        with patch.object(stop, 'wait', side_effect=wait):
+            thread = service.start_styling(self.client, stop, gate)
+            try:
+                self.assertTrue(parked.wait(1))
+                self.assertFalse(stop.is_set())
+                self.assertTrue(thread.is_alive())
+                self.client.request.assert_called_once()
+            finally:
+                stop.set()
+                thread.join(2)
+        self.assertFalse(thread.is_alive())
+
     def test_reference_id_mismatch(self):
         self.client.artifact.return_value['artifact_id'] = 999
         reader = Mock()

@@ -10,6 +10,10 @@ from .styling_observer import check_gallery, observe_gallery, read_batch
 _PATH = '/internal/meli-optimization/styling/'
 
 
+class StylingNotAuthorized(PermissionError):
+    """The server has not enabled this account for the optional styling queue."""
+
+
 def _download(client, refs, lost):
     result = []
     for ref in refs:
@@ -26,7 +30,12 @@ def _download(client, refs, lost):
 
 
 def run_one(client, *, reader=read_batch, heartbeat_seconds=45):
-    claim = client.request('POST', _PATH + 'claim', {})
+    try:
+        claim = client.request('POST', _PATH + 'claim', {})
+    except APIError as exc:
+        if exc.status == 403:
+            raise StylingNotAuthorized() from exc
+        raise
     if not claim:
         return False
     lease = {key: claim[key] for key in ('kind', 'id', 'lease_token', 'lease_epoch')}
@@ -86,6 +95,11 @@ def start_styling(client, stop, ready):
         while not stop.is_set():
             try:
                 active = ready.is_set() and run_one(client)
+            except StylingNotAuthorized:
+                # Existing image workers can continue to serve strict plans.
+                print(json.dumps({'stage': 'styling_service', 'code': 'styling_role_required'}), flush=True)
+                stop.wait()
+                return
             except Exception as exc:
                 print(json.dumps({'stage': 'styling_service', 'exception_type': type(exc).__name__}), flush=True)
                 active = False
