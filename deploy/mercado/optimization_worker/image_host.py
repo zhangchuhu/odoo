@@ -110,6 +110,8 @@ def run_one(store, client, journal, runner=subprocess.run):
               "(display, framing, focus) observed solely in the target. Preserve composition and classification on revision. "
               "Use the source images only for the garment. " + preservation +
               "Never turn a hanger, flat lay or close-up into a model portrait. "
+              "Write all free-text QC checks[].evidence in Simplified Chinese. Keep schema keys, enum values, "
+              "identifiers and verbatim text transcriptions unchanged. "
               "During review reject layout_changed if presentation or crop changed even when garment details match. "
               "Before selecting references inspect every image and submit selected_reference_ids, "
               "source_evidence and exact viewed_digests from the action. "

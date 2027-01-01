@@ -669,6 +669,17 @@ class GarmentHost(unittest.TestCase):
         self.assertIsNone(self.store.result('14'))
         self.assertEqual(self.store.inspect('14')['qc']['skill_report']['primary_defect'], 'identity_changed')
 
+    def test_operator_can_accept_original_styling_difference(self):
+        self._smart()
+        self.claim['styling_prior_attempts'] = 2
+        _, invocation = self.generate()
+        qc = dict(self.candidate(invocation, 'black'), styling_checks=self._style_checks())
+        qc['styling_checks'][1].update(status='fail', reason='accessory_changed')
+        self.store.qc('14', qc)
+        evidence = self.store.review_evidence('14')
+        self.assertIn('accessory_changed', evidence['report']['skill_report']['critical_defects'])
+        self._accept_manual_review(evidence)
+
     def test_smart_host_uses_scoped_review_instructions(self):
         from types import SimpleNamespace
         from optimization_worker import image_host
@@ -684,7 +695,7 @@ class GarmentHost(unittest.TestCase):
                 patch.object(image_host, 'synchronize_live'), patch.object(image_host, 'fence'):
             image_host.run_one(self.store, SimpleNamespace(base_url='http://localhost', _api_key='unused'),
                                self.root / 'journal', runner=run)
-        for expected in ('styling_checks', 'identity_policy', '3 garment', 'styling reference'):
+        for expected in ('styling_checks', 'identity_policy', '3 garment', 'styling reference', 'Simplified Chinese'):
             self.assertIn(expected, prompts[0])
 
     def test_restyle_accepts_authorized_model_and_rejects_pose_change(self):

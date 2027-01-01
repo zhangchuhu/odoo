@@ -1,5 +1,6 @@
 """Session-authenticated operations facade. Never returns worker leases or credentials."""
 import re
+from ..domain.review_issues import review_issues
 from ..domain.operator_progress import public_gallery_progress, public_progress
 from ..domain.storefront_links import screening_storefront_url
 from datetime import datetime, timezone
@@ -413,6 +414,8 @@ class OperationsWorkbench(models.Model):
                 'lease_expired': bool(t.state == 'running' and t.lease_expires_at and t.lease_expires_at <= fields.Datetime.now()),
                 'snapshot_id': t.snapshot_id.id, 'result': ranked_public_result(t.result, t.company_id.id, t.id, t.snapshot_id.id),
                 'generation_plan_id': t.payload.get('generation_plan_id') if t.task_type == 'image.generate' else False,
+                'review_issues': review_issues(((t.status_detail or {}).get('review_evidence') or {}).get('report'))
+                                 if t.task_type == 'image.generate' else [],
                 'usage': (((t.result or {}).get('visual_qc') or {}).get('report') or
                           ((t.status_detail or {}).get('review_evidence') or {}).get('report') or {}).get('usage')
                          if t.task_type == 'image.generate' else None,

@@ -845,6 +845,11 @@ test('styling review refreshes the manifest, preserves order and checks all sele
     assert.equal(p.state.slots[0].artifact_id,'22');
     p.state.detail.styling.accepted = ['22'];
     assert.equal(p.canApprove,true);
+    p.state.detail.styling.checks['22'] = 'identity_changed';
+    p.state.detail.styling.accepted = [];
+    assert.equal(p.canApprove,false);
+    p.state.detail.styling.accepted = ['22'];
+    assert.equal(p.canApprove,true);
     p.edit({id:'11',remove:true});
     assert.equal(p.canApprove,false);
     await p.recheckStyling(p.state.detail,p.state.detail.styling);

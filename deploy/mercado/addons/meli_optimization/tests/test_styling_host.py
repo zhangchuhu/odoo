@@ -49,7 +49,13 @@ class TestStylingHost(GarmentResultMixin, GarmentSelectionCase):
         report['skill_report']['candidate'] = f'candidate_{attempt}'
         report['styling_checks'] = [dict(panel=0, name=name, status='pass', reason='ok') for name in STYLING_CHECKS]
         if defect:
-            report['checks'][3]['status'] = 'failed'
+            if defect == 'accessory_changed':
+                next(c for c in report['checks'] if c['name'] == 'accessories').update(
+                    status='failed', evidence='The target gold necklace with dangling charms across the chest is absent.')
+                next(c for c in report['styling_checks'] if c['name'] == 'accessories').update(
+                    status='fail', reason=defect)
+            else:
+                report['checks'][3]['status'] = 'failed'
             report['skill_report'].update(critical_defects=[defect], primary_defect=defect, decision='reject')
         self.task.checkpoint(self.token, self.epoch, 'intent', dict(request_id='fixture', state='unknown'))
         candidate = dict(candidate_artifact_id=int(image['artifact_id']), candidate_sha256=image['sha256'],
@@ -64,14 +70,38 @@ class TestStylingHost(GarmentResultMixin, GarmentSelectionCase):
         return self.api.workbench_image_review_decide(
             self.case.id, self.task.id, action, 1, image['sha256'], bounded(report), '', uuid4().hex)
 
-    def test_manual_cannot_override_unauthorized_identity(self):
+    def test_identity_difference_requires_explicit_operator_acceptance(self):
         image, report = self._pending(defect='identity_changed')
-        with self.assertRaises(ValidationError):
-            self._decide('manual_accept', image, report)
+        receipt = self._decide('manual_accept', image, report)
+        self.assertTrue(receipt['event_id'])
+        self.assertEqual(self.task.status_detail['code'], 'image_decision_requested')
         report['checks'][3]['status'] = 'passed'
         report['skill_report'].update(critical_defects=[], primary_defect=None, decision='accept')
         with self.assertRaises(ValidationError):
             self.task._check_garment_report(report, image['artifact_id'], image['sha256'], 'fixture', 'passed')
+
+    def test_saved_accessory_issue_is_advisory_and_original_report_is_retained(self):
+        image, report = self._pending(defect='accessory_changed')
+        self.task._set(dict(lease_expires_at=fields.Datetime.now() - timedelta(days=1)))
+        receipt = self._decide('manual_accept', image, report)
+        self.assertEqual(self.task.state, 'succeeded')
+        self.assertEqual(self.task.result['visual_qc'], dict(status='manual_accepted', report=report,
+                         decision_event_id=receipt['event_id'], candidate_sha256=image['sha256']))
+        self.case._require_passed_image_qc(self.task, [self.task.result['image']], snapshot=self.task.snapshot_id)
+        job = self.case._styling_job(self.plan)
+        job._advance(self.api)
+        self.assertEqual(self.case._styling_summary(self.plan)['checks'], {image['artifact_id']: 'pass'})
+
+    def test_review_issues_are_chinese_and_do_not_change_the_decision_hash(self):
+        _, report = self._pending(defect='accessory_changed')
+        row = self.api._patrol_image_review(self.task, 1, {self.case.id: self.task.snapshot_id.id}, fields.Datetime.now())
+        detail = self.api.workbench_detail(self.case.id)
+        task = next(t for t in detail['tasks'] if t['id'] == self.task.id)
+        self.assertEqual(task['review_issues'], row['checks'])
+        self.assertEqual(row['hash'], bounded(report))
+        self.assertEqual(len(row['checks']), 1)
+        self.assertIn('项链', row['checks'][0]['evidence'])
+        self.assertNotRegex(row['checks'][0]['evidence'], '[a-zA-Z]')
 
     def test_third_attempt_exhausts_budget(self):
         image, report = self._pending(attempt=3)

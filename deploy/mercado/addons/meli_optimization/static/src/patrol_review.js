@@ -170,7 +170,7 @@ export class PatrolReviewPanel extends Component {
         const ids = this.state.slots.filter(s=>!this.chart(s)).map(s=>String(s.artifact_id));
         return (report.review_ids.length > 0 && !ids.includes(report.review_ids[0])) || ids.some(id=>{
             const status = report.checks[id];
-            return !status || status === 'identity_changed' || (status !== 'pass' && !report.accepted.includes(id));
+            return !status || (status !== 'pass' && !report.accepted.includes(id));
         });
     }
     get canApprove() {

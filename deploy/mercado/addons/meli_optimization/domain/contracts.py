@@ -479,10 +479,7 @@ def styling_defects(styling, checks):
 
 
 def styling_hard_failure(report):
-    """Never let aesthetic approval erase product or composition violations.
-
-    A source length finding has its own review decision and stays in the report.
-    """
+    """Block automatic acceptance, leaving the original findings for the operator."""
     for source in (report['skill_report'], report.get('comparison_report', {})):
         if any(defect not in (None, 'wrong_length')
                for defect in [source.get('primary_defect'), *source.get('critical_defects', [])]):
@@ -587,8 +584,8 @@ def validate_garment_report(selection, report, target, candidate, digest, reques
     _require(isinstance(comparison, dict) and (not comparison or (
         comparison.get('candidate') == skill.get('candidate')
         and isinstance(comparison.get('critical_defects'), list))), code, '优选报告与质检候选不符')
-    if 'styling' in usage and status in ('passed', 'manual_accepted'):
-        _require(not styling_hard_failure(report), code, '原始质检发现商品、构图或人物违规')
+    if 'styling' in usage and status == 'passed':
+        _require(not styling_hard_failure(report), code, '自动质检发现差异，请由运营人员复核')
     if 'length_lock' in usage:
         length = garment_length.assess(usage['length_lock'], report)
         construction = next(c for c in checks if c['name'] == 'garment_construction')

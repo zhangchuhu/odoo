@@ -55,7 +55,9 @@ test('AI color warnings leave manual confirmation buttons enabled in both views'
         for (const button of buttons) {
             assert.doesNotMatch(button, /wrongColor|wrong_color/);
         }
-        assert.match(xml, /AI 判断颜色不符/);
+        assert.match(xml, /系统判断颜色不符/);
+        assert.match(xml, /t-esc="check.label"/);
+        assert.doesNotMatch(xml, /decisionEvidence\.report\.checks|必须排除/);
     }
 });
 test('operator may confirm a candidate with a color warning in the workbench', () => {

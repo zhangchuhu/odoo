@@ -27,6 +27,36 @@ def evidence():
     return [{'id': 'source:any-id', 'source': 'https://example.test/item',
              'observed_at': '2026-11-15T00:00:00Z'}]
 
+class ReviewIssues(unittest.TestCase):
+    def test_chinese_summary_preserves_original_and_merges_duplicate_findings(self):
+        module = importlib.import_module('optimization_unit.domain.review_issues')
+        report = dict(length_status='unknown', checks=[
+            dict(name='garment_construction', status='unknown', evidence='The flared skirt continues beyond the lower frame.'),
+            dict(name='accessories', status='failed', evidence='The target gold necklace is absent.'),
+            dict(name='garment_details', status='failed', evidence='缺少两颗纽扣。'),
+            dict(name='text_layout', status='unknown', evidence='Unclear text.'),
+            dict(name='color_material', status='passed', evidence='Matches.')],
+            skill_report=dict(primary_defect='accessory_changed', critical_defects=['accessory_changed']),
+            comparison_report=dict(critical_defects=['identity_changed']),
+            styling_checks=[dict(name='accessories', status='fail', reason='accessory_changed'),
+                            dict(name='identity_policy', status='fail', reason='identity_changed'),
+                            dict(name='footwear', status='unknown', reason='uncertain'),
+                            dict(name='hair_makeup', status='not_visible', reason='off_frame')])
+        original = copy.deepcopy(report)
+        rows = module.review_issues(report)
+        self.assertEqual(report, original)
+        self.assertEqual(len(rows), 6)
+        by_name = {row['name']: row['evidence'] for row in rows}
+        self.assertIn('无法确认裙长', by_name['garment_construction'])
+        self.assertIn('项链', by_name['accessories'])
+        self.assertIn('模特', by_name['identity_pose'])
+        self.assertIn('鞋', by_name['footwear'])
+        self.assertIn('文字', by_name['text_layout'])
+        self.assertEqual(by_name['garment_details'], '缺少两颗纽扣。')
+        for row in rows:
+            self.assertNotRegex(row['label'] + row['evidence'], '[A-Za-z]')
+
+
 class TitleSuggestions(unittest.TestCase):
     def test_only_current_request_observations_can_supply_keywords(self):
         module = importlib.import_module('optimization_unit.domain.title_suggestions')

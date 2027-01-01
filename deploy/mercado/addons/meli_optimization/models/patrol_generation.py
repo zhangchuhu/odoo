@@ -6,6 +6,7 @@ from odoo import api, fields, models
 from odoo.exceptions import AccessError, ValidationError
 from odoo.addons.meli_platform_adapter.transport import BffError
 
+from ..domain.review_issues import review_issues
 from .garment_generation import _targets
 from .optimization import ImageUnavailable, PREFIX, bounded
 from .patrol_policy import _identity, _utc
@@ -184,8 +185,7 @@ class PatrolGeneration(models.Model):
                     wrong_color=wrong, composition_changed=_composition_changed(report),
                     length_status=report.get('length_status'),
                     reference_ids=_object(report.get('usage')).get('selected_reference_ids', []),
-                    checks=[dict(name=c['name'], status=c['status'], evidence=c.get('evidence', ''))
-                            for c in report.get('checks', []) if c.get('status') != 'passed'])
+                    checks=review_issues(report))
         if latest.get(task.case_id.id) != task.snapshot_id.id:
             item['blocked'] = '商品快照已变化，请核对商品'
         elif not (task.lease_expires_at and detail.get('review_evidence_event_id') and report

@@ -465,7 +465,9 @@ class WorkbenchBrowserCase(HttpCase):
                     await wait(()=>!document.querySelector('.mw-modal'));
                     await wait(()=>button('人工确认使用'));button('人工确认使用').click();
                     await wait(()=>document.querySelector('.mw-modal')?.textContent.includes('原质检报告会保留'));
-                    if(!document.querySelector('.mw-modal').textContent.includes('原质检报告会保留')) throw Error('Manual accept warning missing');
+                    const issues = document.querySelector('.mw-modal ul').textContent;
+                    if (!issues.includes('配饰') || !issues.includes('服装结构') || /[a-z]/i.test(issues))
+                        throw Error('Expected Chinese review issues without raw English evidence');
                     button('确认使用未通过质检的图片').click();
                     await wait(()=>[...document.querySelectorAll('.mw-result')].some(e=>e.textContent.includes('已记录人工处理决定')));
                     const expired=await wait(()=>[...document.querySelectorAll('.mw-result')].find(e=>e.textContent.includes('租约已过期')));

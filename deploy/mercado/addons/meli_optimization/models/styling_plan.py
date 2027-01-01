@@ -20,7 +20,11 @@ BUSY = {'analysis': 'analyzing', 'checking': 'comparing', 'evidence': 'reading'}
 
 
 def _soft(task):
-    report = ((task.result or {}).get('visual_qc') or {}).get('report') or {}
+    qc = (task.result or {}).get('visual_qc') or {}
+    # The operator already reviewed these exact per-image findings. Group checks run separately.
+    if qc.get('status') == 'manual_accepted':
+        return []
+    report = qc.get('report') or {}
     return sorted({v['name'] for v in report.get('styling_checks', []) if v['status'] in ('fail', 'unknown')})
 
 
@@ -298,7 +302,7 @@ class StylingCase(models.Model):
                           issue=False, diagnostic=False, attempt=0, batch_kind=False,
                           review_revision=job.review_revision + 1))
         elif (job.state == 'reviewed' and isinstance(image_id, str)
-              and summary['checks'].get(image_id) not in (None, 'pass', 'identity_changed')):
+              and summary['checks'].get(image_id) not in (None, 'pass')):
             accepted = dict(job.accepted or {})
             accepted[image_id] = dict(actor=self.env.uid, at=fields.Datetime.to_string(fields.Datetime.now()))
             job._set(dict(accepted=accepted))
@@ -323,7 +327,7 @@ class StylingCase(models.Model):
             if known[ref].get('chart'):
                 continue
             check = summary['checks'].get(ref)
-            if not check or check == 'identity_changed' or check != 'pass' and ref not in summary['accepted']:
+            if not check or (check != 'pass' and ref not in summary['accepted']):
                 raise ValidationError('请确认搭配待复核图片，或排除不合格图片')
         selected = {str(s['artifact_id']) for s in slots if s.get('kind') != 'source_chart'
                     and not known[str(s['artifact_id'])].get('chart')}

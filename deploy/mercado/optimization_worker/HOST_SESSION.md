@@ -292,10 +292,13 @@ means the repository virtual environment with the PYTHONPATH above.
    candidate. Submit `qc --request-id ID --file /private/qc.json` with
    `viewed_digests`, `quality_binding`, and `review_binding` from that action, plus `checks`, exactly one per returned
    `required_checks`. Each check has `name`, `status` (`passed`, `failed`, `unknown`)
-   and concrete visible-region `evidence`. Every check must pass to complete.
+   and concrete visible-region `evidence`. Write the free-text QC explanations in
+   Simplified Chinese. Keep identifiers, codes and verbatim transcriptions unchanged.
+   Every check must pass for automatic acceptance. Only an explicit operator
+   decision may accept a flagged candidate. Retain the original findings.
    For any action with `length_lock`, independently inspect the cited originals
    and the actual candidate. Include a top-level `length_checks` object in QC,
-   e.g. `"length_checks":{"dress":{"hem":"lower_calf","match":true,"evidence":"In both images the lace ends at the lower calf with the ankle and part of the shin visible."}}`.
+   e.g. `"length_checks":{"dress":{"hem":"lower_calf","match":true,"evidence":"两张图中的蕾丝下摆都在小腿下部，露出脚踝和部分小腿。"}}`.
    Record the OBSERVED candidate hem, never copy expected values. Give specific
    source vs candidate evidence for every locked piece and every panel showing it.
    Compare shoulder/waist-to-hem proportions against anatomical landmarks,
