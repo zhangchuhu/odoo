@@ -107,6 +107,20 @@ test('verified SHEIN item returns to the marked product once in the original tab
     assert.equal((await tabs.get(first.tab)).url,challenge);
 });
 
+test('SHEIN México resume stays on the granted storefront',async()=>{
+    const {run,tabs}=fixture();
+    const mx=url.replace('us.shein.com','www.shein.com.mx');
+    const first=await run('open',{url:mx});
+    const resume={...first,url:mx,resume_verification:true,capture_mode:'current_gallery'};
+    for (const host of ['us.shein.com','www.shein.com.mx']) {
+        const challenge='https://www.shein.com.mx/risk/challenge?redirection='+encodeURIComponent(mx.replace('www.shein.com.mx',host));
+        await tabs.update(first.tab,{url:challenge});
+        const reply=await run('open',{...resume,ticket:host});
+        assert.equal(reply.result,host==='us.shein.com'?'verification':'reused');
+    }
+    assert.equal(new URL((await tabs.get(first.tab)).url).hostname,'www.shein.com.mx');
+});
+
 test('resume never follows a foreign redirect, another item, another owner or a login',async()=>{
     const {run,tabs}=fixture();
     const first=await run('open');

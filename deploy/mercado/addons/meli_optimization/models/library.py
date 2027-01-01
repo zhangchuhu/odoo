@@ -93,7 +93,8 @@ def verified_image(raw, mime_type, dimensions=None):
 def platform_key(value):
     key = str(value or '').strip().casefold()
     aliases = {'mlm': 'mercado libre méxico', 'mercado libre mexico': 'mercado libre méxico',
-               'mercado-libre-mx': 'mercado libre méxico', 'shein-us': 'shein us'}
+               'mercado-libre-mx': 'mercado libre méxico', 'shein-us': 'shein us',
+               'shein-mx': 'shein mx', 'shein méxico': 'shein mx', 'shein mexico': 'shein mx'}
     return aliases.get(key, key)
 
 
@@ -2316,7 +2317,7 @@ class CollectionWorkbench(models.Model):
 
         return {'styles': options(categories.STYLES, styles, visible),
                 'platforms': options(categories.PLATFORMS, platforms,
-                                     {'shein-us', 'mercado-libre-mx', 'temu', platform}
+                                     {'shein-us', 'shein-mx', 'mercado-libre-mx', 'temu', platform}
                                      | {r['platform_key'] for r in rows})}
 
     @api.model

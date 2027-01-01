@@ -2,10 +2,18 @@
 globalThis.SheinSort = (() => {
   const labels={popular:'Most Popular',rated:'Top Rated',recommend:'Recommend'};
   const normalize=s=>String(s||'').trim().replace(/\s+/g,' ').toLowerCase();
-  const code=text=>Object.keys(labels).find(k=>normalize(text)===normalize(labels[k]));
+  const origin = globalThis.location?.href ? new URL(location.href).origin : '';
+  const mexico = origin === 'https://www.shein.com.mx';
+  const spanish = {
+    popular:['más populares','los más populares','más popular','popularidad'],
+    rated:['mejor valorados','los mejor valorados','mejor calificados','los mejor calificados','mejor puntuados','mejor valorado','mejor calificación','mejor valoración','más valorados'],
+    recommend:['recomendado','recomendados','recomendar'],
+  };
+  const code=text=>Object.keys(labels).find(k=>normalize(text)===normalize(labels[k]) ||
+    (mexico && spanish[k].includes(normalize(text))));
   const visible=node=>node.getClientRects().length && getComputedStyle(node).visibility!=='hidden' &&
     getComputedStyle(node).opacity!=='0' && !node.closest?.('[hidden],[aria-hidden=true],[inert]');
-  const prefix=/^sort by(?:\s*:\s*|\s+|$)/;
+  const prefix=/^(?:sort by|ordenar por|ordenado por|clasificar por)(?:\s*:\s*|\s+|$)/;
   function control(doc){
     const nodes=[...doc.querySelectorAll('select,[role="combobox"],input[aria-label],button[aria-haspopup]')]
       .filter(n=>visible(n) && [n.getAttribute?.('aria-label'),n.innerText,
@@ -35,7 +43,7 @@ globalThis.SheinSort = (() => {
   function validate(expected){
     const url=new URL(location.href);
     const path=/^\/pdsearch\/([^/]+)\/?$/i.exec(url.pathname);
-    if(url.origin!=='https://us.shein.com'||!path||
+    if(!['https://us.shein.com','https://www.shein.com.mx'].includes(origin)||url.origin!==origin||!path||
       normalize(decodeURIComponent(path[1]))!==normalize(expected.query) ||
       [document.querySelector('[aria-current=page]')?.innerText,...url.searchParams.getAll('page'),
         ...url.searchParams.getAll('page_num')].some(v=>v!==undefined && Number(v)!==1))
@@ -56,7 +64,7 @@ globalThis.SheinSort = (() => {
   function product(link){
     try{
       const url=new URL(link.href);
-      if(url.origin==='https://us.shein.com')return url.pathname.match(/-p-(\d+)\.html$/i)?.[1];
+      if(url.origin===origin)return url.pathname.match(/-p-(\d+)\.html$/i)?.[1];
     }catch{}
   }
   const cards=()=>Array.from(document.querySelectorAll(list+' > .bs-product-card.product-list__item a[href*="-p-"]'))

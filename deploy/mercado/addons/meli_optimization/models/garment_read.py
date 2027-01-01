@@ -25,7 +25,7 @@ def _domain(company_id, filters):
     if query := filters.get('query', '').strip():
         domain.append(('search_text', 'ilike', escape_psql(query)))
     if platform := filters.get('platform'):
-        if platform not in ('shein-us', 'temu', 'mercado-libre-mx'):
+        if platform not in ('shein-us', 'shein-mx', 'temu', 'mercado-libre-mx'):
             raise ValidationError('平台无效')
         domain.append(('platform', '=', platform))
     for field, op in (('dateFrom', '>='), ('dateTo', '<=')):

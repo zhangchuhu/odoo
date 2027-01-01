@@ -38,7 +38,8 @@
         const challenge = new URL(known.url);
         const redirects = challenge.searchParams.getAll('redirection');
         const owners = new URLSearchParams(challenge.hash.slice(1)).getAll(key);
-        if (challenge.origin !== 'https://us.shein.com' ||
+        if (!['https://us.shein.com', 'https://www.shein.com.mx'].includes(challenge.origin) ||
+            challenge.origin !== new URL(cmd.url).origin ||
             challenge.pathname !== '/risk/challenge' || redirects.length !== 1 ||
             !/-p-\d+\.html$/.test(new URL(cmd.url).pathname) ||
             (owners.length && (owners.length !== 1 || owners[0] !== cmd.owner))) return;

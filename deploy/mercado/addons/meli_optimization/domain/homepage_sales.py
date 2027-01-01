@@ -63,7 +63,22 @@ def mercado_sales_label(text):
     return text
 
 
+def parse_shein_mx(text):
+    if not isinstance(text, str) or len(text) > 100:
+        return None
+    if not re.search(r'\s+vendid[oa]s?\s*$', text, re.I):
+        return parse_shein(text)
+    # Keep the original badge for audit. Normalize only a complete sales label.
+    label = re.sub(r'\s+vendid[oa]s?\s*$', ' sold', text, flags=re.I)
+    label = re.sub(r'(?<=\d)\s*mil(?=\s|\+)', 'k', label, flags=re.I)
+    label = re.sub(r'(?<=\d),(?=\d{1,2}\s*k)', '.', label, flags=re.I)
+    label = re.sub(r'(?<=\d)\.(?=\d{3}(?:\.|\s|\+))', ',', label)
+    return parse_shein(label)
+
+
 def sales_parser(platform):
+    if platform == 'shein-mx':
+        return parse_shein_mx
     if platform == 'shein-us':
         return parse_shein
     return lambda text: parse_mx(mercado_sales_label(text))

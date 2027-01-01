@@ -33,9 +33,9 @@ class LinkBrowser(unittest.TestCase):
         cls.api.stop()
 
     def read(self, platform, url, item, body, listing='', selectors=None, relay=False, garment=False, capture_mode=None):
-        folder = WORKER/('shein_extension' if platform=='shein-us' else 'chrome_extension')
+        folder = WORKER/('shein_extension' if platform in ('shein-us', 'shein-mx') else 'chrome_extension')
         script='\n'.join(p.read_text() for p in (folder/'gallery_visible.js',folder/'direct_gallery.js',folder/'detail_link_read.js'))
-        if platform == 'shein-us':
+        if platform in ('shein-us', 'shein-mx'):
             script = (folder/'home_sales.js').read_text()+'\n'+script
         if platform == 'temu':
             script = (folder/'temu_detail.js').read_text()
@@ -81,6 +81,14 @@ class LinkBrowser(unittest.TestCase):
         self.assertEqual(receipt['attempt'],'f'*32)
         return receipt['data']
 
+    @staticmethod
+    def shein_gallery(front, back):
+        # The reader clicks each thumbnail and expects one active slide.
+        return f"""<div class="product-intro__gallery"><img id="slide" src="{front}">
+          <ul class="one-picture__thumbs" onclick="document.querySelector('#slide').src=event.target.closest('li').querySelector('img').src">
+          <li><img width="40" src="{front}"></li>
+          <li><img width="40" src="{back}"></li></ul></div>"""
+
     def color_page(self, platform, color='Azul', size='M', query=None, fault=None):
         code = '11' if color == 'Azul' else '22'
         other = '22' if code == '11' else '11'
@@ -115,9 +123,7 @@ class LinkBrowser(unittest.TestCase):
                      'hasVariant':[{'@type':'Product','size':size,'sku':sku}]}
             body = f'''<script type="application/ld+json">{json.dumps(group)}</script>
                 <div class="product-intro__color-title">Color: {color}</div>
-                <div class="product-intro__gallery"><img src="{front}"><img src="{back}">
-                <ul class="one-picture__thumbs"><li><img width="40" src="{front}"></li>
-                <li><img width="40" src="{back}"></li></ul></div>
+                {self.shein_gallery(front, back)}
                 <div class="product-intro__size"><button role="radio" aria-checked="true">{size}</button></div>'''
             body += '<div class="product-intro__color">'+''.join(
                 f'<button role="radio" aria-label="{name}" aria-checked="{checked(key)}" '
@@ -304,9 +310,7 @@ class LinkBrowser(unittest.TestCase):
     def test_shein_bound_photos(self):
         one,two=('https://img.sheincdn.com/'+s+'.png' for s in ('one','two'))
         body=f"""<div class="product-intro__color-title">Color: Brown</div>
-          <div class="product-intro__gallery"><img src="{one}"><img src="{two}">
-          <ul class="one-picture__thumbs"><li><img width="40" src="{one}"></li>
-          <li><img width="40" src="{two}"></li></ul></div>"""
+          {self.shein_gallery(one, two)}"""
         body += '<div id="productMainPriceId">$12.99</div><div class="product-intro__head-reviews-text">(100+ Reviews)</div><button class="product-intro__head-reviews-btn" aria-label="Average Rating 4.9">4.9</button>'
         data=self.read('shein-us','https://us.shein.com/Test-p-419690883.html','419690883',body)
         self.assertEqual(data['metadata']['rating_display'],'4.9')
@@ -314,6 +318,20 @@ class LinkBrowser(unittest.TestCase):
         self.assertEqual(data['metadata']['price_display'],'USD 12.99')
         self.assertEqual([p['source'] for p in data['observation']['photos']],[one,two])
         self.assertEqual(json.loads(data['observation']['variant'])[2],['Color: Brown'])
+        url = 'https://www.shein.com.mx/Vestido-p-419690883.html#odoo-detail-link='+'f'*32
+        data = self.read('shein-mx', url, '419690883', body.replace('$12.99','MX$199.00')
+                         .replace('Reviews', 'Reseñas').replace('Average Rating', 'Valoración media'),
+                         relay=True, capture_mode='current_gallery')
+        self.assertEqual(data['metadata']['price_display'], 'MXN 199.00')
+        self.assertEqual(data['metadata']['rating_display'], '4.9')
+        self.assertEqual(data['metadata']['reviews_display'], '100+')
+        observation = data['observation']
+        event = gallery_event('shein-mx:419690883', observation)
+        self.assertEqual(event['manifest']['images'], [one,two])
+        for key in ('detail_url','variant'):
+            with self.assertRaises(ValueError):
+                gallery_event('shein-mx:419690883', dict(observation, **{
+                    key: observation[key].replace('www.shein.com.mx','us.shein.com')}))
 
     def test_mercado_fixed_color(self):
         _, body, images, _ = self.color_page('mercado-libre-mx')

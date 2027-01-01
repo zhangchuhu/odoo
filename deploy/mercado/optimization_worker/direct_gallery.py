@@ -11,7 +11,7 @@ from PIL import Image
 
 from .collector_import import _identity
 from .collector_progress import CollectorProgressError
-from .domain import gallery_image_identity, normalize_shein_variant, validate_gallery_evidence
+from .domain import SHEIN_HOSTS, gallery_image_identity, normalize_shein_variant, validate_gallery_evidence
 from .gallery_download import fetch_verified_source
 
 
@@ -19,13 +19,13 @@ def gallery_event(identity, observed, photo=None):
     if not isinstance(observed, dict) or set(observed) != {'identity','detail_url','photos','variant'}:
         raise ValueError('Invalid gallery observation')
     platform = identity.split(':', 1)[0]
-    if platform not in ('shein-us', 'mercado-libre-mx'):
+    if platform not in (*SHEIN_HOSTS, 'mercado-libre-mx'):
         raise ValueError('Unknown gallery platform')
     pid, _ = _identity(observed['detail_url'], platform)
     if observed['identity'] != identity or identity != platform + ':' + pid:
         raise ValueError('Observation belongs to a different product')
-    if platform == 'shein-us':
-        normalize_shein_variant(observed['variant'], pid)
+    if platform in SHEIN_HOSTS:
+        normalize_shein_variant(observed['variant'], pid, platform=platform)
     else:
         variant = json.loads(observed['variant'])
         if (not isinstance(variant, list) or len(variant) != 3

@@ -3,6 +3,10 @@ import re
 from urllib.parse import parse_qsl, urlsplit, urlencode
 
 
+SHEIN_HOSTS = {'shein-us': 'us.shein.com', 'shein-mx': 'www.shein.com.mx'}
+_SHEIN_SITES = {host: site for site, host in SHEIN_HOSTS.items()}
+
+
 def _temu(url):
     match = re.fullmatch(r'/(?:[a-z]{2}(?:-[a-z]{2})?/)?(?:[^/]+-g-([0-9]+)|goods)\.html/?', url.path)
     if not match:
@@ -45,14 +49,14 @@ def parse_detail_link(raw):
         raise ValueError('商品链接地址无效')
     if url.hostname == 'www.temu.com':
         return _temu(url)
-    if url.hostname == 'us.shein.com':
+    if url.hostname in _SHEIN_SITES:
         match = re.search(r'-p-(\d+)\.html/?$', url.path, re.I)
-        platform = 'shein-us'
+        platform = _SHEIN_SITES[url.hostname]
     elif url.hostname in ('www.mercadolibre.com.mx', 'articulo.mercadolibre.com.mx'):
         match = re.search(r'/(MLMU?)-?(\d+)(?=[-/]|$)', url.path, re.I)
         platform = 'mercado-libre-mx'
     else:
-        raise ValueError('仅支持 SHEIN 美国站、美客多墨西哥站和 Temu')
+        raise ValueError('仅支持 SHEIN 美国站、SHEIN 墨西哥站、美客多墨西哥站和 Temu')
     if not match:
         raise ValueError('请使用商品详情链接')
     item = ''.join(match.groups()).upper()

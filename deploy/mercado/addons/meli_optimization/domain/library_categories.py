@@ -8,7 +8,7 @@ STYLES = {
     'outerwear': '外套', 'unknown': '待确认',
 }
 PLATFORMS = {
-    'shein-us': 'SHEIN US', 'mercado-libre-mx': '美客多墨西哥站',
+    'shein-us': 'SHEIN US', 'shein-mx': 'SHEIN México', 'mercado-libre-mx': '美客多墨西哥站',
     'temu': 'Temu', 'unknown': '其他平台',
 }
 _ALIASES = {
@@ -23,6 +23,8 @@ def platform_key(value):
     key = str(value or '').strip().casefold()
     if key in ('mlm', 'mercado libre méxico', 'mercado libre mexico'):
         return 'mercado-libre-mx'
+    if key in ('shein mx', 'shein mexico', 'shein méxico'):
+        return 'shein-mx'
     if key == 'shein us':
         return 'shein-us'
     return key if key in PLATFORMS else 'unknown'

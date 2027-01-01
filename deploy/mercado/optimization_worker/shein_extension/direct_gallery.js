@@ -12,7 +12,7 @@ const SheinDirectGallery = (() => {
     const url = new URL(href);
     const sku = [...url.searchParams].filter(([k]) => /^(?:sku(?:_code|_?id)?|searchVariation|variation(?:_?id)?|color(?:_?id)?|size(?:_?id)?)$/i.test(k)).sort(([a],[b])=>a.localeCompare(b));
     url.search=''; url.hash='';
-    if (!url.pathname.endsWith('-p-'+identity.split(':')[1]+'.html') || (!sku.length && !page.variation.length && !page.productLevel)) throw Error('未核实商品或变体');
+    if (!url.pathname.toLowerCase().replace(/\/$/, '').endsWith('-p-'+identity.split(':')[1]+'.html') || (!sku.length && !page.variation.length && !page.productLevel)) throw Error('未核实商品或变体');
     const variant=JSON.stringify([url.href,sku,page.variation,...(!sku.length && !page.variation.length ? ['product']:[])]);
     const thumbnails=page.photoOrder;
     // Each non-video slot is clickable even when several share the same preview.

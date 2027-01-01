@@ -3,10 +3,10 @@ import re
 import unicodedata
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
-from .detail_link import parse_detail_link, title_features
+from .detail_link import SHEIN_HOSTS, parse_detail_link, title_features
 from .homepage_sales import sales_parser
 
-ROUNDS = {'mercado-libre-mx': ('default',), 'shein-us': ('popular', 'rated')}
+ROUNDS = {'mercado-libre-mx': ('default',), **{site: ('popular', 'rated') for site in SHEIN_HOSTS}}
 LABELS = {'default': '美客多搜索首页', 'popular': 'Most Popular', 'rated': 'Top Rated'}
 AUDIENCE = {
     'women': r'women[s]?|woman|ladies|mujer(?:es)?|dama[s]?|femenin[ao]',
@@ -15,9 +15,15 @@ AUDIENCE = {
 }
 
 
+def sort_label(platform, code):
+    if platform == 'shein-mx':
+        return {'popular': 'Más populares', 'rated': 'Mejor valorados'}[code]
+    return LABELS[code]
+
+
 def settings(raw):
     if not isinstance(raw, dict) or raw.get('platform') not in tuple(ROUNDS):
-        raise ValueError('请选择美客多墨西哥站或 SHEIN 美国站')
+        raise ValueError('请选择美客多墨西哥站、SHEIN 美国站或墨西哥站')
 
     def text(name, limit):
         value = raw.get(name, '')
@@ -39,8 +45,8 @@ def settings(raw):
 
 
 def search_url(config):
-    if config['platform'] == 'shein-us':
-        return 'https://us.shein.com/pdsearch/' + quote(config['query'], safe='') + '/'
+    if config['platform'] in SHEIN_HOSTS:
+        return 'https://' + SHEIN_HOSTS[config['platform']] + '/pdsearch/' + quote(config['query'], safe='') + '/'
     return 'https://listado.mercadolibre.com.mx/' + quote(config['query'].replace(' ', '-'), safe='')
 
 

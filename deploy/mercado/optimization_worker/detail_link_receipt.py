@@ -8,7 +8,7 @@ import re
 import sqlite3
 from urllib.parse import parse_qs, parse_qsl, urlsplit
 
-from .domain import _domain
+from .domain import SHEIN_HOSTS, _domain, keyword_collection as keywords
 from . import detail_link_diagnostics as diagnostics
 
 parse_detail_link = import_module(_domain.__name__ + '.detail_link').parse_detail_link
@@ -75,7 +75,6 @@ def keyword_page(directory, message, grant, platform, epoch, owner):
             pass
         return response or {'ok':False}
 
-    keywords = import_module(_domain.__name__ + '.keyword_collection')
     href = message['href']
     code = grant['keyword_sort']
     if platform != grant['platform'] or code not in keywords.ROUNDS[platform]:
@@ -132,8 +131,14 @@ def receive(private, message, platform):
 
     try:
         grant = json.loads((directory/'grant').read_text())
+        # One SHEIN extension serves both sites. Only the worker grant sets
+        # the site, and both readers must still match the exact granted URL.
+        if platform == 'shein':
+            platform = grant['platform']
+            if platform not in SHEIN_HOSTS:
+                return {'ok':False}
         if op == 'detail_link_diagnostic':
-            if (platform != 'shein-us' or grant.get('platform') != platform or 'keyword_sort' in grant
+            if (platform not in SHEIN_HOSTS or grant.get('platform') != platform or 'keyword_sort' in grant
                     or not (directory/'tab').is_file()):
                 return {'ok':False}
             return {'ok':diagnostics.step(Path(private), epoch, message.get('data'))}
@@ -142,7 +147,7 @@ def receive(private, message, platform):
         # The mode comes only from the worker's per-attempt grant.
         garment = grant.pop('garment', False) is True
         current = grant.pop('capture_mode', None) == 'current_gallery' and not garment
-        trace = (platform == grant['platform'] == 'shein-us' and op in ('detail_link_target','detail_link_receipt'))
+        trace = (platform == grant['platform'] in SHEIN_HOSTS and op in ('detail_link_target','detail_link_receipt'))
         href = message['href']
         target = parse_detail_link(href)
         # The coordinator extension also owns the Temu detail-only reader.

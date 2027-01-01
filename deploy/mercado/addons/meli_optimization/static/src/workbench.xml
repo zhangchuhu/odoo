@@ -166,7 +166,7 @@
         <div t-elif="!state.loading" class="mw-card mw-empty">请在顶部选择已授权的墨西哥跨境店铺。</div>
       </t>
       <t t-elif="state.data">
-      <div class="mw-heading"><div><div class="mw-eyebrow">运营管理 / <t t-esc="state.detail ? (state.detail.collection ? '独立采集详情' : '商品详情') : ({collections:'独立爆款采集',keywords:'从搜索词采集',detailLinks:'从商品链接采集',library:'爆款图库',shipping:'发货计划管理'})[state.section] || labels[state.section]"/></div><h1 t-esc="state.detail ? state.detail.name : ({collections:'独立爆款采集',keywords:'从搜索词采集',detailLinks:'从商品链接采集',library:'爆款图库',shipping:'发货计划管理'})[state.section] || '商品链接优化'"/><p t-if="state.section === 'keywords'">按输入的搜索词采集首页商品，筛选后将完整主图保存到公司共享的爆款图库。</p><p t-elif="state.section === 'detailLinks'">粘贴 SHEIN 美国站、美客多墨西哥站或 Temu 的商品详情链接，采集当前页面展示的完整商品主图到爆款图库。无需选择颜色或尺码。</p><p t-else="">以商品快照为依据，研究、选择并确认每一次变更。</p></div><div class="mw-actions"><button t-if="state.detail" class="mw-button" t-on-click="backToList">返回列表</button><button t-if="state.data.can_edit and (!state.scope?.enabled or typeof state.selection === 'number') and !['collections','keywords','detailLinks','library','shipping'].includes(state.section)" class="mw-button primary" t-on-click="createForm" t-att-disabled="state.loading">＋ 新建优化</button></div></div>
+      <div class="mw-heading"><div><div class="mw-eyebrow">运营管理 / <t t-esc="state.detail ? (state.detail.collection ? '独立采集详情' : '商品详情') : ({collections:'独立爆款采集',keywords:'从搜索词采集',detailLinks:'从商品链接采集',library:'爆款图库',shipping:'发货计划管理'})[state.section] || labels[state.section]"/></div><h1 t-esc="state.detail ? state.detail.name : ({collections:'独立爆款采集',keywords:'从搜索词采集',detailLinks:'从商品链接采集',library:'爆款图库',shipping:'发货计划管理'})[state.section] || '商品链接优化'"/><p t-if="state.section === 'keywords'">按输入的搜索词采集首页商品，筛选后将完整主图保存到公司共享的爆款图库。</p><p t-elif="state.section === 'detailLinks'">粘贴 SHEIN 美国站、SHEIN 墨西哥站、美客多墨西哥站或 Temu 的商品详情链接，采集当前页面展示的完整商品主图到爆款图库。无需选择颜色或尺码。</p><p t-else="">以商品快照为依据，研究、选择并确认每一次变更。</p></div><div class="mw-actions"><button t-if="state.detail" class="mw-button" t-on-click="backToList">返回列表</button><button t-if="state.data.can_edit and (!state.scope?.enabled or typeof state.selection === 'number') and !['collections','keywords','detailLinks','library','shipping'].includes(state.section)" class="mw-button primary" t-on-click="createForm" t-att-disabled="state.loading">＋ 新建优化</button></div></div>
       <div t-if="!state.detail and ['cases','batches'].includes(state.section)" class="mw-stats"><t t-foreach="Object.keys(labels)" t-as="key" t-key="key"><div class="mw-card mw-stat"><span t-esc="labels[key]"/><strong t-esc="state.data.counts[key]"/><small t-if="state.scope?.enabled" t-esc="scopeLabel"/><small t-else="">当前授权公司范围</small></div></t></div>
       <section t-if="!state.detail and state.section === 'collections'" class="mw-card mw-collections">
         <div class="mw-card-heading"><div><h2>独立采集任务</h2><span>按源商品查找采集记录</span></div><button t-if="state.data.can_edit" class="mw-button primary" t-on-click="collectionForm">＋ 新建独立采集</button></div>
@@ -183,7 +183,7 @@
         <form t-if="state.data.can_edit" class="mw-library-filters mw-keyword-form" t-on-submit.prevent="submitKeyword">
           <label>目标平台
             <select t-model="state.keywordForm.platform">
-              <option value="mercado-libre-mx">Mercado Libre México</option><option value="shein-us">SHEIN US</option>
+              <option value="mercado-libre-mx">Mercado Libre México</option><option value="shein-us">SHEIN US</option><option value="shein-mx">SHEIN México</option>
             </select>
           </label>
           <label class="mw-keyword-query">搜索词
@@ -202,7 +202,7 @@
           <label>期望结果数（仅供对照）<input type="number" min="1" max="1000000" step="1" required="required" t-model="state.keywordForm.result_limit"/></label>
           <div class="mw-keyword-submit">
             <div>
-              <strong t-esc="state.keywordForm.platform === 'shein-us' ? 'Most Popular 与 Top Rated 各采第 1 页，合并去重' : '仅采美客多默认排序第 1 页'"/>
+              <strong t-esc="state.keywordForm.platform === 'mercado-libre-mx' ? '仅采美客多默认排序第 1 页' : keywordSort(state.keywordForm.platform, 'popular') + ' 与 ' + keywordSort(state.keywordForm.platform, 'rated') + ' 各采第 1 页，合并去重'"/>
               <small>所有符合条件的商品均采集原图。最低销量填 0 时包含销量未知的商品。</small>
               <small>人群按标题匹配。特征用空格分隔，需全部命中标题或由标题识别的中文特征。</small>
             </div>
@@ -216,13 +216,13 @@
           <div class="mw-keyword-summary">
             <div>
               <strong>#<t t-esc="batch.id"/> · <t t-esc="batch.target.query"/></strong>
-              <small><t t-esc="batch.target.platform === 'shein-us' ? 'SHEIN US' : 'Mercado Libre México'"/> · 最低销量 <t t-esc="batch.target.min_sold"/> · 期望 <t t-esc="batch.target.result_limit"/> 件
+              <small><t t-esc="garmentPlatform(batch.target.platform)"/> · 最低销量 <t t-esc="batch.target.min_sold"/> · 期望 <t t-esc="batch.target.result_limit"/> 件
                 <t t-if="batch.target.garment"> · <t t-esc="batch.target.garment"/></t>
                 <t t-if="batch.target.search_audience"> · <t t-esc="({women:'女士',men:'男士',boys:'男童',girls:'女童',baby:'婴儿'})[batch.target.search_audience]"/></t>
               </small>
               <small t-if="Object.keys(batch.counts).length">
                 <t t-foreach="Object.keys(batch.counts)" t-as="code" t-key="code">
-                  <t t-esc="({default:'首页',popular:'Most Popular',rated:'Top Rated'})[code]"/> <t t-esc="batch.counts[code]"/> 件 ·
+                  <t t-esc="keywordSort(batch.target.platform, code)"/> <t t-esc="batch.counts[code]"/> 件 ·
                 </t>
                 重复 <t t-esc="batch.duplicates"/> 件<t t-if="batch.invalid"> · 无法核对 <t t-esc="batch.invalid"/> 件</t>
               </small>
@@ -236,7 +236,7 @@
               <table class="mw-collection-table"><thead><tr><th>商品 ID / 标题</th><th>来源</th><th>首页销量</th><th>进度</th><th>状态与操作</th></tr></thead>
                 <tbody><tr t-foreach="batch.items" t-as="item" t-key="item.id">
                   <td><a t-att-href="item.url" target="_blank" rel="noopener noreferrer" t-esc="item.target.item"/><small t-esc="item.title"/></td>
-                  <td t-esc="({default:'首页',popular:'Most Popular',rated:'Top Rated'})[item.sort]"/>
+                  <td t-esc="keywordSort(batch.target.platform, item.sort)"/>
                   <td t-esc="item.sales_text || '未知'"/>
                   <td t-esc="item.message"/>
                   <td><t t-set="job" t-value="item"/><t t-call="meli_optimization.KeywordActions"/></td>
@@ -266,7 +266,7 @@
             <tbody>
               <tr t-foreach="state.detailLinkJobs" t-as="job" t-key="job.id">
                 <td>#<t t-esc="job.id"/></td>
-                <td t-esc="job.target.platform === 'temu' ? 'Temu' : job.target.platform === 'shein-us' ? 'SHEIN US' : 'Mercado Libre México'"/>
+                <td t-esc="garmentPlatform(job.target.platform)"/>
                 <td><t t-esc="job.target.item"/><small t-if="job.target.listing and job.target.listing !== job.target.item">刊登 <t t-esc="job.target.listing"/></small></td>
                 <td><span t-att-class="'mw-badge ' + (job.state === 'done' ? 'succeeded' : job.state)" t-esc="job.state === 'waiting' ? '等待验证' : label(job.state === 'done' ? 'succeeded' : job.state)"/></td>
                 <td t-esc="job.message"/>
@@ -1191,7 +1191,7 @@
       </select></label>
       <label>绑定商品 ID<input placeholder="MLM1234567890" t-model="list.filters.bindingItemId"/></label>
     </t>
-    <label>平台<select t-model="list.filters.platform"><option value="">全部平台</option><option value="temu">Temu</option><option value="shein-us">SHEIN US</option><option value="mercado-libre-mx">Mercado Libre México</option></select></label>
+    <label>平台<select t-model="list.filters.platform"><option value="">全部平台</option><option value="temu">Temu</option><option value="shein-us">SHEIN US</option><option value="shein-mx">SHEIN México</option><option value="mercado-libre-mx">Mercado Libre México</option></select></label>
     <label>上架日期从<input type="date" t-model="list.filters.dateFrom"/></label>
     <label>至<input aria-label="上架日期至" type="date" t-model="list.filters.dateTo"/></label>
     <div class="mw-actions"><button type="button" class="mw-button" t-on-click="() => this.filterGarments(scope,true)">重置</button><button type="submit" class="mw-button primary">查询</button></div>
@@ -1252,7 +1252,7 @@
   <section t-if="g.can_edit || g.jobs.length" class="mw-card mw-garment-jobs">
     <form t-if="g.can_edit" class="mw-library-filters" t-on-submit.prevent="submitGarmentLink">
       <label>商品详情链接
-        <input type="url" required="required" maxlength="2048" t-model="g.draft.url" placeholder="粘贴 Temu、SHEIN 美国站或美客多墨西哥站的商品链接" t-att-disabled="state.loading"/>
+        <input type="url" required="required" maxlength="2048" t-model="g.draft.url" placeholder="粘贴 Temu、SHEIN 美国站、SHEIN 墨西哥站或美客多墨西哥站的商品链接" t-att-disabled="state.loading"/>
       </label>
       <button type="submit" class="mw-button primary" t-att-disabled="state.loading || !g.draft.url.trim()">开始采集</button>
     </form>

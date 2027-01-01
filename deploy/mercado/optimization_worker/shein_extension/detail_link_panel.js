@@ -22,7 +22,7 @@
     if (window.top !== window) return;
     const attempt = new URLSearchParams(location.hash.slice(1)).get('odoo-detail-link');
     if (!/^[a-f0-9]{32}$/.test(attempt || '')) return;
-    if (location.hostname === 'us.shein.com' && /^\/pdsearch\//i.test(location.pathname)) return;
+    if (['us.shein.com', 'www.shein.com.mx'].includes(location.hostname) && /^\/pdsearch\//i.test(location.pathname)) return;
     const host = document.createElement('aside');
     host.style.cssText = 'position:fixed;bottom:20px;left:20px;z-index:2147483647';
     panel = host;

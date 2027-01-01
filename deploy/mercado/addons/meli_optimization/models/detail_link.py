@@ -196,7 +196,7 @@ class DetailLinkWorkbench(models.Model):
                 batch = ui.env[PREFIX + 'batch'].create({'name': prefix + name})
                 case = ui.create({'name': name, 'batch_id': batch.id, 'collection': True})
                 case._set({'collection_list_hidden': True})
-                sites = {'shein-us': 'US', 'temu': 'TEMU', 'mercado-libre-mx': 'MLM'}
+                sites = {'shein-us': 'US', 'shein-mx': 'MX', 'temu': 'TEMU', 'mercado-libre-mx': 'MLM'}
                 snapshot = ui.env[PREFIX + 'snapshot'].create({'case_id': case.id, 'payload': dict(
                     source='keyword_search' if keyword else 'detail_link', source_sku=name, url=url, site_id=sites[target['platform']],
                     target=target, submitted_by=self.env.uid, **({'keyword_card':card} if card else {}))})

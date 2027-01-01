@@ -6,7 +6,7 @@ from odoo import api, models
 from odoo.exceptions import ValidationError
 
 from .optimization import PREFIX
-from ..domain.keyword_collection import LABELS, ROUNDS, search_url, settings, shortlist
+from ..domain.keyword_collection import ROUNDS, search_url, settings, shortlist, sort_label
 
 
 class KeywordBatch(models.Model):
@@ -47,7 +47,7 @@ class KeywordBatch(models.Model):
         counts = {name: len(rows) for name, rows in pages.items()}
         if len(pages) < len(ROUNDS[self.target['platform']]):
             self.write(dict(observed_metadata=dict(pages=pages, counts=counts),
-                            message=f'{LABELS[code]} 已读取 {len(cards)} 件，等待下一排序'))
+                            message=f"{sort_label(self.target['platform'], code)} 已读取 {len(cards)} 件，等待下一排序"))
             return
         selected, duplicates, invalid = shortlist(self.target, pages)
         ui = self.env[PREFIX + 'case'].with_user(self.submitted_by).with_company(self.company_id)

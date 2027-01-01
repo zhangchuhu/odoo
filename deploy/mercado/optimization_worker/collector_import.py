@@ -7,7 +7,7 @@ import hashlib, json, re, unicodedata
 from decimal import Decimal
 from datetime import datetime, timezone
 from urllib.parse import urlsplit, urlunsplit
-from .domain import validate_result, visual_ranking
+from .domain import SHEIN_HOSTS, validate_result, visual_ranking
 from .query_terms import strip_possessive_suffixes
 
 _CARD={'query','rank','is_ad','title','url','product_id','thumbnail_url'}
@@ -36,11 +36,11 @@ def disallowed_term(value):
 def _identity(url, platform):
     if not isinstance(url,str) or len(url)>2000: raise ValueError('Invalid URL')
     p=urlsplit(url)
-    hosts={'shein-us':{'us.shein.com'},'mercado-libre-mx':{'www.mercadolibre.com.mx','articulo.mercadolibre.com.mx','listado.mercadolibre.com.mx'}}
+    hosts={**{site: {host} for site, host in SHEIN_HOSTS.items()},'mercado-libre-mx':{'www.mercadolibre.com.mx','articulo.mercadolibre.com.mx','listado.mercadolibre.com.mx'}}
     if p.scheme!='https' or p.hostname not in hosts[platform] or p.username or p.password or p.port not in (None,443): raise ValueError('Invalid marketplace URL')
-    match=re.search(r'-p-(\d+)(?:\.html)?(?:/|$)',p.path,re.I) if platform=='shein-us' else re.search(r'(?<![a-z0-9])(MLMU?)[-_ ]*(\d+)(?!\d)',p.path,re.I)
+    match=re.search(r'-p-(\d+)(?:\.html)?(?:/|$)',p.path,re.I) if platform in SHEIN_HOSTS else re.search(r'(?<![a-z0-9])(MLMU?)[-_ ]*(\d+)(?!\d)',p.path,re.I)
     if not match: raise ValueError('Product ID missing from URL')
-    ident=match.group(1) if platform=='shein-us' else match.group(1).upper()+match.group(2)
+    ident=match.group(1) if platform in SHEIN_HOSTS else match.group(1).upper()+match.group(2)
     return ident,urlunsplit(('https',p.netloc,p.path,'',''))
 
 
