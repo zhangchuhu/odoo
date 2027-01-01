@@ -37,14 +37,19 @@ test('image detail keeps unmapped tasks and hides tasks shown in plan cards', ()
     assert.deepEqual(ui.unmappedResultTasks.map(t=>t.id),[2,3]);
     ui.state.tab='research';assert.deepEqual(ui.unmappedResultTasks.map(t=>t.id),[1,2,3]);
 });
-test('saved review stays actionable after host expiry only on its own snapshot', () => {
+test('saved review stays actionable after host expiry and a new snapshot', () => {
     const ui=fixture();
     const task={id:253,task_type:'image.generate',state:'running',lease_expired:true,lease_epoch:4,snapshot_id:1,
         status_detail:{code:'host_review_required',review_evidence_event_id:1,review_evidence:{candidate_artifact_id:42,review_seq:1,candidate_sha256:'a'.repeat(64),report:{}},review_report_hash:'b'.repeat(64)}};
     assert.equal(ui.imageDecisionAvailable(task),true);
     assert.equal(ui.taskStatusLabel(task),'待处理');
     assert.equal(ui.expiredImageAvailable(task),false);
-    assert.equal(ui.imageDecisionAvailable({...task,snapshot_id:2}),false);
+    assert.equal(ui.imageDecisionAvailable({...task,snapshot_id:2}),true);
+    for (const action of ['manual_accept', 'regenerate']) {
+        ui.openImageDecision({...task,snapshot_id:2}, action);
+        assert.equal(ui.state.imageDecision.task.snapshot_id,2);
+        assert.equal(ui.state.imageDecision.action,action);
+    }
     assert.equal(ui.imageDecisionAvailable({...task,status_detail:{code:'host_review_required'}}),false);
 });
 test('AI color warnings leave manual confirmation buttons enabled in both views', async () => {
@@ -72,11 +77,12 @@ test('operator may confirm a candidate with a color warning in the workbench', (
     assert.equal(ui.state.modal,'image-decision');
     assert.equal(ui.state.imageDecision.action,'manual_accept');
 });
-test('expired image regeneration is bound to the current task lease and snapshot', async () => {
+test('expired image regeneration uses the original task epoch after a new snapshot', async () => {
     const ui=fixture(), calls=[]; ui.navigationVersion=1;ui.disposed=false;
     ui.rpc=async(method,args)=>{calls.push([method,args]);return {state:'queued'}};ui.load=async()=>{};
     const task={id:253,task_type:'image.generate',state:'running',lease_expired:true,lease_epoch:4,snapshot_id:1};
-    assert.equal(ui.expiredImageAvailable({...task,snapshot_id:2}),false);
+    ui.state.detail.snapshot.id=2;
+    assert.equal(ui.expiredImageAvailable(task),true);
     assert.equal(ui.expiredImageAvailable({...task,lease_expired:false}),false);
     ui.openExpiredImage(task);assert.equal(ui.state.modal,'expired-image');
     await ui.regenerateExpiredImage();
