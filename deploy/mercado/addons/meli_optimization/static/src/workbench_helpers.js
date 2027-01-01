@@ -269,7 +269,7 @@ export function garmentUsage(task) {
     const wrongColor = [report?.comparison_report, report?.skill_report].some(row =>
         row?.primary_defect === 'wrong_color' || row?.critical_defects?.includes('wrong_color'));
     const roles = {structure_only:'仅结构与细节', color_anchor:'同色依据', same_color:'同色参考'};
-    const reasons = {size_chart:'尺码表', unusable:'图片不可用', limit:'超过上限', less_relevant:'构图匹配度较低'};
+    const reasons = {size_chart:'尺码表', unusable:'图片不可用', color_unknown:'服装颜色不清晰', limit:'超过上限', less_relevant:'构图匹配度较低'};
     return {
         used:usage.selected_reference_ids.map(id => ({id,role:roles[usage.roles[id]]})),
         excluded:Object.entries(usage.excluded).map(([id,reason]) =>

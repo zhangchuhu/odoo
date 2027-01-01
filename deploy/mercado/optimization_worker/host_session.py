@@ -594,6 +594,8 @@ class SessionStore:
                 action['styling_context'] = _styling(r)
             if r.get('reference_color'):
                 action['reference_color'] = r['reference_color']
+            if r.get('color_anchor_id'):
+                action['color_anchor_id'] = r['color_anchor_id']
             if r.get('usage'):
                 _check_usage(r)
                 action['usage'] = r['usage']
@@ -774,7 +776,7 @@ class SessionStore:
                 assessment['unsupported'].append({'index': -1, 'region':'商品文字', 'detail':'目标商品文字无法根据参考图可靠替换'})
             required = _adaptation_sources(report)
             required.update(row['source_id'] for row in (r['plan'].get('length_lock') or {}).values())
-            anchor = (r['context'].get('selection') or {}).get('anchor_artifact_id')
+            anchor = r.get('color_anchor_id') or (r['context'].get('selection') or {}).get('anchor_artifact_id')
             if anchor:
                 required.add(anchor)
             if _styling(r) and r['plan']['selected_reference_ids']:
@@ -834,9 +836,14 @@ class SessionStore:
                 validated, prompt = validate_and_render(plan, source_ids, source_digests, inventory=effective_inventory,
                                                         tentative=infographic and inventory is None, selection=selection, styling=_styling(r))
                 if selection:
-                    if r.get('reference_color', validated['target_color']) != validated['target_color']:
-                        raise ColorUncertain('同色依据的颜色识别结果发生变化')
-                    r['reference_color'] = plan['target_color'] = validated['target_color']
+                    if (r.get('reference_color', validated['target_color']) != validated['target_color']
+                            or r.get('color_anchor_id', validated['color_anchor_id']) != validated['color_anchor_id']):
+                        raise ColorUncertain('服装取色依据或识别结果发生变化')
+                    r['color_anchor_id'] = validated['color_anchor_id']
+                    r['reference_color'] = validated['target_color']
+                    # Retain raw facts for revalidation if the input budget trims references.
+                    plan = dict(plan, target_color=r['reference_color'], color_anchor_id=r['color_anchor_id'],
+                                selected_reference_ids=validated['selected_reference_ids'])
             except ColorUncertain:
                 r.update(state='waiting', reason='target_color_unconfirmed', resume_state='planning')
                 self._put(db, r)
@@ -870,8 +877,8 @@ class SessionStore:
             if len(refs) > limit:
                 # Fit older ranked plans before freezing paths, prompt numbering and QC usage.
                 required.add(refs[0])
-                if selection and selection['anchor_artifact_id']:
-                    required.add(selection['anchor_artifact_id'])
+                if selection:
+                    required.add(validated['color_anchor_id'])
                 if len(required) > limit:
                     if _styling(r):
                         _capacity_pause(r, len(required) - limit)

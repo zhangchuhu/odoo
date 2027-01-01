@@ -29,9 +29,8 @@ function preview(inputs) {
         const variant_key = input.variant_key || (multi ? '' : 'blue');
         const conflict = input.item_id === 'MLM88' ? {id:90,rev:4,garment_id:6} : null;
         const duplicate = input.item_id === 'MLM99';
-        const reason = !variant_key ? '请选择' : duplicate ? '已绑定' : conflict && !input.anchor_line_id ? '请选择同色依据'
-            : conflict && !input.replace_id ? '请确认改绑' : '';
-        return {...input,variants,variant_key,needs_anchor:!!conflict,conflict,duplicate,reason};
+        const reason = !variant_key ? '请选择' : duplicate ? '已绑定' : conflict && !input.replace_id ? '请确认改绑' : '';
+        return {...input,variants,variant_key,needs_anchor:false,conflict,duplicate,reason};
     });
     return {rows,can_apply:rows.every(row => !row.reason),digest:JSON.stringify(inputs)};
 }
@@ -117,7 +116,7 @@ test('saved selections preserve shop pairs and unbind only the indicated revisio
     assert.equal(changes.length,2);
 });
 
-test('duplicate omitted and conflict needs explicit replacement and same-color image',async()=>{
+test('duplicate omitted and conflict needs explicit replacement and color reference remains optional',async()=>{
     const {panel:p,writes} = await bindings();
     p.switchShop(1584);
     p.state.text = 'MLM88 MLM99';
@@ -129,6 +128,10 @@ test('duplicate omitted and conflict needs explicit replacement and same-color i
     assert.equal(p.canSave,false);
     await p.replace(row,true);
     assert.equal(p.canSave,true);
+    await p.chooseAnchor(row,null);
+    assert.equal(p.canSave,true);
+    assert.equal('anchor_line_id' in row.input,false);
+    await p.chooseAnchor(row,21);
     await p.save();
     assert.deepEqual(writes[0][1],[{shop_id:1584,item_id:'MLM88',variant_key:'blue',anchor_line_id:21,replace_id:90,replace_rev:4}]);
 });

@@ -140,7 +140,8 @@ export class GarmentBindingPanel extends BindingPanel {
     }
     chooseAnchor(row, id) {
         if (this.state.busy) return;
-        row.input.anchor_line_id = id;
+        if (id == null) delete row.input.anchor_line_id;
+        else row.input.anchor_line_id = id;
         return this.preview();
     }
     replace(row, checked) {

@@ -231,12 +231,11 @@ class GarmentGeneration(models.Model):
             blockers.append('去重后服装参考图最多 100 张，请精简后重试')
 
         # Only a selected image can supply a color. Never accept a client or listing color.
-        needs_anchor = any(row['origin'] == 'upload' for row in company)
         aliases = {alias: row['ref'] for row in sources for alias in row['aliases']}
         anchor = aliases.get(anchor_ref)
-        if not anchor and (needs_anchor or anchor_ref is not None):
+        if anchor_ref is not None and not anchor:
             blockers.append('请选择一张服装颜色清晰的参考图作为同色依据')
-        result = dict(sources=sources, targets=targets, target_color=None, needs_anchor=needs_anchor,
+        result = dict(sources=sources, targets=targets, target_color=None, needs_anchor=False,
                       anchor_ref=anchor, task_count=len(targets), max_per_target=min(9, len(sources)),
                       blockers=blockers)
         try:
@@ -328,7 +327,7 @@ class GarmentGeneration(models.Model):
         payload = self._library_plan_payload(self, library, indices, [r['artifact_id'] for r in manifest], clones)
         payload.update(selection_version=2, length_policy='source-v1', actor_id=self.env.uid, source_manifest=manifest,
                        target_digests={str(a.id): a.digest for a in clones},
-                       color_policy='reference-v1', target_color=None, anchor_artifact_id=anchor)
+                       color_policy='reference-v2', target_color=None, anchor_artifact_id=anchor)
         if 'styling_mode' in resolved:
             payload.update(self._check_styling_options(self.shop_id.id, resolved), styling_version=1, rules_version=1)
         return artifacts.create(dict(case_id=self.id, payload=payload, digest=bounded(payload)))

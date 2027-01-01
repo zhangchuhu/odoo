@@ -9,7 +9,6 @@ from odoo.exceptions import AccessError, ConcurrencyError, ValidationError
 from odoo.addons.meli_platform_adapter.transport import BffError
 
 from ..domain import canonical_hash
-from ..domain.garment_selection import color_name
 from .garment_generation import _company_images, _id
 from .optimization import ExactJson, PREFIX, bounded
 
@@ -193,7 +192,6 @@ class GarmentBindingWorkbench(models.Model):
         version = garment.current_version_id
         images = _company_images(garment, dict(version_id=version.id, line_ids=version.line_ids.ids))
         anchors = {image['line_id']: image['digest'] for image in images}
-        manual = any(image['origin'] == 'upload' for image in images)
         shops = {s: self._binding_shop(s) for s in {row['shop_id'] for row in rows}}
         cache, seen, result, changes, evidence = {}, set(), [], [], []
         for row in rows:
@@ -231,8 +229,6 @@ class GarmentBindingWorkbench(models.Model):
                 info['reason'] = '店铺身份已变化，请核对'
                 continue
             anchor = anchors.get(row.get('anchor_line_id'))
-            color = color_name(target['color'])
-            info['needs_anchor'] = manual or not color or color_name(garment.color_name) != color
             if old:
                 if old.garment_id.id == garment.id and _matches(old, target) and (old.anchor_digest or None) == anchor:
                     info.update(duplicate=True, reason='该目标已绑定当前图库')
@@ -244,7 +240,7 @@ class GarmentBindingWorkbench(models.Model):
                 info['reason'] = '绑定已变化，请重新预览'
             if not anchors:
                 info['reason'] = '公司图库没有可用图片'
-            elif not anchor and (info['needs_anchor'] or 'anchor_line_id' in row):
+            elif 'anchor_line_id' in row and not anchor:
                 info['reason'] = '请选择当前版本内的同色服装图'
             changes.append((target, anchor, old))
             # Even an intervening bind followed by unbind invalidates old previews.

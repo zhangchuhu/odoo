@@ -154,34 +154,81 @@ class GarmentHost(unittest.TestCase):
             with self.assertRaises(DomainError):
                 validate_garment_usage(selection, bad, '14')
 
-    def test_reference_policy_requires_visual_evidence_and_unanimity_without_anchor(self):
+    def test_unanchored_historical_qc_keeps_original_evidence(self):
+        from optimization_worker.domain import validate_garment_usage
+        from optimization_worker.outfit_plan import garment_usage, validate_and_render
+
+        plan = self.start()
+        for row in plan['source_evidence']:
+            row['observed_color'] = 'black'
+        selection = dict(self.plan, generation_plan_id='20', anchor_artifact_id=None,
+                         color_policy='reference-v2', target_color=None)
+        digests = {r: self.items[r]['digest'] for r in self.chosen}
+        valid, _ = validate_and_render(plan, self.chosen, digests, selection=selection)
+        usage = garment_usage(selection, valid, '14')
+        self.assertEqual(usage['anchor_artifact_id'], '1')
+        old = dict(usage, anchor_artifact_id=None,
+                   roles=dict.fromkeys(usage['selected_reference_ids'], 'same_color'))
+        with self.assertRaises(DomainError):
+            validate_garment_usage(selection, old, '14')
+        validate_garment_usage(dict(selection, color_policy='reference-v1'), old, '14')
+        del old['color_evidence']
+        legacy = dict(self.plan, generation_plan_id='20', anchor_artifact_id=None)
+        validate_garment_usage(legacy, old, '14')
+
+    def test_unset_anchor_uses_first_clear_company_garment_in_manifest_order(self):
         from optimization_worker.domain import validate_garment_usage
         from optimization_worker.outfit_plan import garment_usage, validate_and_render
         from optimization_worker.color_guard import ColorUncertain
 
-        self.plan.update(target_color=None, color_policy='reference-v1', anchor_artifact_id=None)
-        self.items['20']['digest'] = canonical_hash(self.plan)
         plan = self.start()
-        selection = dict(self.plan, generation_plan_id='20')
+        rows = [dict(r, origins=[dict(garment_id=7)] if r['artifact_id'] in ('3','4','5','6')
+                     else [dict(snapshot_id=6)]) for r in self.plan['source_manifest']]
+        selection = dict(self.plan, generation_plan_id='20', target_color=None, color_policy='reference-v2',
+                         source_manifest=rows, anchor_artifact_id=None)
         digests = {r: self.items[r]['digest'] for r in self.chosen}
-        # Dropping an inconvenient view from a particular composition cannot change color.
-        plan['selected_reference_ids'] = ['2', '1']
-        for row in plan['source_evidence']:
-            row['observed_color'] = 'white' if row['source_id'] != '12' else 'black'
-        with self.assertRaises(ColorUncertain):
-            validate_and_render(plan, self.chosen, digests, selection=selection)
-        plan['source_evidence'][-1]['observed_color'] = 'White'
+        plan['selected_reference_ids'] = ['2', '1', '6']
+        plan['source_evidence'][3]['observed_color'] = 'unknown'
+        plan['source_evidence'][4]['observed_color'] = 'White'
+        plan['source_evidence'].reverse()
         valid, prompt = validate_and_render(plan, self.chosen, digests, selection=selection)
         usage = garment_usage(selection, valid, '14')
         self.assertEqual(usage['target_color'], 'white')
+        self.assertEqual(usage['anchor_artifact_id'], '5')
+        self.assertEqual(usage['roles'], {'1':'structure_only','2':'same_color','5':'color_anchor','6':'structure_only'})
+        self.assertEqual(usage['excluded']['3'], 'size_chart')
+        self.assertEqual(usage['excluded']['4'], 'color_unknown')
+        self.assertIn('Match only the garment in Image 5', prompt)
         self.assertNotIn('black', prompt)
-        del usage['color_evidence']
-        with self.assertRaises(DomainError):
-            validate_garment_usage(selection, usage, '14')
-        # Historical reports keep their original plan binding.
-        legacy = dict(selection, target_color='white')
-        del legacy['color_policy']
-        validate_garment_usage(legacy, usage, '14')
+        for tampered in (dict(usage, anchor_artifact_id='2', roles={**usage['roles'],'2':'color_anchor','5':'same_color'}),
+                         dict(usage, excluded={**usage['excluded'],'4':'less_relevant'})):
+            with self.assertRaises(DomainError):
+                validate_garment_usage(selection, tampered, '14')
+        # An explicit reference always wins, even when a different reference is first.
+        override = dict(selection, anchor_artifact_id='6')
+        revised, _ = validate_and_render(plan, self.chosen, digests, selection=override)
+        self.assertEqual(garment_usage(override, revised, '14')['target_color'], 'black')
+        for row in plan['source_evidence']:
+            if row['source_id'] in ('5','6'):
+                row['observed_color'] = 'unknown'
+        with self.assertRaises(ColorUncertain):
+            validate_and_render(plan, self.chosen, digests, selection=selection)
+
+    def test_auto_anchor_kept_through_replanning_and_native_limit(self):
+        self.plan.update(target_color=None, color_policy='reference-v2', anchor_artifact_id=None)
+        self.plan['source_manifest'][-1]['origins'] = [dict(garment_id=7)]
+        self.items['20']['digest'] = canonical_hash(self.plan)
+        plan = self.start()
+        plan['selected_reference_ids'] = ['2', '1', '4', '5', '6']
+        plan['garment_facts']['required'] = ['color:white']
+        self.store.plan('14', plan)
+        self.assertEqual(self.store.next(request_id='14')['color_anchor_id'], '12')
+        self.store.adaptation('14', dict(viewed_digests=plan['viewed_digests'], texts=[], regions=[
+            dict(index=0, decision='direct', source_ids=['1'], detail='visible')]))
+        self.store.plan('14', plan)
+        usage = self.store.next(request_id='14')['usage']
+        self.assertIn('12', usage['selected_reference_ids'])
+        self.assertEqual(usage['roles']['12'], 'color_anchor')
 
     def test_new_visual_plan_rejects_unknown_or_changed_anchor(self):
         self.plan.update(target_color=None, color_policy='reference-v1')
@@ -392,7 +439,6 @@ class GarmentHost(unittest.TestCase):
             self.assertIn(value, prompts[0])
 
     def test_originals_only_black_front_can_anchor_white_back(self):
-        from optimization_worker.color_guard import ColorUncertain
         from optimization_worker.outfit_plan import garment_usage, validate_and_render
 
         plan = self.start('14')
@@ -402,9 +448,6 @@ class GarmentHost(unittest.TestCase):
         selection = dict(self.plan, generation_plan_id='20', source_artifact_ids=originals,
                          source_manifest=manifest, anchor_artifact_id=None)
         digests = {ref: self.items[ref]['digest'] for ref in originals}
-        with self.assertRaises(ColorUncertain):
-            validate_and_render(plan, originals, digests, selection=selection)
-        selection['anchor_artifact_id'] = '1'
         validated, prompt = validate_and_render(plan, originals, digests, selection=selection)
         usage = garment_usage(selection, validated, '14')
         self.assertEqual(usage['selected_reference_ids'], ['2', '1'])

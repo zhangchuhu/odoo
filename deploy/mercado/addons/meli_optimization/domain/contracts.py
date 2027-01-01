@@ -495,7 +495,17 @@ def styling_hard_failure(report):
 def valid_color_policy(selection):
     if 'color_policy' not in selection:
         return _text(selection.get('target_color'))  # Immutable plans predating reference-based color.
-    return selection['color_policy'] == 'reference-v1' and selection.get('target_color') is None
+    return selection['color_policy'] in ('reference-v1', 'reference-v2') and selection.get('target_color') is None
+
+
+def garment_color_sources(selection):
+    """Frozen priority, independent of target angle, host ranking and source aliases."""
+    if selection.get('anchor_artifact_id'):
+        return [selection['anchor_artifact_id']]
+    rows = selection['source_manifest']
+    company = [r['artifact_id'] for r in rows if any(
+        'garment_id' in origin for origin in r.get('origins', []))]
+    return company or [r['artifact_id'] for r in rows]
 
 
 def observed_garment_color(value):
@@ -538,12 +548,21 @@ def validate_garment_usage(selection: dict, usage: dict, target_id: str) -> None
     manifest = {row['artifact_id']: row['digest'] for row in rows}
     selected = usage['selected_reference_ids']
     _strings(selected, code)
-    anchor = selection.get('anchor_artifact_id')
+    anchor = usage['anchor_artifact_id']
+    # Historical reports with no designated image used unanimous color evidence.
+    automatic = selection.get('anchor_artifact_id') is None and anchor is not None
+    if automatic:
+        _require('color_evidence' in usage and anchor in garment_color_sources(selection),
+                 code, '自动取色图不属于本次服装参考图')
+    else:
+        _require(anchor == selection.get('anchor_artifact_id') and
+                 (anchor is not None or selection.get('color_policy') != 'reference-v2'),
+                 code, '实际取色图与指定的同色依据不符')
     _require(_text(selection.get('generation_plan_id')) and usage['generation_plan_id'] == selection['generation_plan_id']
              and isinstance(selection.get('target_artifact_ids'), list)
              and target_id in selection['target_artifact_ids'] and usage['target_artifact_id'] == target_id
              and valid_color_policy(selection)
-             and usage['anchor_artifact_id'] == anchor and (anchor is None or anchor in selected)
+             and (anchor is None or anchor in selected)
              and len(selected) <= 9 and set(selected) <= set(sources)
              and usage['digests'] == {ref: manifest[ref] for ref in selected}
              and len(set(usage['digests'].values())) == len(selected), code, '实际用图、构图或目标颜色与计划不符')
@@ -572,6 +591,11 @@ def validate_garment_usage(selection: dict, usage: dict, target_id: str) -> None
                  and all((value == 'unknown' or (value and observed_garment_color(value) == value))
                          and (value == color if roles[ref] != 'structure_only' else value != color)
                          for ref, value in evidence.items()), code, '目标色与实际同色依据不符')
+        if automatic:
+            candidates = garment_color_sources(selection)
+            _require(all(evidence.get(ref) == 'unknown' or excluded.get(ref) in ('size_chart', 'unusable', 'color_unknown')
+                         for ref in candidates[:candidates.index(anchor)]),
+                     code, '未按参考图顺序选择第一张可辨色的服装图')
     else:
         _require(color == selection['target_color'], code, '历史用图颜色与原计划不符')
 

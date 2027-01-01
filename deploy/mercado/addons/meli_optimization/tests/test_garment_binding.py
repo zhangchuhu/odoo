@@ -202,7 +202,7 @@ class TestGarmentBinding(GarmentSelectionCase):
         self.assertFalse(result['can_apply'])
         self.assertEqual(len(result['rows'][0]['variants']), 2)
         pink = dict(row, variant_key='pink')
-        self.assertTrue(preview(self.gid, [pink])['rows'][0]['needs_anchor'])
+        self.assertTrue(preview(self.gid, [pink])['can_apply'])
         self.assertFalse(preview(self.gid, [dict(pink, anchor_line_id=9999999)])['can_apply'])
         selected = dict(pink, anchor_line_id=self.version.line_ids[0].id)
         digest = preview(self.gid, [selected])['digest']

@@ -983,7 +983,7 @@ class MixedReferenceBrowserCase(GarmentSelectionCase, HttpCase):
                     first('.mw-mixed-preview input[type=radio]').click();
                     await wait(() => first('.mw-mixed-preview')?.innerText.includes('已设为同色依据'));
                     const summary = first('.mw-mixed-preview').innerText;
-                    if (!['服装颜色以同色依据图为准', '4 个任务', '最多 4 张'].every(s => summary.includes(s))) throw Error(summary);
+                    if (!['服装颜色以同色依据图为准', '第一张颜色清晰的服装参考图', '4 个任务', '最多 4 张'].every(s => summary.includes(s))) throw Error(summary);
                 } else if (first('.mw-originals') || !first('.mw-modal').innerText.includes('自动使用')) {
                     throw Error('Legacy mode lost');
                 }
