@@ -290,6 +290,11 @@ class EffectWorkbench(models.Model):
         item_id = target.get('item_id')
         if not shop or shop.company_id != case.company_id or not item_id or not verified_at or shop.site not in SITE_ZONES:
             return
+        plan_id = (publication.proposal_id.payload or {}).get('generation_plan_id')
+        if publication.state == 'published' and type(plan_id) is int and shop == case.shop_id:
+            plan = self.env[PREFIX + 'artifact'].sudo().browse(plan_id).exists()
+            if plan and plan.case_id == case:
+                case._styling_feedback(plan, 'publish', publication.id, publication=publication)
         if not self._effect_sync_owner(case, {'shop': shop, 'item_id': item_id}):
             return
         obs = self.env[EFFECT + 'observation'].sudo()

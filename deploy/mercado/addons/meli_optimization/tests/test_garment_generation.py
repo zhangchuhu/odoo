@@ -73,6 +73,146 @@ class TestGarmentGeneration(GarmentResultMixin, GarmentSelectionCase):
         return [self.env[PREFIX + model].search_count([('case_id', '=', self.case.id)])
                 for model in ('artifact', 'task', 'garment.request')]
 
+    @property
+    def styling_worker(self):
+        group = self.env.ref('meli_optimization.group_styling_worker')
+        if group not in self.reader.group_ids:
+            self.reader.write({'group_ids': [(4, group.id)]})
+        return self.ui.with_user(self.reader)
+
+    def test_styling_protected_plan_and_claim(self):
+        with self.assertRaises(AccessError):
+            self.editor_ui._styling_rpc('claim', {})
+        self.cos()
+        selection = self.selection(styling_mode='coordinate', allow_restyle=True)
+        with self.assertRaises(ValidationError):
+            self.generate(selection)
+        with patch.object(type(self.editor_ui), '_styling_modes', return_value=['strict','coordinate','restyle']):
+            with self.assertRaises(ValidationError):
+                self.generate(dict(selection, allow_restyle=1))
+            result = self.generate(selection)
+            self.assertEqual(result, self.generate(selection))
+            with self.assertRaises(ValidationError):
+                self.generate(dict(selection, styling_mode='restyle', allow_restyle=False))
+        plan = self.artifacts.browse(result['generation_plan_id'])
+        self.assertEqual(plan.payload['styling_mode'], 'coordinate')
+        self.assertTrue(plan.payload['allow_restyle'])
+        job = self.env[PREFIX + 'styling.plan'].search([('plan_id', '=', plan.id)])
+        self.assertEqual(job.state, 'pending')
+        first = self.tasks.browse(result['task_ids'][0])
+        self.assertFalse(first.claim(['image.generate']))
+        self.assertFalse(first.claim(['image.generate'], styling_version=1))
+        claim = self.styling_worker._styling_rpc('claim', {})
+        self.assertEqual(claim['kind'], 'analysis')
+        self.assertEqual(len(claim['targets']), 2)
+        self.assertEqual(job.state, 'analyzing')
+        request = {k: claim[k] for k in ('kind', 'id', 'lease_token', 'lease_epoch')}
+        with self.assertRaises(AccessError):
+            self.styling_worker._styling_rpc('complete', dict(request, lease_epoch=0, result={}))
+        self.styling_worker._styling_rpc('fail', request)
+        self.assertEqual(job.state, 'pending')
+
+    @staticmethod
+    def styling_result(claim):
+        return dict(product=dict(category='dress', scene=['date']), scenes=[
+            dict(target_id=t['id'], panel=0, display='person', framing='full', focus='outfit',
+                 role=1, matched=True, adult=True, clear_front=True,
+                 slots=dict(model=dict(owner='person', visibility='visible', evidence=t['id'],
+                                       attributes=['identity']))) for t in claim['targets']])
+
+    def test_styling_round_trip(self):
+        from ..domain.contracts import validate_styling_context
+        self.cos()
+        params = self.env['ir.config_parameter'].sudo()
+        params.set_param('meli_optimization.styling_analysis_enabled', '1')
+        with patch.object(type(self.editor_ui), '_styling_modes', return_value=['strict', 'coordinate', 'restyle']):
+            result = self.generate(self.selection(styling_mode='restyle', allow_restyle=False))
+        plan = self.artifacts.browse(result['generation_plan_id'])
+        tasks = self.tasks.browse(result['task_ids'])
+        job = self.case._styling_job(plan)
+        claim = self.styling_worker._styling_rpc('claim', {})
+        lease = {k: claim[k] for k in ('kind', 'id', 'lease_token', 'lease_epoch')}
+        self.styling_worker._styling_rpc('heartbeat', lease)
+        self.styling_worker._styling_rpc('complete', dict(lease, result=self.styling_result(claim)))
+        self.assertEqual(job.state, 'anchor_pending')
+        params.set_param('meli_optimization.styling_paused', '1')
+        self.assertFalse(tasks[0].claim(['image.generate'], 1))
+        params.set_param('meli_optimization.styling_paused', '0')
+        self.assertFalse(tasks[1].claim(['image.generate'], 1))
+        for i, task in enumerate(tasks):
+            envelope = task.claim(['image.generate'], 1)
+            context = envelope['styling_context']
+            validate_styling_context(task._garment_selection(), task.payload['target_artifact_id'], context)
+            self.assertEqual(context['anchor_artifact_id'], str(job.anchor_id.id) if i else None)
+            task._set(dict(state='succeeded', result=self.garment_response(task, plan, 60+i)))
+            job._set(dict(next_at=False))
+            comparison = self.styling_worker._styling_rpc('claim', {})
+        self.assertEqual(comparison['kind'], 'checking')
+        self.assertEqual(comparison['look']['model_policy'], 'replace')
+        items = {t['id']: 'pass' for t in comparison['targets']}
+        first, second = list(items)
+        items[second] = 'shoes'
+        self.styling_worker._styling_rpc('complete', dict(comparison, result=dict(items=items)))
+        slots = [dict(artifact_id=r['id'], digest=r['digest']) for r in comparison['targets']]
+        with self.assertRaises(ValidationError):
+            self.case._check_styling_approval(plan, slots)
+        summary = self.case._styling_summary(plan)
+        self.editor_ui.workbench_styling_review(self.case.id, plan.id, summary['digest'], second, 'shoes')
+        self.case._check_styling_approval(plan, slots)
+        images = [t.result['image'] for t in tasks]
+        payload = dict(styling_digest=self.case._styling_summary(plan)['digest'], generation_plan_id=plan.id,
+                       desired_value=images, quality_resolutions=['passed', 'passed'])
+        self.case._check_styling_publication(payload, images[::-1])
+        with self.assertRaises(ValidationError):
+            self.case._check_styling_publication(payload, images[1:])
+        with self.assertRaises(ValidationError):
+            self.case._check_styling_approval(plan, slots[1:])
+        digest = self.case._styling_summary(plan)['digest']
+        self.editor_ui.workbench_styling_recheck(self.case.id, plan.id, digest, [second])
+        self.case._check_styling_approval(plan, slots[1:])
+        with self.assertRaises(ValidationError):
+            self.case._check_styling_approval(plan, slots)
+
+    def test_styling_anchor_failure_does_not_release_more_people(self):
+        self.cos()
+        with patch.object(type(self.editor_ui), '_styling_modes', return_value=['strict', 'coordinate', 'restyle']):
+            result = self.generate(self.selection(styling_mode='restyle'))
+        plan = self.artifacts.browse(result['generation_plan_id'])
+        tasks = self.tasks.browse(result['task_ids'])
+        claim = self.styling_worker._styling_rpc('claim', {})
+        self.styling_worker._styling_rpc('complete', dict(claim, result=self.styling_result(claim)))
+        tasks[0]._set(dict(state='failed'))
+        self.assertFalse(self.styling_worker._styling_rpc('claim', {}))
+        summary = self.case._styling_summary(plan)
+        self.assertEqual(summary['diagnostic'], 'anchor_failed')
+        self.assertFalse(tasks[1].claim(['image.generate'], 1))
+        self.editor_ui.workbench_styling_abandon(self.case.id, plan.id, summary['digest'])
+        self.assertEqual(tasks[1].state, 'cancelled')
+        with self.assertRaises(ValidationError):
+            self.case._check_styling_approval(plan, [])
+
+    def test_styling_gallery_cron(self):
+        self.cos()
+        self.library._set(dict(gallery_state='complete'))
+        evidence = self.env[PREFIX + 'styling.evidence'].sudo()
+        self.assertEqual(evidence._cron_styling_backfill(), 0)
+        self.env['ir.config_parameter'].sudo().set_param('meli_optimization.styling_analysis_enabled', '1')
+        self.assertEqual(evidence._cron_styling_backfill(), 0)
+        config = self.env['ir.config_parameter'].sudo()
+        config.set_param('meli_optimization.styling_analysis_company_ids', str(self.company.id))
+        self.assertGreater(evidence._cron_styling_backfill(), 0)
+        self.assertEqual(evidence._cron_styling_backfill(), 0)
+        config.set_param('meli_optimization.styling_daily_limit', '0')
+        self.assertFalse(self.styling_worker._styling_rpc('claim', {}))
+        config.set_param('meli_optimization.styling_daily_limit', '1')
+        claim = self.styling_worker._styling_rpc('claim', {})
+        self.assertEqual(claim['kind'], 'evidence')
+        self.assertEqual(evidence._coverage()['consumed'], 1)
+        self.assertFalse(self.env[PREFIX + 'styling.budget']._reserve(fields.Date.today()))
+        self.styling_worker._styling_rpc('complete', dict(claim, result=self.styling_result(claim)))
+        self.assertEqual(evidence.browse(claim['id']).state, 'ready')
+        self.assertEqual(evidence._coverage()['ready'], 1)
+
     def test_two_plus_three_for_four(self):
         version = self.collect([3, 4, 5])
         self.cos()

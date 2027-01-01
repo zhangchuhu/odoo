@@ -125,4 +125,14 @@ class SizeChartWorkbench(models.Model):
             'task_id': replacement.id, 'company_id': case.company_id.id, 'worker_uid': self.env.uid,
             'submission_key': request_id, 'digest': canonical_hash(report), 'kind': 'size_chart_review',
             'payload': report, 'receipt': receipt})
+        if not automatic and p.get('styling_mode', 'strict') != 'strict':
+            # A later chart replacement has its own signed review. Add it to the
+            # frozen candidates without sending a size chart to the stylist.
+            job = case._styling_job(plan)
+            job._lock()
+            if job.candidates is not None and job.state in ('checking', 'comparing', 'reviewed', 'needs_review'):
+                row = dict(id=str(artifact.id), digest=digest, target=slot, task_id=replacement.id,
+                           chart=True, warnings=[])
+                job._set(dict(candidates=[*(job.candidates or []), row], accepted=None,
+                              review_revision=job.review_revision + 1))
         return receipt

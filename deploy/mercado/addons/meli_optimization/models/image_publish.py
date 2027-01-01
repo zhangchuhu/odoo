@@ -116,12 +116,29 @@ class ImagePublishingWorkbench(models.Model):
                 response.close()
         return response.json()
 
+    def _check_styling_publication(self, payload, desired):
+        # The publication picker may narrow the proposal after human approval.
+        if not payload.get('styling_digest'):
+            return
+        plan = self.env[PREFIX + 'artifact'].browse(payload['generation_plan_id'])
+        reviewed = {str(i['artifact_id']): (i, status) for i, status in
+                    zip(payload['desired_value'], payload['quality_resolutions'], strict=True)}
+        selected = []
+        for image in desired:
+            ref = str(image.get('artifact_id'))
+            if ref not in reviewed or reviewed[ref][0] != image:
+                raise ValidationError('待发布图片与已审批清单不符')
+            if reviewed[ref][1] != 'source_chart':
+                selected.append(dict(artifact_id=ref, digest=image['sha256']))
+        self._check_styling_approval(plan, selected)
+
     def _image_publish_group_current(self, case, row, shop):
         target = row.preview['target']
         snapshot = case._wb_snapshot(case)
         if snapshot.id != row.preview['snapshot_id'] or case.revision != row.proposal_id.input_revision or shop.id != row.preview['shop_id']:
             raise ValidationError('商品快照或店铺已变化')
         case._validate_image_plan_proposal(row.proposal_id.payload)
+        case._check_styling_publication(row.proposal_id.payload, row.preview['desired_value'])
         current = collect_preflight(lambda path: self._image_publish_read(shop, path), target['item_id'],
             shop.site, shop.seller_id, shop.marketplace_seller_id, shop.logistic_type, target['selected_variant_id'])
         if not group_scope_matches(target,current):
@@ -248,6 +265,7 @@ class ImagePublishingWorkbench(models.Model):
             desired = select_publish_images(proposal.payload['desired_value'], image_indices)
         except (ValueError, TypeError) as exc:
             raise ValidationError('图片选择无效') from exc
+        case._check_styling_publication(proposal.payload, desired)
         for image in proposal.payload['desired_value']:
             self._image_publish_prepare_image(case, image)
         snapshot = case._wb_snapshot(case)
@@ -441,6 +459,7 @@ class ImagePublishingWorkbench(models.Model):
         case._lock()
         row._lock()
         case._validate_image_plan_proposal(row.proposal_id.payload)
+        case._check_styling_publication(row.proposal_id.payload, row.preview['desired_value'])
         progress = row.progress or {}
         if progress.get('phase') == 'in_flight':
             if progress.get('dispatched'):

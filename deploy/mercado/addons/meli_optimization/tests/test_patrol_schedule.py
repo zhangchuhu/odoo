@@ -46,6 +46,23 @@ class TestPatrolSchedule(TransactionCase):
             self.ui.workbench_patrol_resume(saved['id'], saved['rev'], key())
         return self.env[PREFIX + 'patrol.policy'].browse(saved['id'])
 
+    def test_styling_policy_scope_defaults_and_freeze(self):
+        smart = dict(self.values, styling_mode='coordinate', allow_restyle=True)
+        with self.assertRaises(ValidationError):
+            self.ui.workbench_patrol_save(smart, 0, key())
+        self.config.set_param('meli_optimization.styling_shop_ids', str(self.shop.id))
+        with self.assertRaises(ValidationError):
+            self.ui.workbench_patrol_save(dict(smart, styling_mode='strict'), 0, key())
+        self.config.set_param(ENABLED, '1')
+        policy = self.activate(smart)
+        self.ui.workbench_patrol_save(dict(self.values, id=policy.id), policy.revision, key())
+        run = self.ui.workbench_patrol_run(policy.id, policy.revision, key())
+        current = self.env[PREFIX + 'patrol.run'].browse(run['run_id'])
+        self.ui.workbench_patrol_save(dict(self.values, id=policy.id, styling_mode='strict'), policy.revision, key())
+        self.assertEqual(current.criteria['styling_mode'], 'coordinate')
+        self.assertTrue(current.criteria['allow_restyle'])
+        self.assertFalse(policy.allow_restyle)
+
     def test_due_once_and_manual_replay(self):
         policy = self.activate()
         self.assertEqual(policy.next_run_at, DUE)

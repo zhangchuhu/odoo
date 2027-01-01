@@ -306,7 +306,7 @@ class PatrolAllocation(models.Model):
                         (u.state='reserved' AND l.run_id IS DISTINCT FROM %s))
               FROM meli_optimization_patrol_usage u
               LEFT JOIN meli_optimization_patrol_line l ON l.id=u.line_id
-             WHERE u.company_id=%s AND u.state IN ('used','reserved')
+             WHERE u.company_id=%s AND u.restyle_of_usage_id IS NULL AND u.state IN ('used','reserved')
                AND (l.run_id=%s OR u.used_at >= %s OR u.state='reserved')
              GROUP BY u.group_key
         """, [run.id, cutoff, run.id, self.env.company.id, run.id, cutoff])
@@ -440,7 +440,7 @@ class PatrolAllocation(models.Model):
         groups = rank_groups(pool, dict(history, **counts))
         selected = groups[0]
         decision['selection'] = self._patrol_selection(pool, history, groups, counts)
-        attempt = line.attempt + 1
+        attempt = self._patrol_next_attempt(line)
         usage = self.env[USAGE].sudo()._append(dict(
             company_id=self.env.company.id, shop_id=shop.id, case_id=case.id, item_id=line.item_id,
             variant_identity=line.variant_identity, variant_key=line.variant_key, line_id=line.id,

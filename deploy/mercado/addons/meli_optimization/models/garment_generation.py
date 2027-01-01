@@ -43,14 +43,26 @@ def _ids(values, minimum=1):
             and len(values) == len(set(values)))
 
 
+STYLING_MODES = ('strict', 'coordinate', 'restyle')
+
+
+def _styling_options(values):
+    mode = values.get('styling_mode', 'strict')
+    allow = values.get('allow_restyle', False)
+    if mode not in STYLING_MODES or type(allow) is not bool or (allow and mode != 'coordinate'):
+        raise ValidationError('请核对生成模式和换人授权')
+    return dict(styling_mode=mode, allow_restyle=allow)
+
+
 def _check_selection(selection):
     keys = {'case_id', 'snapshot_id', 'expected_revision', 'library_id'}
     if (not isinstance(selection, dict)
-            or selection.keys() != keys | {'indices', 'snapshot_ids', 'garment', 'anchor_ref'}
+            or (selection.keys() - {'styling_mode', 'allow_restyle'}) != keys | {'indices', 'snapshot_ids', 'garment', 'anchor_ref'}
             or not all(_id(selection[key]) for key in keys)
             or not _ids(selection['indices'], 0) or not _ids(selection['snapshot_ids'])
             or (selection['anchor_ref'] is not None and not isinstance(selection['anchor_ref'], str))):
         raise ValidationError('请选择有效的商品、快照和不重复的图片')
+    _styling_options(selection)
     group = selection['garment']
     if group is not None and (not isinstance(group, dict) or group.keys() != {'id', 'version_id', 'line_ids'}
                               or not _id(group['id']) or not _id(group['version_id'])
@@ -155,6 +167,19 @@ def _targets(library, indices):
 class GarmentGeneration(models.Model):
     _inherit = PREFIX + 'case'
 
+    def _styling_modes(self, shop_id):
+        setting = self.env['ir.config_parameter'].sudo().get_param('meli_optimization.styling_shop_ids', '')
+        ids = [v.strip() for v in setting.split(',')]
+        if shop_id and all(re.fullmatch('[1-9][0-9]*', v) for v in ids) and str(shop_id) in ids:
+            return list(STYLING_MODES)
+        return ['strict']
+
+    def _check_styling_options(self, shop_id, values):
+        options = _styling_options(values)
+        if options['styling_mode'] not in self._styling_modes(shop_id):
+            raise ValidationError('此店铺尚未启用智能搭配，请选择严格复刻')
+        return options
+
     @api.model
     def workbench_garment_preview(self, selection: dict) -> dict:
         return self._garment_resolve(selection)
@@ -185,7 +210,11 @@ class GarmentGeneration(models.Model):
         group = selection['garment']
         company = _company_images(self._garment_for_edit(group['id']), group) if group else []
         color = target_color(snapshot.payload, case.variant_members if case.variant_identity else None)
-        return self._resolve_garment_sources(originals, company, color, selection['anchor_ref'], targets, blockers)
+        result = self._resolve_garment_sources(originals, company, color, selection['anchor_ref'], targets, blockers)
+        if 'styling_mode' in selection:
+            result.update(self._check_styling_options(case.shop_id.id, selection))
+            result['max_per_target'] = min(4, result['max_per_target'])
+        return result
 
     @api.model
     def _resolve_garment_sources(self, originals, company, color, anchor_ref, targets, blockers):
@@ -260,6 +289,8 @@ class GarmentGeneration(models.Model):
     def _submit_garment_plan(self, library, indices, resolved, request_key, digest, *, usage_id=None):
         """Atomically freeze the checked selection and enqueue exactly one task per target."""
         plan = self._freeze_garment_plan(library, indices, resolved)
+        if plan.payload.get('styling_mode', 'strict') != 'strict':
+            self._create_styling_job(plan)
         request = self.env[PREFIX + 'garment.request'].sudo()._append(dict(
             company_id=self.company_id.id, case_id=self.id, actor_id=self.env.uid,
             request_key=request_key, request_hash=digest, plan_id=plan.id))
@@ -295,6 +326,8 @@ class GarmentGeneration(models.Model):
         payload.update(selection_version=2, length_policy='source-v1', actor_id=self.env.uid, source_manifest=manifest,
                        target_digests={str(a.id): a.digest for a in clones},
                        target_color=resolved['target_color'], anchor_artifact_id=anchor)
+        if 'styling_mode' in resolved:
+            payload.update(self._check_styling_options(self.shop_id.id, resolved), styling_version=1, rules_version=1)
         return artifacts.create(dict(case_id=self.id, payload=payload, digest=bounded(payload)))
 
     def _create_image_tasks(self, snapshot, payloads):

@@ -1,0 +1,93 @@
+"""Smart visual review, including an expired host and manual attempts."""
+from datetime import timedelta
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+from uuid import uuid4
+
+from odoo import fields
+from odoo.exceptions import ValidationError
+from odoo.tests import tagged
+
+from ..domain.contracts import STYLING_CHECKS, STYLING_USAGE
+from ..models import optimization
+from ..models.optimization import PREFIX, bounded
+from .test_garment_generation import GarmentResultMixin
+from .test_garment_selection import GarmentSelectionCase
+
+
+@tagged('post_install', '-at_install')
+class TestStylingHost(GarmentResultMixin, GarmentSelectionCase):
+    def setUp(self):
+        super().setUp()
+        self.enable_cos()
+        location = self.enterContext(TemporaryDirectory())
+        self.enterContext(patch.object(optimization.media_store, 'BASE', Path(location)))
+        self.enterContext(patch.object(optimization, '_image_mode', return_value='cos_direct'))
+        self.editor.write({'group_ids': [(4, self.env.ref('meli_optimization.group_styling_worker').id)]})
+        self.api = self.ui.with_user(self.editor)
+        with patch.object(type(self.api), '_styling_modes', return_value=['strict', 'coordinate', 'restyle']):
+            result = self.api.workbench_garment_generate(
+                self.selection(indices=[0], styling_mode='coordinate'), str(uuid4()))
+        self.plan = self.env[PREFIX + 'artifact'].browse(result['generation_plan_id'])
+        self.task = self.env[PREFIX + 'task'].browse(result['task_ids'])
+        claim = self.api._styling_rpc('claim', {})
+        request = {k: claim[k] for k in ('kind', 'id', 'lease_token', 'lease_epoch')}
+        scene = dict(target_id=self.task.payload['target_artifact_id'], display='person', role=1,
+                     panel=0, focus='outfit', framing='full', slots={})
+        self.api._styling_rpc('complete', dict(request, result=dict(product={}, scenes=[scene])))
+        image_claim = self.task.claim(['image.generate'], styling_version=1)
+        self.token, self.epoch = image_claim['lease_token'], image_claim['lease_epoch']
+        self.scope = image_claim['styling_context']
+
+    def _pending(self, attempt=1, *, best=False, defect=None):
+        response = self.garment_response(self.task, self.plan, 22)
+        image = response['image']
+        report = response['visual_qc']['report']
+        report['usage']['styling'] = {k: self.scope[k] for k in STYLING_USAGE}
+        report['quality_binding']['input_digest'] = bounded(dict(usage=report['usage'], plan_digest=self.plan.digest))
+        report['skill_report']['candidate'] = f'candidate_{attempt}'
+        report['styling_checks'] = [dict(panel=0, name=name, status='pass', reason='ok') for name in STYLING_CHECKS]
+        if defect:
+            report['checks'][3]['status'] = 'failed'
+            report['skill_report'].update(critical_defects=[defect], primary_defect=defect, decision='reject')
+        self.task.checkpoint(self.token, self.epoch, 'intent', dict(request_id='fixture', state='unknown'))
+        candidate = dict(candidate_artifact_id=int(image['artifact_id']), candidate_sha256=image['sha256'],
+                         candidate_attempt_id='a'*32, candidate_attempt_number=attempt)
+        self.task.host_progress(self.token, self.epoch, 'fixture', 'review_required', review_seq=1,
+                                **(dict(candidate, review_kind='best_of_budget') if best else {}))
+        self.task.host_review_evidence(self.token, self.epoch, dict(
+            request_id='fixture', review_seq=1, report=report, **candidate))
+        return image, report
+
+    def _decide(self, action, image, report):
+        return self.api.workbench_image_review_decide(
+            self.case.id, self.task.id, action, 1, image['sha256'], bounded(report), '', uuid4().hex)
+
+    def test_manual_cannot_override_unauthorized_identity(self):
+        image, report = self._pending(defect='identity_changed')
+        with self.assertRaises(ValidationError):
+            self._decide('manual_accept', image, report)
+        report['checks'][3]['status'] = 'passed'
+        report['skill_report'].update(critical_defects=[], primary_defect=None, decision='accept')
+        with self.assertRaises(ValidationError):
+            self.task._check_garment_report(report, image['artifact_id'], image['sha256'], 'fixture', 'passed')
+
+    def test_third_attempt_exhausts_budget(self):
+        image, report = self._pending(attempt=3)
+        with self.assertRaises(ValidationError):
+            self._decide('regenerate', image, report)
+        self.assertEqual(self.task.status_detail['code'], 'host_review_required')
+
+    def test_best_of_budget_is_final_even_when_first_candidate_selected(self):
+        image, report = self._pending(best=True)
+        with self.assertRaises(ValidationError):
+            self._decide('regenerate', image, report)
+
+    def test_expired_second_candidate_has_only_one_remaining_attempt(self):
+        image, report = self._pending(attempt=2)
+        self.task._set(dict(lease_expires_at=fields.Datetime.now() - timedelta(days=1)))
+        self._decide('regenerate', image, report)
+        claim = self.task.claim(['image.generate'], styling_version=1)
+        self.assertEqual(claim['styling_prior_attempts'], 2)
+        self.assertEqual(claim['styling_context'], self.scope)

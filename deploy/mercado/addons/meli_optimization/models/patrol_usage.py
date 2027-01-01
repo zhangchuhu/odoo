@@ -20,6 +20,7 @@ class PatrolUsage(models.Model):
     _description = 'Garment composition reservation and usage'
     _internal_only = True
 
+    restyle_of_usage_id = fields.Many2one(USAGE, ondelete='restrict', index=True)
     line_id = fields.Many2one(LINE, ondelete='restrict', index=True)
     case_id = fields.Many2one(PREFIX + 'case', required=True, ondelete='restrict', index=True)
     shop_id = fields.Many2one('meli.independent.store', ondelete='restrict')
@@ -98,6 +99,31 @@ def _plan_identity(case, snapshot):
 
 class PatrolPlanHistory(models.Model):
     _inherit = PREFIX + 'case'
+
+    def _patrol_next_attempt(self, line):
+        # The caller owns the line lock. The selected attempt can be an older one.
+        last = self.env[USAGE].sudo().search([('line_id', '=', line.id)], order='attempt desc', limit=1)
+        return (last.attempt or 0) + 1
+
+    def _styling_root(self, usage):
+        usage.ensure_one()
+        while parent := usage.restyle_of_usage_id:
+            if (parent.id >= usage.id or parent.company_id != usage.company_id
+                    or parent.case_id != usage.case_id or parent.line_id != usage.line_id):
+                raise ValidationError('生成版本关联无效')
+            usage = parent
+        return usage
+
+    def _styling_family(self, usage):
+        root = self._styling_root(usage)
+        rows = self.env[USAGE].sudo().search([
+            ('company_id', '=', self.env.company.id), ('case_id', '=', root.case_id.id),
+            ('line_id', '=', root.line_id.id), ('id', '>=', root.id), ('state', '=', 'used')], order='id')
+        family = {root.id}
+        for row in rows:
+            if row.restyle_of_usage_id.id in family:
+                family.add(row.id)
+        return rows.filtered(lambda row: row.id in family)
 
     def _patrol_group(self, library):
         """The source identity survives a recollect, a new gallery ID and reordering."""

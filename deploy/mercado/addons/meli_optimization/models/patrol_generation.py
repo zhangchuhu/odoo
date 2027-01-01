@@ -88,13 +88,15 @@ class PatrolGeneration(models.Model):
         self.env[USAGE].flush_model(['line_id', 'plan_id', 'attempt', 'origin', 'state', 'task_ids'])
         self.env[PREFIX + 'task'].flush_model(['company_id', 'case_id', 'snapshot_id', 'task_type',
                                               'payload', 'state', 'status_detail', 'lease_expires_at', 'lease_epoch'])
+        self.env[PREFIX + 'styling.plan'].flush_model(['plan_id', 'state', 'diagnostic'])
         self.env.cr.execute("""
             SELECT DISTINCT ON (l.id, pos.n) l.id, pos.n, t.id, t.state,
-                   t.status_detail->>'code', t.lease_expires_at, t.status_detail->>'review_report_hash', t.lease_epoch
+                   t.status_detail->>'code', t.lease_expires_at, t.status_detail->>'review_report_hash', t.lease_epoch, style.state, style.diagnostic
               FROM meli_optimization_patrol_line l
               JOIN meli_optimization_patrol_usage u ON u.line_id=l.id AND u.attempt=l.attempt
                AND u.company_id=l.company_id AND u.case_id=l.case_id AND u.shop_id=l.shop_id
                AND u.origin='patrol' AND u.state='used'
+              LEFT JOIN meli_optimization_styling_plan style ON style.plan_id=u.plan_id AND style.company_id=l.company_id
               CROSS JOIN LATERAL jsonb_array_elements_text(u.task_ids) WITH ORDINALITY pos(id,n)
               JOIN meli_optimization_task original ON original.id=pos.id::integer
               JOIN meli_optimization_task t ON t.case_id=l.case_id AND t.company_id=l.company_id
@@ -106,9 +108,13 @@ class PatrolGeneration(models.Model):
         """, [lines.ids, self.env.company.id])
         now = fields.Datetime.now()
         results, reviews = {}, []
-        for lid, number, tid, state, code, expires, report_hash, epoch in self.env.cr.fetchall():
+        for lid, number, tid, state, code, expires, report_hash, epoch, stage, issue in self.env.cr.fetchall():
             row = results.setdefault(lid, dict(total=0, succeeded=0, failed=0, skipped=0, queued=0,
                                                running=0, review=0, waiting=0, reviews=[], interruptions=[]))
+            if stage and 'styling_state' not in row:
+                row.update(styling_state=stage, styling_issue=issue)
+                if stamp is not None:
+                    stamp.append([lid, stage, issue])
             row['total'] += 1
             if state == 'running' and code == 'host_review_required':
                 key = 'review'
@@ -217,6 +223,19 @@ class PatrolGeneration(models.Model):
         if (line.state != stage or not case or case.company_id != line.company_id
                 or case.shop_id != line.shop_id or line.confirmation_id or line.publication_id):
             return _defer(line, code)
+        checkpoint = line.redo_checkpoint or {}
+        if stage == 'preparing' and checkpoint.get('kind') == 'restyle':
+            # The existing plan is the settled parent, not evidence of a
+            # submitted child. Retire only the pending recheck.
+            version = self._patrol_pending_restyle(line)
+            if (version.id != checkpoint.get('revision_id') or version.usage_id or version.plan_id
+                    or not _matches_attempt(line, usage) or usage.id != checkpoint.get('usage_id')
+                    or usage.state != 'used' or version.parent_plan_id != usage.plan_id):
+                return _defer(line, code)
+            self._patrol_finish_restyle(line, 'check')
+            line._set(dict(state='check', reasons=[code], redo_checkpoint=None, next_retry_at=False,
+                           decision=dict(line.decision, eligible=False, reasons=[code])))
+            return dict(state=line.state, code=code)
         # Submission persists the request, plan and tasks atomically. Refuse
         # release on any evidence, including a request without a response.
         if usage and (usage.plan_id or usage.task_ids or usage.unresolved or not usage.request_key
@@ -227,6 +246,8 @@ class PatrolGeneration(models.Model):
             if not _matches_attempt(line, usage) or usage.state != 'reserved':
                 return _defer(line, code)
             usage._set(dict(state='released'))
+            if usage.restyle_of_usage_id:
+                self._patrol_finish_restyle(line, 'check')
         elif not self._patrol_preparation_idle(line, usage):
             return _defer(line, code)
         line._set(dict(state='check', reasons=[code], next_retry_at=False,
@@ -266,9 +287,17 @@ class PatrolGeneration(models.Model):
         case = self._wb_case(line.case_id.id, True)
         if case.company_id != self.env.company or case.shop_id != line.shop_id:
             raise AccessError('商品归属已变化')
-        digest = bounded(dict(line_id=line.id, attempt=line.attempt, case_id=case.id,
-                              snapshot_id=line.snapshot_id.id, expected_revision=line.decision['expected_revision'],
-                              reference=usage.reference, allocation=line.decision['allocation']))
+        attributes = dict(line_id=line.id, attempt=line.attempt, case_id=case.id,
+                          snapshot_id=line.snapshot_id.id, expected_revision=line.decision['expected_revision'],
+                          reference=usage.reference, allocation=line.decision['allocation'])
+        if usage.restyle_of_usage_id:
+            version = self.env[PREFIX + 'styling.revision'].sudo().search([('usage_id', '=', usage.id)])
+            attributes.update(parent_plan_id=version.parent_plan_id.id, styling_mode=version.styling_mode,
+                              allow_restyle=False, manifest_digest=version.previous_manifest['digest'])
+        elif 'styling_mode' in line.run_id.criteria:
+            attributes.update(styling_mode=line.run_id.criteria['styling_mode'],
+                              allow_restyle=line.run_id.criteria.get('allow_restyle', False))
+        digest = bounded(attributes)
         # A completed request wins even after the switches, gallery or binding change.
         request = self.env[PREFIX + 'garment.request'].sudo().search([
             ('company_id', '=', self.env.company.id), ('request_key', '=', usage.request_key)])
@@ -304,6 +333,8 @@ class PatrolGeneration(models.Model):
                 missed = self._patrol_check_target(line, case, groups)
                 if missed:
                     usage._set(dict(state='released'))
+                    if usage.restyle_of_usage_id:
+                        self._patrol_finish_restyle(line, 'missed')
                     return missed
                 response = self._patrol_submit_reserved(line, usage, case, digest)
         except (_Pending, ImageUnavailable, OSError, AccessError):
@@ -326,6 +357,8 @@ class PatrolGeneration(models.Model):
             if 'COS' in str(exc):
                 return self._patrol_retry_before_generation(line, 'generation_unavailable')
             usage._set(dict(state='released'))
+            if usage.restyle_of_usage_id:
+                self._patrol_finish_restyle(line, 'check')
             line._set(dict(state='needs_review', reasons=['generation_changed'], next_retry_at=False,
                            decision=dict(line.decision, generation_error=str(exc))))
             return dict(state=line.state, code='generation_changed')
@@ -356,6 +389,8 @@ class PatrolGeneration(models.Model):
         return None
 
     def _patrol_submit_reserved(self, line, usage, case, digest):
+        if usage.restyle_of_usage_id:
+            return self._patrol_submit_restyle(line, usage, case, digest)
         selection = _object(line.decision.get('selection'))
         selected = line.decision['allocation']
         bound = selection.get('mode') == 'binding'
@@ -390,6 +425,9 @@ class PatrolGeneration(models.Model):
                 or any(usage[k] != selected[k] for k in (
                     'source_platform', 'source_item_id', 'group_key', 'result_hash', 'indices', 'digests'))):
             raise ValidationError('类别、爆款图库或构图清单已变化')
+        criteria = line.run_id.criteria
+        if 'styling_mode' in criteria:
+            resolved.update(case._check_styling_options(case.shop_id.id, criteria))
         resolved.update(targets=_targets(library, usage.indices), task_count=len(usage.indices))
         bounded(resolved)
         return case._submit_garment_plan(library, usage.indices, resolved, usage.request_key, digest, usage_id=usage.id)
@@ -400,7 +438,11 @@ class PatrolGeneration(models.Model):
         if line.state == 'generating' and self.env.uid != line.run_id.actor_id.id:
             raise AccessError('巡检执行人不匹配')
         try:
-            return self._patrol_collect_results(line, usage)
+            generating = line.state == 'generating'
+            result = self._patrol_collect_results(line, usage)
+            if generating and usage.restyle_of_usage_id and line.state in ('review', 'failed'):
+                self._patrol_finish_restyle(line, line.state)
+            return result
         except ImageUnavailable:
             # A read-only review must never mutate an existing approval.
             if line.state != 'generating':
@@ -458,6 +500,8 @@ class PatrolGeneration(models.Model):
             for row in self._default_source_charts(passed):
                 image = case._source_chart_image(plan.id, line.snapshot_id, row['task_id'], row['artifact_id'])
                 slots.append(_slot('source_chart', row['task_id'], image))
+        if plan.payload.get('styling_mode', 'strict') != 'strict' and case._styling_job(plan).state == 'abandoned':
+            slots, failed = [], usage.indices
         state = 'generating' if pending else 'review' if slots else 'failed'
         result = dict(slots=slots, failed=failed, skipped=skipped, pending=pending, state=state)
         reasons = []

@@ -423,6 +423,9 @@ class OperationsWorkbench(models.Model):
                 'research_heartbeat_at':fields.Datetime.to_string(t.research_heartbeat_at),
                 'research_gallery_progress':public_gallery_progress(
                     t.research_gallery_progress, library_ids.get(t.id), finished=t.state=='succeeded'), 'attempts': attempt_rows.get(t.id, [])} for t in tasks],
+            'styling_modes': case._styling_modes(case.shop_id.id),
+            'styling_plans': case._styling_summaries(),
+            'styling_versions': case._manual_styling_versions(),
             'image_plan_routes': case._image_plan_routes(snap, artifacts),
             'artifacts': artifacts,
             'media': public_urls(self.env.cr, self.env.company.id, [a['id'] for a in artifacts]),
@@ -738,6 +741,10 @@ class OperationsWorkbench(models.Model):
                    'quality_resolutions': [(t.result.get('visual_qc') or {}).get('status', 'passed') for t in tasks],
                    'before_value': snapshot.payload.get('image_url'),
                    'scope': snapshot.payload.get('item_id'), 'execution_available': False}
+        payload.update(case._manual_version_stamp(plan_id))
+        plan = self.env[PREFIX + 'artifact'].browse(plan_id).exists()
+        if plan and plan.case_id == case and (plan.payload or {}).get('styling_mode', 'strict') != 'strict':
+            payload['styling_digest'] = case._styling_summary(plan)['digest']
         generation_snapshot = tasks[0].snapshot_id
         if generation_snapshot != snapshot:
             plan = self.env[PREFIX + 'artifact'].browse(plan_id).exists()
@@ -835,6 +842,14 @@ class OperationsWorkbench(models.Model):
                 or data.get('case_id') != self.id or data.get('snapshot_id') != generation_snapshot.id or payload.get('snapshot_id') != snap.id
                 or not isinstance(data.get('target_artifact_ids'), list)):
             raise ValidationError('生成计划或商品快照已失效')
+        self._check_manual_version(plan, payload)
+        if data.get('styling_mode', 'strict') != 'strict':
+            if not all(isinstance(image, dict) and image.get('artifact_id') and image.get('sha256') for image in images):
+                raise ValidationError('图片方案来源无效')
+            if payload.get('styling_digest') != self._styling_summary(plan)['digest']:
+                raise ValidationError('搭配核对结果已变化，请重新预览')
+            self._check_styling_approval(plan, [dict(artifact_id=i['artifact_id'], digest=i['sha256'])
+                    for i, resolution in zip(images, resolutions) if resolution != 'source_chart'])
         targets = set()
         generated = iter(zip(ids, hashes))
         chart_digests = set()
@@ -930,6 +945,14 @@ class ImageProposalConfirmation(models.Model):
         if not payload.get('task_ids') and str(task or '').isdigit():
             task = self.env[PREFIX + 'task'].browse(int(task)).exists()
             plan = (task.payload or {}).get('generation_plan_id')
+            if str(plan or '').isdigit():
+                # A single task has neither a group review nor a version stamp.
+                # Resolve its actual plan even when a caller advertises a different ID.
+                source = self.env[PREFIX + 'artifact'].browse(int(plan)).exists()
+                if (not source or source.case_id != task.case_id
+                        or (source.payload or {}).get('styling_mode', 'strict') != 'strict'
+                        or task.case_id._manual_version_stamp(source.id)):
+                    raise ValidationError('请在整组图片方案中确认所选版本')
         if str(plan or '').isdigit() and self.env[PREFIX + 'patrol.usage'].sudo().search_count([
                 ('origin', '=', 'patrol'), ('plan_id', '=', int(plan))], limit=1):
             raise AccessError('巡检生成的图片请在换图审批中确认')

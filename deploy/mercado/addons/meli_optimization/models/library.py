@@ -876,6 +876,22 @@ class GalleryTaskAutomation(models.Model):
         return ref.isdigit() and self.env[PREFIX + 'garment.request'].sudo().search_count(
             [('plan_id', '=', int(ref)), ('case_id', '=', self.case_id.id)], limit=1)
 
+    def _styling_prior_attempts(self):
+        # An expired review may have been explicitly requeued. Count the last
+        # candidate of each superseded request only once across visual rereads.
+        previous = set(self.request_ids.filtered('retry_superseded').mapped('request_id'))
+        if not previous:
+            return 0
+        events = self.env[PREFIX + 'event'].sudo().search([
+            ('task_id', '=', self.id), ('kind', '=', 'image_review_evidence')])
+        spent = {}
+        for event in events:
+            row = event.payload
+            request = row['request_id']
+            if request in previous:
+                spent[request] = max(spent.get(request, 0), row['candidate_attempt_number'])
+        return sum(spent.values())
+
     def _garment_selection(self):
         """Only case-local, immutable v2 plans have a per-composition usage contract."""
         ref = self.payload.get('generation_plan_id')
@@ -892,7 +908,10 @@ class GalleryTaskAutomation(models.Model):
                 or not self.env[PREFIX + 'garment.request'].sudo().search_count(
                     [('plan_id', '=', plan.id), ('case_id', '=', self.case_id.id)], limit=1)):
             raise ValidationError('生成计划或选图已失效')
-        return dict(p, generation_plan_id=ref, plan_digest=plan.digest)
+        selection = dict(p, generation_plan_id=ref, plan_digest=plan.digest)
+        if p.get('styling_mode', 'strict') != 'strict':
+            selection['styling_context'] = self._envelope().get('styling_context')
+        return selection
 
     def _check_garment_report(self, report, candidate, digest, request, status=None, *, attempt=None, number=None):
         from ..domain import validate_garment_report, DomainError
@@ -919,11 +938,18 @@ class GalleryTaskAutomation(models.Model):
                     or alias not in ('candidate_1', 'candidate_2', 'candidate_3')
                     or (attempt and (attempt_id != attempt or alias != f'candidate_{number}'))):
                 raise ValidationError('质检报告与候选尝试不符')
+            if 'styling' in report['usage'] and self._styling_prior_attempts() + int(alias[-1]) > 3:
+                raise ValidationError('已用完三张候选图的生成次数')
             # A resumed review can revise observations but cannot exchange its inputs or output.
             events = self.env[PREFIX + 'event'].sudo().search([
                 ('task_id', '=', self.id), ('kind', '=', 'image_review_evidence')])
             for event in events:
                 prior = event.payload
+                if (prior['candidate_sha256'] == digest and 'styling' in report['usage']
+                        and status in ('passed', 'manual_accepted')):
+                    from ..domain.contracts import styling_hard_failure
+                    if styling_hard_failure(prior['report']):
+                        raise ValidationError('该候选已有商品、构图或人物违规记录，请重新生成')
                 if (prior['candidate_sha256'] == digest and prior['report'].get('length_status') == 'failed'
                         and report.get('length_status') != 'failed'):
                     raise ValidationError('这张候选图已确认长度不符，请重新生成')
@@ -1060,6 +1086,10 @@ class GalleryTaskAutomation(models.Model):
         envelope = super()._envelope()
         if self.task_type == 'image.generate' and (self.status_detail or {}).get('code') in ('host_review_required','host_resume_requested','host_review_resumed','host_color_required','image_decision_requested'):
             envelope['host_progress'] = self.status_detail
+        if self.task_type == 'image.generate' and self.request_ids.filtered('retry_superseded'):
+            spent = self._styling_prior_attempts()
+            if spent and self._styling_for_task():
+                envelope['styling_prior_attempts'] = spent
         if self.task_type != 'image.qc':
             return envelope
         ref, plan_id = self.payload.get('image_artifact_id'), self.payload.get('generation_plan_id')
@@ -1332,6 +1362,10 @@ class CollectionWorkbench(models.Model):
                 or str(task.payload.get('target_artifact_id')) not in [str(i) for i in p.get('target_artifact_ids',[])]
                 or [str(i) for i in p.get('source_artifact_ids',[])] != [str(i) for i in task.payload.get('source_artifact_ids',[])]):
             raise ValidationError('生成计划、图片或原请求无效')
+        if (action == 'regenerate' and p.get('styling_mode', 'strict') != 'strict'
+                and (current.get('review_kind') == 'best_of_budget'
+                     or task._styling_prior_attempts() + evidence['candidate_attempt_number'] >= 3)):
+            raise ValidationError('已用完三张候选图的生成次数，请复核原候选或放弃该计划')
         task._check_garment_report(evidence['report'], str(evidence['candidate_artifact_id']), candidate_sha256,
                                    evidence['request_id'], 'manual_accepted' if action == 'manual_accept' else None,
                                    attempt=evidence['candidate_attempt_id'], number=evidence['candidate_attempt_number'])

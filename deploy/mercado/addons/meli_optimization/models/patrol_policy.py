@@ -10,12 +10,13 @@ from odoo.exceptions import AccessError, ConcurrencyError, ValidationError
 from odoo.addons.meli_platform_adapter.transport import BffError
 
 from .garment_binding import _uuid
-from .garment_generation import _id
+from .garment_generation import _id, _styling_options, STYLING_MODES
 from .optimization import ExactJson, PREFIX, bounded
 from .patrol_run import IDENTITY, LINE, POLICY, RUN
 
 
-_DEFAULTS = dict(timezone='Asia/Shanghai', local_time='02:00', stock_gt=15, orders_lt=3, days_gt=14, size_mode='any')
+_DEFAULTS = dict(timezone='Asia/Shanghai', local_time='02:00', stock_gt=15, orders_lt=3, days_gt=14, size_mode='any',
+                 styling_mode='strict', allow_restyle=False)
 _MODES = ('any', 'broken', 'intact')
 _PAGE = 20
 
@@ -42,6 +43,7 @@ def _values(values):
     if (not isinstance(values, dict) or values.keys() - _DEFAULTS.keys() - {'id', 'name', 'shop_id'}
             or not _id(values.get('shop_id')) or ('id' in values and not _id(values['id']))):
         raise ValidationError('巡检配置无效')
+    _styling_options(values)
     vals = dict(_DEFAULTS, **values)
     if (not isinstance(vals.get('name'), str) or not vals['name'].strip()
             or not _id(vals['stock_gt'], 0) or not _id(vals['orders_lt']) or not _id(vals['days_gt'], 0)
@@ -79,6 +81,8 @@ class PatrolPolicy(models.Model):
     orders_lt = fields.Integer(required=True)
     days_gt = fields.Integer(required=True)
     size_mode = fields.Selection([(s, s) for s in _MODES], required=True)
+    styling_mode = fields.Selection([(s, s) for s in STYLING_MODES], required=True, default='strict')
+    allow_restyle = fields.Boolean(default=False)
     revision = fields.Integer(default=1, required=True)
     next_run_at = fields.Datetime()
     last_scheduled_date = fields.Date()
@@ -215,7 +219,12 @@ class PatrolWorkbench(models.Model):
         page = min(page, max(0, (len(policies) - 1) // _PAGE))
         visible = policies[page * _PAGE:(page + 1) * _PAGE]
         enabled = self._store_feature('patrol_enabled')
-        stamp = ['jobs', page, len(policies), enabled, selected, [[shop.id, shop.name] for shop in shops.values()],
+        from .styling_evidence import EVIDENCE, analysis_companies
+        modes = self._styling_modes(selected)
+        coverage = None
+        if self.env.user.has_group('base.group_system') and self.env.company.id in analysis_companies(self.env):
+            coverage = self.env[EVIDENCE]._coverage()
+        stamp = ['jobs', modes, coverage, page, len(policies), enabled, selected, [[shop.id, shop.name] for shop in shops.values()],
                  [[p.id, p.state, p.revision, str(p.write_date), p.last_run_id.id] for p in visible]]
         downstream, current = self._patrol_downstream(visible.last_run_id, stamp)
         if current == version:
@@ -225,7 +234,7 @@ class PatrolWorkbench(models.Model):
                      last_run_id=p.last_run_id.id, last_run_at=fields.Datetime.to_string(p.last_run_id.create_date),
                      last_state=p.last_run_id.state, counts=p.last_run_id.counts or {},
                      downstream=downstream.get(p.last_run_id.id, {}), diagnostic=p.diagnostic) for p in visible]
-        return dict(rows=rows, total=len(policies), page=page, limit=_PAGE, enabled=enabled, version=current,
+        return dict(rows=rows, styling_modes=modes, styling_gallery=coverage, total=len(policies), page=page, limit=_PAGE, enabled=enabled, version=current,
                     shop=dict(id=selected, name=shops[selected].name) if selected in shops else None)
 
     def _patrol_request(self, action, key, *inputs):
@@ -296,6 +305,7 @@ class PatrolWorkbench(models.Model):
             if prior:
                 ui._patrol_policy(prior['id'], prior['rev'], prior)
                 return prior
+            ui._check_styling_options(shop.id, vals)
             vals.update(company_id=ui.env.company.id, identity=_identity(shop), owner_id=ui.env.uid, request_key=key)
             try:
                 with self.env.cr.savepoint():
@@ -306,6 +316,10 @@ class PatrolWorkbench(models.Model):
             policy = ui._patrol_policy(values['id'], rev, prior)
             if prior:
                 return prior
+            if 'styling_mode' not in values and policy.shop_id == shop:
+                vals.update(styling_mode=policy.styling_mode, allow_restyle=policy.allow_restyle)
+            else:
+                ui._check_styling_options(shop.id, vals)
             if policy.state != 'draft' and policy.shop_id.id != shop.id:
                 raise ValidationError('已启用策略不可更换店铺')
             if policy.state == 'active' and (policy.timezone, policy.local_time) != (vals['timezone'], vals['local_time']):
@@ -347,6 +361,9 @@ class PatrolWorkbench(models.Model):
             policy = ui.env[POLICY].sudo().search([('id', '=', values['id']), ('company_id', '=', ui.env.company.id)])
             if not policy or policy.shop_id.id != shop.id or policy.identity != _identity(shop):
                 raise AccessError('无权预览该策略')
+            if 'styling_mode' not in values:
+                vals.update(styling_mode=policy.styling_mode, allow_restyle=policy.allow_restyle)
+        ui._check_styling_options(shop.id, vals)
         if prior:
             return prior
         day = _utc(fields.Datetime.now()).astimezone(ZoneInfo(vals['timezone'])).date()

@@ -551,7 +551,7 @@ class Task(models.Model):
         resume = events.search(domain + [('kind', '=', 'resume')], order='id desc', limit=1)
         return bool(resume and resume.payload == {'code': 'window_registration_failed', 'epoch': self.lease_epoch})
 
-    def claim(self, capabilities):
+    def claim(self, capabilities, styling_version=None):
         self._authorize('worker')
         scoped = self.env.user.has_group('meli_optimization.group_research_worker') and not self.env.su and not self.env.user.has_group('base.group_system')
         if self.env.user.has_group('meli_optimization.group_research_worker') and not scoped:
@@ -610,6 +610,8 @@ class Task(models.Model):
             # A result checkpoint may have committed just before the final receipt.
             # Only the original image journal can finish it without another edit.
             if task.task_type == 'image.generate' and task.state == 'running' and task._saved_image_result():
+                continue
+            if task.task_type in ('image.generate', 'image.qc') and not task._styling_ready(styling_version):
                 continue
             if task.state == 'queued':
                 task._transition('running')

@@ -269,12 +269,20 @@ class OptimizationAPI(http.Controller):
             if target is not None and (type(target) is not int or target < 1):
                 raise ValueError('Invalid target task')
             tasks = record('task', target) if target is not None else request.env[PREFIX + 'task']
-            return reply(tasks.claim(data['capabilities']))
+            return reply(tasks.claim(data['capabilities'], data.get('styling_version')))
         return operation(run)
 
     @http.route('/internal/meli-optimization/tasks/<int:task_id>/claim', type='http', auth='meli_optimization', methods=['POST'], csrf=False)
     def claim_target(self, task_id):
-        return operation(lambda: reply(record('task', task_id).claim(body()['capabilities'])))
+        def run():
+            data = body()
+            return reply(record('task', task_id).claim(data['capabilities'], data.get('styling_version')))
+        return operation(run)
+
+    @http.route('/internal/meli-optimization/styling/<string:action>', type='http',
+                auth='meli_optimization', methods=['POST'], csrf=False)
+    def styling(self, action):
+        return operation(lambda: reply(request.env[PREFIX + 'case']._styling_rpc(action, body())))
 
     @http.route('/internal/meli-optimization/tasks/<int:task_id>/recover-lease', type='http', auth='meli_optimization', methods=['POST'], csrf=False)
     def recover_lease(self, task_id):

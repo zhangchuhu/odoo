@@ -50,3 +50,8 @@ from . import patrol_publish
 from . import patrol_recovery
 
 from . import library_binding
+from . import styling_revision
+
+from . import styling_evidence, styling_plan
+from . import styling_manual
+from . import styling_feedback

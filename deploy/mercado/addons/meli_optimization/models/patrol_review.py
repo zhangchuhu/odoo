@@ -102,6 +102,12 @@ class PatrolReview(models.Model):
                         result_hashes=[bounded(t.result) for t in tasks])
         # Include warnings in the approval digest. A subsequent change requires
         # a new preview, while existing unchanged approvals keep their digest.
+        if usage.plan_id.payload.get('styling_mode', 'strict') != 'strict':
+            manifest['styling_digest'] = bounded(self._styling_summary(usage.plan_id))
+        if usage.restyle_of_usage_id:
+            observed = line.decision.get('selection', {}).get('fingerprint', bounded({}))
+            if observed != bounded(self._library_preferences(line.decision['target'])):
+                manifest['library_preference_changed'] = True
         if 'binding_change' in result:
             manifest['binding_change'] = result['binding_change']
         if result.get('snapshot_changed'):
@@ -150,6 +156,7 @@ class PatrolReview(models.Model):
         changed = bool(reference['garment_id'] and self.env[PREFIX + 'garment'].browse(
             reference['garment_id']).current_version_id.id != reference['version_id'])
         return dict(manifest, state=line.state, revision=line.revision, shop_name=line.shop_id.name,
+                    **self._patrol_versions(line, usage, manifest),
                     manual_reviews=self._patrol_manual_reviews(manifest['default_slots']),
                     run_id=line.run_id.id, target=line.decision['target'], reference=reference,
                     reference_artifact_ids=plan['source_artifact_ids'], version_changed=changed,
@@ -193,6 +200,8 @@ class PatrolReview(models.Model):
         handoff = dict(plan_id=plan_id, task_ids=outstanding, actor_id=self.env.uid,
                        at=fields.Datetime.to_string(fields.Datetime.now()))
         with self.env.cr.savepoint():
+            if usage.restyle_of_usage_id:
+                self._patrol_finish_restyle(line, 'review')
             line._set(dict(state='review', revision=line.revision + 1, next_retry_at=False,
                            decision=dict(line.decision, partial_review=handoff)))
             manifest = self._patrol_manifest(line, usage, scope, line.revision)
@@ -209,14 +218,14 @@ class PatrolReview(models.Model):
     def _patrol_review_action(self, action, line_id, rev, key, **inputs):
         if not _id(rev):
             raise ValidationError('审批版本无效')
-        line = self._patrol_review_line(line_id, writer=action in ('draft', 'approve'))
+        line = self._patrol_review_line(line_id, writer=action in ('draft', 'approve', 'restyle', 'select_version'))
         ui, key, request, prior = self._patrol_request(action, key, line_id, rev, inputs)
         if prior:
             return prior
         if line.state != 'review' or line.revision != rev:
             raise ValidationError('审批单已变化，请刷新')
         line = line.with_env(ui.env).sudo()
-        scope = ui._patrol_scope(line) if action in ('draft', 'approve') else None
+        scope = ui._patrol_scope(line) if action in ('draft', 'approve', 'restyle', 'select_version') else None
 
         # Read the marketplace before acquiring any product lock. Serialize with
         # changes to binding, SKU membership, task results and other reviewers.
@@ -236,7 +245,9 @@ class PatrolReview(models.Model):
             ui._bindings().browse(binding_id)._lock()
         vals = dict(revision=rev + 1, next_retry_at=False, retry_count=0, reasons=[])
         event = dict(action=action, actor_id=ui.env.uid, at=fields.Datetime.to_string(fields.Datetime.now()))
-        if action in ('draft', 'approve'):
+        if action in ('restyle', 'select_version'):
+            ui._patrol_change_version(action, line, usage, scope, inputs, event, key, vals)
+        elif action in ('draft', 'approve'):
             draft = action == 'draft'
             # Compare all displayed evidence, including omitted slots, before
             # applying edits to the same collection of validated results.
@@ -250,6 +261,7 @@ class PatrolReview(models.Model):
             if not draft:
                 if (manifest['failed'] or manifest['skipped']) and not inputs['accept_partial']:
                     raise ValidationError('请确认排除失败和跳过的构图')
+                case._check_styling_approval(usage.plan_id, manifest['slots'])
                 ui._patrol_confirm_manifest(line, usage, manifest, vals, event, inputs['accept_partial'])
         else:
             generation = ui._patrol_collect(line)
@@ -266,6 +278,8 @@ class PatrolReview(models.Model):
                 vals.update(state='preparing', decision=decision, manifest=None, manifest_revision=0,
                             redo_checkpoint=dict(stage='queued', usage_id=usage.id))
         line._set(vals)
+        if action in ('restyle', 'redo', 'skip'):
+            ui._styling_feedback(usage.plan_id, action, key)
         response = dict(state=line.state, revision=line.revision, confirmation_id=line.confirmation_id.id,
                         digest=(line.manifest or {}).get('digest'), publish_enabled=ui._store_feature('patrol_publish_enabled'))
         return ui._patrol_receipt(line, key, request, response)
@@ -295,7 +309,7 @@ class PatrolReview(models.Model):
         self._patrol_check_attempt(line, usage)
         if (line.state != 'preparing' or self.env.uid != run.actor_id.id or line.confirmation_id
                 or usage.state != 'used' or line.redo_checkpoint['usage_id'] != usage.id
-                or (usage.decision or {}).get('action') != 'redo'):
+                or (usage.decision or {}).get('action') != line.redo_checkpoint.get('kind', 'redo')):
             raise AccessError('巡检重做状态或执行人不匹配')
         now = fields.Datetime.now()
         if not self._store_feature('patrol_enabled'):
@@ -336,7 +350,13 @@ class PatrolReview(models.Model):
                     line._set(dict(redo_checkpoint=cp, reasons=[code], retry_count=line.retry_count + 1,
                                    next_retry_at=fields.Datetime.now() + timedelta(seconds=delay)))
                     return dict(state=line.state, code=code)
+            if cp.get('kind') == 'restyle':
+                self._patrol_finish_restyle(line, 'check')
+                if isinstance(exc, ValidationError):
+                    code = 'generation_changed'
             decision = dict(line.decision, eligible=False, reasons=[code], redo=dict(stage='incomplete', code=code))
+            if code == 'generation_changed':
+                decision.update(generation_error=str(exc))
             line._set(dict(state='check', reasons=[code], decision=decision, redo_checkpoint=None, next_retry_at=False))
             return dict(state=line.state, code=code)
 
@@ -354,6 +374,14 @@ class PatrolReview(models.Model):
         result, _, state = self._patrol_screen(target, qty, orders, timestamp(cp['end']), line.run_id.criteria)
         redo = dict(result, stage='complete', orders=orders, sku_qty=qty, checked_at=cp['end'])
         decision = dict(line.decision, eligible=result['eligible'], reasons=result['reasons'], redo=redo)
+        if cp.get('kind') == 'restyle':
+            if result['eligible']:
+                try:
+                    with self.env.cr.savepoint():
+                        return self._patrol_reserve_restyle(line, cp, decision)
+                except (AccessError, ValidationError, OSError) as exc:
+                    raise ValidationError('原素材或授权已变化，请重新选图') from exc
+            self._patrol_finish_restyle(line, 'missed')
         if result['eligible']:
             state = 'preparing'
             for name in ('reference', 'allocation', 'selection', 'category', 'generation', 'candidate_count', 'expected_revision'):

@@ -51,3 +51,8 @@ from . import test_patrol_browser
 from . import test_patrol_publish
 from . import test_patrol_recovery
 from . import test_patrol_e2e
+from . import test_styling_revision
+from . import test_styling_manual
+
+from . import test_styling_feedback
+from . import test_styling_host
