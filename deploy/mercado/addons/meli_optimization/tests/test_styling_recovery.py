@@ -33,6 +33,17 @@ class TestStylingRecovery(base.GarmentSelectionCase):
         self.assertEqual(report['issue'], 'retry_wait')
         self.assertTrue(report['next_at'])
         self.assertFalse(report['can_switch'])
+        for attempt, batch in ((2, 'product'), (1, 'scene')):
+            running = dict(self.lease, progress='running', batch_kind=batch, attempt=attempt)
+            with self.assertRaises(ValidationError):
+                self.rpc('heartbeat', dict(running, diagnostic='untrusted'))
+            self.rpc('heartbeat', running)
+            report = self.case._styling_summary(self.plan)
+            self.assertFalse(report['issue'] or report['diagnostic'] or report['next_at'])
+            self.assertEqual((report['attempt'], report['batch_kind']), (attempt, batch))
+            if attempt == 2:
+                self.rpc('heartbeat', dict(self.lease, progress='correcting', batch_kind='product',
+                                           attempt=3, diagnostic='product_invalid'))
         self.rpc('fail', dict(self.lease, exhausted=True, diagnostic='product_invalid'))
         report = self.case._styling_summary(self.plan)
         self.assertEqual(report['state'], 'needs_review')

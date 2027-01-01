@@ -103,7 +103,11 @@ class PatrolReview(models.Model):
         # Include warnings in the approval digest. A subsequent change requires
         # a new preview, while existing unchanged approvals keep their digest.
         if usage.plan_id.payload.get('styling_mode', 'strict') != 'strict':
-            manifest['styling_digest'] = bounded(self._styling_summary(usage.plan_id))
+            summary = self._styling_summary(usage.plan_id)
+            # Sign the original approval fields only. UI progress can change independently.
+            fields_to_sign = ('mode', 'requested', 'state', 'switch_reason', 'look', 'votes', 'reasons',
+                              'checks', 'anchor_id', 'diagnostic', 'accepted', 'review_ids', 'digest')
+            manifest['styling_digest'] = bounded({key: summary[key] for key in fields_to_sign})
         if usage.restyle_of_usage_id:
             observed = line.decision.get('selection', {}).get('fingerprint', bounded({}))
             if observed != bounded(self._library_preferences(line.decision['target'])):

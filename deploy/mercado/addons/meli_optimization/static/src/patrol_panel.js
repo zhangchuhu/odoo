@@ -294,6 +294,7 @@ export class PatrolPanel extends Component {
             form.styling_mode = policy ? policy.styling_mode || 'strict' : 'coordinate';
             form.allow_restyle = Boolean(policy?.allow_restyle);
             form.allow_fallback = !policy || (form.styling_mode !== 'strict' && policy.allow_fallback === true);
+            this.fallbackConsent = form.allow_fallback;
         }
         Object.assign(this.state,blankDetail(),{view:'edit',form,rev:policy?.rev || 0,status:policy?.state || 'draft',
             saved:null,instant:false,error:'',notice:''});
@@ -307,9 +308,9 @@ export class PatrolPanel extends Component {
     changeStyling(mode, allow=false, fallback) {
         if (this.state.writing || !this.state.jobs.styling_modes?.includes(mode)) return;
         const form = this.state.form;
-        const consent = fallback ?? (form.styling_mode === 'strict' || form.allow_fallback);
+        this.fallbackConsent = fallback ?? this.fallbackConsent ?? form.allow_fallback;
         this.change('styling_mode',mode);
-        form.allow_fallback = mode !== 'strict' && consent;
+        form.allow_fallback = mode !== 'strict' && this.fallbackConsent;
         this.state.form.allow_restyle = mode === 'coordinate' && allow;
     }
     change(key,value) {

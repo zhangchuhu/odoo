@@ -154,9 +154,30 @@ _SCENE = (
 )
 
 
+class _BatchProgress:
+    """Only send running updates when a retry has left visible progress behind."""
+
+    def __init__(self, send, *, track=True):
+        self.send = send
+        self.track = track
+        self.last = None
+
+    def running(self, kind, attempt):
+        if self.track and self.last and self.last != (kind, attempt):
+            self.send(progress='running', batch_kind=kind, attempt=attempt)
+            self.last = (kind, attempt)
+
+    def retry(self, kind, attempt, code):
+        self.send(progress='retry_wait' if code == 'network' else 'correcting',
+                  diagnostic=code, batch_kind=kind, attempt=attempt)
+        self.last = (kind, None)
+
+
 def _observe_batch(batch, kind, prompt, schema, validate, *, reader, progress, load, diagnostic):
     """One shared budget for transport errors, format repairs and source verification."""
     instruction = prompt
+    if progress:
+        progress.running(kind, 1)
     for attempt in range(1, 4):
         try:
             images = load(batch) if load else batch
@@ -178,10 +199,11 @@ def _observe_batch(batch, kind, prompt, schema, validate, *, reader, progress, l
             raise ObservationFailure(code)
         transient = code == 'network'
         if progress:
-            progress(progress='retry_wait' if transient else 'correcting', diagnostic=code,
-                     batch_kind=kind, attempt=attempt + 1)
+            progress.retry(kind, attempt + 1, code)
         if transient:
             time.sleep(30)
+            if progress:
+                progress.running(kind, attempt + 1)
         else:
             instruction = (prompt + ' Previous response failed validation. Reinspect this batch and return '
                            'the complete corrected JSON. Check exact keys, enums, IDs, panel and role order, '
@@ -295,6 +317,8 @@ def _observations(raw, ids, product, locks):
 
 def observe_gallery(targets, sources=(), *, reader=None, progress=None, load=None):
     """Analyze each image once, except a repeated visual baseline for long sets."""
+    # Source-free evidence jobs have no visible batch status to reset.
+    progress = _BatchProgress(progress, track=bool(sources)) if progress else None
     product = _product(sources, reader, progress=progress, load=load) if sources else None
     locks = set(product['locked']) if product else set()
     results, scenes = [], []
@@ -322,6 +346,7 @@ def observe_gallery(targets, sources=(), *, reader=None, progress=None, load=Non
 
 def check_gallery(targets, look, *, reader=None, progress=None, load=None):
     """Only compare visible features across actual candidates, with the anchor first."""
+    progress = _BatchProgress(progress) if progress else None
     expected = {k: v for k, v in look.get('look', {}).items() if k in rules.LOOKS and v in rules.LOOKS[k]}
     identity = ('Check continuity of the one new adult model.' if look.get('model_policy') == 'replace'
                 else 'Preserve different original roles. Different people are permitted.')

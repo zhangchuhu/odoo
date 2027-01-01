@@ -223,6 +223,27 @@ class TestStylingPartialReview(PatrolReviewCase):
         self.api._styling_rpc('complete', dict(request, result=dict(product={}, scenes=scenes)))
         self.assertEqual(self.job.state, 'ready')
 
+    def test_reviewed_approval_preserves_legacy_digests(self):
+        job = self.job
+        job._set(dict(state='reviewed', group_report={'items': {'1': 'pass'}}, review_ids=['1']))
+        digest = bounded([job.look_digest, job.candidates, job.group_report, job.state, job.review_revision, job.accepted])
+        look = job.look
+        legacy = dict(mode=look['effective_mode'], requested='coordinate', state='reviewed',
+                      switch_reason=look.get('switch_reason'), look=look.get('look', {}),
+                      votes=look.get('votes', {}), reasons=look.get('reasons', []), checks={'1': 'pass'},
+                      anchor_id=False, diagnostic=False, accepted=[], review_ids=['1'], digest=digest)
+        self.assertEqual(self.api._styling_summary(self.plan)['digest'], digest)
+        result = dict(state='review', slots=[], skipped=[], failed=[])
+        with patch.object(type(self.api), '_patrol_collect', return_value=result), patch.object(
+                type(self.api), '_patrol_order_manifest', side_effect=lambda line, manifest, *a, **kw: manifest):
+            def signed():
+                return self.api._patrol_manifest(self.line, self.usage, {}, self.line.revision)['styling_digest']
+            self.assertEqual(signed(), bounded(legacy))
+            job._set(dict(lease_epoch=job.lease_epoch + 1, attempt=3, batch_kind='checking'))
+            self.assertEqual(signed(), bounded(legacy))
+            job._set(dict(review_revision=job.review_revision + 1))
+            self.assertNotEqual(signed(), bounded(legacy))
+
     def test_partial_handoff_reviews_only_remaining_candidates(self):
         order = []
         for i, task in enumerate(self.images[:-1]):

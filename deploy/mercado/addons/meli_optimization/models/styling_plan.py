@@ -187,6 +187,11 @@ class StylingCase(models.Model):
                 checks[row['id']] = 'unknown'
         retry = job.state == 'needs_review' or (job.state in ('pending', 'checking') and job.failures > 0)
         switch = bool(retry and not look and job.issue == 'scene_invalid' and job._untouched())
+        # Reviewed digests are persisted on approved proposals. Keep their original
+        # inputs, while fencing recovery actions against stale worker leases.
+        digest_values = [job.look_digest, job.candidates, job.group_report, job.state, job.review_revision, job.accepted]
+        if job.state != 'reviewed':
+            digest_values.extend([job.mode_override, job.lease_epoch, job.failures, job.issue])
         return dict(mode=look.get('effective_mode', job.mode_override or mode), requested=mode, requested_mode=mode,
                     state=job.state, can_retry=retry, can_switch=switch, failures=job.failures,
                     issue=job.issue, attempt=job.attempt, batch_kind=job.batch_kind,
@@ -198,8 +203,7 @@ class StylingCase(models.Model):
                     votes=look.get('votes', {}), reasons=look.get('reasons', []), checks=checks,
                     anchor_id=job.anchor_id.id, diagnostic=job.diagnostic, accepted=list(job.accepted or {}),
                     review_ids=job.review_ids or [],
-                    digest=bounded([job.look_digest, job.candidates, job.group_report, job.state, job.review_revision,
-                                    job.accepted, job.mode_override, job.lease_epoch, job.failures, job.issue]))
+                    digest=bounded(digest_values))
 
     def _invalidate_styling_confirmation(self, plan):
         job = self._styling_job(plan)
@@ -393,14 +397,17 @@ class StylingCase(models.Model):
         if action == 'heartbeat':
             updates = dict(lease_until=now + timedelta(seconds=180))
             if 'progress' in data:
-                if (data['progress'] not in ('correcting', 'retry_wait') or data.get('diagnostic') not in ISSUES
-                        or type(data.get('attempt')) is not int or data['attempt'] not in (2, 3)
+                progress = data['progress']
+                running = progress == 'running'
+                if (progress not in ('correcting', 'retry_wait', 'running')
+                        or (data.get('diagnostic') is not None if running else data.get('diagnostic') not in ISSUES)
+                        or type(data.get('attempt')) is not int or data['attempt'] not in ((1, 2, 3) if running else (2, 3))
                         or data.get('batch_kind') not in ('product', 'scene', 'checking')):
                     raise ValidationError('无效的搭配进度')
                 if kind != 'evidence':
-                    updates.update(issue=data['progress'], attempt=data['attempt'], batch_kind=data['batch_kind'],
-                                   diagnostic=data['diagnostic'], next_at=now + timedelta(seconds=30)
-                                   if data['progress'] == 'retry_wait' else False)
+                    updates.update(issue=False if running else progress, attempt=data['attempt'], batch_kind=data['batch_kind'],
+                                   diagnostic=False if running else data['diagnostic'],
+                                   next_at=now + timedelta(seconds=30) if progress == 'retry_wait' else False)
             row._set(updates)
         elif action == 'fail':
             exhausted = data.get('exhausted') is True

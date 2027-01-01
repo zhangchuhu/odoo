@@ -2056,13 +2056,16 @@ test('smart generation sends explicit fallback consent in preview and submission
     await ui.changeStyling('coordinate',true,false);
     assert.equal(mix.key,null);
     assert.equal(calls[1][1].allow_restyle,true);
-    await ui.changeStyling('restyle');
+    await ui.changeStyling('strict');
     assert.equal(calls[2][1].allow_fallback,false);
+    await ui.changeStyling('restyle');
+    assert.equal(mix.allow_fallback,false);
+    assert.equal(calls[3][1].allow_fallback,false);
     mix.retry='unknown';
     await ui.changeStyling('restyle',false,true);
-    assert.equal(calls.length,3);
+    assert.equal(calls.length,4);
     await ui.submitGarmentGeneration();
-    assert.deepEqual(calls[3],['workbench_garment_generate',calls[2][1]]);
+    assert.deepEqual(calls[4],['workbench_garment_generate',calls[3][1]]);
 });
 
 test('smart task badges show group blockers without replacing terminal states or host review', ()=>{

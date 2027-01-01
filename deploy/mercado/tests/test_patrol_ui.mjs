@@ -873,12 +873,18 @@ test('patrol policy preserves old consent and binds explicit fallback to preview
     p.state.jobs.styling_modes=['strict','coordinate','restyle'];
     p.edit({id:9,styling_mode:'coordinate'});
     assert.equal(p.state.form.allow_fallback,false);
+    p.changeStyling('strict');
+    p.changeStyling('restyle');
+    assert.equal(p.state.form.allow_fallback,false);
     p.edit();
     assert.equal(p.state.form.allow_fallback,true);
     await p.preview();
     assert.equal(p.state.run.criteria.allow_fallback,true);
     p.changeStyling('coordinate',true,false);
     assert.equal(p.state.run,null);
+    p.changeStyling('strict');
+    p.changeStyling('coordinate',true);
+    assert.equal(p.state.form.allow_fallback,false);
     await p.save(false);
     const values=calls.find(([m])=>m==='workbench_patrol_save')[1][0];
     assert.equal(values.allow_fallback,false);

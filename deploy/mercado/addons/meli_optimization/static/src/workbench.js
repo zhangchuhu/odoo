@@ -2041,9 +2041,10 @@ export class OptimizationWorkbench extends Component {
     changeStyling(mode, allow=false, fallback) {
         const mix = this.state.garments.mix;
         if (this.state.loading || mix.retry || !this.state.detail.styling_modes?.includes(mode)) return;
-        const consent = fallback ?? (mix.styling_mode === 'strict' || mix.allow_fallback !== false);
+        // Keep the user's choice while strict mode hides the checkbox. The request
+        // builder always sends false for strict mode.
         Object.assign(mix,{styling_mode:mode,allow_restyle:mode === 'coordinate' && allow,
-            allow_fallback:mode !== 'strict' && consent,preview:null,key:null});
+            allow_fallback:fallback ?? mix.allow_fallback ?? true,preview:null,key:null});
         return this.previewGarmentSelection();
     }
     buildGarmentSelection() {

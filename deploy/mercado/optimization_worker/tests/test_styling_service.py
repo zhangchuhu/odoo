@@ -192,6 +192,47 @@ class Service(unittest.TestCase):
         self.assertEqual(self.calls[-1], ('fail', dict(self.lease, kind='analysis',
                                                        diagnostic='scene_invalid', exhausted=True)))
 
+    def test_progress_clears_on_resume_and_next_batch_only(self):
+        self.claim.update(kind='analysis', sources=[dict(self.ref, id='2')])
+        self.client.artifact.return_value.pop('id')
+        lease = dict(self.lease, kind='analysis')
+        events = []
+        responses = iter([{'unexpected': True}, dict(PRODUCT, locked=[]), observation(scene())])
+
+        def read(batch, prompt):
+            events.append(self.calls[-1])
+            if len(events) == 1:
+                raise TimeoutError()
+            return next(responses)
+
+        with patch.object(vision.time, 'sleep') as delay:
+            service.run_one(self.client, reader=read)
+        delay.assert_called_once_with(30)
+        self.assertEqual(self.calls[1:-1], [
+            ('heartbeat', dict(lease, batch_kind='product', diagnostic='network', progress='retry_wait', attempt=2)),
+            ('heartbeat', dict(lease, batch_kind='product', progress='running', attempt=2)),
+            ('heartbeat', dict(lease, batch_kind='product', diagnostic='product_invalid', progress='correcting', attempt=3)),
+            ('heartbeat', dict(lease, batch_kind='scene', progress='running', attempt=1))])
+        self.assertEqual(events, [self.calls[i] for i in (0, 2, 3, 4)])
+        self.assertEqual(self.calls[-1][0], 'complete')
+
+    def test_review_resets_correcting_once_across_later_batches(self):
+        self.claim.update(kind='checking', targets=[dict(self.ref, id=str(i)) for i in range(1, 11)])
+        self.client.artifact.return_value.pop('id')
+        lease = dict(self.lease, kind='checking')
+
+        def read(batch, prompt):
+            if len(self.calls) == 1:
+                return {}
+            return {'items': {row['id']: 'pass' for row in batch}}
+
+        service.run_one(self.client, reader=read)
+        self.assertEqual(self.calls[1:-1], [
+            ('heartbeat', dict(lease, batch_kind='checking', diagnostic='checking_failed',
+                               progress='correcting', attempt=2)),
+            ('heartbeat', dict(lease, batch_kind='checking', progress='running', attempt=1))])
+        self.assertEqual(self.calls[-1][0], 'complete')
+
     def test_progress_outage_and_mixed_retry_budget(self):
         post = self.client.request.side_effect
 
