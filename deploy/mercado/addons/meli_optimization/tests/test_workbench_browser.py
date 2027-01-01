@@ -867,6 +867,40 @@ class WorkbenchBrowserCase(HttpCase):
                 })().catch(e=>console.error(e));
             """, login='admin', timeout=45)
 
+    def test_gallery_style_editor(self):
+        _prepare_gallery_browser(self)
+        ui = self.env['meli.optimization.case']
+        detail = ui.workbench_collection_create(dict(name='Gallery style', garment='test dress',
+                                                     source_url='https://example.test/source', site_id='MLM'))
+        entry = self.env['meli.optimization.library']._append(dict(company_id=self.env.company.id,
+            case_id=detail['id'], snapshot_id=detail['snapshot']['id'], name='TestStyle', site_id='MX',
+            result_hash='style', payload=dict(images=[], research_candidate=dict(title='Vintage'))))
+        action = self.env.ref('meli_optimization.workbench_action').id
+        self.browser_js(f'/odoo/action-{action}', """
+            (async () => {
+                const wait = async fn => {
+                    for (let i=0; i<120; i++) {
+                        const value=fn();
+                        if (value) return value;
+                        await new Promise(resolve=>setTimeout(resolve,100));
+                    }
+                    throw Error('Missing style action ' + document.body.innerText.slice(0,600));
+                };
+                const click = async text => (await wait(() => [...document.querySelectorAll('.meli-workbench button')]
+                    .find(el => el.innerText.trim().endsWith(text) && !el.disabled))).click();
+                await click('爆款图库');
+                await click('修改款式');
+                const select = await wait(() => document.querySelector('.mw-style-edit select'));
+                select.value = 'dress';
+                select.dispatchEvent(new Event('change', {bubbles:true}));
+                await click('确认款式');
+                await wait(() => document.querySelector('.mw-library-category')?.innerText.includes('人工确认'));
+                console.log('test successful');
+            })().catch(error=>console.error(error));
+        """, login='admin')
+        entry.invalidate_recordset()
+        self.assertEqual(entry.style_review['category'], 'dress')
+
     def test_detail_link_form_submits_and_cancels(self):
         self.env.ref('base.user_admin').write({'group_ids': [
             (4, self.env.ref('meli_optimization.group_editor').id)]})

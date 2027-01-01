@@ -2035,7 +2035,10 @@ class CollectionWorkbench(models.Model):
                     elif allow_same_gallery:
                         vals['gallery_state']='complete'
                     if existing:
-                        existing._set({'payload':payload,'gallery_state':vals['gallery_state']})
+                        updates = dict(payload=payload, gallery_state=vals['gallery_state'])
+                        if existing.style_review and existing.style_review['source'] != 'manual':
+                            updates['style_review'] = dict(source='queued', revision=existing.style_review['revision'] + 1)
+                        existing._set(updates)
                         entry=existing
                     else:
                         entry=library._append(vals)
@@ -2211,7 +2214,7 @@ class CollectionWorkbench(models.Model):
         """Only project searchable metadata for authorized, non-superseded IDs."""
         if not entries:
             return {}
-        entries.flush_recordset(['payload', 'company_id', 'collection_archived'])
+        entries.flush_recordset(['payload', 'company_id', 'collection_archived', 'style_review'])
         metadata = [
             'platform', 'item_id', 'title', 'url', 'visual_category', 'visual_features', 'feature_source',
             'price_display', 'price', 'price_observed_at', 'listed_at', 'listing_date', 'sold_display',
@@ -2225,13 +2228,13 @@ class CollectionWorkbench(models.Model):
                          WHERE key = ANY(%s)),
                    payload->'source_snapshot'->>'source_sku',
                    payload->'source_snapshot'->>'seller_sku',
-                   payload ? 'research_candidate'
+                   payload ? 'research_candidate', style_review - 'history' - 'ai'
               FROM meli_optimization_library
              WHERE company_id = %s AND collection_archived IS NOT TRUE AND id = ANY(%s)
         """, [metadata, self.env.company.id, entries.ids])
-        return {key: {'source_snapshot': {'source_sku': sku or seller},
+        return {key: {'style_review': review, 'source_snapshot': {'source_sku': sku or seller},
                       **({'research_candidate': candidate} if frozen else {})}
-                for key, candidate, sku, seller, frozen in self.env.cr.fetchall()}
+                for key, candidate, sku, seller, frozen, review in self.env.cr.fetchall()}
 
     def _legacy_library_matches(self, entries):
         matches = defaultdict(list)
@@ -2297,7 +2300,12 @@ class CollectionWorkbench(models.Model):
                 'feature_source': value('feature_source'), 'visual_features': value('visual_features', 'visual_category')})
             if faceted:
                 platform = categories.platform_key(value('platform'))
-                style, source_type = categories.classify_style(dict(candidate, title=title))
+                review = payloads[e.id].get('style_review') or {}
+                style, source_type = categories.display(dict(candidate, title=title), review)
+                rows[-1].update(style_reason=categories.REASONS.get(review.get('reason'), ''),
+                                style_code=review.get('category'),
+                                style_observed=categories.CATEGORIES.get(review.get('observed'), ''),
+                                style_title=categories.STYLES.get(review.get('title_style'), ''))
                 rows[-1].update(style_key=style, style_label=categories.STYLES[style],
                                 style_source=source_type, platform_key=platform,
                                 platform_label=categories.PLATFORMS[platform],
@@ -2394,6 +2402,8 @@ class CollectionWorkbench(models.Model):
                        gallery_state=entry.gallery_state or 'legacy',
                        source_image_artifact_ids=source.get('source_image_artifact_ids') or [])
         if faceted:
+            for entry, row in zip(page, rows):
+                row['style_stamp'] = entry._style_stamp()
             self._library_binding_counts(page, rows)
         self._restore_library_ratings(page, rows, candidates)
         if not paginated:
@@ -2405,6 +2415,7 @@ class CollectionWorkbench(models.Model):
         result['media'] = public_urls(self.env.cr, self.env.company.id, image_ids, ('300', '800'))
         if faceted:
             result['facets'] = facets
+            result['style_choices'] = list(categories.CATEGORIES.items())
         return result
 
     @api.model

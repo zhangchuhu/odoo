@@ -1780,3 +1780,51 @@ class LibraryCase(TransactionCase):
             self.ui.workbench_library_generate(destination['id'], library_id, [0], [source.id], destination['revision'])
         self.assertEqual(artifacts.search_count(domain), before)
         self.assertFalse(self.env['meli.optimization.task'].search(domain))
+
+    def test_image_style_priority_and_manual_revision(self):
+        from ..domain.library_categories import decide
+        observation = dict(category='dress', certainty='clear', evidence=[0])
+        self.assertEqual(decide({'title':'Vintage Formal'}, observation, 1)['category'], 'dress')
+        self.assertEqual(decide({'title':'Conjunto de pantalones'}, observation, 1)['reason'], 'title_conflict')
+        self.assertEqual(decide({'title':'Mini Dress'}, dict(observation, certainty='uncertain'), 1)['category'], 'unknown')
+        self.assertEqual(decide({'title':'Falda'}, dict(observation, category='womens_skirt_set'), 1)['category'], 'womens_skirt_set')
+        with self.assertRaises(ValueError):
+            decide({}, dict(observation, evidence=[1]), 1)
+        self.env['ir.config_parameter'].sudo().set_param('meli_optimization.library_style_companies', self.env.company.id)
+        entry = self._rated_entry()
+        original = entry.payload
+        def row():
+            return self.ui.workbench_library(filters={'withFacets':True})['rows'][0]
+        self.assertEqual(row()['style_key'], 'pending')
+        first = row()['style_stamp']
+        self.assertTrue(entry._apply_style_observation(first, observation))
+        self.assertEqual(row()['style_key'], 'dress')
+        with self.assertRaises(ValidationError):
+            self.ui.workbench_library_set_style(entry.id, first, 'top')
+        self.ui.workbench_library_set_style(entry.id, row()['style_stamp'], 'womens_shorts_set')
+        self.assertEqual(row()['style_source'], 'manual')
+        self.assertEqual(row()['style_key'], 'pants_set')
+        self.assertEqual(entry.style_review['ai']['category'], 'dress')
+        self.assertFalse(entry._apply_style_observation(entry._style_stamp(), observation))
+        self.assertEqual(entry.payload, original)
+        with self.assertRaises(ValidationError):
+            self.ui.workbench_library_set_style(entry.id, row()['style_stamp'], 'bogus')
+
+    def test_gallery_style_retry_access_and_stale_results(self):
+        from odoo.exceptions import AccessError
+        self.env['ir.config_parameter'].sudo().set_param('meli_optimization.library_style_companies', self.env.company.id)
+        entry = self._rated_entry()
+        stamp = entry._style_stamp()
+        self.assertFalse(entry._apply_style_observation(stamp, None))
+        self.assertEqual(entry.style_review['attempts'], 1)
+        self.assertTrue(entry.style_review['retry_at'])
+        with self.assertRaises(AccessError):
+            self.ui.with_user(self.env.ref('base.public_user')).workbench_library_set_style(entry.id, stamp, 'dress')
+        self.ui.workbench_library_set_style(entry.id, stamp, 'dress')
+        self.assertFalse(entry._apply_style_observation(stamp, dict(category='pants', certainty='clear', evidence=[0])))
+        self.assertEqual(entry.style_review['category'], 'dress')
+        with self.assertRaises(ValidationError):
+            self.ui.workbench_library_set_style(entry.id, stamp, 'pants')
+        entry._set(dict(collection_archived=True))
+        with self.assertRaises(ValidationError):
+            self.ui.workbench_library_set_style(entry.id, entry._style_stamp(), 'pants')

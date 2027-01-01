@@ -1160,7 +1160,25 @@
     <strong t-esc="entry.style_label"/>
     <small t-if="entry.style_source === 'title'">标题推断</small>
     <small t-if="entry.style_source === 'unknown'">款式信息不足或有冲突</small>
+    <small t-if="entry.style_source === 'ai' and entry.style_key !== 'unknown'">AI 图片识别</small>
+    <small t-if="entry.style_source === 'manual'">人工确认</small>
+    <small t-if="entry.style_reason" t-esc="entry.style_reason"/>
+    <small t-if="entry.style_key === 'unknown' and entry.style_observed">图片倾向 <t t-esc="entry.style_observed"/></small>
+    <small t-if="entry.style_key === 'unknown' and entry.style_title">标题推断 <t t-esc="entry.style_title"/></small>
     <span t-esc="entry.platform_label"/>
+    <t t-if="state.data.can_edit and lib === state.libraryMain and entry.style_stamp">
+      <button t-if="!entry.styleEditing" type="button" class="mw-button" t-att-disabled="state.loading"
+        t-on-click="() => {entry.styleDraft = entry.style_code === 'unknown' ? '' : (entry.style_code || ''); entry.styleEditing = true;}">修改款式</button>
+      <div t-else="" class="mw-style-edit">
+        <select aria-label="选择服装款式" t-model="entry.styleDraft" t-att-disabled="state.loading">
+          <option value="">请选择款式</option>
+          <option t-foreach="lib.styleChoices" t-as="choice" t-key="choice[0]" t-att-value="choice[0]" t-esc="choice[1]"/>
+        </select>
+        <button type="button" class="mw-button primary" t-att-disabled="state.loading || !entry.styleDraft"
+          t-on-click="() => this.saveLibraryStyle(entry)">确认款式</button>
+        <button type="button" class="mw-button" t-att-disabled="state.loading" t-on-click="() => {entry.styleEditing = false;}">取消</button>
+      </div>
+    </t>
   </div>
 </t>
 <t t-name="meli_optimization.LibraryPagination">

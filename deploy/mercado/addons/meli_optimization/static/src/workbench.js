@@ -1861,9 +1861,17 @@ export class OptimizationWorkbench extends Component {
             setTimeout(() => frame.remove(), 2000);
         }, 250);
     }
+    saveLibraryStyle(entry) {
+        if (!entry.styleDraft || !this.state.libraryMain.rows.includes(entry)) return;
+        return this.perform(async () => {
+            await this.rpc('workbench_library_set_style', [entry.id, entry.style_stamp, entry.styleDraft]);
+            await this.fetchLibraryPage();
+        }, '已保存人工确认的款式');
+    }
     setLibraryPage(list, result) {
         Object.assign(list, {
             rows:result.rows, total:result.total, pageSize:result.limit, media:result.media || {},
+            styleChoices:result.style_choices || [],
             page:Math.floor(result.offset / result.limit), facets:result.facets || {styles:[], platforms:[]},
         });
     }

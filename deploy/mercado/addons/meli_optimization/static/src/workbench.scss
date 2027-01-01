@@ -483,3 +483,9 @@
     > .mw-styling { margin: 0 24px 10px; }
     > summary .mw-badge { margin-left: 10px; white-space: normal; }
 }
+
+.meli-workbench .mw-library-category {
+    .mw-button { padding: 4px 8px; min-height: 28px; font-size: 12px; }
+    .mw-style-edit { display: flex; flex-wrap: wrap; gap: 4px; }
+    .mw-style-edit select { width: 100%; min-width: 0; }
+}

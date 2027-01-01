@@ -2166,3 +2166,18 @@ test('group failure text and retry timestamps are localized, limited to known di
     assert.equal(info.issueText,'');
     assert.equal(info.retry,false);
 });
+
+test('library style saves the selected revision, refreshes facets, and ignores stale rows', async () => {
+    const ui = fixture(), calls = [];
+    const entry = {id:1119, style_stamp:'old', styleDraft:'dress'};
+    ui.rpc = async (...args) => calls.push(args);
+    ui.fetchLibraryPage = async () => calls.push('refresh');
+    await ui.saveLibraryStyle(entry);
+    ui.state.libraryMain.rows = [entry];
+    await ui.saveLibraryStyle(entry);
+    assert.deepEqual(calls, [['workbench_library_set_style', [1119, 'old', 'dress']], 'refresh']);
+    ui.rpc = async () => { throw Error('已变更'); };
+    await ui.saveLibraryStyle(entry);
+    assert.equal(ui.state.error, '已变更');
+    assert.equal(calls.length, 2);
+});

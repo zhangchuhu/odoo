@@ -251,7 +251,11 @@ class PatrolAllocation(models.Model):
             entries = entries.filtered(lambda e: e.id == library_id)
         summaries = self._library_summaries(entries)
         candidates = {i: _object(s.get('research_candidate')) for i, s in summaries.items()}
-        categories = {i: category_code(c.get('visual_category')) for i, c in candidates.items()}
+        categories = {}
+        for i, candidate in candidates.items():
+            review = summaries[i].get('style_review')
+            code = review.get('category') if review else candidate.get('visual_category')
+            categories[i] = category_code(code)
         preferred = preferred or {}
         items = {item for item, _ in preferred.values()}
         entries = entries.filtered(lambda e: categories.get(e.id) in codes or (
