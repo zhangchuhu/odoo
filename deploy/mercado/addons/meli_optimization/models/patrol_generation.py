@@ -445,14 +445,14 @@ class PatrolGeneration(models.Model):
         bounded(resolved)
         return case._submit_garment_plan(library, usage.indices, resolved, usage.request_key, digest, usage_id=usage.id)
 
-    def _patrol_collect(self, line):
+    def _patrol_collect(self, line, *, check_data=True):
         usage = self._patrol_current_usage(line)
         self._patrol_check_attempt(line, usage)
         if line.state == 'generating' and self.env.uid != line.run_id.actor_id.id:
             raise AccessError('巡检执行人不匹配')
         try:
             generating = line.state == 'generating'
-            result = self._patrol_collect_results(line, usage)
+            result = self._patrol_collect_results(line, usage, check_data=check_data)
             if generating and usage.restyle_of_usage_id and line.state in ('review', 'failed'):
                 self._patrol_finish_restyle(line, line.state)
             return result
@@ -462,7 +462,7 @@ class PatrolGeneration(models.Model):
                 raise
             return _defer(line, 'generation_unavailable')
 
-    def _patrol_collect_results(self, line, usage):
+    def _patrol_collect_results(self, line, usage, *, check_data=True):
         if usage.state != 'used' or not usage.plan_id:
             raise ValidationError('找不到已提交的生成计划')
         case = self._wb_case(line.case_id.id, True)
@@ -501,7 +501,7 @@ class PatrolGeneration(models.Model):
                 continue
             image = _object(_object(task.result).get('image'))
             try:
-                case._require_passed_image_qc(task, [image], snapshot=line.snapshot_id)
+                case._require_passed_image_qc(task, [image], snapshot=line.snapshot_id, check_data=check_data)
             except ImageUnavailable:
                 raise
             except ValidationError:
@@ -511,7 +511,8 @@ class PatrolGeneration(models.Model):
         if slots:
             passed = tasks.browse([s['task_id'] for s in slots])
             for row in self._default_source_charts(passed):
-                image = case._source_chart_image(plan.id, line.snapshot_id, row['task_id'], row['artifact_id'])
+                image = case._source_chart_image(plan.id, line.snapshot_id, row['task_id'], row['artifact_id'],
+                                                 check_data=check_data)
                 slots.append(_slot('source_chart', row['task_id'], image))
         if plan.payload.get('styling_mode', 'strict') != 'strict' and case._styling_job(plan).state == 'abandoned':
             slots, failed = [], usage.indices

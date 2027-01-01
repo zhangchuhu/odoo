@@ -110,7 +110,8 @@ class PatrolPublish(models.Model):
                 or usage.confirmation_id != confirmation or not manifest or receipt.get('manifest') != manifest
                 or line.manifest_revision != manifest['revision'] or case.collection or case.collection_archived
                 or case.variant_identity != line.variant_identity or case.variant_members != line.members
-                or self._patrol_manifest(line, usage, manifest['scope'], line.manifest_revision, editing=True) != manifest):
+                or self._patrol_manifest(line, usage, manifest['scope'], line.manifest_revision,
+                                         editing=True, check_data=False) != manifest):
             raise ValidationError('审批清单、确认凭证或快照已变化')
         if ([(str(i['artifact_id']), i['sha256']) for i in proposal.payload['desired_value']]
                 != [(s['artifact_id'], s['digest']) for s in manifest['slots']]):
@@ -126,7 +127,7 @@ class PatrolPublish(models.Model):
                     or row.preview.get('image_indices') is not None
                     or row.preview['desired_value'] != proposal.payload['desired_value']):
             raise ValidationError('发布单与批准清单不一致')
-        case._validate_image_plan_proposal(proposal.payload)
+        case._validate_image_plan_proposal(proposal.payload, check_data=False)
 
     def _patrol_bind_site_groups(self, target, item):
         if target.get('picture_groups'):
@@ -136,7 +137,7 @@ class PatrolPublish(models.Model):
             for group in target['picture_groups']:
                 group.pop('stock', None)
 
-    def _patrol_current_gallery(self, line, row, shop):
+    def _patrol_current_gallery(self, line, row, shop, *, verified=None):
         # All publication paths, including a manual recheck, require every
         # seller, site binding and group to match before comparing picture IDs.
         @cache
@@ -145,7 +146,7 @@ class PatrolPublish(models.Model):
 
         target = row.preview['target']
         live = collect_preflight(get, line.item_id, shop.site, shop.seller_id, shop.marketplace_seller_id,
-                                 shop.logistic_type, line.members[0] if line.members else None)
+                                 shop.logistic_type, line.members[0] if line.members else None, verified=verified)
         item = get('/marketplace/items/' + line.item_id)
         evidence = self.env.context.get('_patrol_evidence')
         if self.env.context.get('_patrol_recovery') is _PATROL_RECOVERY and evidence is not None:
@@ -164,10 +165,10 @@ class PatrolPublish(models.Model):
             raise ValidationError('在售状态或站点规格已变化')
         return _gallery(live)
 
-    def _patrol_dispatch_scope(self, line, row, shop, *, readback=False, initial=False):
+    def _patrol_dispatch_scope(self, line, row, shop, *, readback=False, initial=False, verified=None):
         # Partial updates intentionally diverge from the archived images. Compare
         # with the last verified step before dispatch and the planned step after it.
-        current = self._patrol_current_gallery(line, row, shop)
+        current = self._patrol_current_gallery(line, row, shop, verified=verified)
         target = row.preview['target']
         progress = row.progress
         expected = _gallery(target)
@@ -190,17 +191,10 @@ class PatrolPublish(models.Model):
     def _patrol_publish_start(self, line):
         if self._image_publish_parent_busy(line.run_id.seller_id, line.parent_id):
             return _checkpoint(line, 'approved', 'parent_busy', delay=30)
-        live = self._patrol_scope(line)
-        if not self._patrol_scope_matches(line.manifest['scope'], live, self._patrol_verified_siblings(line)):
-            raise ValidationError('根图库或其他规格发生未核验的变化')
         proposal = line.proposal_id
-        args = (line.case_id.id, proposal.id, proposal.digest)
         variant = line.members[0] if line.members else None
-        preview = self.workbench_image_publish_preview(*args, variant)
-        target = {k: v for k, v in preview['target'].items() if k not in ('batch_steps', 'picture_limit_policy')}
-        if target != live or not preview['execution_available']:
-            raise ValidationError('预览范围已变化或容量不足')
-        started = self.workbench_image_publish_start(*args, preview['digest'], variant, bool(line.members))
+        started = self.workbench_image_publish_start(line.case_id.id, proposal.id, proposal.digest,
+                                                     None, variant, bool(line.members))
         line._set(dict(publication_id=started['id']))
         return _checkpoint(line, 'publishing', 'started')
 

@@ -2780,8 +2780,10 @@ export class OptimizationWorkbench extends Component {
             const result=await this.rpc('workbench_image_publish_reconcile',[context.case_id,job.id]);
             if (!this.contextMatches(context)) return;
             await this.load();
-            const message=result.state === 'published' ? '平台图片已核验' : result.state === 'linking' ? '已核对平台结果，可继续发布' : result.message || '平台结果仍需核对';
-            this.notification.add(message, {type:['published','linking'].includes(result.state) ? 'success' : 'warning'});
+            const resumable = ['linking', 'updating'].includes(result.state);
+            const message = result.message || (result.state === 'published' ? '平台图片已核验'
+                : resumable ? '已核对平台结果，可继续发布' : '平台结果仍需核对');
+            this.notification.add(message, {type: result.state === 'published' || resumable ? 'success' : 'warning'});
         });
     }
     async abandonImagePublication(job) {
@@ -2807,7 +2809,9 @@ export class OptimizationWorkbench extends Component {
         this.state.imagePublishResult=result;
         this.state.modal=''; this.state.tab='proposals';
         await this.load();
-        const message=result.state === 'published' ? '图片已发布并核验' : result.state === 'reconciliation_required' ? '发布结果待核对，请勿重复提交' : result.code === 'dispatch_in_progress' ? '平台请求处理中，请稍后查看' : '图片发布尚未完成，请查看记录';
+        const message = result.state === 'published' ? '图片已发布并核验'
+            : result.state === 'reconciliation_required' ? result.message || '发布结果待核对，请勿重复提交'
+            : result.code === 'dispatch_in_progress' ? '平台请求处理中，请稍后查看' : '图片发布尚未完成，请查看记录';
         this.notification.add(message,{type:result.state === 'published' ? 'success' : 'warning'});
     }
     async confirm() {

@@ -13,7 +13,8 @@ from odoo.addons.meli_platform_adapter import transport
 
 from .optimization import PREFIX, ExactJson, _image_mode, media_store
 from ..domain import canonical_hash
-from ..domain.image_publish import collect_preflight, reserve_step, mark_dispatched, finish_step, image_upload_form, picture_update_payload, user_product_picture_ids, legacy_scope_matches, legacy_update_payload, legacy_update_matches, safe_publish_diagnostic, group_scope_matches, ready_publication_state
+from ..domain.image_publish import publication_message, rate_limited_group_update
+from ..domain.image_publish import collect_preflight, reserve_step, mark_dispatched, finish_step, image_upload_form, picture_update_payload, legacy_scope_matches, legacy_update_payload, legacy_update_matches, safe_publish_diagnostic, group_scope_matches, ready_publication_state
 from ..domain.variant_groups import publishable_variants
 from ..domain.image_batch_plan import plan_global_batches, start_plan, batch_update_payload, reconcile_batch_step, finish_batch_step, retry_batch_step, group_picture_capacity, select_publish_images, propose_limit_reduction
 
@@ -67,13 +68,16 @@ class ImagePublishingWorkbench(models.Model):
     def _image_publish_prepare_image(self, case, image):
         ref = str(image.get('artifact_id') or '') if isinstance(image, dict) else ''
         artifact = self.env[PREFIX + 'artifact'].browse(int(ref)).exists() if ref.isdigit() else self.env[PREFIX + 'artifact']
-        if not artifact or artifact.case_id != case or artifact.company_id != case.company_id or not artifact.data:
+        if not artifact or artifact.case_id != case or artifact.company_id != case.company_id:
             raise ValidationError('生成图片归档不存在')
         if (_image_mode(self.env.cr) in ('cos_direct', 'cos_only') and artifact.company_id.id == 1
                 and not media_store.linked(self.env.cr, artifact.id, 1, artifact.digest)):
             raise ValidationError('图片正在等待 COS 上传或校验，完成后再发布')
+        data = artifact.data
+        if not data:
+            raise ValidationError('生成图片归档不存在')
         try:
-            raw = base64.b64decode(artifact.data, validate=True)
+            raw = base64.b64decode(data, validate=True)
             if hashlib.sha256(raw).hexdigest() != image.get('sha256') or artifact.digest != image.get('sha256') or artifact.mime_type != image.get('mime_type'):
                 raise ValueError('图片摘要不匹配')
             from .library import verified_image
@@ -96,6 +100,7 @@ class ImagePublishingWorkbench(models.Model):
         detail['image_publications'] = [{'id':row.id, 'proposal_id':row.proposal_id.id, 'state':row.state,
             'phase':(row.progress or {}).get('phase'), 'uploaded':len((row.progress or {}).get('uploaded', [])),
             'total':(row.progress or {}).get('total'), 'code':(row.progress or {}).get('code'),
+            'message':publication_message(row.progress or {}),
             'diagnostics':[{k:v for k,v in entry.items() if k != 'nonce'} for entry in (row.progress or {}).get('diagnostics', [])],
             'can_resume':row.actor_id.id == self.env.uid and row.state in ('queued','uploading','linking','updating') and not (row.progress or {}).get('dispatched'),
             'can_reconcile':row.actor_id.id == self.env.uid and (row.state == 'reconciliation_required' or bool((row.progress or {}).get('dispatched'))),
@@ -132,20 +137,35 @@ class ImagePublishingWorkbench(models.Model):
                 selected.append(dict(artifact_id=ref, digest=image['sha256']))
         self._check_styling_approval(plan, selected)
 
-    def _image_publish_group_current(self, case, row, shop):
-        target = row.preview['target']
+    def _image_publish_check_confirmation(self, case, proposal, digest):
+        proposal._authorize()
+        if (proposal.digest != digest or proposal.input_revision != case.revision
+                or proposal.payload.get('action') != 'images' or not proposal.payload.get('task_ids')):
+            raise ValidationError('图片方案或商品快照已改变')
+        confirmation = self.env[PREFIX + 'confirmation'].search([
+            ('proposal_id', '=', proposal.id), ('digest', '=', digest), ('user_id', '=', self.env.uid)], limit=1)
+        if not confirmation or not confirmation.is_valid():
+            raise ValidationError('请先确认图片方案')
+
+    def _image_publish_check_inputs(self, case, row, shop):
         snapshot = case._wb_snapshot(case)
         if snapshot.id != row.preview['snapshot_id'] or case.revision != row.proposal_id.input_revision or shop.id != row.preview['shop_id']:
             raise ValidationError('商品快照或店铺已变化')
-        case._validate_image_plan_proposal(row.proposal_id.payload)
+        case._validate_image_plan_proposal(row.proposal_id.payload, check_data=False)
         case._check_styling_publication(row.proposal_id.payload, row.preview['desired_value'])
+
+    def _image_publish_group_current(self, case, row, shop, *, verified=None):
+        target = row.preview['target']
+        self._image_publish_check_inputs(case, row, shop)
         current = collect_preflight(lambda path: self._image_publish_read(shop, path), target['item_id'],
-            shop.site, shop.seller_id, shop.marketplace_seller_id, shop.logistic_type, target['selected_variant_id'])
+            shop.site, shop.seller_id, shop.marketplace_seller_id, shop.logistic_type, target['selected_variant_id'],
+            verified=verified)
         if not group_scope_matches(target,current):
             raise ValidationError('平台商品或变体范围已变化')
         return {'root':current['picture_ids'], 'variants':{v['id']:v['picture_ids'] for v in current['variants']}}
 
-    def _image_publish_scope(self, case, snapshot, shop, variant_id, proposal_id=None, *, get=None):
+    def _image_publish_scope(self, case, snapshot, shop, variant_id, proposal_id=None, *, get=None,
+                             verified=None, capture=None):
         """Read and validate the platform scope without requiring a proposal or a confirmation."""
         @cache
         def read(path):
@@ -155,7 +175,8 @@ class ImagePublishingWorkbench(models.Model):
         try:
             get = get or read
             target = collect_preflight(get,
-                snapshot.payload.get('item_id'), shop.site, shop.seller_id, shop.marketplace_seller_id, shop.logistic_type, variant_id)
+                snapshot.payload.get('item_id'), shop.site, shop.seller_id, shop.marketplace_seller_id, shop.logistic_type,
+                variant_id, verified=verified, capture=capture)
             # Freeze every site SKU in both the approval and the worker preview.
             # Manual publication keeps its original preview format and digest.
             if proposal_id is None or self.env.context.get('_patrol_publish') is _PATROL_PUBLISH:
@@ -174,7 +195,7 @@ class ImagePublishingWorkbench(models.Model):
                 raise ValidationError('所选 SKU 不属于当前图片变体')
             if target.get('selected_group_variant_ids') and set(target['selected_group_variant_ids']) != set(scope['variant_ids']):
                 raise ValidationError('平台图片变体与当前商品快照的规格范围不一致')
-            current = self._variant_read_product(shop, snapshot.payload.get('item_id'))
+            current = self._variant_read_product(shop, snapshot.payload.get('item_id'), get=get, target=target)
             try:allowed=publishable_variants(scope,current,target,snapshot.payload.get('site_gallery'))
             except ValueError as exc:raise ValidationError(str(exc)) from exc
             if target.get('variants'):target['allowed_variant_ids']=allowed
@@ -246,40 +267,47 @@ class ImagePublishingWorkbench(models.Model):
 
     @api.model
     def workbench_image_publish_preview(self, case_id, proposal_id, digest, variant_id=None, image_indices=None):
+        return self._image_publish_preview(case_id, proposal_id, digest, variant_id, image_indices)
+
+    def _image_publish_preview(self, case_id, proposal_id, digest, variant_id, image_indices, *,
+                               capture=None, verified=None, patrol=None, prepare=True):
         case = self._wb_case(case_id, True)
         if type(proposal_id) is not int or proposal_id <= 0:
             raise ValidationError('图片方案无效')
         proposal = self.env[PREFIX + 'proposal'].browse(proposal_id).exists()
         if not proposal or proposal.case_id != case:
             raise ValidationError('图片方案不属于当前商品')
-        proposal._authorize()
-        if (proposal.digest != digest or proposal.input_revision != case.revision
-                or proposal.payload.get('action') != 'images' or not proposal.payload.get('task_ids')):
-            raise ValidationError('图片方案或商品快照已改变')
-        confirmation = self.env[PREFIX + 'confirmation'].search([
-            ('proposal_id', '=', proposal.id), ('digest', '=', digest), ('user_id', '=', self.env.uid)], limit=1)
-        if not confirmation or not confirmation.is_valid():
-            raise ValidationError('请先确认图片方案')
-        case._validate_image_plan_proposal(proposal.payload)
+        self._image_publish_check_confirmation(case, proposal, digest)
         try:
             desired = select_publish_images(proposal.payload['desired_value'], image_indices)
         except (ValueError, TypeError) as exc:
             raise ValidationError('图片选择无效') from exc
         case._check_styling_publication(proposal.payload, desired)
-        for image in proposal.payload['desired_value']:
-            self._image_publish_prepare_image(case, image)
+        if prepare:
+            for image in desired:
+                self._image_publish_prepare_image(case, image)
         snapshot = case._wb_snapshot(case)
         shop = case._gallery_shop(case, snapshot.payload)
         if shop.company_id != case.company_id:
             raise ValidationError('商品和店铺公司不一致')
-        target = self._image_publish_scope(case, snapshot, shop, variant_id, proposal.id)
+        if patrol:
+            # The approval and publication use one live view in this transaction.
+            target = self._patrol_scope(patrol, capture=capture)
+            if (patrol.case_id != case or patrol.shop_id != shop
+                    or variant_id != (patrol.members[0] if patrol.members else None)
+                    or not self._patrol_scope_matches(patrol.manifest['scope'], target,
+                                                      self._patrol_verified_siblings(patrol))):
+                raise ValidationError('根图库或其他规格发生未核验的变化')
+        else:
+            target = self._image_publish_scope(case, snapshot, shop, variant_id, proposal.id,
+                                               verified=verified, capture=capture)
         desired_count = len(desired)
         capacity, limit_code = self._image_publish_capacity(case, target, desired_count, proposal.id)
         case._lock()
         case.invalidate_recordset(['revision'])
         if case.revision != proposal.input_revision or case._wb_snapshot(case) != snapshot:
             raise ValidationError('平台读取期间商品快照已改变')
-        case._validate_image_plan_proposal(proposal.payload)
+        case._validate_image_plan_proposal(proposal.payload, check_data=False)
         payload = {'case_id':case.id, 'snapshot_id':snapshot.id, 'proposal_id':proposal.id,
                    'proposal_digest':proposal.digest, 'shop_id':shop.id, 'shop_name':shop.name,
                    'seller_id':shop.seller_id,
@@ -301,11 +329,10 @@ class ImagePublishingWorkbench(models.Model):
             raise AccessError('发布需要店铺平台写入权限')
         if type(proposal_id) is not int or proposal_id <= 0:
             raise ValidationError('图片方案无效')
-        self._image_publish_check_patrol(proposal_id)
-        if image_indices is None:
-            preview = self.workbench_image_publish_preview(case_id, proposal_id, proposal_digest, variant_id)
-        else:
-            preview = self.workbench_image_publish_preview(case_id, proposal_id, proposal_digest, variant_id, image_indices)
+        patrol = self._image_publish_check_patrol(proposal_id)
+        checks = {}
+        preview = self._image_publish_preview(case_id, proposal_id, proposal_digest, variant_id, image_indices,
+                                              capture=checks, patrol=patrol)
         if (preview['target']['model'] == 'traditional'
                 and not preview['target'].get('selected_group_variant_ids')
                 and len(preview['target']['picture_ids']) + len(preview['desired_value']) > min(50, preview['target']['picture_limit'])):
@@ -314,6 +341,8 @@ class ImagePublishingWorkbench(models.Model):
             raise ValidationError('当前商品模型暂不支持图片发布')
         if preview['target'].get('variants') and confirm_variant is not True:
             raise ValidationError('请确认服装参考图与所选 SKU 一致')
+        if patrol and preview_digest is None:
+            preview_digest = preview['digest']
         if not isinstance(preview_digest, str) or preview_digest != preview['digest']:
             raise ValidationError('平台图片或发布范围已变化，请重新核验')
         case._lock()
@@ -330,6 +359,8 @@ class ImagePublishingWorkbench(models.Model):
         if self._image_publish_parent_busy(preview['seller_id'], preview['target']['parent_id']):
             raise ValidationError('该平台商品已有发布操作未完成，请先处理')
         progress = {'phase':'ready', 'uploaded':[], 'total':len(preview['desired_value'])}
+        if checks:
+            progress['checks'] = dict(checks, checked_at=preview['observed_at'])
         if preview['target'].get('selected_group_variant_ids'):
             progress.update(model='traditional_group', target=preview['target'])
         elif preview['target']['model'] == 'traditional':
@@ -458,7 +489,7 @@ class ImagePublishingWorkbench(models.Model):
         self._image_publish_check_patrol(row.proposal_id.id)
         case._lock()
         row._lock()
-        case._validate_image_plan_proposal(row.proposal_id.payload)
+        case._validate_image_plan_proposal(row.proposal_id.payload, check_data=False)
         case._check_styling_publication(row.proposal_id.payload, row.preview['desired_value'])
         progress = row.progress or {}
         if progress.get('phase') == 'in_flight':
@@ -534,7 +565,20 @@ class ImagePublishingWorkbench(models.Model):
             state = ready_publication_state(completed_operation) if phase == 'ready' else phase
             row._set({'state':state, 'progress':progress})
             cr.commit()
-            return {'id':row.id, 'state':state, 'progress':progress}
+            return {'id':row.id, 'state':state, 'progress':progress, 'message':publication_message(progress)}
+
+    def _image_publish_verified(self, row, shop):
+        # Only server-authored progress can supply checks. Old jobs use full preflights.
+        checks = row.progress.get('checks')
+        if not checks:
+            return None
+        if (shop.company_id != row.company_id or shop.id != row.preview['shop_id']
+                or shop.seller_id != row.preview['seller_id']
+                or checks['binding'] != [shop.site, shop.seller_id, shop.marketplace_seller_id, shop.logistic_type]
+                or checks['category_id'] != row.preview['target']['category_id']):
+            raise ValidationError('发布店铺、账号或类别已变化')
+        age = fields.Datetime.now() - fields.Datetime.to_datetime(checks['checked_at'])
+        return checks if timedelta(0) <= age < timedelta(hours=24) else None
 
     @api.model
     def workbench_image_publish_dispatch(self, case_id, publication_id, nonce):
@@ -551,10 +595,19 @@ class ImagePublishingWorkbench(models.Model):
             raise ValidationError('发布步骤未领取或已派发')
         shop = case._gallery_shop(case, case._wb_snapshot(case).payload)
         is_group = progress.get('model') == 'traditional_group'
+        operation = progress['operation']
+        verified = self._image_publish_verified(row, shop)
+        # Uploading an unbound file cannot change the listing. Patrol still checks
+        # the active site SKUs before the first upload. Every link/PUT reads live data.
+        upload_only = operation == 'upload' and verified is not None
         if line:
-            self._patrol_dispatch_scope(line, row, shop)
+            if not upload_only or not progress['uploaded']:
+                self._patrol_dispatch_scope(line, row, shop, verified=verified)
+        elif upload_only:
+            self._image_publish_check_inputs(case, row, shop)
+            self._image_publish_check_confirmation(case, row.proposal_id, row.preview['proposal_digest'])
         elif is_group:
-            current = self._image_publish_group_current(case, row, shop)
+            current = self._image_publish_group_current(case, row, shop, verified=verified)
             batch = progress.get('batch')
             expected = (batch['initial'] if batch and batch['index'] == 0 else
                         {k:batch['plan'][batch['index'] - 1][k] for k in ('root','variants')} if batch else
@@ -562,14 +615,15 @@ class ImagePublishingWorkbench(models.Model):
             if current != expected:
                 raise ValidationError('平台图片已变化，请重新核验')
         else:
-            preview = self.workbench_image_publish_preview(case_id, row.proposal_id.id, row.proposal_id.digest, row.preview['target'].get('selected_variant_id'))
+            preview = self._image_publish_preview(
+                case_id, row.proposal_id.id, row.proposal_id.digest, row.preview['target'].get('selected_variant_id'),
+                row.preview.get('image_indices'), verified=verified, prepare=False)
             legacy_ok = (row.preview['target']['model'] == 'traditional'
                 and all(preview.get(k) == row.preview.get(k) for k in ('case_id','snapshot_id','proposal_id','proposal_digest','shop_id','seller_id','source_sku','desired_value','mode'))
                 and legacy_scope_matches(row.preview['target'], preview['target'], progress.get('linked', [])))
             if preview['digest'] != row.preview_digest and not legacy_ok:
                 raise ValidationError('平台图片或发布范围已变化，请重新核验')
         token = shop._token()
-        operation = progress['operation']
         if operation == 'upload':
             image = row.preview['desired_value'][progress['index']]
             body, content_type = self._image_publish_prepare_image(case, image)
@@ -605,17 +659,17 @@ class ImagePublishingWorkbench(models.Model):
                     if data.get('id') != picture_id:
                         raise ValueError('平台图片绑定回执不匹配')
                     stage = 'readback' if is_group else 'response'
-                    values = {'observed_ids':self._image_publish_group_current(case, row, shop)} if is_group else {'picture_id':picture_id}
+                    values = {'observed_ids':self._image_publish_group_current(case, row, shop, verified=verified)} if is_group else {'picture_id':picture_id}
                     outcome = 'success'
                 else:
                     stage = 'readback'
+                    batch = progress.get('batch')
+                    intermediate = batch and batch['index'] + 1 < len(batch['plan'])
+                    readback_checks = verified if intermediate else None
                     if line:
-                        observed = self._patrol_dispatch_scope(line, row, shop, readback=True)
+                        observed = self._patrol_dispatch_scope(line, row, shop, readback=True, verified=readback_checks)
                     elif is_group:
-                        observed = self._image_publish_group_current(case, row, shop)
-                    elif row.preview['target']['model'] == 'user_product':
-                        product = self._image_publish_read(shop, '/user-products/' + row.preview['target']['target_id'])
-                        observed = user_product_picture_ids(product, row.preview['target']['target_id'], shop.seller_id)
+                        observed = self._image_publish_group_current(case, row, shop, verified=readback_checks)
                     else:
                         current = collect_preflight(lambda current_path: self._image_publish_read(shop,current_path),
                             row.preview['target']['item_id'], shop.site, shop.seller_id, shop.marketplace_seller_id, shop.logistic_type,
@@ -689,14 +743,29 @@ class ImagePublishingWorkbench(models.Model):
             batch = progress.get('batch')
             if progress.get('phase') == 'in_flight':
                 batch = finish_batch_step(batch, progress['nonce'], 'unknown')
+            # Always check for an applied update before considering a retry.
             batch = reconcile_batch_step(batch, current)
-            progress.update(batch=batch, phase=batch['phase'], code='verified' if batch['phase'] == 'published' else 'step_verified' if batch['phase'] == 'ready' else 'platform_outcome_unknown', reconciled_at=fields.Datetime.to_string(fields.Datetime.now()))
-            if batch['phase'] != 'reconciliation_required':
-                for key in ('nonce','operation','index','dispatched'):
+            code = {'published': 'verified', 'ready': 'step_verified',
+                    'reconciliation_required': 'platform_outcome_unknown'}[batch['phase']]
+            if not line and batch['phase'] == 'reconciliation_required' and rate_limited_group_update(progress):
+                # Manual publications only. This unlocks the same step for the operator;
+                # dispatch checks the full gallery again before sending a new PUT.
+                try:
+                    batch = retry_batch_step(batch, current)
+                except ValueError:
+                    code = 'update_readback_conflict'
+                else:
+                    code = 'update_retry_ready'
+            progress.update(batch=batch, phase=batch['phase'], code=code,
+                            reconciled_at=fields.Datetime.to_string(fields.Datetime.now()))
+            state = batch['phase']
+            if state == 'ready':
+                state = ready_publication_state(batch['plan'][batch['index']]['kind'])
+            if state != 'reconciliation_required':
+                for key in ('nonce', 'operation', 'index', 'dispatched', 'dispatched_at'):
                     progress.pop(key, None)
-            state = 'linking' if batch['phase'] == 'ready' else batch['phase']
-            row._set({'state':state, 'progress':progress})
-            return {'id':row.id, 'state':state, 'code':progress['code']}
+            row._set({'state': state, 'progress': progress})
+            return {'id': row.id, 'state': state, 'code': code, 'message': publication_message(progress)}
         target = row.preview['target']
         try:
             current = (dict(target, picture_ids=observed) if line else collect_preflight(

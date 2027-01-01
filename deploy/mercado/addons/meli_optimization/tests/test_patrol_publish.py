@@ -94,6 +94,130 @@ class PatrolPublishCase(PatrolReviewCase):
 
 @tagged('post_install', '-at_install')
 class TestPatrolPublish(PatrolPublishCase):
+    def track_media_reads(self):
+        reads = []
+        get_data = optimization.ImageBinary.__get__
+
+        def read(field, record, owner=None):
+            if record:
+                reads.append(record.id)
+            return get_data(field, record, owner)
+
+        self.enterContext(patch.object(optimization.ImageBinary, '__get__', read))
+        return reads
+
+    def test_reads_only_live_gallery_between_publication_checks(self):
+        line = self.approve(self.generated()[0])
+        reader = self.api._image_publish_read
+        live = ['/marketplace/items/' + line.item_id, '/marketplace/items/CBT456', '/items/CBT456']
+        full = live + ['/users/me', '/marketplace/users/481', '/categories/CBT99', '/categories/CBT99/attributes']
+        reads = []
+        media = self.track_media_reads()
+        for _ in range(9):
+            reader.reset_mock()
+            self.turn(line)
+            reads.append(sorted(c.args[1] for c in reader.call_args_list))
+        self.assertEqual(line.state, 'published')
+        self.assertEqual([len(paths) for paths in reads], [7, 0, 3, 0, 0, 0, 6, 0, 10])
+        self.assertEqual(reads, list(map(sorted, [full, [], live, [], [], [], live * 2, [], live + full])))
+        selected = [int(s['artifact_id']) for s in line.manifest['slots']]
+        self.assertEqual(media, selected * 2)
+
+    def test_manual_six_images_keep_all_update_readbacks(self):
+        from ..domain import canonical_hash
+        self.settings['max_pictures_per_item_var'] = 6
+        detail = self.ui.workbench_create(dict(shop='Test', item_id=self.item['id'], title='Test'))
+        case = self.ui.browse(detail['id'])
+        images = [self.pair(case, i) for i in range(1, 7)]
+        refs = [str(i['artifact_id']) for i in images]
+        payload = dict(operation='garment_swap', case_id=case.id, snapshot_id=detail['snapshot']['id'],
+                       source_artifact_ids=refs[:1], target_artifact_ids=refs, selected_indices=list(range(6)))
+        plan = self.env[PREFIX + 'artifact'].create(dict(case_id=case.id, payload=payload, digest=canonical_hash(payload)))
+        tasks = []
+        for i, ref in enumerate(refs):
+            task = self.tasks.create(dict(case_id=case.id, snapshot_id=payload['snapshot_id'], task_type='image.generate',
+                payload=dict(schema_version='1', source_artifact_ids=refs[:1], target_artifact_id=ref,
+                             generation_plan_id=str(plan.id))))
+            digest = images[i]['digest']
+            image = dict(image_id=f'generated{i}', order=0, role='front', artifact_id=ref, source='fixture',
+                         evidence_ids=['e'], mime_type='image/png', width=24, height=24, sha256=digest)
+            result = dict(schema_version='1', request_id=f'fixture{i}', image=image,
+                          evidence=[dict(id='e', source='fixture', observed_at='2026-11-15T00:00:00Z')],
+                          visual_qc=dict(status='passed', candidate_sha256=digest, report=dict(decision='accept')))
+            claim = task.claim(['image.generate'])
+            task.complete(claim['lease_token'], claim['lease_epoch'], f'upload{i}', result)
+            tasks.append(task.id)
+        proposal = self.ui.workbench_image_plan_propose(case.id, plan.id, tasks)
+        args = case.id, proposal['id'], proposal['digest']
+        self.ui.workbench_confirm(*args)
+        reader = self.ui._image_publish_read
+        reader.reset_mock()
+        media = self.track_media_reads()
+        variant = str(self.parent['variations'][0]['id'])
+        with patch.object(type(self.ui), '_gallery_shop', return_value=self.shop), self.enter_registry_test_mode():
+            preview = self.ui.workbench_image_publish_preview(*args, variant)
+            job = self.ui.workbench_image_publish_start(*args, preview['digest'], variant, True)
+            self.assertEqual(reader.call_count, 14)
+            for expected in [0] * 6 + [6] * 5 + [10]:
+                reader.reset_mock()
+                step = self.ui.workbench_image_publish_reserve(case.id, job['id'])
+                self.env.flush_all()
+                result = self.ui.workbench_image_publish_dispatch(case.id, job['id'], step['nonce'])
+                self.env[PREFIX + 'image.publication'].invalidate_model()
+                self.assertEqual(reader.call_count, expected)
+        self.assertEqual(result['state'], 'published')
+        self.assertEqual(self.send.call_count, 12)
+        self.assertEqual(media, [int(r) for r in refs] * 3)
+        self.assertEqual(self.parent['variations'][0]['picture_ids'], self.uploaded)
+        self.assertEqual(self.upload_digests, [i['digest'] for i in images])
+
+    def test_gallery_change_after_uploads_blocks_first_update(self):
+        line = self.approve(self.generated()[0])
+        for _ in range(6):
+            self.turn(line)
+        self.assertEqual(len(self.uploaded), 2)
+        self.parent['pictures'].reverse()
+        self.turn(line)
+        self.assertEqual(self.send.call_count, 2)
+        self.assertFalse(line.last_verified_at)
+
+    def test_expired_publication_checks_revalidate_identity_before_upload(self):
+        line = self.approve(self.generated()[0])
+        for _ in range(4):
+            self.turn(line)
+        self.assertEqual(len(self.uploaded), 1)
+        self.publish_now += timedelta(hours=25)
+        self.reads['/users/me'] = dict(id=999)
+        reader = self.api._image_publish_read
+        reader.reset_mock()
+        self.turn(line)
+        self.assertIn('/users/me', [call.args[1] for call in reader.call_args_list])
+        self.assertEqual(len(self.uploaded), 1)
+
+    def test_old_publication_without_checks_keeps_full_preflight(self):
+        line = self.approve(self.generated()[0])
+        for _ in range(4):
+            self.turn(line)
+        row = line.publication_id
+        progress = dict(row.progress)
+        progress.pop('checks')
+        row._set(dict(progress=progress))
+        reader = self.api._image_publish_read
+        reader.reset_mock()
+        self.turn(line)
+        self.assertEqual(reader.call_count, 7)
+        self.assertEqual(len(self.uploaded), 2)
+
+    def test_wrong_account_on_final_readback_never_marks_published(self):
+        line = self.approve(self.generated()[0])
+        for _ in range(8):
+            self.turn(line)
+        self.reads['/users/me'] = dict(id=999)
+        self.turn(line)
+        self.assertEqual(self.send.call_count, 4)
+        self.assertEqual(line.publication_id.state, 'reconciliation_required')
+        self.assertFalse(line.last_verified_at)
+
     def test_synced_gallery_keeps_original_qc_and_publishes_only_approved_images(self):
         line, usage = self.reserve()
         self.api._patrol_generate_step(line)

@@ -54,7 +54,7 @@ class PatrolReview(models.Model):
             raise AccessError('商品或店铺归属不匹配')
         return line
 
-    def _patrol_scope(self, line, *, preview=False):
+    def _patrol_scope(self, line, *, preview=False, capture=None):
         """Return a publication target before any proposal exists. Verify site SKUs on the same reads."""
         shop = self._patrol_shop(line.shop_id.id, _identity(line.run_id))
         case = self._wb_case(line.case_id.id, True)
@@ -76,7 +76,7 @@ class PatrolReview(models.Model):
         def get(path):
             return self._image_publish_read(shop, path)
 
-        scope = self._image_publish_scope(case, snapshot if synced else line.snapshot_id, shop, line.members[0] if line.members else None, get=get)
+        scope = self._image_publish_scope(case, snapshot if synced else line.snapshot_id, shop, line.members[0] if line.members else None, get=get, capture=capture)
         info = dict(_identity(shop), company_id=shop.company_id.id, shop_id=shop.id, account_type=shop.account_type)
         groups = verified_targets(info, get('/marketplace/items/' + line.item_id),
                                   get('/marketplace/items/' + scope['parent_id']), scope)
@@ -87,8 +87,8 @@ class PatrolReview(models.Model):
             raise ValidationError('平台在售状态、影响范围或原图已变化，请重新核对')
         return scope
 
-    def _patrol_manifest(self, line, usage, scope, rev, *, editing=False):
-        result = self._patrol_collect(line)
+    def _patrol_manifest(self, line, usage, scope, rev, *, editing=False, check_data=True):
+        result = self._patrol_collect(line, check_data=check_data)
         if result['state'] != 'review':
             raise ValidationError('暂无可审批的生成结果，请刷新后重试')
         available = result['slots']

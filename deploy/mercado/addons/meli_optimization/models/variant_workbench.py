@@ -84,9 +84,14 @@ class VariantWorkbench(models.Model):
         except (ValueError, KeyError, TypeError) as exc:
             raise ValidationError(str(exc)) from exc
 
-    def _variant_read_product(self, shop, item_id):
+    def _variant_read_product(self, shop, item_id, *, get=None, target=None):
         try:
-            item, parent, target = self._variant_preflight(shop, item_id)
+            if target is None:
+                item, parent, target = self._variant_preflight(shop, item_id)
+            else:
+                # Reuse the exact site and parent responses that produced this target.
+                item = get('/marketplace/items/' + item_id)
+                parent = get('/marketplace/items/' + target['parent_id'])
             if target['model']!='traditional':
                 raise ValueError('该商品使用 User Product，暂不能安全识别全部图片变体')
             groups=traditional_groups(parent)
