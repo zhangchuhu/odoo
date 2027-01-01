@@ -415,9 +415,13 @@ class StylingCase(models.Model):
             if issue not in ISSUES:
                 issue = 'observation_invalid' if kind != 'checking' else 'checking_failed'
             count = 3 if exhausted else row.failures + 1
-            state = WAITING[kind] if count < 3 else ('failed' if kind == 'evidence' else 'needs_review')
+            # Bad inputs stop immediately, before any automatic correction.
+            if exhausted and issue == 'inputs' and kind != 'evidence':
+                count = max(1, row.attempt)
+            retry = not exhausted and count < 3
+            state = WAITING[kind] if retry else ('failed' if kind == 'evidence' else 'needs_review')
             values = dict(clear, failures=count, state=state, diagnostic=kind + '_failed',
-                          next_at=now + timedelta(seconds=30) if count == 2 else False)
+                          next_at=now + timedelta(seconds=30) if retry and count == 2 else False)
             if kind != 'evidence':
                 values.update(issue=issue, attempt=count)
                 if (kind == 'analysis' and exhausted and issue == 'scene_invalid'

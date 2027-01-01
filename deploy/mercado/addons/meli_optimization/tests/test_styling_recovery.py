@@ -89,6 +89,7 @@ class TestStylingRecovery(base.GarmentSelectionCase):
         self.prepare(True)
         self.rpc('fail', dict(self.lease, exhausted=True, diagnostic='inputs'))
         self.assertEqual(self.job.state, 'needs_review')
+        self.assertEqual(self.job.failures, 1)
         self.assertFalse(self.tasks[0].claim(['image.generate'], 1))
 
     def test_no_anchor_with_consent(self):
