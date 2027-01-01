@@ -939,6 +939,15 @@ class MixedReferenceBrowserCase(GarmentSelectionCase, HttpCase):
                 for (const index of [3, 1, 0, 2]) all('.mw-library-dialog .mw-candidate input')[index].click();
                 if (mixed) {
                     await wait(() => all('.mw-originals input:checked').length === 2);
+                    const mode = () => first('.mw-styling-options .chosen input:checked')?.value;
+                    await wait(() => mode() === 'coordinate');
+                    first('.mw-styling input[type=checkbox]').click();
+                    await wait(() => first('.mw-styling input[type=checkbox]').checked && !first('.mw-generate').disabled);
+                    for (const value of ['strict','restyle','coordinate']) {
+                        first('.mw-styling-options input[value='+value+']').click();
+                        await wait(() => mode() === value);
+                    }
+                    if (first('.mw-styling input[type=checkbox]').checked) throw Error('Consent persisted');
                     await wait(() => first('.mw-mixed-preview')?.innerText.includes('4 个任务')
                         && all('.mw-mixed-preview input[type=radio]').length === 2 && !first('.mw-generate').disabled);
                     first('.mw-mixed-preview input[type=radio]').click();
@@ -972,7 +981,7 @@ class MixedReferenceBrowserCase(GarmentSelectionCase, HttpCase):
                     first('.mw-mixed-preview input[type=radio]').click();
                     await wait(() => first('.mw-mixed-preview')?.innerText.includes('已确认同色'));
                     const summary = first('.mw-mixed-preview').innerText;
-                    if (!['black', '4 个任务', '最多 9 张'].every(s => summary.includes(s))) throw Error(summary);
+                    if (!['black', '4 个任务', '最多 4 张'].every(s => summary.includes(s))) throw Error(summary);
                 } else if (first('.mw-originals') || !first('.mw-modal').innerText.includes('自动使用')) {
                     throw Error('Legacy mode lost');
                 }
@@ -1003,6 +1012,8 @@ class MixedReferenceBrowserCase(GarmentSelectionCase, HttpCase):
         self.assertEqual(plan.get('selection_version'), 2 if mixed else None)
         if mixed:
             self.assertEqual(plan['anchor_artifact_id'], str(self.originals[0]))
+            self.assertEqual(plan['styling_mode'], 'coordinate')
+            self.assertFalse(plan['allow_restyle'])
 
     def test_mixed_reference_dialog(self):
         from tempfile import TemporaryDirectory
@@ -1015,7 +1026,8 @@ class MixedReferenceBrowserCase(GarmentSelectionCase, HttpCase):
         location = self.enterContext(TemporaryDirectory())
         self.enterContext(patch.object(optimization.media_store, 'BASE', Path(location)))
         self.enterContext(patch.object(optimization, '_image_mode', return_value='cos_direct'))
-        self._generate_in_dialog(True)
+        with patch.object(type(self.ui), '_styling_modes', return_value=['strict', 'coordinate', 'restyle']):
+            self._generate_in_dialog(True)
 
     def test_legacy_reference_dialog(self):
         self._generate_in_dialog(False)

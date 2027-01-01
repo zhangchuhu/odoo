@@ -285,8 +285,23 @@ export class PatrolPanel extends Component {
             for (const key of Object.keys(form)) form[key] = policy[key];
             form.id = policy.id;
         }
+        if (this.state.jobs.styling_modes?.includes('coordinate') || policy?.styling_mode) {
+            form.styling_mode = policy ? policy.styling_mode || 'strict' : 'coordinate';
+            form.allow_restyle = Boolean(policy?.allow_restyle);
+        }
         Object.assign(this.state,blankDetail(),{view:'edit',form,rev:policy?.rev || 0,status:policy?.state || 'draft',
             saved:null,instant:false,error:'',notice:''});
+    }
+    retryStylingGallery() {
+        return this.request(async current=>{
+            const coverage = await this.rpc('retry_styling_gallery',[]);
+            if (current()) this.state.jobs.styling_gallery = coverage;
+        },true);
+    }
+    changeStyling(mode, allow=false) {
+        if (this.state.writing || !this.state.jobs.styling_modes?.includes(mode)) return;
+        this.change('styling_mode',mode);
+        this.state.form.allow_restyle = mode === 'coordinate' && allow;
     }
     change(key,value) {
         if (this.state.writing) return;

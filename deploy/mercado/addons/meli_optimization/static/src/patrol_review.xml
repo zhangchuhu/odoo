@@ -70,6 +70,33 @@
             </div>
           </t>
         </div>
+        <t t-if="d.styling">
+          <t t-call="meli_optimization.StylingStatus">
+            <t t-set="report" t-value="d.styling"/><t t-set="version" t-value="false"/>
+            <t t-set="modes" t-value="d.styling_modes"/><t t-set="stylePlan" t-value="d"/>
+            <t t-set="planId" t-value="d.plan_id"/><t t-set="editableStyle" t-value="editable"/>
+            <t t-set="canStyle" t-value="d.can_restyle"/><t t-set="busyStyle" t-value="state.busy"/>
+          </t>
+          <p t-if="editable and stylingBlocked" class="pt-notice">
+            <t t-if="d.styling.state === 'reviewed'">请确认或移除有问题的图片。移除首张或恢复旧图后，按已选图片重新核对搭配。</t>
+            <t t-else="">请等待组内核对完成，再刷新审批单。</t>
+            <button class="mw-button" t-att-disabled="state.busy" t-on-click="() => this.select(d.line_id)">刷新审批单</button>
+          </p>
+          <p t-if="d.library_preference_changed">图库绑定已更新，此版本仍使用原先冻结的服装参考。</p>
+          <details t-if="d.versions.length > 1" class="mw-styling">
+            <summary>对比生成版本 · 共 <t t-esc="d.versions.length"/> 版</summary>
+            <div class="mw-actions" t-foreach="d.versions" t-as="v" t-key="v.plan_id">
+              <strong>V<t t-esc="v.version"/> · <t t-esc="({strict:'严格复刻',coordinate:'智能穿搭',restyle:'智能造型'})[v.styling_mode]"/></strong>
+              <a t-foreach="v.slots" t-as="pic" t-key="pic.artifact_id" t-att-href="media(pic.artifact_id)" target="_blank" rel="noopener">
+                <img loading="lazy" width="56" height="74" t-att-src="media(pic.artifact_id)" alt="版本对比"/>
+              </a>
+              <span t-if="v.state === 'current'">当前</span>
+              <span t-elif="v.state === 'failed'">不可用</span>
+              <button t-elif="editable" class="mw-button" t-att-disabled="state.busy"
+                      t-on-click="() => this.selectStylingVersion(v.plan_id,v)">选用此版本</button>
+            </div>
+          </details>
+        </t>
         <t t-if="d.scope">
           <div class="rv-scope">
             <strong><i class="fa fa-exchange"/> 替换本组全部 <t t-esc="d.target.site_members.length || 1"/> 个 SKU 的图片</strong>

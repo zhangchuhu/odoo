@@ -814,3 +814,53 @@ test('library binding requires fresh preview and confirmation on category confli
     assert.equal(writes,1);
     assert.equal(s.text,'');
 });
+
+test('patrol mode defaults only for new jobs, preserves legacy strict, resets optional upgrade', async()=>{
+    const {p,destroy} = await patrol();
+    p.state.jobs.styling_modes = ['strict','coordinate','restyle'];
+    p.edit();
+    assert.equal(p.state.form.styling_mode,'coordinate');
+    assert.equal(p.state.form.allow_restyle,false);
+    p.changeStyling('coordinate',true);
+    assert.equal(p.state.form.allow_restyle,true);
+    p.changeStyling('strict');
+    assert.equal(p.state.form.allow_restyle,false);
+    p.edit({id:8});
+    assert.equal(p.state.form.styling_mode,'strict');
+    destroy();
+});
+
+test('styling review refreshes the manifest, preserves order and checks all selected images', async()=>{
+    const {panel:p,calls,destroy} = await reviewPanel({case_id:55,plan_id:27,
+        styling:{state:'reviewed',mode:'coordinate',digest:'style',accepted:[],review_ids:['11','22','33'],
+            checks:{11:'pass',22:'shoes',33:'pass'}}});
+    assert.equal(p.canApprove,false);
+    p.edit({id:'22',to:0});
+    await p.stylingReview(27,p.state.detail.styling,'22','accessories');
+    assert.deepEqual(calls.at(-2),['workbench_styling_review',55,27,'style','22','accessories']);
+    assert.deepEqual(calls.at(-1),['review',7]);
+    assert.equal(p.state.slots[0].artifact_id,'22');
+    p.state.detail.styling.accepted = ['22'];
+    assert.equal(p.canApprove,true);
+    p.edit({id:'11',remove:true});
+    assert.equal(p.canApprove,false);
+    await p.recheckStyling(p.state.detail,p.state.detail.styling);
+    assert.deepEqual(calls.at(-2),['workbench_styling_recheck',55,27,'style',['22','33']]);
+    destroy();
+});
+
+test('restyle keeps composition, prompts with omitted positions, and submits once', async()=>{
+    const {panel:p,calls,destroy} = await reviewPanel({can_restyle:true,styling_mode:'coordinate',
+        excluded_indices:[1],plan_id:88,case_id:12});
+    const prior = globalThis.window;
+    const messages = [];
+    try {
+        globalThis.window = {confirm:text=>{messages.push(text); return true;}};
+        const d = p.state.detail;
+        await Promise.all([p.restyle(d,'strict'),p.restyle(d,'strict')]);
+        assert.equal(messages.length,1);
+        assert.match(messages[0],/第 2 张/);
+        assert.deepEqual(calls.filter(([a])=>a==='restyle').map(c=>c.slice(0,-1)),[['restyle',7,88,2,'whole','strict']]);
+        assert.equal(p.state.detail.state,'preparing');
+    } finally { globalThis.window = prior; destroy(); }
+});

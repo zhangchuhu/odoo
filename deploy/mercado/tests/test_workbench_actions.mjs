@@ -2012,3 +2012,29 @@ test('patrol preview makes no proposal and requires explicit exclusion before re
     await ui.proposeImagePlan(plan);
     assert.equal(ui.state.patrolPreview.canTransfer,false);
 });
+
+test('styling selection defaults to coordinate only for enabled shops and resets consent on mode change', async () => {
+    const ui = fixture();
+    const mix = {selected:[2],anchor:null,preview:{},key:'old',allow_restyle:true};
+    Object.assign(ui.state,{libraryContext:{case_id:1,revision:1,snapshot_id:1},librarySelection:{id:4},
+        libraryIndices:[0],garments:{mix}});
+    assert.ok(!('styling_mode' in ui.buildGarmentSelection()));
+    ui.state.detail.styling_modes = ['strict','coordinate','restyle'];
+    assert.equal(ui.buildGarmentSelection().styling_mode,'coordinate');
+    ui.previewGarmentSelection = () => { assert.equal(mix.key,null); assert.equal(mix.preview,null); };
+    await ui.changeStyling('restyle');
+    assert.equal(ui.buildGarmentSelection().allow_restyle,false);
+    mix.retry = 'unknown';
+    await ui.changeStyling('strict');
+    assert.equal(ui.buildGarmentSelection().styling_mode,'restyle');
+});
+
+test('styling review records the operator choice independently of the diagnostic', async () => {
+    const ui = fixture();
+    ui.stylingAction = (method, args) => [method, args];
+    const report = {digest:'v1',checks:{22:'shoes'}};
+    assert.deepEqual(ui.stylingReview(27, report, '22', 'hair_makeup'),
+        ['workbench_styling_review',[ui.state.detail.id,27,'v1','22','hair_makeup']]);
+    assert.deepEqual(ui.stylingReview(27, report),
+        ['workbench_styling_review',[ui.state.detail.id,27,'v1',null,null]]);
+});

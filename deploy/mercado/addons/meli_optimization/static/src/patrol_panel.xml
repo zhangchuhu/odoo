@@ -22,10 +22,18 @@
     <fieldset t-else="" t-att-disabled="state.writing">
       <p class="pt-warning" t-if="!state.jobs.enabled">自动巡检总开关已关闭。可预览和保存配置，定时调度和新生成已暂停。</p>
       <div t-if="state.view === 'jobs'" class="pt-stack">
+        <t t-set="coverage" t-value="state.jobs.styling_gallery"/>
+        <div class="mw-card pt-bar" t-if="coverage">
+          <span>本公司爆款图库搭配分析 · 已完成 <t t-esc="coverage.ready"/> / <t t-esc="coverage.total"/> 组
+            · 失败 <t t-esc="coverage.failed"/> 组 · 今日额度（UTC）<t t-esc="coverage.consumed"/> / <t t-esc="coverage.limit"/>
+            <strong t-if="coverage.paused"> · 已暂停</strong>
+          </span>
+          <button t-if="coverage.failed" class="mw-button" t-on-click="retryStylingGallery">重试失败图组（最多 25 组）</button>
+        </div>
         <div t-if="!state.jobs.total" class="mw-card mw-empty"><i class="fa fa-calendar"/><h2>还没有巡检任务</h2>创建后可以在这里管理任务、查看预览和运行结果。</div>
         <article class="mw-card pt-bar" t-foreach="state.jobs.rows" t-as="job" t-key="job.id">
           <div>
-            <h2><t t-esc="job.name"/> <span class="pt-tag" t-esc="label(job.state)"/></h2>
+            <h2><t t-esc="job.name"/> <span class="pt-tag" t-esc="({strict:'严格复刻',coordinate:'智能穿搭',restyle:'智能造型'})[job.styling_mode || 'strict']"/> <span class="pt-tag" t-esc="label(job.state)"/></h2>
             <p>#<t t-esc="job.shop_id"/> · <t t-esc="job.shop_name"/> · 每天 <t t-esc="job.local_time"/>（<t t-esc="job.timezone === 'Asia/Shanghai' ? '北京时间' : job.timezone"/>）</p>
             <p t-esc="rules(job)"/>
             <p>北京时间 · 上次 <t t-esc="time(job.last_run_at)"/> · 下次 <t t-esc="time(job.next_run_at)"/></p>
@@ -71,6 +79,10 @@
               <label>每天执行时间 · <t t-esc="f.timezone === 'Asia/Shanghai' ? '北京时间' : f.timezone"/><input type="time" required="required" t-att-value="f.local_time" t-on-input="ev => this.change('local_time',ev.target.value)"/></label>
             </div>
           </section>
+          <t t-call="meli_optimization.StylingOptions">
+            <t t-set="modes" t-value="state.jobs.styling_modes"/><t t-set="choice" t-value="f"/>
+            <t t-set="locked" t-value="state.writing"/>
+          </t>
           <section class="mw-card">
             <div class="pt-bar"><h2><i class="fa fa-sliders"/>筛选条件</h2><span class="pt-tag">同时满足以下条件</span></div>
             <div class="pt-tests">
@@ -208,10 +220,17 @@
               <strong>成功 <t t-esc="images.succeeded"/> / <t t-esc="images.total"/> 张</strong>
               <progress t-att-value="images.succeeded" t-att-max="images.total" aria-label="成功生成图片"/>
               <small t-esc="imageCounts(images)"/>
+              <small t-if="images.styling_state" t-esc="({pending:'等待搭配分析',analyzing:'正在分析搭配',anchor_pending:'等待首张造型',ready:'搭配已确定',checking:'等待整组核对',comparing:'组内核对中',reviewed:'核对完成',needs_review:'搭配待复核',abandoned:'已放弃'})[images.styling_state]"/>
             </t>
           </span>
         </summary>
         <div class="pt-evidence">
+          <div class="pt-notice" t-if="images?.styling_state === 'needs_review'">
+            <t t-esc="({anchor_failed:'首张造型待复核',analysis_failed:'搭配分析失败',checking_failed:'组内核对失败'})[images.styling_issue]"/>
+            · 请在商品的爆款复刻页处理
+            <button class="mw-button" t-if="line.case_id and props.onOpenCase"
+                    t-on-click="() => props.onOpenCase(line.shop_id,line.case_id)">查看优化记录</button>
+          </div>
           <article class="pt-qc" t-foreach="images?.interruptions || []" t-as="item" t-key="item.task_id">
             <div class="pt-bar">
               <h2>第 <t t-esc="item.number"/> 张 · 等待恢复 <small>任务 #<t t-esc="item.task_id"/></small></h2>

@@ -1935,7 +1935,8 @@ export class OptimizationWorkbench extends Component {
             if (!g?.enabled) return;
             const originals = [...new Set(this.productImages(this.state.detail.snapshot)
                 .map(image => Number(image.artifact_id)).filter(id => this.validImageArtifactId(id)))];
-            g.mix = {originals,selected:originals,company:null,anchor:null,preview:null,zoom:null,
+            g.mix = {styling_mode:this.state.detail.styling_modes?.includes('coordinate') ? 'coordinate' : 'strict',
+                allow_restyle:false,originals,selected:originals,company:null,anchor:null,preview:null,zoom:null,
                 key:null,error:'',retry:'',busy:false,previewRequest:0};
         });
     }
@@ -2036,11 +2037,18 @@ export class OptimizationWorkbench extends Component {
         this.state.garments.mix.anchor = ref;
         return this.previewGarmentSelection();
     }
+    changeStyling(mode, allow=false) {
+        const mix = this.state.garments.mix;
+        if (this.state.loading || mix.retry || !this.state.detail.styling_modes?.includes(mode)) return;
+        Object.assign(mix,{styling_mode:mode,allow_restyle:mode === 'coordinate' && allow,preview:null,key:null});
+        return this.previewGarmentSelection();
+    }
     buildGarmentSelection() {
         const {case_id,revision,snapshot_id} = this.state.libraryContext;
-        const {selected,company,anchor} = this.state.garments.mix;
+        const {selected,company,anchor,styling_mode='coordinate',allow_restyle=false} = this.state.garments.mix;
+        const options = this.state.detail?.styling_modes?.includes('coordinate') ? {styling_mode,allow_restyle} : {};
         return {case_id,snapshot_id,expected_revision:revision,library_id:this.state.librarySelection.id,
-            indices:[...this.state.libraryIndices],snapshot_ids:[...selected],anchor_ref:anchor,
+            ...options,indices:[...this.state.libraryIndices],snapshot_ids:[...selected],anchor_ref:anchor,
             garment:company ? {id:company.id,version_id:company.version_id,line_ids:company.lines.map(row => row.id)} : null};
     }
     async previewGarmentSelection() {
@@ -2290,6 +2298,46 @@ export class OptimizationWorkbench extends Component {
     async retryDerived(task) { return this.perform(async () => { const result = await this.rpc('workbench_retry_derived',[this.state.detail.id,task.id]); await this.load(); if (!result.ok) throw new Error('后续操作仍未完成，请检查任务详情'); }, '后续操作已完成'); }
     get groupedTasks() { return visibleCollectionTasks(groupResearchRetries(this.state.detail?.tasks || [], this.state.detail?.retry_events || []), this.state.detail); }
     get taskQueueGroups() { return groupImageTasks(this.groupedTasks); }
+    stylingAction(method,args,version=false) {
+        const context = this.loadScope();
+        return this.perform(async()=>{
+            const key = JSON.stringify([method,...args]);
+            this.styleKeys ||= new Map();
+            if (version && !this.styleKeys.has(key)) this.styleKeys.set(key,crypto.randomUUID());
+            const result = await this.rpc(method,version ? [...args,this.styleKeys.get(key)] : args);
+            this.styleKeys.delete(key);
+            if (context !== this.loadScope()) return;
+            if (result.generation_plan_id) this.notification.add('当前计划 #' + result.generation_plan_id,{type:'success'});
+            await this.load();
+        });
+    }
+    abandonStyling(planId,report) {
+        if (window.confirm('放弃本组，取消剩余未开始任务？本组将无法审批。'))
+            return this.stylingAction('workbench_styling_abandon',[this.state.detail.id,Number(planId),report.digest]);
+    }
+    recheckStyling(plan, report) {
+        const selected = this.imagePlanSelection(plan);
+        const ids = plan.rows.filter(r=>selected.includes(r.task?.id)).map(r=>String(r.task.result.image.artifact_id));
+        return this.stylingAction('workbench_styling_recheck',[this.state.detail.id,Number(plan.planId),report.digest,ids]);
+    }
+    stylingReview(planId, report, imageId=null, reason=null) {
+        return this.stylingAction('workbench_styling_review',[this.state.detail.id,Number(planId),report.digest,imageId,reason]);
+    }
+    restyle(plan,mode) {
+        const d = this.state.detail, v = d.styling_versions[plan.planId];
+        if (!v?.can_restyle || this.state.loading || mode === v.styling_mode) return;
+        const chosen = this.imagePlanSelection(plan);
+        const excluded = plan.rows.flatMap((r,i)=>chosen.includes(r.task?.id) ? [] : [i+1]);
+        const text = '保留原构图，按新模式重新生成全部 ' + plan.total + ' 张，可能消耗生成额度。' +
+            (excluded.length ? '包含原来未选的第 '+excluded.join('、')+' 张。' : '') + '旧版保留，新版需重新审批。';
+        if (window.confirm(text)) return this.stylingAction('workbench_restyle_plan',
+            [d.id,Number(plan.planId),d.revision,mode],true);
+    }
+    selectStylingVersion(planId,v) {
+        if (v.can_select && window.confirm('切回 V'+v.version+' 并重新核对方案？原有确认将失效。'))
+            return this.stylingAction('workbench_select_styling_version',
+                [v.root_plan_id,Number(planId),v.revision,v.digest],true);
+    }
     get imagePlans() { return imagePlanGroups(this.state.detail?.tasks, this.state.detail?.artifacts, this.state.detail?.snapshot?.id, this.state.detail?.image_plan_routes); }
     imagePlanSelection(plan) {
         const available = (plan.rows || []).filter(row => row.task?.state === 'succeeded');

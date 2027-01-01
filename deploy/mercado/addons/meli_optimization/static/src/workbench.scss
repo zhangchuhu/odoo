@@ -442,3 +442,30 @@
   .mw-binding-warning {color:#a34210;margin:8px 0;}
   > .mw-actions:last-child {justify-content:flex-end;}
 }
+
+.mw-styling {
+    margin: 12px 0;
+    padding: 14px 16px;
+    border: 1px solid #dce3f0;
+    border-radius: 10px;
+    background: #f7f9fe;
+    color: #334363;
+    line-height: 1.65;
+    legend { float: none; width: auto; margin: 0; font-size: 15px; font-weight: 600; }
+    .mw-actions { margin-top: 8px; }
+    small { display: block; color: #526585; }
+    img { object-fit: contain; }
+    input[type="radio"], input[type="checkbox"] { width: auto; height: auto; accent-color: #3855cd; }
+    .mw-styling-options {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+        gap: 10px;
+        margin-bottom: 10px;
+        label {
+            display: block; cursor: pointer; padding: 10px 12px; border: 1px solid #dce3f0;
+            border-radius: 8px; background: white;
+            &.chosen { border-color: #3855cd; color: #2747be; }
+            strong { margin-left: 6px; }
+        }
+    }
+}

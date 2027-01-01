@@ -48,7 +48,8 @@ export class PatrolReviewPanel extends Component {
     sources = {bound:'公司图库 · 明确绑定',same_source:'公司图库 · 同源匹配',snapshot:'商品快照'};
     get current() { return !this.destroyed && this.shopId === this.props.shopId; }
     rpc(action,args) {
-        return this.orm.call('meli.optimization.case','workbench_patrol_'+action,args,
+        const method = ['select_styling_version','styling_review','styling_recheck','styling_abandon'].includes(action) ? 'workbench_'+action : 'workbench_patrol_'+action;
+        return this.orm.call('meli.optimization.case',method,args,
             {context:{optimization_scope_v2:true,meli_store_selection:this.shopId}});
     }
     async request(fn) {
@@ -125,9 +126,7 @@ export class PatrolReviewPanel extends Component {
     get composition() {
         const d = this.state.detail;
         if (this.active.kind === 'source_chart') return null;
-        const position = d.default_slots.findIndex(s=>s.artifact_id === this.state.selected);
-        const available = d.allocation.indices.filter(i=>!d.failed.includes(i) && !d.skipped.includes(i));
-        return d.target_artifact_ids[d.allocation.indices.indexOf(available[position])];
+        return this.targetForSlot(this.active);
     }
     media(id,size=800) { return '/optimization/media/'+id+'/'+size; }
     get pictures() {
@@ -164,9 +163,19 @@ export class PatrolReviewPanel extends Component {
     }
     valid(slots) { return slots.length > 0 && !this.chart(slots[0]); }
     get editable() { return this.state.detail?.state === 'review' && this.state.detail.can_approve; }
+    get stylingBlocked() {
+        const report = this.state.detail?.styling;
+        if (!report || report.mode === 'strict') return false;
+        if (report.state !== 'reviewed') return true;
+        const ids = this.state.slots.filter(s=>!this.chart(s)).map(s=>String(s.artifact_id));
+        return (report.review_ids.length > 0 && !ids.includes(report.review_ids[0])) || ids.some(id=>{
+            const status = report.checks[id];
+            return !status || status === 'identity_changed' || (status !== 'pass' && !report.accepted.includes(id));
+        });
+    }
     get canApprove() {
         const s = this.state;
-        return this.editable && !s.busy && this.valid(s.slots) && s.slots.length <= this.limit
+        return this.editable && !s.busy && !this.stylingBlocked && this.valid(s.slots) && s.slots.length <= this.limit
             && s.detail.limit_code !== 'existing_picture_limit' && (!this.partial || s.acceptPartial);
     }
     canEdit(action) {
@@ -210,6 +219,63 @@ export class PatrolReviewPanel extends Component {
         const result = await this.rpc(action,[...args,this.keys.get(signature)]);
         this.keys.delete(signature);
         return result;
+    }
+    abandonStyling(planId,report) {
+        if (window.confirm('放弃本组，取消剩余未开始任务？本组将无法审批。'))
+            return this.stylingUpdate('styling_abandon',[this.state.detail.case_id,planId,report.digest]);
+    }
+    recheckStyling(d,report) {
+        const ids = this.state.slots.filter(s=>s.kind === 'generated').map(s=>String(s.artifact_id));
+        return this.stylingUpdate('styling_recheck',[d.case_id,d.plan_id,report.digest,ids]);
+    }
+    stylingReview(planId,report,imageId=null,reason=null) {
+        return this.stylingUpdate('styling_review',[this.state.detail.case_id,planId,report.digest,imageId,reason]);
+    }
+    stylingUpdate(action,args) {
+        return this.request(async()=>{
+            const d = this.state.detail;
+            await this.rpc(action,args);
+            if (!this.current || this.state.detail !== d) return;
+            const fresh = await this.rpc('review',[d.line_id]);
+            if (!this.current) return;
+            if (fresh.plan_id !== d.plan_id || fresh.revision !== d.revision ||
+                !sameOrder(fresh.default_slots,d.default_slots)) return this.read(d.line_id);
+            this.state.detail = fresh;
+            this.state.acceptPartial = false;
+        });
+    }
+    restyle(d,mode) {
+        if (!d.can_restyle || this.state.busy || d.styling_mode === mode) return;
+        const excluded = new Set(d.excluded_indices);
+        for (const slot of d.default_slots) {
+            if (slot.kind === 'generated' && !this.state.slots.some(s=>s.artifact_id === slot.artifact_id)) {
+                excluded.add(d.target_artifact_ids.indexOf(this.targetForSlot(slot)));
+            }
+        }
+        excluded.delete(-1);
+        const text = '保留爆款构图，重新生成全部 '+d.target_artifact_ids.length+' 张，可能消耗生成额度。' +
+            (excluded.size ? '包含原先排除的第 '+[...excluded].map(i=>i+1).join('、')+' 张。' : '') +
+            '旧版保留，未保存的排序将丢失，新版需重新审批。';
+        if (!window.confirm(text)) return;
+        return this.request(async()=>{
+            const receipt = await this.write('restyle',[d.line_id,d.plan_id,d.revision,d.digest,mode]);
+            if (this.current) this.state.detail = {line_id:d.line_id,target:d.target,shop_name:d.shop_name,
+                run_id:d.run_id,...receipt,state:'preparing'};
+        });
+    }
+    targetForSlot(slot) {
+        const d = this.state.detail;
+        const position = d.default_slots.findIndex(s=>s.artifact_id === slot.artifact_id);
+        const available = d.allocation.indices.filter(i=>!d.failed.includes(i) && !d.skipped.includes(i));
+        return d.target_artifact_ids[d.allocation.indices.indexOf(available[position])];
+    }
+    selectStylingVersion(planId,v) {
+        const d = this.state.detail;
+        if (v.state !== 'available' || !window.confirm('切回 V'+v.version+' 并重新核对方案？原有确认将失效。')) return;
+        return this.request(async()=>{
+            await this.write('select_styling_version',[d.root_plan_id,planId,d.revision,d.digest]);
+            if (this.current) await this.read(d.line_id);
+        });
     }
     resolve(action) {
         const s = this.state, d = s.detail, reason = s.reason.trim();
