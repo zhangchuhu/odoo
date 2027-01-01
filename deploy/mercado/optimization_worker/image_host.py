@@ -75,12 +75,14 @@ def run_one(store, client, journal, runner=subprocess.run):
     color_rule = "Do not gate generation on color metadata. "
     if selection:
         color_rule = (
-            "Follow HOST_SESSION.md selection_version 2. Frozen color data: "
-            + json.dumps({key: selection[key] for key in ('target_color', 'anchor_artifact_id')}, ensure_ascii=False)
-            + ". Inspect actual garments, never infer color from backgrounds or translation. "
-            "Include target_color, observed_color per source, and excluded_reason per unused source. "
+            "Follow HOST_SESSION.md selection_version 2. Garment color anchor_artifact_id: "
+            + json.dumps(selection['anchor_artifact_id'])
+            + ". Ignore listing colors, legacy selection.target_color, backgrounds and the composition garment. "
+            "Read target_color exclusively from the garment in the color anchor. Without an anchor require "
+            "all usable garments to agree. Use short lowercase English color labels, unknown if unclear. "
+            "Include observed_color per source and excluded_reason per unused source. "
             "Place the closest-angle usable reference first, include the verified anchor within the reference limit. "
-            "Use other colors for structure only. Compare color_material to target and anchor, "
+            "Use other colors for structure only. Compare color_material to usage.target_color and the garment color anchor, "
             "include observed_color, fail wrong_color, mark uncertainty unknown. "
             "For comparison echo usage and inspect only the listed images. ")
     styling = action.get('styling_context')

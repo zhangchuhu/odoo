@@ -2581,6 +2581,7 @@ export class OptimizationWorkbench extends Component {
         if (this.imageQueued(task)) return this.imageHost.tone === 'succeeded' ? '正常排队' : this.imageHost.label;
         if (this.collectionImportFailed(task)) return '入库失败／待重试';
         if (task.status_detail?.code === 'size_chart_review_required') return '尺码表待核对';
+        if (task.state === 'running' && task.status_detail?.code === 'host_color_required') return '同色依据待核对';
         if (task.state === 'running' && task.lease_expired && !this.imageDecisionAvailable(task)) return '租约已过期';
         if (imageReviewWaiting(task)) return '待处理';
         if (task.task_type === 'image.generate' && task.state === 'succeeded' && task.result?.visual_qc?.status === 'manual_accepted') return '已完成 · 人工确认使用';

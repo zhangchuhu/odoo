@@ -61,7 +61,7 @@ class TestGarmentSelection(GarmentSelectionCase):
         self.assertFalse(original['blockers'])
         self.assertEqual([s['ref'] for s in original['sources']], [f'snapshot:{i}' for i in self.originals])
         self.assertEqual([t['index'] for t in original['targets']], [1, 0])
-        self.assertEqual(original['target_color'], 'black')
+        self.assertIsNone(original['target_color'])
         mixed = self.preview(version)
         self.assertFalse(mixed['blockers'])
         self.assertEqual(mixed['sources'][:2], original['sources'])
@@ -81,10 +81,10 @@ class TestGarmentSelection(GarmentSelectionCase):
         self.identity = dict(self.identity, color_name='White')
         version = self.collect([1, 3])
         unconfirmed = self.preview(version)
-        self.assertTrue(unconfirmed['needs_anchor'] and unconfirmed['blockers'])
+        self.assertFalse(unconfirmed['needs_anchor'] or unconfirmed['blockers'])
         preview = self.preview(version, anchor_ref=f'garment:{version.line_ids[0].id}')
         self.assertFalse(preview['blockers'])
-        self.assertEqual(preview['target_color'], 'black')
+        self.assertIsNone(preview['target_color'])
         self.assertEqual(preview['anchor_ref'], f'snapshot:{self.originals[0]}')
         origins = preview['sources'][0]['origins']
         self.assertEqual([o['artifact_id'] for o in origins],
@@ -109,31 +109,20 @@ class TestGarmentSelection(GarmentSelectionCase):
         self.assertTrue(self.preview(snapshot_ids=[])['blockers'])
         self.assertTrue(self.preview(indices=[])['blockers'])
         self.assertTrue(self.preview(indices=list(range(101)))['blockers'])
-        for scope in (dict(self.scope, label='默认商品'), dict(self.scope, label='规格 31'),
-                      dict(self.scope, variant_ids=['32']), None):
+        for scope in (dict(self.scope, variant_ids=['32']), None):
             self.snapshot(variant_scope=scope)
             self.assertTrue(self.preview()['blockers'])
-        self.snapshot(variations=[dict(id=41, attribute_combinations=[dict(id='COLOR', value_name='Blue')])])
-        self.assertTrue(self.preview()['blockers'])
-        self.snapshot(variant_scope=dict(self.scope, label='规格 31'),
-                      variations=[dict(id=41, attribute_combinations=[dict(id='COLOR', value_name='Negro')])])
-        self.assertEqual(self.preview()['target_color'], 'negro')
-        self.assertTrue(self.preview(garment=dict(garment, line_ids=version.line_ids.ids[:1]))['needs_anchor'])
 
-    def test_preview_resolves_localized_color_only_for_matching_group(self):
-        # Saved parent signature for COLOR 51994, independent of translated labels and sizes.
-        scope = dict(self.scope, label='Pink',
-                     attribute_signature='babcef14a65e9a9a0fc37428a560e31b4cc14913a6392e2dc1ea539a0682749d')
-        for color_id in ('51994', '52049'):
-            self.snapshot(variant_scope=scope, variations=[dict(id=41, attribute_combinations=[
-                dict(id='COLOR', value_id=color_id, value_name='Rosa')])])
-            preview = self.preview()
-            if color_id == '51994':
-                self.assertEqual(preview['target_color'], 'pink')
-                self.assertFalse(preview['blockers'])
-            else:
-                self.assertFalse(preview['target_color'])
-                self.assertTrue(preview['blockers'])
+    def test_anchor_works_without_listing_color_or_with_conflicting_listing_labels(self):
+        for label, attrs in [('默认商品', []), ('Multicolored', [dict(id='COLOR', value_name='Multicolor')]),
+                             ('Pink', [dict(id='COLOR', value_name='Blue')])]:
+            self.snapshot(variant_scope=dict(self.scope, label=label),
+                          variations=[dict(id=41, attribute_combinations=attrs)])
+            anchor = f'snapshot:{self.originals[0]}'
+            preview = self.preview(anchor_ref=anchor)
+            self.assertEqual(preview['anchor_ref'], anchor)
+            self.assertIsNone(preview['target_color'])
+            self.assertFalse(preview['blockers'])
 
     def test_selection_boundaries(self):
         version = self.collect([4, 5])

@@ -953,7 +953,7 @@ class MixedReferenceBrowserCase(GarmentSelectionCase, HttpCase):
                     await wait(() => first('.mw-mixed-preview')?.innerText.includes('4 个任务')
                         && all('.mw-mixed-preview input[type=radio]').length === 2 && !first('.mw-generate').disabled);
                     first('.mw-mixed-preview input[type=radio]').click();
-                    await wait(() => first('.mw-mixed-preview')?.innerText.includes('已确认同色'));
+                    await wait(() => first('.mw-mixed-preview')?.innerText.includes('已设为同色依据'));
                     await click('取消同色依据');
                     await wait(() => all('.mw-mixed-preview input[type=radio]:not(:checked)').length === 2);
                     first('.mw-originals .mw-link').click();
@@ -979,11 +979,11 @@ class MixedReferenceBrowserCase(GarmentSelectionCase, HttpCase):
                     first('.mw-garment-picker input:checked').click();
                     await click('取消选图');
                     await wait(() => all('.mw-mixed-preview input[type=radio]').length === 12);
-                    if (!first('.mw-generate').disabled) throw Error('Unconfirmed color');
+                    await wait(() => !first('.mw-generate').disabled);
                     first('.mw-mixed-preview input[type=radio]').click();
-                    await wait(() => first('.mw-mixed-preview')?.innerText.includes('已确认同色'));
+                    await wait(() => first('.mw-mixed-preview')?.innerText.includes('已设为同色依据'));
                     const summary = first('.mw-mixed-preview').innerText;
-                    if (!['black', '4 个任务', '最多 4 张'].every(s => summary.includes(s))) throw Error(summary);
+                    if (!['服装颜色以同色依据图为准', '4 个任务', '最多 4 张'].every(s => summary.includes(s))) throw Error(summary);
                 } else if (first('.mw-originals') || !first('.mw-modal').innerText.includes('自动使用')) {
                     throw Error('Legacy mode lost');
                 }

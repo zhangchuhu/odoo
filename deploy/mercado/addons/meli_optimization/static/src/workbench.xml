@@ -1320,7 +1320,7 @@
   <t t-set="mix" t-value="state.garments.mix"/>
   <section class="mw-originals">
     <div class="mw-actions">
-      <strong>商品原图 · <t t-esc="mix.preview?.target_color || '目标色待核对'"/> · 已选 <t t-esc="mix.selected.length"/> / <t t-esc="mix.originals.length"/> 张</strong>
+      <strong>商品原图 · 已选 <t t-esc="mix.selected.length"/> / <t t-esc="mix.originals.length"/> 张</strong>
       <t t-if="mix.originals.length">
         <button class="mw-button" t-on-click="() => this.selectOriginals(mix.originals)" t-att-disabled="state.loading">全选原图</button>
         <button class="mw-button" t-on-click="() => this.selectOriginals([])" t-att-disabled="state.loading">清空原图</button>
@@ -1361,12 +1361,12 @@
   <section class="mw-mixed-preview">
     <t t-if="preview and garmentContextCurrent">
       <h3>去重后参考图 · <t t-esc="preview.sources.length"/> 张</h3>
-      <p>目标色为 <strong t-esc="preview.target_color || '未知'"/>。每张构图最多 <t t-esc="preview.max_per_target"/> 张参考图，含同色依据。<t t-if="mix.styling_mode === 'restyle' || mix.allow_restyle">使用首张造型时，服装参考最多 3 张。</t></p>
-      <p t-if="preview.target_color and !preview.needs_anchor and preview.sources.length" class="mw-note">
-        同色依据可选。若参考图中有其他颜色，请指定一张与目标商品同色的图，异色图仅用于结构与细节。
+      <p><strong>服装颜色以同色依据图为准</strong>，忽略平台颜色。每张构图最多 <t t-esc="preview.max_per_target"/> 张参考图，含同色依据。<t t-if="mix.styling_mode === 'restyle' || mix.allow_restyle">使用首张造型时，服装参考最多 3 张。</t></p>
+      <p t-if="!preview.needs_anchor and preview.sources.length" class="mw-note">
+        如果参考图有多种颜色，请指定一张同色依据。异色图仅用于结构与细节。未指定时，所有可用服装图的颜色须一致。
         <button t-if="preview.anchor_ref" class="mw-link" t-att-disabled="state.loading" t-on-click="() => this.setGarmentAnchor(null)">取消同色依据</button>
       </p>
-      <p t-if="preview.needs_anchor" class="mw-color-warning">参考图颜色可能不同。请核对服装本身，选择一张与目标商品同色的图。异色图仅用于结构与细节。</p>
+      <p t-if="preview.needs_anchor" class="mw-color-warning">请指定一张能看清服装颜色的同色依据。其他颜色的图片仅用于结构与细节。</p>
       <div class="mw-garment-grid">
         <div t-foreach="preview.sources" t-as="source" t-key="source.ref">
           <t t-set="origin" t-value="source.origins[0]"/>
@@ -1377,10 +1377,10 @@
           </button>
           <div t-foreach="source.origins" t-as="from" t-key="from.ref"
             t-esc="from.snapshot_id ? '商品原图' : from.color_name + (from.origin === 'upload' ? ' · 人工上传' : ' · 链接采集')"/>
-          <label t-if="preview.target_color">
+          <label>
             <input type="radio" name="garment-anchor" t-att-checked="preview.anchor_ref === source.ref" t-att-disabled="state.loading"
               t-on-change="() => this.setGarmentAnchor(source.ref)"/>
-            <t t-esc="preview.anchor_ref === source.ref ? '已确认同色' : '设为同色依据'"/>
+            <t t-esc="preview.anchor_ref === source.ref ? '已设为同色依据' : '设为同色依据'"/>
           </label>
         </div>
       </div>
@@ -1405,7 +1405,7 @@
 </t>
 <t t-name="meli_optimization.GarmentUsage">
   <t t-set="qc" t-value="garmentUsage(job)"/>
-  <p t-if="job.status_detail?.code === 'host_color_required'" class="mw-color-warning">无法确认商品颜色，请重新选择服装参考图并核对同色依据。</p>
+  <p t-if="job.status_detail?.code === 'host_color_required'" class="mw-color-warning">无法从参考图确认服装颜色，请重选清晰的同色依据。</p>
   <div t-if="qc" class="mw-garment-usage">
     <strong>实际用图 · <t t-esc="qc.used.length"/> 张</strong>
     <div class="mw-reference-strip">

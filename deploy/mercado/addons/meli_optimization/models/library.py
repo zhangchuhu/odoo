@@ -1129,7 +1129,7 @@ class GalleryTaskAutomation(models.Model):
             if current.get('code') in ('host_review_required', 'host_resume_requested', 'host_review_resumed', 'host_color_required'):
                 raise ValidationError('当前任务已存在未解决的宿主状态')
             self._set({'status_detail': {'code': 'host_color_required', 'request_id': request_id,
-                'message': ('无可用服装图或无法确认目标色。请核对商品颜色，重选有效参考图和同色依据后新建任务。'
+                'message': ('无法从服装参考图确认颜色，请选择清晰的同色依据后新建任务。'
                             if self._garment_selection() else '目标 SKU 或颜色无法确认。请核对商品规格，选择单一颜色的参考图后新建生成任务。')}})
             return self._envelope()
         if current.get('code') in ('host_review_required', 'host_resume_requested', 'host_review_resumed', 'image_decision_requested') and current.get('request_id') != request_id:

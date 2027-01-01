@@ -122,7 +122,7 @@ class TestGarmentBinding(GarmentSelectionCase):
         with patch('odoo.addons.meli_optimization.models.patrol_reference._trusted_rows',
                    return_value=([], set())):
             self.assertIsNone(self.api._patrol_garment_reference(
-                self.version.garment_id.with_user(self.editor), row, 'blue', True, ''))
+                self.version.garment_id.with_user(self.editor), row, True, ''))
 
     def test_identical_galleries_bind_only_newer_record(self):
         self.source()

@@ -161,7 +161,7 @@ class PatrolStylingVersion(models.Model):
         resolved = actor._patrol_resolve_inputs(line.with_env(actor.env).sudo(), usage.reference)
         frozen = payload['source_manifest']
         anchor = next((r['ref'] for r in frozen if r['artifact_id'] == payload['anchor_artifact_id']), None)
-        if (resolved['target_color'] != payload['target_color'] or resolved['anchor_ref'] != anchor
+        if (resolved['anchor_ref'] != anchor
                 or [r['origins'] for r in resolved['sources']] != [r['origins'] for r in frozen]
                 or [r['digest'] for r in resolved['sources']] != [r['digest'] for r in frozen]):
             raise ValidationError('原服装依据或同色参考已变化，请重新选图')

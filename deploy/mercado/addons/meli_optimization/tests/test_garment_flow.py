@@ -168,7 +168,7 @@ class TestGarmentHistory(FlowCase, GarmentSelectionCase):
         usage = dict(length_lock={'dress': dict(source_id=sources[0], hem='lower_calf')},
                      generation_plan_id=str(plan.id), target_artifact_id=target, selected_reference_ids=sources,
                      digests=digests, excluded={}, roles=dict.fromkeys(sources, 'same_color'),
-                     anchor_artifact_id=None, target_color='black')
+                     anchor_artifact_id=None, target_color='black', color_evidence=dict.fromkeys(sources, 'black'))
         names = ('garment_construction', 'color_material', 'garment_details', 'identity_pose', 'accessories',
                  'scene_lighting_framing', 'text_layout')
         checks = [dict(name=n, status='passed', evidence='visible', observed_color='black') for n in names]

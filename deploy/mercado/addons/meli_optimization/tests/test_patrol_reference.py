@@ -220,7 +220,7 @@ class TestPatrolReference(GarmentSelectionCase):
         line = self.prepare()
         ref = self.api._patrol_reference(line, preview=False)
         self.assertEqual((ref['kind'], ref['version_id']), ('same_source', version.id))
-        self.assertEqual(self.api._patrol_resolve_inputs(line, ref)['target_color'], 'blue')
+        self.assertIsNone(self.api._patrol_resolve_inputs(line, ref)['target_color'])
         self.download.assert_not_called()
 
     def test_only_generated_images_block_even_in_preview(self):
