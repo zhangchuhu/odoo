@@ -165,6 +165,16 @@ test('reconciliation checks the existing publication instead of dispatching agai
     await ui.reconcileImagePublication({id:9});
     assert.deepEqual(calls,[['workbench_image_publish_reconcile',[1,9]]]);
 });
+test('rate-limited update offers explicit resume after reconciliation without another dispatch', async () => {
+    const ui=fixture(), calls=[], notices=[];
+    ui.navigationVersion=1;ui.disposed=false;
+    ui.notification={add:(message,opts)=>notices.push([message,opts.type])};
+    ui.rpc=async(method)=>{calls.push(method);return {state:'updating',code:'update_retry_ready',message:'平台限流，可从第 3 步继续发布'};};
+    ui.load=async()=>{};
+    await ui.reconcileImagePublication({id:32});
+    assert.deepEqual(calls,['workbench_image_publish_reconcile']);
+    assert.deepEqual(notices,[['平台限流，可从第 3 步继续发布','success']]);
+});
 test('unknown upload is abandoned only after explicit confirmation', async () => {
     const ui=fixture(), calls=[];ui.navigationVersion=1;ui.disposed=false;ui.notification={add(){}};
     ui.rpc=async(method,args)=>{calls.push([method,args]);return {state:'failed'}};ui.load=async()=>{};

@@ -13,6 +13,7 @@ from odoo.addons.meli_platform_adapter import transport
 
 from .optimization import PREFIX, ExactJson, _image_mode, media_store
 from ..domain import canonical_hash
+from ..domain.image_publish import publication_message, rate_limited_group_update
 from ..domain.image_publish import collect_preflight, reserve_step, mark_dispatched, finish_step, image_upload_form, picture_update_payload, user_product_picture_ids, legacy_scope_matches, legacy_update_payload, legacy_update_matches, safe_publish_diagnostic, group_scope_matches, ready_publication_state
 from ..domain.variant_groups import publishable_variants
 from ..domain.image_batch_plan import plan_global_batches, start_plan, batch_update_payload, reconcile_batch_step, finish_batch_step, retry_batch_step, group_picture_capacity, select_publish_images, propose_limit_reduction
@@ -96,6 +97,7 @@ class ImagePublishingWorkbench(models.Model):
         detail['image_publications'] = [{'id':row.id, 'proposal_id':row.proposal_id.id, 'state':row.state,
             'phase':(row.progress or {}).get('phase'), 'uploaded':len((row.progress or {}).get('uploaded', [])),
             'total':(row.progress or {}).get('total'), 'code':(row.progress or {}).get('code'),
+            'message':publication_message(row.progress or {}),
             'diagnostics':[{k:v for k,v in entry.items() if k != 'nonce'} for entry in (row.progress or {}).get('diagnostics', [])],
             'can_resume':row.actor_id.id == self.env.uid and row.state in ('queued','uploading','linking','updating') and not (row.progress or {}).get('dispatched'),
             'can_reconcile':row.actor_id.id == self.env.uid and (row.state == 'reconciliation_required' or bool((row.progress or {}).get('dispatched'))),
@@ -534,7 +536,7 @@ class ImagePublishingWorkbench(models.Model):
             state = ready_publication_state(completed_operation) if phase == 'ready' else phase
             row._set({'state':state, 'progress':progress})
             cr.commit()
-            return {'id':row.id, 'state':state, 'progress':progress}
+            return {'id':row.id, 'state':state, 'progress':progress, 'message':publication_message(progress)}
 
     @api.model
     def workbench_image_publish_dispatch(self, case_id, publication_id, nonce):
@@ -689,14 +691,29 @@ class ImagePublishingWorkbench(models.Model):
             batch = progress.get('batch')
             if progress.get('phase') == 'in_flight':
                 batch = finish_batch_step(batch, progress['nonce'], 'unknown')
+            # Always check for an applied update before considering a retry.
             batch = reconcile_batch_step(batch, current)
-            progress.update(batch=batch, phase=batch['phase'], code='verified' if batch['phase'] == 'published' else 'step_verified' if batch['phase'] == 'ready' else 'platform_outcome_unknown', reconciled_at=fields.Datetime.to_string(fields.Datetime.now()))
-            if batch['phase'] != 'reconciliation_required':
-                for key in ('nonce','operation','index','dispatched'):
+            code = {'published': 'verified', 'ready': 'step_verified',
+                    'reconciliation_required': 'platform_outcome_unknown'}[batch['phase']]
+            if not line and batch['phase'] == 'reconciliation_required' and rate_limited_group_update(progress):
+                # Manual publications only. This unlocks the same step for the operator;
+                # dispatch checks the full gallery again before sending a new PUT.
+                try:
+                    batch = retry_batch_step(batch, current)
+                except ValueError:
+                    code = 'update_readback_conflict'
+                else:
+                    code = 'update_retry_ready'
+            progress.update(batch=batch, phase=batch['phase'], code=code,
+                            reconciled_at=fields.Datetime.to_string(fields.Datetime.now()))
+            state = batch['phase']
+            if state == 'ready':
+                state = ready_publication_state(batch['plan'][batch['index']]['kind'])
+            if state != 'reconciliation_required':
+                for key in ('nonce', 'operation', 'index', 'dispatched', 'dispatched_at'):
                     progress.pop(key, None)
-            state = 'linking' if batch['phase'] == 'ready' else batch['phase']
-            row._set({'state':state, 'progress':progress})
-            return {'id':row.id, 'state':state, 'code':progress['code']}
+            row._set({'state': state, 'progress': progress})
+            return {'id': row.id, 'state': state, 'code': code, 'message': publication_message(progress)}
         target = row.preview['target']
         try:
             current = (dict(target, picture_ids=observed) if line else collect_preflight(

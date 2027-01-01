@@ -37,6 +37,45 @@ def safe_publish_diagnostic(operation, stage, status=None, data=None, exception=
             'code':code, 'message':message}
 
 
+def rate_limited_group_update(progress):
+    """Accept only a completed rejection for this exact PUT, including old records."""
+    batch = progress.get('batch') or {}
+    entries = progress.get('diagnostics') or []
+    if (progress.get('phase') != 'reconciliation_required' or progress.get('model') != 'traditional_group'
+            or progress.get('operation') != 'update' or not entries or not progress.get('nonce')
+            or not progress.get('dispatched') or not batch.get('dispatched') or batch.get('outcome') != 'unknown'):
+        return False
+    receipt = entries[-1]
+    index = batch.get('index')
+    if (type(index) is not int or index != progress.get('index') or index != receipt.get('step')
+            or progress['nonce'] != batch.get('nonce') or progress['nonce'] != receipt.get('nonce')
+            or receipt.get('stage') != 'response' or receipt.get('operation') != 'update'
+            or receipt.get('outcome') != 'unknown'):
+        return False
+    if receipt.get('http_status') == 429:
+        return True
+    if receipt.get('http_status') != 400:
+        return False
+    return receipt.get('code') == 'local_rate_limited' or (
+        receipt.get('code') == 'validation_error'
+        and re.search(r'\blocal_rate_limited\b', receipt.get('message') or '') is not None)
+
+
+def publication_message(progress):
+    batch = progress.get('batch') or {}
+    if progress.get('code') == 'update_readback_conflict':
+        return '在售图片与更新前、后的预期均不一致，已暂停发布，请检查商品和各规格的图片顺序。'
+    if rate_limited_group_update(progress):
+        return f"第 {batch['index'] + 1} 步更新时平台限流，请稍后核对平台结果。"
+    if progress.get('phase') == 'ready' and progress.get('code') == 'update_retry_ready':
+        return f"平台限流，已确认在售图片仍与上一步一致，可从第 {batch['index'] + 1} 步继续发布。"
+    if progress.get('phase') == 'ready' and progress.get('code') == 'step_verified':
+        return '已核对平台结果，可继续发布。'
+    if progress.get('code') == 'platform_outcome_unknown':
+        return '尚未确认本步是否生效，请核对平台结果，勿重复提交。'
+    return None
+
+
 def group_scope_matches(original, current):
     if not isinstance(original,dict) or not isinstance(current,dict): return False
     keys=('model','target_id','parent_id','item_id','affected_sites','category_id','picture_limit','variant_picture_limit')

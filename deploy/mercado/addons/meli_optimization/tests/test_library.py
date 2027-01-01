@@ -305,6 +305,79 @@ class LibraryCase(TransactionCase):
         with patch('odoo.addons.meli_optimization.models.image_publish.transport.send',return_value=response):
             with self.assertRaises(ValidationError): self.ui._image_publish_read(shop,'/items/CBT321')
 
+    def test_reconcile_rate_limited_group_update(self):
+        from ..domain.image_publish import reserve_step, mark_dispatched, finish_step
+
+        detail = self.ui.workbench_create({'shop': 'test', 'item_id': 'MLM123', 'title': 'test'})
+        proposal = self.env['meli.optimization.proposal'].create({
+            'case_id': detail['id'], 'payload': {'action': 'fixture'}})
+        uploaded = ['n1', 'n2', 'n3', 'n4', 'n5', 'n6']
+        target = {'picture_ids': ['old', 'other'], 'picture_limit': 10, 'variant_picture_limit': 10,
+                  'selected_group_variant_ids': ['1'],
+                  'variants': [{'id': '1', 'picture_ids': ['old']}, {'id': '2', 'picture_ids': ['other']}]}
+        progress = dict(phase='ready', model='traditional_group', total=6, uploaded=uploaded, target=target)
+        for i, nonce in enumerate(('a' * 32, 'b' * 32, 'c' * 32)):
+            progress = mark_dispatched(reserve_step(progress, nonce), nonce)
+            if i < 2:
+                observed = {k: progress['batch']['plan'][i][k] for k in ('root', 'variants')}
+                progress = finish_step(progress, nonce, 'success', observed_ids=observed)
+        progress = finish_step(progress, nonce, 'unknown')
+        receipt = dict(nonce=nonce, step=2, operation='update', outcome='unknown', stage='response',
+                       http_status=400, code='validation_error', message='Cannot update item CBT123 | local_rate_limited')
+        progress['diagnostics'] = [receipt]
+        row = self.env['meli.optimization.image.publication']._append({
+            'case_id': detail['id'], 'company_id': self.env.company.id, 'proposal_id': proposal.id,
+            'actor_id': self.env.uid, 'preview_digest': 'partial', 'preview': {'shop_id': 1},
+            'state': 'reconciliation_required', 'progress': progress})
+        shop = SimpleNamespace(id=1, company_id=self.env.company)
+        before = {'root': ['old', 'other', 'n1', 'n2'], 'variants': {'1': ['old', 'n1', 'n2'], '2': ['other']}}
+
+        def reconcile(current):
+            with patch.object(type(self.ui), '_gallery_shop', return_value=shop), \
+                    patch.object(type(self.ui), '_image_publish_group_current', return_value=current):
+                return self.ui.workbench_image_publish_reconcile(detail['id'], row.id)
+
+        job = self.ui.workbench_detail(detail['id'])['image_publications'][0]
+        self.assertIn('限流', job['message'])
+        self.assertTrue(job['can_reconcile'])
+        self.assertFalse(job['can_resume'])
+        for invalid in (dict(receipt, nonce='d' * 32), dict(receipt, step=1),
+                        dict(receipt, message='invalid pictures'), dict(receipt, stage='request', http_status=None)):
+            row._set({'progress': dict(progress, diagnostics=[invalid])})
+            self.assertEqual(reconcile(before)['state'], 'reconciliation_required')
+        row._set({'progress': progress})
+        for drift in (dict(before, root=before['root'][::-1]),
+                      dict(before, variants={'1': before['variants']['1'], '2': ['old']})):
+            result = reconcile(drift)
+            self.assertEqual(result['state'], 'reconciliation_required')
+            self.assertEqual(row.progress['batch']['index'], 2)
+            self.assertEqual(result['code'], 'update_readback_conflict')
+        result = reconcile(before)
+        self.assertEqual(result['state'], 'updating')
+        self.assertEqual(result['code'], 'update_retry_ready')
+        self.assertEqual(row.progress['uploaded'], uploaded)
+        self.assertEqual(row.progress['diagnostics'], [receipt])
+        job = self.ui.workbench_detail(detail['id'])['image_publications'][0]
+        self.assertIn('第 3 步', job['message'])
+        self.assertTrue(job['can_resume'])
+        self.assertFalse(job['can_reconcile'])
+        self.assertFalse(row.progress.get('dispatched'))
+        self.assertFalse(row.progress.get('nonce'))
+        with self.assertRaises(ValidationError):
+            reconcile(before)
+        resumed = reserve_step(row.progress, 'e' * 32)
+        self.assertEqual((resumed['operation'], resumed['index']), ('update', 2))
+        self.assertEqual(resumed['batch']['plan'][2]['variants']['1'], ['old', 'n1', 'n2', 'n3'])
+
+        row._set({'state': 'reconciliation_required', 'progress': dict(progress, diagnostics=[dict(receipt, http_status=429, code='too_many_requests', message='')])})
+        self.assertEqual(reconcile(before)['code'], 'update_retry_ready')
+
+        # A late readback matching the requested update must advance, never replay it.
+        row._set({'state': 'reconciliation_required', 'progress': dict(progress, diagnostics=[dict(receipt, http_status=429)])})
+        applied = {'root': before['root'] + ['n3'], 'variants': {'1': ['old', 'n1', 'n2', 'n3'], '2': ['other']}}
+        self.assertEqual(reconcile(applied)['state'], 'updating')
+        self.assertEqual(row.progress['batch']['index'], 3)
+
     def test_retry_unknown_link_requires_operator_and_unchanged_readback(self):
         from datetime import timedelta
         from odoo import fields
