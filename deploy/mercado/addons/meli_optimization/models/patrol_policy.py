@@ -16,7 +16,7 @@ from .patrol_run import IDENTITY, LINE, POLICY, RUN
 
 
 _DEFAULTS = dict(timezone='Asia/Shanghai', local_time='02:00', stock_gt=15, orders_lt=3, days_gt=14, size_mode='any',
-                 styling_mode='strict', allow_restyle=False)
+                 styling_mode='strict', allow_restyle=False, allow_fallback=False)
 _MODES = ('any', 'broken', 'intact')
 _PAGE = 20
 
@@ -83,6 +83,7 @@ class PatrolPolicy(models.Model):
     size_mode = fields.Selection([(s, s) for s in _MODES], required=True)
     styling_mode = fields.Selection([(s, s) for s in STYLING_MODES], required=True, default='strict')
     allow_restyle = fields.Boolean(default=False)
+    allow_fallback = fields.Boolean(default=False)
     revision = fields.Integer(default=1, required=True)
     next_run_at = fields.Datetime()
     last_scheduled_date = fields.Date()
@@ -317,7 +318,8 @@ class PatrolWorkbench(models.Model):
             if prior:
                 return prior
             if 'styling_mode' not in values and policy.shop_id == shop:
-                vals.update(styling_mode=policy.styling_mode, allow_restyle=policy.allow_restyle)
+                vals.update(styling_mode=policy.styling_mode, allow_restyle=policy.allow_restyle,
+                            allow_fallback=values.get('allow_fallback', policy.allow_fallback))
             else:
                 ui._check_styling_options(shop.id, vals)
             if policy.state != 'draft' and policy.shop_id.id != shop.id:
@@ -362,7 +364,8 @@ class PatrolWorkbench(models.Model):
             if not policy or policy.shop_id.id != shop.id or policy.identity != _identity(shop):
                 raise AccessError('无权预览该策略')
             if 'styling_mode' not in values:
-                vals.update(styling_mode=policy.styling_mode, allow_restyle=policy.allow_restyle)
+                vals.update(styling_mode=policy.styling_mode, allow_restyle=policy.allow_restyle,
+                            allow_fallback=values.get('allow_fallback', policy.allow_fallback))
         ui._check_styling_options(shop.id, vals)
         if prior:
             return prior

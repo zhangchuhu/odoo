@@ -1,7 +1,7 @@
 /** @odoo-module **/
 import { Component, onMounted, onWillDestroy, useState } from '@odoo/owl';
 import { useService } from '@web/core/utils/hooks';
-import { garmentCategories } from './workbench_helpers';
+import { garmentCategories, stylingStatus } from './workbench_helpers';
 
 const defaults = {timezone:'Asia/Shanghai', local_time:'02:00', stock_gt:15, orders_lt:3, days_gt:14, size_mode:'any'};
 const labels = {
@@ -94,6 +94,11 @@ export class PatrolPanel extends Component {
         const succeeded=g.slots?.filter(item=>item.kind==='generated').length || 0;
         const skipped=g.skipped?.length || 0, failed=g.failed?.length || 0;
         return {succeeded,skipped,failed,total:succeeded+skipped+failed,reviews:[]};
+    }
+    imageStyling(images) {
+        if (!images?.styling_state) return null;
+        return stylingStatus({state:images.styling_state,mode:images.styling_mode,issue:images.styling_issue,
+            switch_reason:images.styling_switch_reason,failures:images.styling_failures,next_at:images.styling_next_at});
     }
     imageCounts(p) {
         return [['running','生成中'],['queued','排队'],['review','待复核'],['waiting','等待恢复'],
@@ -288,6 +293,7 @@ export class PatrolPanel extends Component {
         if (this.state.jobs.styling_modes?.includes('coordinate') || policy?.styling_mode) {
             form.styling_mode = policy ? policy.styling_mode || 'strict' : 'coordinate';
             form.allow_restyle = Boolean(policy?.allow_restyle);
+            form.allow_fallback = !policy || (form.styling_mode !== 'strict' && policy.allow_fallback === true);
         }
         Object.assign(this.state,blankDetail(),{view:'edit',form,rev:policy?.rev || 0,status:policy?.state || 'draft',
             saved:null,instant:false,error:'',notice:''});
@@ -298,9 +304,12 @@ export class PatrolPanel extends Component {
             if (current()) this.state.jobs.styling_gallery = coverage;
         },true);
     }
-    changeStyling(mode, allow=false) {
+    changeStyling(mode, allow=false, fallback) {
         if (this.state.writing || !this.state.jobs.styling_modes?.includes(mode)) return;
+        const form = this.state.form;
+        const consent = fallback ?? (form.styling_mode === 'strict' || form.allow_fallback);
         this.change('styling_mode',mode);
+        form.allow_fallback = mode !== 'strict' && consent;
         this.state.form.allow_restyle = mode === 'coordinate' && allow;
     }
     change(key,value) {

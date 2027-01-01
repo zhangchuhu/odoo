@@ -38,6 +38,40 @@ class TestStylingRevision(PatrolReviewCase):
         self.advance(line)
         self.advance(line)
 
+    def test_patrol_generation_legacy_fallback_hash(self):
+        line, usage = self.reserve()
+        run = line.run_id
+        criteria = dict(run.criteria, styling_mode='restyle', allow_restyle=False)
+        criteria.pop('allow_fallback', None)
+        run._set(dict(criteria=criteria))
+        result = self.api._patrol_generate_step(line)
+        self.assertFalse(usage.plan_id.payload['allow_fallback'])
+        expected = dict(line_id=line.id, attempt=line.attempt, case_id=line.case_id.id,
+                        snapshot_id=line.snapshot_id.id, expected_revision=line.decision['expected_revision'],
+                        reference=usage.reference, allocation=line.decision['allocation'],
+                        styling_mode='restyle', allow_restyle=False)
+        request = self.env[PREFIX + 'garment.request'].search([('request_key', '=', usage.request_key)])
+        self.assertEqual(request.request_hash, bounded(expected))
+        self.assertEqual(result, self.api._patrol_generate_step(line))
+        run._set(dict(criteria=dict(criteria, allow_fallback=True)))
+        with self.assertRaises(ValidationError):
+            self.api._patrol_generate_step(line)
+
+    def test_patrol_restyle_explicit_fallback(self):
+        line, original = self.generated()
+        review = self.api.workbench_patrol_review(line.id)
+        args = (line.id, original.plan_id.id, line.revision, review['digest'], 'restyle', key())
+        receipt = self.api.workbench_patrol_restyle(*args, allow_fallback=True)
+        self.assertEqual(receipt, self.api.workbench_patrol_restyle(*args, allow_fallback=True))
+        for flag in (False, 1):
+            with self.assertRaises(ValidationError):
+                self.api.workbench_patrol_restyle(*args, allow_fallback=flag)
+        for _ in range(3):
+            self.advance(line)
+        usage = self.api._patrol_current_usage(line)
+        self.assertTrue(usage.plan_id.payload['allow_fallback'])
+        self.assertFalse(usage.plan_id.payload['allow_restyle'])
+
     def test_restyle_preserves_originals_and_recovers_after_failure(self):
         line, original = self.generated()
         old = self.api.workbench_patrol_review(line.id)
@@ -58,6 +92,7 @@ class TestStylingRevision(PatrolReviewCase):
         payload = usage.plan_id.payload
         self.assertEqual(payload['styling_mode'], 'coordinate')
         self.assertFalse(payload['allow_restyle'])
+        self.assertFalse(payload['allow_fallback'])
         self.assertEqual(len(usage.task_ids), len(original.task_ids))
         self.assertEqual([s['digest'] for s in payload['source_manifest']],
                          [s['digest'] for s in original.plan_id.payload['source_manifest']])

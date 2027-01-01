@@ -79,7 +79,9 @@
           </t>
           <p t-if="editable and stylingBlocked" class="pt-notice">
             <t t-if="d.styling.state === 'reviewed'">请确认或移除有问题的图片。移除首张或恢复旧图后，按已选图片重新核对搭配。</t>
-            <t t-else="">请等待组内核对完成，再刷新审批单。</t>
+            <t t-elif="d.styling.state === 'needs_review'">请先处理搭配异常，再核对审批单。</t>
+            <t t-elif="d.styling.state === 'abandoned'">本组已放弃，无法审批。</t>
+            <t t-else="">请等待搭配处理完成，再刷新审批单。</t>
             <button class="mw-button" t-att-disabled="state.busy" t-on-click="() => this.select(d.line_id)">刷新审批单</button>
           </p>
           <p t-if="d.library_preference_changed">图库绑定已更新，此版本仍使用原先冻结的服装参考。</p>

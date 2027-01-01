@@ -155,14 +155,16 @@ class ManualStylingVersion(models.Model):
         return False
 
     @api.model
-    def workbench_restyle_plan(self, case_id, plan_id, expected_revision, styling_mode, key):
-        if not all(map(_id, (case_id, plan_id, expected_revision))) or not isinstance(styling_mode, str):
+    def workbench_restyle_plan(self, case_id, plan_id, expected_revision, styling_mode, key, allow_fallback=False):
+        if (not all(map(_id, (case_id, plan_id, expected_revision))) or not isinstance(styling_mode, str)
+                or type(allow_fallback) is not bool):
             raise ValidationError('商品、生成版本或模式无效')
         case = self._wb_case(case_id, True)
         usage = case._manual_usage(plan_id)
         if not usage or case.company_id != self.env.company:
             raise AccessError('无权操作此生成计划')
-        return case._manual_version_action(usage, expected_revision, key, styling_mode=styling_mode)
+        return case._manual_version_action(usage, expected_revision, key, styling_mode=styling_mode,
+                                           allow_fallback=allow_fallback)
 
     def _select_manual_styling_version(self, root_plan_id, plan_id, revision, digest, key):
         if not _id(revision):
@@ -174,9 +176,12 @@ class ManualStylingVersion(models.Model):
         case = self._wb_case(usage.case_id.id, True)
         return case._manual_version_action(usage, revision, key, digest=digest)
 
-    def _manual_version_action(self, usage, revision, key, *, styling_mode=None, digest=None):
+    def _manual_version_action(self, usage, revision, key, *, styling_mode=None, digest=None, allow_fallback=False):
         action = 'manual_restyle' if styling_mode is not None else 'manual_select'
-        ui, key, request, _ = self._patrol_request(action, key, self.id, usage.plan_id.id, revision, styling_mode, digest)
+        inputs = [self.id, usage.plan_id.id, revision, styling_mode, digest]
+        if allow_fallback:
+            inputs.append(dict(allow_fallback=True))
+        ui, key, request, _ = self._patrol_request(action, key, *inputs)
         events = ui.env[EVENT].sudo()
         prior = events.search([('company_id', '=', ui.company_id.id), ('request_key', '=', key)])
         if prior:
@@ -192,7 +197,8 @@ class ManualStylingVersion(models.Model):
                     or ui._styling_summary(usage.plan_id)['mode'] == styling_mode):
                 raise ValidationError('商品或模式已变化，请重新预览')
             ui._garment_access(write=True)
-            options = ui._check_styling_options(ui.shop_id.id, dict(styling_mode=styling_mode))
+            options = ui._check_styling_options(ui.shop_id.id, dict(styling_mode=styling_mode,
+                                                                     allow_fallback=allow_fallback))
             if ui.env[PREFIX + 'garment.request'].sudo().search_count([
                     ('company_id', '=', ui.company_id.id), ('request_key', '=', key)], limit=1):
                 raise ValidationError('此请求标识已经使用')

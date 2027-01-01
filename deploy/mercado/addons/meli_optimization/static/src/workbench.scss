@@ -456,6 +456,15 @@
     small { display: block; color: #526585; }
     img { object-fit: contain; }
     input[type="radio"], input[type="checkbox"] { width: auto; height: auto; accent-color: #3855cd; }
+    > label { display: block; margin: 6px 0; cursor: pointer; }
+    .mw-styling-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    .mw-styling-warning {
+        margin: 8px 0;
+        padding: 8px 12px;
+        border-left: 3px solid #d98b18;
+        background: #fff6e5;
+        color: #774105;
+    }
     .mw-styling-options {
         display: grid;
         grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
@@ -468,4 +477,9 @@
             strong { margin-left: 6px; }
         }
     }
+}
+
+.meli-workbench .mw-image-task-group {
+    > .mw-styling { margin: 0 24px 10px; }
+    > summary .mw-badge { margin-left: 10px; white-space: normal; }
 }

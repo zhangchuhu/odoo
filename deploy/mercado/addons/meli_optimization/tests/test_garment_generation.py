@@ -80,6 +80,30 @@ class TestGarmentGeneration(GarmentResultMixin, GarmentSelectionCase):
             self.reader.write({'group_ids': [(4, group.id)]})
         return self.ui.with_user(self.reader)
 
+    def test_styling_fallback_preview_freeze_and_replay(self):
+        self.cos()
+        self.enterContext(patch.object(type(self.editor_ui), '_styling_modes',
+                                       return_value=['strict', 'coordinate', 'restyle']))
+        preview = self.editor_ui.workbench_garment_preview
+        selection = self.selection(styling_mode='restyle')
+        self.assertFalse(preview(selection)['allow_fallback'])
+        for invalid in (1, 0, None, 'true'):
+            with self.assertRaises(ValidationError):
+                preview(dict(selection, allow_fallback=invalid))
+        with self.assertRaises(ValidationError):
+            self.generate(self.selection(styling_mode='strict', allow_fallback=True))
+        for mode in ('coordinate', 'restyle'):
+            request = dict(selection, styling_mode=mode, allow_fallback=True)
+            self.assertTrue(preview(request)['allow_fallback'])
+            key = str(uuid.uuid4())
+            result = self.generate(request, key)
+            plan = self.artifacts.browse(result['generation_plan_id'])
+            self.assertTrue(plan.payload['allow_fallback'])
+            self.assertFalse(plan.payload['allow_restyle'])
+            self.assertEqual(result, self.generate(request, key))
+            with self.assertRaises(ValidationError):
+                self.generate(dict(request, allow_fallback=False), key)
+
     def test_styling_protected_plan_and_claim(self):
         with self.assertRaises(AccessError):
             self.editor_ui._styling_rpc('claim', {})
@@ -97,6 +121,7 @@ class TestGarmentGeneration(GarmentResultMixin, GarmentSelectionCase):
         plan = self.artifacts.browse(result['generation_plan_id'])
         self.assertEqual(plan.payload['styling_mode'], 'coordinate')
         self.assertTrue(plan.payload['allow_restyle'])
+        self.assertFalse(plan.payload['allow_fallback'])
         job = self.env[PREFIX + 'styling.plan'].search([('plan_id', '=', plan.id)])
         self.assertEqual(job.state, 'pending')
         first = self.tasks.browse(result['task_ids'][0])

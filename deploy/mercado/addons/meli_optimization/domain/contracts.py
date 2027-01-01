@@ -378,9 +378,15 @@ _STYLING_FAILURES = {
 
 def _styling_binding(selection, styling):
     requested = selection.get('styling_mode')
+    scope = selection.get('styling_context') or styling
+    effective = styling.get('mode')
+    reason = scope.get('switch_reason') if isinstance(scope, dict) else None
+    reduced = (effective == 'strict' or (effective == 'coordinate' and requested == 'restyle')) and (
+        reason == 'manual_' + effective or
+        (selection.get('allow_fallback') is True and reason == 'fallback_' + effective))
     anchor = styling.get('anchor_artifact_id')
     _require(requested in ('coordinate', 'restyle')
-             and (styling.get('mode') == requested or (
+             and (reduced or effective == requested or (
                  requested == 'coordinate' and selection.get('allow_restyle') is True
                  and styling.get('mode') == 'restyle'))
              and _integer(selection.get('styling_version')) and _integer(styling.get('version'))
@@ -410,6 +416,8 @@ def validate_styling_context(selection, target, styling):
              and isinstance(styling.get('allowed'), list)
              and all(slot in SLOTS for slot in styling['allowed']), code, '构图搭配依据无效')
     _styling_binding(selection, styling)
+    _require(styling['mode'] != 'strict' or (not styling['look'] and not styling['allowed']),
+             code, '严格复刻不能修改造型')
     anchor = styling.get('anchor_target_id')
     replace = styling.get('model_policy') == 'replace'
     _require((replace and styling['mode'] == 'restyle' and anchor in selection['target_artifact_ids'])

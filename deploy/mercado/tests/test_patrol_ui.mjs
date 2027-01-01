@@ -2,12 +2,15 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 
-import {garmentCategories, moveSelection} from '../addons/meli_optimization/static/src/workbench_helpers.js';
+import {garmentCategories, moveSelection, stylingStatus, confirmStylingSwitch} from '../addons/meli_optimization/static/src/workbench_helpers.js';
+
+globalThis.__patrolStylingHelpers = {stylingStatus,confirmStylingSwitch};
 
 async function component(file) {
     const src = await readFile(new URL('../addons/meli_optimization/static/src/' + file + '.js', import.meta.url), 'utf8');
     const mock = `
         ${file === "patrol_review" ? moveSelection.toString() : ""}
+        const {stylingStatus,confirmStylingSwitch} = globalThis.__patrolStylingHelpers;
         const garmentCategories = ${JSON.stringify(garmentCategories)};
         class Component {}
         const useState = state => state, useService = () => null;
@@ -863,4 +866,52 @@ test('restyle keeps composition, prompts with omitted positions, and submits onc
         assert.deepEqual(calls.filter(([a])=>a==='restyle').map(c=>c.slice(0,-1)),[['restyle',7,88,2,'whole','strict']]);
         assert.equal(p.state.detail.state,'preparing');
     } finally { globalThis.window = prior; destroy(); }
+});
+
+test('patrol policy preserves old consent and binds explicit fallback to preview and save',async()=>{
+    const {p,calls,destroy}=await patrol();
+    p.state.jobs.styling_modes=['strict','coordinate','restyle'];
+    p.edit({id:9,styling_mode:'coordinate'});
+    assert.equal(p.state.form.allow_fallback,false);
+    p.edit();
+    assert.equal(p.state.form.allow_fallback,true);
+    await p.preview();
+    assert.equal(p.state.run.criteria.allow_fallback,true);
+    p.changeStyling('coordinate',true,false);
+    assert.equal(p.state.run,null);
+    await p.save(false);
+    const values=calls.find(([m])=>m==='workbench_patrol_save')[1][0];
+    assert.equal(values.allow_fallback,false);
+    assert.equal(values.allow_restyle,true);
+    assert.match(p.imageStyling({styling_state:'analyzing',styling_issue:'correcting'}).label,/纠正/);
+    destroy();
+});
+
+test('fallen-back strict plans remain blocked while comparison waits and support guarded retry',async()=>{
+    const styling={state:'checking',mode:'strict',requested_mode:'coordinate',digest:'report',
+        failures:1,switch_reason:'fallback_strict',issue:'checking_failed'};
+    const {panel:p,calls,destroy}=await reviewPanel({case_id:55,plan_id:8,styling});
+    assert.equal(p.canApprove,false);
+    await Promise.all([p.retryStyling(8,styling),p.retryStyling(8,styling)]);
+    assert.deepEqual(calls.slice(2),[['workbench_styling_review',55,8,'report',null,null],['review',7]]);
+    Object.assign(styling,{state:'reviewed',review_ids:['11','22','33'],checks:{11:'pass',22:'pass',33:'pass'},accepted:[]});
+    assert.equal(p.canApprove,true);
+    destroy();
+});
+
+test('patrol smart new versions pass separate fallback choice after idempotency key',async()=>{
+    const prior=globalThis.window;
+    try {
+        globalThis.window={confirm:()=>true};
+        for (const consent of [true,false]) {
+            const {panel:p,calls,destroy}=await reviewPanel({can_restyle:true,styling_mode:'strict',
+                excluded_indices:[],plan_id:88,case_id:12});
+            if (!consent) p.state.restyleFallback[88]=false;
+            await p.restyle(p.state.detail,'restyle');
+            assert.deepEqual(calls.at(-1).slice(0,-2),['restyle',7,88,2,'whole','restyle']);
+            assert.equal(typeof calls.at(-1).at(-2),'string');
+            assert.equal(calls.at(-1).at(-1),consent);
+            destroy();
+        }
+    } finally {globalThis.window=prior;}
 });

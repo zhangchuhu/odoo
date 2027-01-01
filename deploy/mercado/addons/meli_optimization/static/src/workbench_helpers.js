@@ -374,3 +374,64 @@ export const garmentCategories = {
     top:'上衣', blouse:'女式衬衫', shirt:'衬衫', vest:'背心', blazer:'西装外套', jacket:'夹克',
     coat:'大衣', sweater:'毛衣', cardigan:'开衫', pants:'长裤', shorts:'短裤', skirt:'半身裙', shoes:'鞋',
 };
+
+const stylingModes = {strict:'严格复刻',coordinate:'智能穿搭',restyle:'智能造型'};
+const stylingIssues = {
+    analysis_failed:'搭配分析失败', checking_failed:'组内核对失败',
+    anchor_failed:'首张造型未通过，请复核首张或重新生成', capacity:'输入图片容量不足',
+    product_invalid:'商品分析结果无效', scene_invalid:'构图分析结果无效',
+    observation_invalid:'搭配分析结果未通过校验', network:'分析服务连接异常',
+    source_unverified:'无法核实商品参考图，请人工核对来源', inputs:'输入图片无法核实，请人工核对选图',
+};
+const stylingSwitches = {
+    conflict_needs_review:'搭配冲突，已保留原模特，请人工核对',
+    series_identity_conflict:'原组模特不一致，按授权切换到智能造型',
+    styling_role_conflict:'主题造型冲突，按授权切换到智能造型',
+    fallback_coordinate:'未找到可靠的首张造型依据，已自动降级为智能穿搭',
+    fallback_strict:'构图分析多次失败，已自动降级为严格复刻',
+    manual_coordinate:'已手动切换为智能穿搭', manual_strict:'已手动切换为严格复刻',
+};
+
+// The server owns the stage and eligibility. A queued image is not proof that generation can start.
+export function stylingStatus(report, modes=[]) {
+    const {state,issue,diagnostic,mode,switch_reason:reason,failures=0} = report;
+    const requested = report.requested_mode || report.requested || mode;
+    const fallback = ['fallback_coordinate','fallback_strict'].includes(reason);
+    const manual = ['source_unverified','inputs'].includes(issue);
+    const pending = ['pending','checking'].includes(state) && failures > 0;
+    const waiting = !manual && (pending || (['pending','analyzing','checking','comparing'].includes(state)
+        && issue === 'retry_wait'));
+    const anchor = state === 'needs_review' && diagnostic === 'anchor_failed';
+    const retry = !anchor && (state === 'needs_review' || pending) && report.can_retry !== false;
+    const switches = report.can_switch === true && !manual && (state === 'needs_review' || state === 'pending')
+        && !anchor && diagnostic !== 'checking_failed'
+        ? (mode === 'restyle' ? ['coordinate','strict'] : mode === 'coordinate' ? ['strict'] : [])
+            .filter(m => modes?.includes(m)) : [];
+    let stage = {
+        pending:'等待搭配分析', analyzing:'正在分析搭配', anchor_pending:'等待首张造型通过质检',
+        ready:'逐图生成与质检', checking:'等待组内核对', comparing:'正在核对组内一致性',
+        reviewed:'组内核对完成', needs_review:'需人工复核', abandoned:'已放弃',
+    }[state] || '';
+    if (manual && ['pending','analyzing','needs_review'].includes(state)) stage = '需人工核对输入';
+    else if (waiting) stage = ['checking','comparing'].includes(state) ? '组内核对等待重试' : '搭配分析等待重试';
+    else if (state === 'analyzing' && issue === 'correcting') stage = '正在纠正搭配分析结果';
+    else if (state === 'comparing' && issue === 'correcting') stage = '正在纠正组内核对结果';
+    const label = fallback ? '已降级为' + stylingModes[mode] + (stage ? ' · ' + stage : '') : stage;
+    const issueText = [...new Set([diagnostic,issue].map(key => stylingIssues[key]).filter(Boolean))].join(' · ');
+    const tone = state === 'needs_review' || manual ? 'failed' : waiting || fallback ? 'waiting'
+        : state === 'reviewed' ? 'succeeded' : '';
+    let next = '';
+    if (waiting && report.next_at) {
+        const utc = String(report.next_at).replace(' ', 'T');
+        const date = new Date(/(?:Z|[+-]\d\d:\d\d)$/.test(utc) ? utc : utc+'Z');
+        if (Number.isFinite(date.getTime())) next = date.toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false});
+    }
+    return {stage,label,tone,requested,issueText,next,retry,anchor,switches,fallback,manual,
+        switchText:stylingSwitches[reason] || ''};
+}
+
+export function confirmStylingSwitch(planId, report, mode, modes) {
+    if (!stylingStatus(report,modes).switches.includes(mode)) return false;
+    return window.confirm('确认将计划 #'+planId+' 切换为'+stylingModes[mode]+'？保留原构图、商品款式、颜色和长度，'
+        +'在同一计划中继续生成。仍需质检和人工审批，本次切换不会自动发布。');
+}

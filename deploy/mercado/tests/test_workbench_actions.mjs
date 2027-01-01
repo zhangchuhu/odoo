@@ -6,7 +6,7 @@ globalThis.__workbenchHelpers = workbenchHelpers;
 const source = (await readFile(new URL('../addons/meli_optimization/static/src/workbench.js', import.meta.url), 'utf8'))
     .replace(/^import .*;$/gm, '')
     .replace("registry.category('actions').add('meli_optimization.workbench', OptimizationWorkbench);", '');
-const { OptimizationWorkbench } = await import('data:text/javascript,' + encodeURIComponent('class Component {}\nconst { makeLibraryList, imageReviewWaiting, collectionSubmission, productSourceImages, garmentUsage, garmentScope, garmentPrice, workbenchLocation, displayValue }=globalThis.__workbenchHelpers;\n' + source));
+const { OptimizationWorkbench } = await import('data:text/javascript,' + encodeURIComponent('class Component {}\nconst { makeLibraryList, imageReviewWaiting, collectionSubmission, productSourceImages, garmentUsage, garmentScope, garmentPrice, workbenchLocation, displayValue, stylingStatus, confirmStylingSwitch }=globalThis.__workbenchHelpers;\n' + source));
 function fixture() {
     const ui = Object.create(OptimizationWorkbench.prototype);
     ui.state = {libraryMain:workbenchHelpers.makeLibraryList(), loading:false, detail:{id:1,revision:1,snapshot:{id:1},artifacts:[]}, selections:{7:[0]},modal:'',preview:null};
@@ -2037,4 +2037,111 @@ test('styling review records the operator choice independently of the diagnostic
         ['workbench_styling_review',[ui.state.detail.id,27,'v1','22','hair_makeup']]);
     assert.deepEqual(ui.stylingReview(27, report),
         ['workbench_styling_review',[ui.state.detail.id,27,'v1',null,null]]);
+});
+
+test('smart generation sends explicit fallback consent in preview and submission, locking unknown requests', async()=>{
+    const ui = fixture(), calls = [];
+    const mix = {selected:[2],styling_mode:'coordinate',allow_restyle:true,previewRequest:0};
+    Object.assign(ui.state,{modal:'library-select',libraryContext:{case_id:1,revision:1,snapshot_id:1},
+        librarySelection:{id:4},libraryIndices:[0],garments:{mix,can_edit:true}});
+    ui.state.detail.styling_modes=['strict','coordinate','restyle'];
+    Object.defineProperty(ui,'garmentContextCurrent',{value:true});
+    ui.garmentRequest = () => () => true;
+    ui.perform = fn => fn();
+    ui.load = async()=>{};
+    ui.rpc = async (m,[input]) => { calls.push([m,input]); return {blockers:[]}; };
+    await ui.previewGarmentSelection();
+    assert.equal(calls[0][1].allow_fallback,true);
+    mix.key='old';
+    await ui.changeStyling('coordinate',true,false);
+    assert.equal(mix.key,null);
+    assert.equal(calls[1][1].allow_restyle,true);
+    await ui.changeStyling('restyle');
+    assert.equal(calls[2][1].allow_fallback,false);
+    mix.retry='unknown';
+    await ui.changeStyling('restyle',false,true);
+    assert.equal(calls.length,3);
+    await ui.submitGarmentGeneration();
+    assert.deepEqual(calls[3],['workbench_garment_generate',calls[2][1]]);
+});
+
+test('smart task badges show group blockers without replacing terminal states or host review', ()=>{
+    const ui=fixture(), task={task_type:'image.generate',generation_plan_id:'7',state:'queued'};
+    const report={mode:'restyle'};
+    Object.assign(ui.state.detail,{image_host_status:{state:'ready'},styling_plans:{7:report}});
+    for (const [state,issue,expected] of [
+        ['pending',null,/等待搭配分析/],['analyzing',null,/正在分析/],['analyzing','correcting',/纠正/],
+        ['analyzing','retry_wait',/等待重试/],['anchor_pending',null,/首张/],['ready',null,/等待生成与质检/],
+        ['checking',null,/等待组内核对/],['comparing',null,/正在核对/],['needs_review','network',/人工复核/],
+        ['needs_review','inputs',/人工核对输入/],['needs_review','source_unverified',/人工核对输入/],
+    ]) {
+        Object.assign(report,{state,issue});
+        assert.match(ui.taskStatusLabel(task),expected);
+        assert.equal(ui.taskStatusLabel({...task,state:'succeeded'}),'已完成');
+        assert.equal(ui.taskStatusLabel({...task,state:'running',status_detail:{code:'host_review_required'}}),'待处理');
+    }
+    Object.assign(report,{state:'ready',issue:null,requested:'restyle',mode:'strict',switch_reason:'fallback_strict'});
+    assert.match(ui.taskStatusLabel(task),/已降级.*等待生成/);
+    assert.match(ui.taskStatusLabel({...task,state:'running'}),/已降级.*质检中/);
+    ui.state.detail.image_host_status.state='offline';
+    assert.match(ui.taskStatusLabel(task),/图片服务离线/);
+});
+
+test('styling actions enforce current report, retry window, safer mode, permission and confirmation', ()=>{
+    const ui=fixture(), calls=[], prompts=[];
+    const report={digest:'current',mode:'restyle',state:'pending',failures:0};
+    ui.state.data={can_edit:true};
+    Object.assign(ui.state.detail,{styling_plans:{7:report},styling_modes:['strict','coordinate','restyle']});
+    ui.stylingAction=(...args)=>calls.push(args);
+    const previous=globalThis.window;
+    try {
+        globalThis.window={confirm:message=>{prompts.push(message);return prompts.length>1;}};
+        ui.retryStyling('7',report);
+        report.failures=1;
+        ui.retryStyling('7',{...report,digest:'stale'});
+        ui.retryStyling('7',report);
+        assert.deepEqual(calls,[['workbench_styling_review',[1,7,'current',null,null]]]);
+        Object.assign(report,{state:'needs_review',diagnostic:'analysis_failed',can_retry:false});
+        ui.retryStyling('7',report);
+        ui.switchStyling('7',report,'strict');
+        report.can_switch=true;
+        ui.switchStyling('7',report,'restyle');
+        ui.state.data.can_edit=false;
+        ui.switchStyling('7',report,'strict');
+        ui.state.data.can_edit=true;
+        ui.state.detail.styling_versions={7:{active:false}};
+        ui.switchStyling('7',report,'strict');
+        ui.state.detail.styling_versions[7].active=true;
+        ui.switchStyling('7',report,'strict');
+        assert.equal(calls.length,1);
+        assert.equal(prompts.length,1);
+        assert.match(prompts[0],/保留原构图.*不会自动发布/);
+        ui.switchStyling('7',report,'coordinate');
+        assert.deepEqual(calls[1],['workbench_styling_switch',[1,7,'current','coordinate']]);
+        report.issue='source_unverified';
+        ui.switchStyling('7',report,'strict');
+        assert.equal(prompts.length,2);
+    } finally { globalThis.window=previous; }
+});
+
+test('group comparison keeps detail polling after all image tasks finish', async()=>{
+    const ui=fixture();
+    ui.state.tab='images';
+    Object.assign(ui.state.detail,{tasks:[{state:'succeeded',task_type:'image.generate'}],
+        styling_plans:{8:{state:'comparing'}}});
+    ui.rpc=async m=>{assert.equal(m,'workbench_detail'); return {...ui.state.detail,styling_plans:{8:{state:'reviewed'}}};};
+    await ui.refreshImageStatus();
+    assert.equal(ui.state.detail.styling_plans[8].state,'reviewed');
+});
+
+test('group failure text and retry timestamps are localized, limited to known diagnostics', ()=>{
+    for (const issue of ['product_invalid','scene_invalid','observation_invalid','network','checking_failed']) {
+        const info = workbenchHelpers.stylingStatus({state:'checking',issue,failures:1,next_at:'2026-11-14 00:03:22'});
+        assert.match(info.issueText,/[\u4e00-\u9fff]/);
+        assert.match(info.next,/08:03:22/);
+        assert.equal(info.retry,true);
+    }
+    const info=workbenchHelpers.stylingStatus({state:'analyzing',issue:'private',can_retry:true,failures:1});
+    assert.equal(info.issueText,'');
+    assert.equal(info.retry,false);
 });

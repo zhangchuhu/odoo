@@ -51,13 +51,17 @@ def _styling_options(values):
     allow = values.get('allow_restyle', False)
     if mode not in STYLING_MODES or type(allow) is not bool or (allow and mode != 'coordinate'):
         raise ValidationError('请核对生成模式和换人授权')
-    return dict(styling_mode=mode, allow_restyle=allow)
+    fallback = values.get('allow_fallback', False)
+    if type(fallback) is not bool or (fallback and mode == 'strict'):
+        raise ValidationError('仅智能模式可授权自动降级')
+    return dict(styling_mode=mode, allow_restyle=allow, allow_fallback=fallback)
 
 
 def _check_selection(selection):
     keys = {'case_id', 'snapshot_id', 'expected_revision', 'library_id'}
+    optional = {'styling_mode', 'allow_restyle', 'allow_fallback'}
     if (not isinstance(selection, dict)
-            or (selection.keys() - {'styling_mode', 'allow_restyle'}) != keys | {'indices', 'snapshot_ids', 'garment', 'anchor_ref'}
+            or (selection.keys() - optional) != keys | {'indices', 'snapshot_ids', 'garment', 'anchor_ref'}
             or not all(_id(selection[key]) for key in keys)
             or not _ids(selection['indices'], 0) or not _ids(selection['snapshot_ids'])
             or (selection['anchor_ref'] is not None and not isinstance(selection['anchor_ref'], str))):
@@ -290,7 +294,7 @@ class GarmentGeneration(models.Model):
         """Atomically freeze the checked selection and enqueue exactly one task per target."""
         plan = self._freeze_garment_plan(library, indices, resolved)
         if plan.payload.get('styling_mode', 'strict') != 'strict':
-            self._create_styling_job(plan)
+            self._create_styling_job(plan, manual=not usage_id)
         request = self.env[PREFIX + 'garment.request'].sudo()._append(dict(
             company_id=self.company_id.id, case_id=self.id, actor_id=self.env.uid,
             request_key=request_key, request_hash=digest, plan_id=plan.id))

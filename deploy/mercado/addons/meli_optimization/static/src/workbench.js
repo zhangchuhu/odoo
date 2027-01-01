@@ -8,7 +8,7 @@ import { PatrolPanel } from './patrol_panel';
 import { GarmentBindingPanel, LibraryBindingPanel, bindingStores } from './garment_binding';
 import { ScreeningRunPanel } from './screening_run';
 import { session } from '@web/session';
-import { makeLibraryList, searchGroupRows, rankingDetails, rankingProgressText, rankedTaskVisible, garmentUsage, garmentScope, garmentPrice, candidateRows, displayValue, moveSelection, productFactsView, libraryGalleryLabel, libraryMetadataOrigin, productSourceImages, groupResearchRetries, visibleCollectionTasks, groupImageTasks, imagePlanGroups, imageReviewWaiting, workbenchLocation, workbenchListPosition, collectionSubmission } from './workbench_helpers';
+import { makeLibraryList, searchGroupRows, rankingDetails, rankingProgressText, rankedTaskVisible, garmentUsage, garmentScope, garmentPrice, candidateRows, displayValue, moveSelection, productFactsView, libraryGalleryLabel, libraryMetadataOrigin, productSourceImages, groupResearchRetries, visibleCollectionTasks, groupImageTasks, imagePlanGroups, imageReviewWaiting, workbenchLocation, workbenchListPosition, collectionSubmission, stylingStatus, confirmStylingSwitch } from './workbench_helpers';
 
 const SIZE_CHART_FIELDS = {
     bust:'胸围', waist:'腰围', skirt_length:'裙长', dress_length:'连衣裙长', hip:'臀围',
@@ -83,7 +83,7 @@ export class OptimizationWorkbench extends Component {
         const initialList = workbenchListPosition(storedLocation?.list);
         this.initialScrollTop = initialLocation.scrollTop;
         this.locationReady = false;
-        this.state = useState({ decisionPages:{}, tokenRows:[], garments:this.newGarments(), loading: false, priceBusy: false, priceProgress: '', metricBusy: false, metricProgress: '', effects: null, effectError: '', effectDraft: {date:'', type:'price', note:''}, effectScope:'listing', error: '', data: null, detail: null, tab: 'snapshot', query: '', page: 0,
+        this.state = useState({ restyleFallback:{}, decisionPages:{}, tokenRows:[], garments:this.newGarments(), loading: false, priceBusy: false, priceProgress: '', metricBusy: false, metricProgress: '', effects: null, effectError: '', effectDraft: {date:'', type:'price', note:''}, effectScope:'listing', error: '', data: null, detail: null, tab: 'snapshot', query: '', page: 0,
             batch: '', status: '', shop: '', site: '', section: 'cases',
             screening: null, screeningShowCases: false, screeningQuery: '', screeningDisposition: '', screeningPage: 0, modal: '', form: {}, variantShops: [], variantForm: {}, variantPreview: null, variantSelection: [], variantResults: null, taskType: 'product.facts',
             taskValues: {}, selections: {}, imagePlanSelections: {}, preview: null, imagePublishPreview: null, imagePublishVariant: '', imagePublishSkuConfirmed: false, imageDecision: null, collections: [], collectionStartStatus: null, collectionFilters: {query:'',platform:''}, collectionApplied: {}, libraryPicker: makeLibraryList(), librarySelection: null, libraryContext: null, libraryIndices: [], garmentArtifact: '', garmentUploadBusy: false, keywordForm:{query:'',platform:'mercado-libre-mx',garment:'',search_audience:'',result_limit:15,min_sold:500},
@@ -1933,10 +1933,11 @@ export class OptimizationWorkbench extends Component {
                 garmentArtifact:'',modal:'library-select'});
             const g = this.state.garments;
             if (!g?.enabled) return;
+            const smart = this.state.detail.styling_modes?.includes('coordinate') === true;
             const originals = [...new Set(this.productImages(this.state.detail.snapshot)
                 .map(image => Number(image.artifact_id)).filter(id => this.validImageArtifactId(id)))];
-            g.mix = {styling_mode:this.state.detail.styling_modes?.includes('coordinate') ? 'coordinate' : 'strict',
-                allow_restyle:false,originals,selected:originals,company:null,anchor:null,preview:null,zoom:null,
+            g.mix = {styling_mode:smart ? 'coordinate' : 'strict',
+                allow_restyle:false,allow_fallback:smart,originals,selected:originals,company:null,anchor:null,preview:null,zoom:null,
                 key:null,error:'',retry:'',busy:false,previewRequest:0};
         });
     }
@@ -2037,16 +2038,19 @@ export class OptimizationWorkbench extends Component {
         this.state.garments.mix.anchor = ref;
         return this.previewGarmentSelection();
     }
-    changeStyling(mode, allow=false) {
+    changeStyling(mode, allow=false, fallback) {
         const mix = this.state.garments.mix;
         if (this.state.loading || mix.retry || !this.state.detail.styling_modes?.includes(mode)) return;
-        Object.assign(mix,{styling_mode:mode,allow_restyle:mode === 'coordinate' && allow,preview:null,key:null});
+        const consent = fallback ?? (mix.styling_mode === 'strict' || mix.allow_fallback !== false);
+        Object.assign(mix,{styling_mode:mode,allow_restyle:mode === 'coordinate' && allow,
+            allow_fallback:mode !== 'strict' && consent,preview:null,key:null});
         return this.previewGarmentSelection();
     }
     buildGarmentSelection() {
         const {case_id,revision,snapshot_id} = this.state.libraryContext;
-        const {selected,company,anchor,styling_mode='coordinate',allow_restyle=false} = this.state.garments.mix;
-        const options = this.state.detail?.styling_modes?.includes('coordinate') ? {styling_mode,allow_restyle} : {};
+        const {selected,company,anchor,styling_mode='coordinate',allow_restyle=false,allow_fallback=true} = this.state.garments.mix;
+        const options = this.state.detail?.styling_modes?.includes('coordinate')
+            ? {styling_mode,allow_restyle,allow_fallback:styling_mode !== 'strict' && allow_fallback} : {};
         return {case_id,snapshot_id,expected_revision:revision,library_id:this.state.librarySelection.id,
             ...options,indices:[...this.state.libraryIndices],snapshot_ids:[...selected],anchor_ref:anchor,
             garment:company ? {id:company.id,version_id:company.version_id,line_ids:company.lines.map(row => row.id)} : null};
@@ -2298,13 +2302,32 @@ export class OptimizationWorkbench extends Component {
     async retryDerived(task) { return this.perform(async () => { const result = await this.rpc('workbench_retry_derived',[this.state.detail.id,task.id]); await this.load(); if (!result.ok) throw new Error('后续操作仍未完成，请检查任务详情'); }, '后续操作已完成'); }
     get groupedTasks() { return visibleCollectionTasks(groupResearchRetries(this.state.detail?.tasks || [], this.state.detail?.retry_events || []), this.state.detail); }
     get taskQueueGroups() { return groupImageTasks(this.groupedTasks); }
-    stylingAction(method,args,version=false) {
+    stylingStatus(report) { return stylingStatus(report,this.state.detail.styling_modes); }
+    currentStyling(planId,report) {
+        const d = this.state.detail;
+        if (!this.state.data?.can_edit || this.state.loading || !report.digest ||
+            d?.styling_versions?.[planId]?.active === false) return;
+        const current = d?.styling_plans?.[planId];
+        if (current?.digest === report.digest) return current;
+    }
+    retryStyling(planId,report) {
+        const current = this.currentStyling(planId,report);
+        if (current && this.stylingStatus(current).retry) return this.stylingReview(planId,current);
+    }
+    switchStyling(planId,report,mode) {
+        const current = this.currentStyling(planId,report);
+        const d = this.state.detail;
+        if (current && confirmStylingSwitch(planId,current,mode,d.styling_modes)) {
+            return this.stylingAction('workbench_styling_switch',[d.id,Number(planId),current.digest,mode]);
+        }
+    }
+    stylingAction(method,args,version=false,options=[]) {
         const context = this.loadScope();
         return this.perform(async()=>{
-            const key = JSON.stringify([method,...args]);
+            const key = JSON.stringify([method,...args,...options]);
             this.styleKeys ||= new Map();
             if (version && !this.styleKeys.has(key)) this.styleKeys.set(key,crypto.randomUUID());
-            const result = await this.rpc(method,version ? [...args,this.styleKeys.get(key)] : args);
+            const result = await this.rpc(method,version ? [...args,this.styleKeys.get(key),...options] : args);
             this.styleKeys.delete(key);
             if (context !== this.loadScope()) return;
             if (result.generation_plan_id) this.notification.add('当前计划 #' + result.generation_plan_id,{type:'success'});
@@ -2331,7 +2354,8 @@ export class OptimizationWorkbench extends Component {
         const text = '保留原构图，按新模式重新生成全部 ' + plan.total + ' 张，可能消耗生成额度。' +
             (excluded.length ? '包含原来未选的第 '+excluded.join('、')+' 张。' : '') + '旧版保留，新版需重新审批。';
         if (window.confirm(text)) return this.stylingAction('workbench_restyle_plan',
-            [d.id,Number(plan.planId),d.revision,mode],true);
+            [d.id,Number(plan.planId),d.revision,mode],true,
+            mode === 'strict' ? [] : [this.state.restyleFallback?.[plan.planId] !== false]);
     }
     selectStylingVersion(planId,v) {
         if (v.can_select && window.confirm('切回 V'+v.version+' 并重新核对方案？原有确认将失效。'))
@@ -2460,7 +2484,9 @@ export class OptimizationWorkbench extends Component {
             && this.state.selection === selection && !this.state.loading && !this.state.modal;
         if (!detail || !current()) return;
         const active = (detail.tasks || []).some(task => task.task_type === 'image.generate'
-            && (task.state === 'queued' || (task.state === 'running' && !task.lease_expired)));
+            && (task.state === 'queued' || (task.state === 'running' && !task.lease_expired)))
+            || Object.values(detail.styling_plans || {}).some(report =>
+                ['pending','analyzing','anchor_pending','ready','checking','comparing'].includes(report.state));
         try {
             if (active) {
                 const result = await this.rpc('workbench_detail', [detail.id]);
@@ -2480,7 +2506,7 @@ export class OptimizationWorkbench extends Component {
             offline: {label:'图片服务离线', tone:'failed', hint:'未收到近期心跳。请检查 Mac 图片服务及连接，任务仍保留在队列中。'},
             checking: {label:'图片能力检测中', tone:'waiting', hint:'检测通过后自动领取任务。'},
             unavailable: {label:'图片能力异常', tone:'failed', hint:'已暂停领取新任务，服务会自动重检，恢复后继续。'},
-            ready: {label:'图片服务就绪', tone:'succeeded', hint:'等待中的图片将按队列顺序处理。'},
+            ready: {label:'图片服务就绪', tone:'succeeded', hint:'智能模式需先完成搭配分析，图片服务按可执行任务生成。'},
         })[state] || {label:'图片服务状态未知', tone:'waiting', hint:'暂时无法获取心跳，稍后自动刷新。'};
     }
     imageQueued(task) {
@@ -2527,10 +2553,31 @@ export class OptimizationWorkbench extends Component {
         return fields && typeof fields==='object' ? Object.entries(fields).map(([key,value])=>`${labels[key] || key}：${states[value] || '未知'}`).join('；') : '';
     }
     collectionImportFailed(task) { return !!this.state.detail?.collection && task.task_type === 'research.bestseller' && task.state === 'succeeded' && task.status_detail?.code === 'derived_action_failed'; }
+    imageStylingStatus(task) {
+        if (task.task_type !== 'image.generate' || !task.generation_plan_id) return;
+        const report = this.state.detail?.styling_plans?.[task.generation_plan_id];
+        if (!report) return;
+        const status = this.stylingStatus(report);
+        if (task.state === 'queued') {
+            if (report.state !== 'ready' && status.label) return status;
+            const host = this.imageHost;
+            const label = host.tone === 'succeeded' ? '等待生成与质检' : host.label;
+            return {label:(status.fallback ? '已降级 · ' : '')+label,
+                tone:host.tone === 'succeeded' ? 'queued' : host.tone};
+        }
+        if (task.state === 'running' && !task.lease_expired && !imageReviewWaiting(task)
+                && task.status_detail?.code !== 'size_chart_review_required') {
+            return {label:(status.fallback ? '已降级 · ' : '')+'生成与质检中',tone:'running'};
+        }
+    }
     taskStatusClass(task) {
+        const status = this.imageStylingStatus(task);
+        if (status) return status.tone;
         if (this.imageQueued(task)) return this.imageHost.tone === 'succeeded' ? 'queued' : this.imageHost.tone;
         return this.collectionImportFailed(task) ? 'failed' : (imageReviewWaiting(task) || task.status_detail?.code === 'size_chart_review_required' || (task.state === 'running' && task.lease_expired) ? 'waiting' : task.state); }
     taskStatusLabel(task) {
+        const status = this.imageStylingStatus(task);
+        if (status) return status.label;
         if (this.imageQueued(task)) return this.imageHost.tone === 'succeeded' ? '正常排队' : this.imageHost.label;
         if (this.collectionImportFailed(task)) return '入库失败／待重试';
         if (task.status_detail?.code === 'size_chart_review_required') return '尺码表待核对';

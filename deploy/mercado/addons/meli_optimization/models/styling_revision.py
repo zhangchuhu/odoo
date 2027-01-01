@@ -27,6 +27,7 @@ class StylingRevision(models.Model):
     actor_id = fields.Many2one('res.users', required=True, ondelete='restrict')
     request_key = fields.Char(required=True)
     styling_mode = fields.Char(required=True)
+    allow_fallback = fields.Boolean(default=False)
     previous_manifest = ExactJson(required=True)
     previous_decision = ExactJson(required=True)
     state = fields.Selection([(s, s) for s in ('pending', 'complete', 'failed')], required=True, default='pending')
@@ -75,11 +76,14 @@ class PatrolStylingVersion(models.Model):
             raise ValidationError('生成任务仍在处理中，请等待结果核对完成')
 
     @api.model
-    def workbench_patrol_restyle(self, line_id, plan_id, rev, digest, styling_mode, key):
-        if not _id(plan_id) or not isinstance(styling_mode, str) or not isinstance(digest, str):
+    def workbench_patrol_restyle(self, line_id, plan_id, rev, digest, styling_mode, key, allow_fallback=False):
+        if (not _id(plan_id) or not isinstance(styling_mode, str) or not isinstance(digest, str)
+                or type(allow_fallback) is not bool):
             raise ValidationError('请核对生成计划、模式和审批版本')
-        return self._patrol_review_action('restyle', line_id, rev, key, plan_id=plan_id,
-                                          styling_mode=styling_mode, digest=digest)
+        inputs = dict(plan_id=plan_id, styling_mode=styling_mode, digest=digest)
+        if allow_fallback:
+            inputs['allow_fallback'] = True
+        return self._patrol_review_action('restyle', line_id, rev, key, **inputs)
 
     @api.model
     def workbench_select_styling_version(self, root_plan_id, plan_id, revision, digest, key):
@@ -107,15 +111,15 @@ class PatrolStylingVersion(models.Model):
         event.update(manifest=manifest, source_decision=line.decision, plan_id=inputs['plan_id'])
         if action == 'restyle':
             mode = inputs['styling_mode']
-            self._check_styling_options(line.shop_id.id, inputs)
+            options = self._check_styling_options(line.shop_id.id, inputs)
             if usage.plan_id.id != inputs['plan_id'] or self._styling_summary(usage.plan_id)['mode'] == mode:
                 raise ValidationError('请选择当前版本以外的生成模式')
             version = self.env[REVISION].sudo()._append(dict(
                 company_id=line.company_id.id, line_id=line.id, actor_id=self.env.uid, request_key=key,
                 root_plan_id=root.plan_id.id, parent_plan_id=usage.plan_id.id, styling_mode=mode,
-                previous_manifest=manifest, previous_decision=line.decision))
+                allow_fallback=options['allow_fallback'], previous_manifest=manifest, previous_decision=line.decision))
             cp = dict(kind='restyle', stage='queued', usage_id=usage.id, revision_id=version.id)
-            event.update(styling_mode=mode, revision_id=version.id)
+            event.update(styling_mode=mode, allow_fallback=version.allow_fallback, revision_id=version.id)
             vals.update(state='preparing', manifest=None, manifest_revision=0, redo_checkpoint=cp,
                         decision=dict(line.decision, eligible=False, redo=dict(kind='restyle', stage='queued')))
         else:
@@ -183,7 +187,8 @@ class PatrolStylingVersion(models.Model):
             raise ValidationError('生成版本已变化')
         self._require_settled_styling_plan(original)
         self._patrol_restyle_sources(line, original)
-        self._check_styling_options(line.shop_id.id, dict(styling_mode=version.styling_mode))
+        self._check_styling_options(line.shop_id.id, dict(styling_mode=version.styling_mode,
+                                                         allow_fallback=version.allow_fallback))
         attempt = self._patrol_next_attempt(line)
         usage = self.env[USAGE].sudo()._append(dict(
             company_id=line.company_id.id, line_id=line.id, case_id=line.case_id.id, shop_id=line.shop_id.id,
@@ -209,7 +214,7 @@ class PatrolStylingVersion(models.Model):
         actor._patrol_review_line(line.id, writer=True)
         self._require_settled_styling_plan(parent)
         library, resolved = self._patrol_restyle_sources(line, parent)
-        resolved.update(styling_mode=version.styling_mode, allow_restyle=False)
+        resolved.update(styling_mode=version.styling_mode, allow_restyle=False, allow_fallback=version.allow_fallback)
         bounded(resolved)
         response = case._submit_garment_plan(library, usage.indices, resolved, usage.request_key, digest, usage_id=usage.id)
         version._set(dict(plan_id=response['generation_plan_id']))

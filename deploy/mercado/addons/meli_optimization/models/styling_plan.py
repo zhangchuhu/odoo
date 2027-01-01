@@ -1,4 +1,5 @@
 """One leased observation and one final comparison per frozen intelligent plan."""
+import logging
 from datetime import timedelta
 from uuid import uuid4
 
@@ -9,6 +10,9 @@ from ..domain import replica_styling as rules
 from .optimization import ExactJson, PREFIX, bounded
 from .styling_evidence import EVIDENCE, analysis_companies, enabled
 
+_logger = logging.getLogger(__name__)
+ISSUES = ('product_invalid', 'scene_invalid', 'observation_invalid', 'network', 'inputs',
+          'source_unverified', 'checking_failed')
 JOB = PREFIX + 'styling.plan'
 TERMINAL = ('failed', 'succeeded', 'skipped', 'cancelled')
 WAITING = {'analysis': 'pending', 'checking': 'checking', 'evidence': 'queued'}
@@ -29,6 +33,13 @@ class StylingPlan(models.Model):
     plan_id = fields.Many2one(PREFIX + 'artifact', required=True, ondelete='restrict')
     state = fields.Selection([(s, s) for s in ('pending', 'analyzing', 'anchor_pending', 'ready', 'checking',
                                                'comparing', 'reviewed', 'needs_review', 'abandoned')], default='pending', index=True)
+    manual_priority = fields.Boolean(default=False)
+    issue = fields.Char()
+    attempt = fields.Integer()
+    batch_kind = fields.Char()
+    mode_override = fields.Selection([('coordinate', '智能穿搭'), ('strict', '严格复刻')])
+    switched_by = fields.Many2one('res.users', ondelete='restrict')
+    switched_at = fields.Datetime()
     look = ExactJson()
     look_digest = fields.Char()
     anchor_id = fields.Many2one(PREFIX + 'artifact', ondelete='restrict')
@@ -40,6 +51,29 @@ class StylingPlan(models.Model):
     accepted = ExactJson()
     _plan_unique = models.Constraint('UNIQUE(plan_id)', '同一计划只能有一套搭配')
 
+    def _untouched(self):
+        plan = self.plan_id
+        p = plan.payload
+        case = plan.case_id
+        tasks = case._patrol_plan_tasks(plan)
+        return bool(plan.digest == bounded(p) and p.get('length_policy') == 'source-v1'
+                and p['snapshot_id'] == case._wb_snapshot(case).id and p['case_id'] == case.id
+                and p['source_manifest'] and p['target_color'] and p['target_artifact_ids']
+                and sorted(t.payload['target_artifact_id'] for t in tasks) == sorted(p['target_artifact_ids'])
+                and all(t.snapshot_id.id == p['snapshot_id'] and t.state == 'queued' and not t.lease_epoch
+                        and not t.request_ids and t.payload['source_artifact_ids'] == p['source_artifact_ids']
+                        for t in tasks))
+
+    def _strict_values(self, reason):
+        # A failed scene read grants no edits. Keep the original immutable plan and QC gates.
+        plan = self.plan_id
+        scenes = [dict(target_id=i, panel=0, role=0, display='unknown', framing='unknown', focus='unknown', slots={})
+                  for i in plan.payload['target_artifact_ids']]
+        look = rules.make_look('strict', False, dict(product={}, scenes=scenes), [])
+        look['switch_reason'] = reason
+        return dict(state='ready', look=look, look_digest=bounded([plan.digest, look]),
+                    next_at=False, diagnostic=False, issue=False, attempt=0, batch_kind=False)
+
     def _context_for_target(self, target):
         self.ensure_one()
         if not self.look or target not in self.look['by_target']:
@@ -50,7 +84,7 @@ class StylingPlan(models.Model):
         needs = 'model' in allowed and target != anchor
         if needs and not self.anchor_id:
             raise ValidationError('等待首张造型通过质检')
-        return dict(mode=self.look['effective_mode'], version=1, look_digest=self.look_digest,
+        return dict(switch_reason=self.look.get('switch_reason', ''), mode=self.look['effective_mode'], version=1, look_digest=self.look_digest,
                     plan_digest=self.plan_id.digest, target_artifact_id=target, panels=panels, allowed=allowed,
                     look=self.look['look'], model_policy=self.look['model_policy'], anchor_target_id=anchor,
                     anchor_artifact_id=str(self.anchor_id.id) if needs else None,
@@ -126,7 +160,8 @@ class StylingPlan(models.Model):
         if kind == 'checking':
             targets = [dict(id=r['id'], digest=r['digest']) for r in self.candidates if r['id'] in self.review_ids]
             sources = []
-        return dict(targets=targets, sources=sources, mode=p['styling_mode'], allow_restyle=p['allow_restyle'],
+        return dict(targets=targets, sources=sources, mode=self.mode_override or p['styling_mode'],
+                    allow_restyle=not self.mode_override and p['allow_restyle'],
                     target_color=p['target_color'], look=dict(look=(self.look or {}).get('look', {}),
                             model_policy=(self.look or {}).get('model_policy', 'keep')))
 
@@ -134,8 +169,8 @@ class StylingPlan(models.Model):
 class StylingCase(models.Model):
     _inherit = PREFIX + 'case'
 
-    def _create_styling_job(self, plan):
-        self.env[JOB].sudo()._append(dict(company_id=self.company_id.id, plan_id=plan.id))
+    def _create_styling_job(self, plan, manual=True):
+        self.env[JOB].sudo()._append(dict(company_id=self.company_id.id, plan_id=plan.id, manual_priority=manual))
 
     def _styling_job(self, plan):
         return self.env[JOB].sudo().search([('company_id', '=', self.env.company.id), ('plan_id', '=', plan.id)], limit=1)
@@ -150,12 +185,21 @@ class StylingCase(models.Model):
         for row in job.candidates or []:
             if row['warnings'] and checks.get(row['id']) == 'pass':
                 checks[row['id']] = 'unknown'
-        return dict(mode=look.get('effective_mode', mode), requested=mode, state=job.state,
+        retry = job.state == 'needs_review' or (job.state in ('pending', 'checking') and job.failures > 0)
+        switch = bool(retry and not look and job.issue == 'scene_invalid' and job._untouched())
+        return dict(mode=look.get('effective_mode', job.mode_override or mode), requested=mode, requested_mode=mode,
+                    state=job.state, can_retry=retry, can_switch=switch, failures=job.failures,
+                    issue=job.issue, attempt=job.attempt, batch_kind=job.batch_kind,
+                    next_at=fields.Datetime.to_string(job.next_at) if job.next_at and (
+                        job.issue == 'retry_wait' or job.state in ('pending', 'checking')) else False,
+                    input_count=len(plan.payload['source_manifest']), target_count=len(plan.payload['target_artifact_ids']),
+                    target_color=plan.payload['target_color'], allow_fallback=plan.payload.get('allow_fallback', False),
                     switch_reason=look.get('switch_reason'), look=look.get('look', {}),
                     votes=look.get('votes', {}), reasons=look.get('reasons', []), checks=checks,
                     anchor_id=job.anchor_id.id, diagnostic=job.diagnostic, accepted=list(job.accepted or {}),
                     review_ids=job.review_ids or [],
-                    digest=bounded([job.look_digest, job.candidates, job.group_report, job.state, job.review_revision, job.accepted]))
+                    digest=bounded([job.look_digest, job.candidates, job.group_report, job.state, job.review_revision,
+                                    job.accepted, job.mode_override, job.lease_epoch, job.failures, job.issue]))
 
     def _invalidate_styling_confirmation(self, plan):
         job = self._styling_job(plan)
@@ -217,9 +261,24 @@ class StylingCase(models.Model):
         return case._styling_summary(plan)
 
     @api.model
+    def workbench_styling_switch(self, case_id, plan_id, digest, mode):
+        case, plan, job, summary = self._editable_styling(case_id, plan_id, digest)
+        if (not summary['can_switch'] or mode not in ('coordinate', 'strict')
+                or mode == 'coordinate' and summary['mode'] != 'restyle'
+                or mode not in case._styling_modes(case.shop_id.id)):
+            raise ValidationError('仅可在构图分析失败且尚未生图时切换至更保守的模式')
+        vals = dict(mode_override=mode, switched_by=self.env.uid, switched_at=fields.Datetime.now(),
+                    review_revision=job.review_revision + 1, state='pending', next_at=False, failures=0,
+                    diagnostic=False, issue=False, attempt=0, batch_kind=False)
+        if mode == 'strict':
+            vals.update(job._strict_values('manual_strict'))
+        job._set(vals)
+        return case._styling_summary(plan)
+
+    @api.model
     def workbench_styling_review(self, case_id, plan_id, digest, image_id=None):
         case, plan, job, summary = self._editable_styling(case_id, plan_id, digest)
-        if image_id is None and job.state == 'needs_review':
+        if image_id is None and summary['can_retry']:
             if job.diagnostic == 'anchor_failed':
                 first = case._patrol_plan_tasks(plan).filtered(
                     lambda t: t.payload['target_artifact_id'] == job.look['anchor_target_id'])[-1:]
@@ -229,7 +288,11 @@ class StylingCase(models.Model):
                 job._set(dict(state='anchor_pending', next_at=False, diagnostic=False,
                               accepted={str(first.result['image']['artifact_id']): dict(actor=self.env.uid)}))
                 return case._styling_summary(plan)
-            job._set(dict(state='checking' if job.look else 'pending', next_at=False, failures=0, diagnostic=False))
+            if not job.look and not job._untouched():
+                raise ValidationError('生成任务或商品快照已变化，请刷新')
+            job._set(dict(state='checking' if job.look else 'pending', next_at=False, failures=0,
+                          issue=False, diagnostic=False, attempt=0, batch_kind=False,
+                          review_revision=job.review_revision + 1))
         elif (job.state == 'reviewed' and isinstance(image_id, str)
               and summary['checks'].get(image_id) not in (None, 'pass', 'identity_changed')):
             accepted = dict(job.accepted or {})
@@ -282,7 +345,8 @@ class StylingCase(models.Model):
                     continue
                 pool = self.env[EVIDENCE].sudo()
             domain = scope + ['|', ('state', '=', WAITING[kind]), '&', ('state', '=', BUSY[kind]), ('lease_until', '<=', now)]
-            for row in pool.search(domain, order='id', limit=10):
+            order = 'id' if kind == 'evidence' else 'manual_priority desc nulls last, id'
+            for row in pool.search(domain, order=order, limit=10):
                 if not row._try_lock():
                     continue
                 if kind == 'evidence':
@@ -299,6 +363,7 @@ class StylingCase(models.Model):
                     row._set(dict(started_at=now))
                 else:
                     inputs = row._inputs(kind)
+                    row._set(dict(issue=False, attempt=row.failures + 1, batch_kind=False, diagnostic=False))
                 row._set(dict(state=BUSY[kind], lease_token=str(uuid4()), lease_epoch=row.lease_epoch + 1,
                               worker_id=self.env.uid, lease_until=now + timedelta(seconds=180), next_at=False))
                 return dict(inputs, kind=kind, id=row.id, lease_epoch=row.lease_epoch, lease_token=row.lease_token)
@@ -326,19 +391,40 @@ class StylingCase(models.Model):
             raise AccessError('搭配任务租约已过期')
         clear = dict(lease_token=False, lease_until=False, worker_id=False)
         if action == 'heartbeat':
-            row._set(dict(lease_until=now + timedelta(seconds=180)))
+            updates = dict(lease_until=now + timedelta(seconds=180))
+            if 'progress' in data:
+                if (data['progress'] not in ('correcting', 'retry_wait') or data.get('diagnostic') not in ISSUES
+                        or type(data.get('attempt')) is not int or data['attempt'] not in (2, 3)
+                        or data.get('batch_kind') not in ('product', 'scene', 'checking')):
+                    raise ValidationError('无效的搭配进度')
+                if kind != 'evidence':
+                    updates.update(issue=data['progress'], attempt=data['attempt'], batch_kind=data['batch_kind'],
+                                   diagnostic=data['diagnostic'], next_at=now + timedelta(seconds=30)
+                                   if data['progress'] == 'retry_wait' else False)
+            row._set(updates)
         elif action == 'fail':
-            count = row.failures + 1
-            if count >= 3:
-                state = 'failed' if kind == 'evidence' else 'needs_review'
-            else:
-                state = WAITING[kind]
-            row._set(dict(clear, failures=count, state=state, diagnostic=kind + '_failed',
-                          next_at=now + timedelta(minutes=5 if count == 1 else 30)))
+            exhausted = data.get('exhausted') is True
+            issue = data.get('diagnostic')
+            if issue not in ISSUES:
+                issue = 'observation_invalid' if kind != 'checking' else 'checking_failed'
+            count = 3 if exhausted else row.failures + 1
+            state = WAITING[kind] if count < 3 else ('failed' if kind == 'evidence' else 'needs_review')
+            values = dict(clear, failures=count, state=state, diagnostic=kind + '_failed',
+                          next_at=now + timedelta(seconds=30) if count == 2 else False)
+            if kind != 'evidence':
+                values.update(issue=issue, attempt=count)
+                if (kind == 'analysis' and exhausted and issue == 'scene_invalid'
+                        and row.plan_id.payload.get('allow_fallback') is True and not row.mode_override
+                        and row._untouched()):
+                    values.update(row._strict_values('fallback_strict'))
+            row._set(values)
+            _logger.warning('Styling %s row=%s issue=%s attempts=%s state=%s', kind, row.id, issue, count, row.state)
         else:
             result = data['result']
             bounded(result)
             values = dict(clear, diagnostic=False, failures=0, next_at=False)
+            if kind != 'evidence':
+                values.update(issue=False, attempt=0, batch_kind=False)
             if kind == 'checking':
                 checked = rules.validate_review(result, row.review_ids)
                 blocked = set(row.blocked_ids or [])
@@ -350,7 +436,14 @@ class StylingCase(models.Model):
                 p = row.plan_id.payload
                 observations = rules.validate_observations(result, p['target_artifact_ids'])
                 examples = self.env[EVIDENCE]._examples(row.plan_id, observations['product'])
-                look = rules.make_look(p['styling_mode'], p['allow_restyle'], observations, examples)
+                mode = row.mode_override or p['styling_mode']
+                look = rules.make_look(mode, not row.mode_override and p['allow_restyle'], observations, examples)
+                if row.mode_override:
+                    look['switch_reason'] = 'manual_' + row.mode_override
+                elif (mode == 'restyle' and not look['anchor_target_id'] and p.get('allow_fallback') is True
+                      and row._untouched()):
+                    look = rules.make_look('coordinate', False, observations, examples)
+                    look['switch_reason'] = 'fallback_coordinate'
                 values.update(look=look, look_digest=bounded([row.plan_id.digest, observations, look]),
                               state='anchor_pending' if look['anchor_target_id'] else 'ready')
             else:

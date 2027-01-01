@@ -130,8 +130,8 @@ class FeedbackCase(models.Model):
                          reason=reason or False))
 
     @api.model
-    def workbench_restyle_plan(self, case_id, plan_id, expected_revision, styling_mode, key):
-        result = super().workbench_restyle_plan(case_id, plan_id, expected_revision, styling_mode, key)
+    def workbench_restyle_plan(self, case_id, plan_id, expected_revision, styling_mode, key, allow_fallback=False):
+        result = super().workbench_restyle_plan(case_id, plan_id, expected_revision, styling_mode, key, allow_fallback)
         self._styling_feedback(self.env[PREFIX + 'artifact'].browse(plan_id), 'restyle', key)
         return result
 

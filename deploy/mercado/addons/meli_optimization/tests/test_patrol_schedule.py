@@ -62,6 +62,29 @@ class TestPatrolSchedule(TransactionCase):
         self.assertEqual(current.criteria['styling_mode'], 'coordinate')
         self.assertTrue(current.criteria['allow_restyle'])
         self.assertFalse(policy.allow_restyle)
+        self.assertFalse(current.criteria['allow_fallback'])
+
+    def test_fallback_policy_snapshot_and_replay(self):
+        self.config.set_param('meli_optimization.styling_shop_ids', str(self.shop.id))
+        self.config.set_param(ENABLED, '1')
+        smart = dict(self.values, styling_mode='restyle', allow_fallback=True)
+        for invalid in (dict(smart, styling_mode='strict'), dict(smart, allow_fallback=1)):
+            with self.assertRaises(ValidationError):
+                self.ui.workbench_patrol_save(invalid, 0, key())
+        policy = self.activate(smart)
+        self.assertTrue(policy.allow_fallback)
+        preview_key = key()
+        preview = self.ui.workbench_patrol_preview(smart, preview_key)
+        with self.assertRaises(ValidationError):
+            self.ui.workbench_patrol_preview(dict(smart, allow_fallback=False), preview_key)
+        self.ui.workbench_patrol_save(dict(self.values, id=policy.id), policy.revision, key())
+        run = self.ui.workbench_patrol_run(policy.id, policy.revision, key())
+        self.ui.workbench_patrol_save(dict(smart, id=policy.id, allow_fallback=False), policy.revision, key())
+        self.assertFalse(policy.allow_fallback)
+        for snapshot in (preview, run):
+            criteria = self.env[PREFIX + 'patrol.run'].browse(snapshot['run_id']).criteria
+            self.assertTrue(criteria['allow_fallback'])
+            self.assertFalse(criteria['allow_restyle'])
 
     def test_due_once_and_manual_replay(self):
         policy = self.activate()

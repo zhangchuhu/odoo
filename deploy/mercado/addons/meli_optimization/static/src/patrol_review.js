@@ -1,7 +1,7 @@
 /** @odoo-module **/
 import { Component, onPatched, onMounted, onWillDestroy, useState } from '@odoo/owl';
 import { useService } from '@web/core/utils/hooks';
-import { moveSelection } from './workbench_helpers';
+import { moveSelection, stylingStatus, confirmStylingSwitch } from './workbench_helpers';
 
 const diagnostics = {
     binding_changed:'图库绑定已变化，请核对服装参考图',
@@ -31,7 +31,7 @@ export class PatrolReviewPanel extends Component {
         this.orm = useService('orm');
         this.shopId = this.props.shopId;
         this.keys = new Map();
-        this.state = useState({queue:{rows:[],total:0,page:0,limit:20},filter:'review',item:'',run:'',
+        this.state = useState({restyleFallback:{},queue:{rows:[],total:0,page:0,limit:20},filter:'review',item:'',run:'',
             detail:null,slots:[],history:[],selected:null,original:0,reference:0,acceptPartial:false,
             busy:false,loadingQueue:true,error:'',zoom:null,reason:'',resolution:''});
         onMounted(()=>this.load(0,this.props.lineId));
@@ -48,7 +48,7 @@ export class PatrolReviewPanel extends Component {
     sources = {bound:'公司图库 · 明确绑定',same_source:'公司图库 · 同源匹配',snapshot:'商品快照'};
     get current() { return !this.destroyed && this.shopId === this.props.shopId; }
     rpc(action,args) {
-        const method = ['select_styling_version','styling_review','styling_recheck','styling_abandon'].includes(action) ? 'workbench_'+action : 'workbench_patrol_'+action;
+        const method = ['select_styling_version','styling_review','styling_switch','styling_recheck','styling_abandon'].includes(action) ? 'workbench_'+action : 'workbench_patrol_'+action;
         return this.orm.call('meli.optimization.case',method,args,
             {context:{optimization_scope_v2:true,meli_store_selection:this.shopId}});
     }
@@ -165,7 +165,7 @@ export class PatrolReviewPanel extends Component {
     get editable() { return this.state.detail?.state === 'review' && this.state.detail.can_approve; }
     get stylingBlocked() {
         const report = this.state.detail?.styling;
-        if (!report || report.mode === 'strict') return false;
+        if (!report || (report.mode === 'strict' && (!report.state || report.state === 'strict'))) return false;
         if (report.state !== 'reviewed') return true;
         const ids = this.state.slots.filter(s=>!this.chart(s)).map(s=>String(s.artifact_id));
         return (report.review_ids.length > 0 && !ids.includes(report.review_ids[0])) || ids.some(id=>{
@@ -213,12 +213,29 @@ export class PatrolReviewPanel extends Component {
         this.dragId = null;
     }
 
-    async write(action,args) {
-        const signature = JSON.stringify([action,...args]);
+    async write(action,args,options=[]) {
+        const signature = JSON.stringify([action,...args,...options]);
         if (!this.keys.has(signature)) this.keys.set(signature,crypto.randomUUID());
-        const result = await this.rpc(action,[...args,this.keys.get(signature)]);
+        const result = await this.rpc(action,[...args,this.keys.get(signature),...options]);
         this.keys.delete(signature);
         return result;
+    }
+    stylingStatus(report) { return stylingStatus(report,this.state.detail.styling_modes); }
+    currentStyling(planId,report) {
+        const d = this.state.detail;
+        if (this.current && this.editable && !this.state.busy && d.plan_id === planId &&
+            report.digest && d.styling?.digest === report.digest) return d.styling;
+    }
+    retryStyling(planId,report) {
+        const current = this.currentStyling(planId,report);
+        if (current && this.stylingStatus(current).retry) return this.stylingReview(planId,current);
+    }
+    switchStyling(planId,report,mode) {
+        const current = this.currentStyling(planId,report);
+        const d = this.state.detail;
+        if (current && confirmStylingSwitch(planId,current,mode,d.styling_modes)) {
+            return this.stylingUpdate('styling_switch',[d.case_id,planId,current.digest,mode]);
+        }
     }
     abandonStyling(planId,report) {
         if (window.confirm('放弃本组，取消剩余未开始任务？本组将无法审批。'))
@@ -258,7 +275,8 @@ export class PatrolReviewPanel extends Component {
             '旧版保留，未保存的排序将丢失，新版需重新审批。';
         if (!window.confirm(text)) return;
         return this.request(async()=>{
-            const receipt = await this.write('restyle',[d.line_id,d.plan_id,d.revision,d.digest,mode]);
+            const receipt = await this.write('restyle',[d.line_id,d.plan_id,d.revision,d.digest,mode],
+                mode === 'strict' ? [] : [this.state.restyleFallback[d.plan_id] !== false]);
             if (this.current) this.state.detail = {line_id:d.line_id,target:d.target,shop_name:d.shop_name,
                 run_id:d.run_id,...receipt,state:'preparing'};
         });

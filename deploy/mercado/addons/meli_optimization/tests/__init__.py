@@ -56,3 +56,4 @@ from . import test_styling_manual
 
 from . import test_styling_feedback
 from . import test_styling_host
+from . import test_styling_recovery

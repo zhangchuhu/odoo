@@ -40,6 +40,16 @@ class TestManualStylingRevision(GarmentResultMixin, GarmentSelectionCase):
             report['quality_binding']['input_digest'] = bounded(dict(usage=report['usage'], plan_digest=self.plan.digest))
             task.complete(claim['lease_token'], claim['lease_epoch'], 'ok', result)
 
+    def test_manual_restyle_explicit_fallback(self):
+        self.finish()
+        receipt = self.api.workbench_restyle_plan(*self.args, allow_fallback=True)
+        child = self.plan.browse(receipt['generation_plan_id'])
+        self.assertTrue(child.payload['allow_fallback'])
+        self.assertEqual(receipt, self.api.workbench_restyle_plan(*self.args, allow_fallback=True))
+        for flag in (False, 1):
+            with self.assertRaises(ValidationError):
+                self.api.workbench_restyle_plan(*self.args, allow_fallback=flag)
+
     def test_replay_and_stale_proposal(self):
         with self.assertRaises(ValidationError):
             self.api.workbench_restyle_plan(*self.args)
@@ -51,6 +61,7 @@ class TestManualStylingRevision(GarmentResultMixin, GarmentSelectionCase):
         self.assertEqual(child.payload['selected_indices'], self.plan.payload['selected_indices'])
         self.assertEqual(child.payload['styling_mode'], 'coordinate')
         self.assertFalse(child.payload['allow_restyle'])
+        self.assertFalse(child.payload['allow_fallback'])
         for key in ('origins', 'digest', 'ref'):
             self.assertEqual([r[key] for r in child.payload['source_manifest']],
                              [r[key] for r in self.plan.payload['source_manifest']])

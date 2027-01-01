@@ -88,15 +88,20 @@ class PatrolGeneration(models.Model):
         self.env[USAGE].flush_model(['line_id', 'plan_id', 'attempt', 'origin', 'state', 'task_ids'])
         self.env[PREFIX + 'task'].flush_model(['company_id', 'case_id', 'snapshot_id', 'task_type',
                                               'payload', 'state', 'status_detail', 'lease_expires_at', 'lease_epoch'])
-        self.env[PREFIX + 'styling.plan'].flush_model(['plan_id', 'state', 'diagnostic'])
+        self.env[PREFIX + 'styling.plan'].flush_model([
+            'plan_id', 'state', 'diagnostic', 'issue', 'look', 'mode_override', 'failures', 'next_at'])
         self.env.cr.execute("""
             SELECT DISTINCT ON (l.id, pos.n) l.id, pos.n, t.id, t.state,
-                   t.status_detail->>'code', t.lease_expires_at, t.status_detail->>'review_report_hash', t.lease_epoch, style.state, style.diagnostic
+                   t.status_detail->>'code', t.lease_expires_at, t.status_detail->>'review_report_hash', t.lease_epoch,
+                   style.state, COALESCE(style.issue, style.diagnostic),
+                   COALESCE(style.look->>'effective_mode', style.mode_override, plan.payload->>'styling_mode'),
+                   style.look->>'switch_reason', style.failures, style.next_at
               FROM meli_optimization_patrol_line l
               JOIN meli_optimization_patrol_usage u ON u.line_id=l.id AND u.attempt=l.attempt
                AND u.company_id=l.company_id AND u.case_id=l.case_id AND u.shop_id=l.shop_id
                AND u.origin='patrol' AND u.state='used'
               LEFT JOIN meli_optimization_styling_plan style ON style.plan_id=u.plan_id AND style.company_id=l.company_id
+              LEFT JOIN meli_optimization_artifact plan ON plan.id=style.plan_id AND plan.company_id=l.company_id
               CROSS JOIN LATERAL jsonb_array_elements_text(u.task_ids) WITH ORDINALITY pos(id,n)
               JOIN meli_optimization_task original ON original.id=pos.id::integer
               JOIN meli_optimization_task t ON t.case_id=l.case_id AND t.company_id=l.company_id
@@ -108,13 +113,16 @@ class PatrolGeneration(models.Model):
         """, [lines.ids, self.env.company.id])
         now = fields.Datetime.now()
         results, reviews = {}, []
-        for lid, number, tid, state, code, expires, report_hash, epoch, stage, issue in self.env.cr.fetchall():
+        for (lid, number, tid, state, code, expires, report_hash, epoch, stage, issue,
+             mode, switch, failures, retry_at) in self.env.cr.fetchall():
             row = results.setdefault(lid, dict(total=0, succeeded=0, failed=0, skipped=0, queued=0,
                                                running=0, review=0, waiting=0, reviews=[], interruptions=[]))
             if stage and 'styling_state' not in row:
-                row.update(styling_state=stage, styling_issue=issue)
+                row.update(styling_state=stage, styling_issue=issue, styling_mode=mode,
+                           styling_switch_reason=switch, styling_failures=failures,
+                           styling_next_at=fields.Datetime.to_string(retry_at) if retry_at else False)
                 if stamp is not None:
-                    stamp.append([lid, stage, issue])
+                    stamp.append([lid, stage, issue, mode, switch, failures, row["styling_next_at"]])
             row['total'] += 1
             if state == 'running' and code == 'host_review_required':
                 key = 'review'
@@ -294,9 +302,14 @@ class PatrolGeneration(models.Model):
             version = self.env[PREFIX + 'styling.revision'].sudo().search([('usage_id', '=', usage.id)])
             attributes.update(parent_plan_id=version.parent_plan_id.id, styling_mode=version.styling_mode,
                               allow_restyle=False, manifest_digest=version.previous_manifest['digest'])
+            # Revisions created before fallback was introduced have no flag in the request hash.
+            if version.allow_fallback:
+                attributes['allow_fallback'] = True
         elif 'styling_mode' in line.run_id.criteria:
             attributes.update(styling_mode=line.run_id.criteria['styling_mode'],
                               allow_restyle=line.run_id.criteria.get('allow_restyle', False))
+            if 'allow_fallback' in line.run_id.criteria:
+                attributes['allow_fallback'] = line.run_id.criteria['allow_fallback']
         digest = bounded(attributes)
         # A completed request wins even after the switches, gallery or binding change.
         request = self.env[PREFIX + 'garment.request'].sudo().search([
