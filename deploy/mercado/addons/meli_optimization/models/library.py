@@ -945,11 +945,10 @@ class GalleryTaskAutomation(models.Model):
                 ('task_id', '=', self.id), ('kind', '=', 'image_review_evidence')])
             for event in events:
                 prior = event.payload
-                if (prior['candidate_sha256'] == digest and 'styling' in report['usage']
-                        and status in ('passed', 'manual_accepted')):
+                if status == 'passed' and prior['candidate_sha256'] == digest and 'styling' in report['usage']:
                     from ..domain.contracts import styling_hard_failure
                     if styling_hard_failure(prior['report']):
-                        raise ValidationError('该候选已有商品、构图或人物违规记录，请重新生成')
+                        raise ValidationError('该候选图已有质检差异，请由运营人员复核')
                 if (prior['candidate_sha256'] == digest and prior['report'].get('length_status') == 'failed'
                         and report.get('length_status') != 'failed'):
                     raise ValidationError('这张候选图已确认长度不符，请重新生成')

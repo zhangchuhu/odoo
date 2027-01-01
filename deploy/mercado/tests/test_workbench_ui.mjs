@@ -222,6 +222,8 @@ test('garment QC separates actual inputs in usage order from excluded frozen can
     assert.deepEqual(view.excluded,[{id:'5',reason:'尺码表'}]);
     assert.equal(view.wrongColor,true);
     assert.equal(view.observed,'white');
+    assert.equal(view.targetLabel,'黑色');
+    assert.equal(view.observedLabel,'白色');
     const passed = helpers.garmentUsage({usage,result:{visual_qc:{report:{
         checks:[{name:'color_material',observed_color:'black',status:'passed'}]}}}});
     assert.equal(passed.wrongColor,false);

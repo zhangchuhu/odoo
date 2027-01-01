@@ -79,9 +79,9 @@
       <t t-foreach="Object.keys(report.checks || {})" t-as="image" t-key="image">
         <div class="mw-actions" t-if="report.checks[image] !== 'pass'">
           <a t-att-href="'/optimization/media/'+image+'/800'" target="_blank" rel="noopener">查看图片 #<t t-esc="image"/></a>
-          <t t-esc="({unknown:'搭配无法核实',identity_changed:'模特身份不符，必须排除',shoes:'鞋子不协调',bag:'包款不协调',jewelry:'配饰不协调',hair:'发型不一致',makeup:'妆容不一致'})[report.checks[image]]"/>
+          <t t-esc="({unknown:'搭配无法核实',identity_changed:'模特与参考图不一致，请核对',shoes:'鞋子不协调',bag:'包款不协调',jewelry:'配饰不协调',hair:'发型不一致',makeup:'妆容不一致'})[report.checks[image]]"/>
           <span t-if="report.accepted.includes(image)">已确认</span>
-          <form t-elif="editableStyle and report.state === 'reviewed' and report.checks[image] !== 'identity_changed'" class="mw-actions"
+          <form t-elif="editableStyle and report.state === 'reviewed'" class="mw-actions"
                 t-key="report.digest + ':' + image"
                 t-on-submit.prevent="ev => this.stylingReview(planId,report,image,ev.currentTarget.elements.reason.value)">
             <select name="reason" aria-label="人工复核项" required="required" t-att-disabled="busyStyle">
@@ -933,11 +933,15 @@
       <t t-set="decisionTask" t-value="state.imageDecision.task"/><t t-set="decisionEvidence" t-value="decisionTask.status_detail.review_evidence"/>
       <p>逐图任务 #<t t-esc="decisionTask.id"/> · 第 <t t-esc="decisionEvidence.candidate_attempt_number"/> 张候选</p>
       <div class="mw-actions"><div><strong>候选图</strong><img t-att-src="libraryImage({artifact_id:decisionEvidence.candidate_artifact_id})" alt="待处理候选图" style="display:block;width:140px;max-height:180px;object-fit:contain"/></div><div t-if="decisionTask.target_artifact_id"><strong>目标构图</strong><img t-att-src="libraryImage({artifact_id:decisionTask.target_artifact_id})" alt="目标构图" style="display:block;width:140px;max-height:180px;object-fit:contain"/></div><div t-foreach="productImages(state.detail.snapshot)" t-as="reference" t-key="reference_index"><strong>商品参考图</strong><img t-att-src="productImage(reference)" alt="商品参考图" style="display:block;width:140px;max-height:180px;object-fit:contain"/></div></div>
-      <p t-if="garmentUsage(decisionTask)?.wrongColor" class="mw-color-warning">AI 判断颜色不符，请对照原图确认是否使用。</p>
+      <p t-if="garmentUsage(decisionTask)?.wrongColor" class="mw-color-warning">系统判断颜色不符，请对照原图确认是否使用。</p>
       <p t-if="decisionEvidence.report.length_status === 'failed'" class="mw-color-warning">服装长度与原图不符，请对照原图确认是否使用。</p>
       <p t-elif="decisionEvidence.report.length_status === 'unknown'" class="mw-color-warning">无法核实服装长度，请对照原图确认是否使用。</p>
-      <p t-if="state.imageDecision.action === 'manual_accept'">此图片未通过内部质检，确认后将作为人工接受的结果，原质检报告会保留。</p><p t-else="">将在原任务中开始新一轮生成并重新质检；已有候选及报告会保留。</p>
-      <ul><t t-foreach="decisionEvidence.report.checks" t-as="check" t-key="check.name"><li t-if="check.status !== 'passed'"><t t-esc="reviewCheckLabel(check.name)"/> · <t t-esc="reviewCheckStatus(check.status)"/> · <t t-esc="check.evidence"/></li></t></ul>
+      <p t-if="state.imageDecision.action === 'manual_accept'">质检结果供参考，由运营人员决定是否使用。确认后原质检报告会保留，图片不会自动发布。</p><p t-else="">将在原任务中开始新一轮生成并重新质检；已有候选及报告会保留。</p>
+      <ul>
+        <li t-foreach="decisionTask.review_issues || []" t-as="check" t-key="check.name">
+          <strong t-esc="check.label"/> · <t t-esc="reviewCheckStatus(check.status)"/> · <t t-esc="check.evidence"/>
+        </li>
+      </ul>
       <label>备注（可选）<input t-model="state.imageDecision.note" maxlength="1000"/></label><button class="mw-button primary" t-att-disabled="state.loading" t-esc="state.imageDecision.action === 'manual_accept' ? '确认使用未通过质检的图片' : '确认重新生成'"/>
     </form>
     <form t-elif="state.modal === 'snapshot-image'" class="mw-form" t-on-submit.prevent="saveSnapshotImage"><label>商品源图<input type="file" accept="image/png,image/jpeg,image/webp" required="required" t-on-change="readSnapshotImage"/></label><p class="mw-note">上传后创建新的商品快照，旧快照的研究和方案不再作为当前版本使用；请在新快照重新启动需要的流程。</p><button class="mw-button primary" t-att-disabled="state.loading || !state.form.image_data">创建新快照并绑定源图</button></form>
@@ -1410,11 +1414,11 @@
         <figcaption><t t-esc="ref_index === 0 ? '主图' : ref_index+1"/> · <t t-esc="ref.role"/></figcaption>
       </figure>
     </div>
-    <div>目标色 <t t-esc="qc.target"/> · 观察色 <t t-esc="qc.observed || '未知'"/></div>
+    <div>目标色 <t t-esc="qc.targetLabel"/> · 观察色 <t t-esc="qc.observedLabel"/></div>
     <div t-if="qc.lengthStatus" t-att-class="{'mw-color-warning':qc.lengthStatus !== 'passed'}">
-      服装长度核对 · <t t-esc="qc.lengthStatus === 'failed' ? '与原图不符' : qc.lengthStatus === 'unknown' ? 'AI 未能核实' : '与原图一致'"/>
+      服装长度核对 · <t t-esc="qc.lengthStatus === 'failed' ? '与原图不符' : qc.lengthStatus === 'unknown' ? '系统未能核实' : '与原图一致'"/>
     </div>
-    <div t-att-class="{'mw-color-warning':qc.wrongColor}">颜色与材质核对 · <t t-esc="qc.wrongColor ? 'AI 判断颜色不符' : reviewCheckStatus(qc.status)"/></div>
+    <div t-att-class="{'mw-color-warning':qc.wrongColor}">颜色与材质核对 · <t t-esc="qc.wrongColor ? '系统判断颜色不符' : reviewCheckStatus(qc.status)"/></div>
     <details t-if="qc.excluded.length"><summary>排除原因（<t t-esc="qc.excluded.length"/> 张）</summary>
       <div class="mw-reference-strip">
         <figure t-foreach="qc.excluded" t-as="ref" t-key="ref.id">

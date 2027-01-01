@@ -146,6 +146,12 @@ class TestGarmentGeneration(GarmentResultMixin, GarmentSelectionCase):
                                        attributes=['identity']))) for t in claim['targets']])
 
     def test_styling_round_trip(self):
+        self._styling_round_trip('shoes')
+
+    def test_group_identity_finding_requires_operator_acceptance(self):
+        self._styling_round_trip('identity_changed')
+
+    def _styling_round_trip(self, finding):
         from ..domain.contracts import validate_styling_context
         self.cos()
         params = self.env['ir.config_parameter'].sudo()
@@ -176,13 +182,15 @@ class TestGarmentGeneration(GarmentResultMixin, GarmentSelectionCase):
         self.assertEqual(comparison['look']['model_policy'], 'replace')
         items = {t['id']: 'pass' for t in comparison['targets']}
         first, second = list(items)
-        items[second] = 'shoes'
+        items[second] = finding
         self.styling_worker._styling_rpc('complete', dict(comparison, result=dict(items=items)))
         slots = [dict(artifact_id=r['id'], digest=r['digest']) for r in comparison['targets']]
         with self.assertRaises(ValidationError):
             self.case._check_styling_approval(plan, slots)
         summary = self.case._styling_summary(plan)
-        self.editor_ui.workbench_styling_review(self.case.id, plan.id, summary['digest'], second, 'shoes')
+        self.editor_ui.workbench_styling_review(self.case.id, plan.id, summary['digest'], second, 'other' if finding == 'identity_changed' else 'shoes')
+        self.assertEqual(job.accepted[second]['actor'], self.editor.id)
+        self.assertEqual(job.group_report['items'][second], finding)
         self.case._check_styling_approval(plan, slots)
         images = [t.result['image'] for t in tasks]
         payload = dict(styling_digest=self.case._styling_summary(plan)['digest'], generation_plan_id=plan.id,
@@ -194,6 +202,11 @@ class TestGarmentGeneration(GarmentResultMixin, GarmentSelectionCase):
             self.case._check_styling_approval(plan, slots[1:])
         digest = self.case._styling_summary(plan)['digest']
         self.editor_ui.workbench_styling_recheck(self.case.id, plan.id, digest, [second])
+        if finding == 'identity_changed':
+            with self.assertRaises(ValidationError):
+                self.case._check_styling_approval(plan, slots[1:])
+            summary = self.case._styling_summary(plan)
+            self.editor_ui.workbench_styling_review(self.case.id, plan.id, summary['digest'], second)
         self.case._check_styling_approval(plan, slots[1:])
         with self.assertRaises(ValidationError):
             self.case._check_styling_approval(plan, slots)

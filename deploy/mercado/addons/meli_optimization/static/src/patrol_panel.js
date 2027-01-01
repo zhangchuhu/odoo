@@ -81,8 +81,6 @@ export class PatrolPanel extends Component {
         if (run.stage === 'evaluate' || run.offset == null) return '';
         return '已读取 '+run.offset+(run.listing_total != null ? ' / '+run.listing_total : '');
     }
-    checks = {garment_construction:'服装结构',color_material:'颜色与材质',garment_details:'服装细节',
-        identity_pose:'人物与姿势',accessories:'配饰',scene_lighting_framing:'场景、光线与构图',text_layout:'文字与排版'};
     imageUrl(id, size=800) {
         return /^[1-9][0-9]*$/.test(String(id)) ? '/optimization/media/'+id+'/'+size : '';
     }

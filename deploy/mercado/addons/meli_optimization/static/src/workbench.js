@@ -2206,7 +2206,6 @@ export class OptimizationWorkbench extends Component {
             !!(detail?.review_evidence_event_id && evidence?.candidate_artifact_id && evidence.review_seq && evidence.candidate_sha256 &&
                 evidence.report && detail.review_report_hash);
     }
-    reviewCheckLabel(name) { return ({garment_construction:'服装结构',color_material:'颜色与材质',garment_details:'服装细节',identity_pose:'人物与姿势',accessories:'配饰',scene_lighting_framing:'场景、光线与构图',text_layout:'文字与排版'})[name] || name; }
     reviewCheckStatus(status) { return ({failed:'未通过',unknown:'无法确定',passed:'通过'})[status] || status; }
     openImageDecision(task, action) {
         if (!this.imageDecisionAvailable(task) || !['regenerate','manual_accept'].includes(action)) return;

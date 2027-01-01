@@ -244,6 +244,19 @@ export function garmentPrice({price, currency}) {
     return currency && /^[\d.,\s]+$/.test(price) ? `${price} ${currency}` : String(price);
 }
 
+// Display only. The original color strings remain the basis for all comparisons.
+const qcColors = {
+    black:'黑色', white:'白色', blue:'蓝色', red:'红色', green:'绿色', yellow:'黄色', pink:'粉色',
+    purple:'紫色', orange:'橙色', grey:'灰色', gray:'灰色', brown:'棕色', beige:'米色', cream:'奶油色',
+    ivory:'象牙白', khaki:'卡其色', navy:'藏青色', 'navy blue':'藏青色', 'light blue':'浅蓝色',
+    'dark blue':'深蓝色', 'sky blue':'天蓝色', burgundy:'酒红色', 'wine red':'酒红色', gold:'金色',
+    silver:'银色', multicolor:'多色', unknown:'未知',
+};
+function qcColorLabel(color) {
+    const key = String(color || 'unknown').trim().toLowerCase();
+    return Object.hasOwn(qcColors, key) ? qcColors[key] : color;
+}
+
 // Only case-local IDs from the frozen usage may be used for QC image requests.
 export function garmentUsage(task) {
     const usage = task?.usage;
@@ -257,9 +270,10 @@ export function garmentUsage(task) {
     return {
         used:usage.selected_reference_ids.map(id => ({id,role:roles[usage.roles[id]]})),
         excluded:Object.entries(usage.excluded).map(([id,reason]) =>
-            ({id,reason:Object.hasOwn(reasons,reason) ? reasons[reason] : reason})),
+            ({id,reason:Object.hasOwn(reasons,reason) ? reasons[reason] : /[a-z]/i.test(reason) ? '未选作本次参考图' : reason})),
         lengthStatus:report?.length_status,
         target:usage.target_color, observed:color?.observed_color, status:color?.status || 'unknown', wrongColor,
+        targetLabel:qcColorLabel(usage.target_color), observedLabel:qcColorLabel(color?.observed_color),
     };
 }
 
